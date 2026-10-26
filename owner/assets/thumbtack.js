@@ -40,7 +40,7 @@
       if (request !== generation) return;
       if (!response.ok) throw new Error(response.status === 401 ? 'Owner session expired. Sign in again.' : 'Thumbtack area could not be loaded.');
       render(data);
-      status('Thumbtack leads and linked AAE job results. Lead cost refunds/credits must be verified in Thumbtack and entered here.');
+      status('Showing Thumbtack leads and linked AAE job results.');
     } catch (error) { if (request === generation) status(error.message || 'Thumbtack area could not be loaded.', true); }
   }
   el('thumbtack-refresh').addEventListener('click', load);
