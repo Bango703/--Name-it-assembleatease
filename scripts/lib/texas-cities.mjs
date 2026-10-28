@@ -321,9 +321,24 @@ export const ALL_TEXAS_CITIES = [...CITIES, ...STATEWIDE_MARKETS];
 //     2026-10-27: every service there too)
 // Everything else is `noindex, follow` and left out of sitemap.xml.
 export const INDEXED_MAJOR_METROS = Object.freeze(new Set(['dallas', 'houston', 'san-antonio', 'fort-worth']));
+
+// Markets where the owner has confirmed local Easer coverage. These pages
+// belong in organic search even when the city is outside the Austin metro or
+// the major-hub list, because a customer can book and reach a local Easer.
+export const CONFIRMED_EASER_MARKETS = Object.freeze(new Set(['lubbock', 'tyler']));
+
+// Controls truthful recruiting copy. Austin-area markets already have local
+// coverage; Houston, San Antonio, Lubbock, and Tyler were confirmed separately.
+export const ACTIVE_EASER_MARKETS = Object.freeze(new Set([
+  ...CITIES.filter((city) => city.slug !== 'dallas').map((city) => city.slug),
+  'houston',
+  'san-antonio',
+  ...CONFIRMED_EASER_MARKETS,
+]));
 export const INDEXED_EASER_JOB_CITIES = Object.freeze(new Set([
   ...CITIES.map((city) => city.slug),
   ...INDEXED_MAJOR_METROS,
+  ...CONFIRMED_EASER_MARKETS,
 ]));
 
 export function isAustinMetroCity(citySlug) {
@@ -331,9 +346,15 @@ export function isAustinMetroCity(citySlug) {
 }
 
 export function isIndexedLocationPage(citySlug) {
-  return isAustinMetroCity(citySlug) || INDEXED_MAJOR_METROS.has(citySlug);
+  return isAustinMetroCity(citySlug)
+    || INDEXED_MAJOR_METROS.has(citySlug)
+    || CONFIRMED_EASER_MARKETS.has(citySlug);
 }
 
 export function isIndexedEaserJobsPage(citySlug) {
   return INDEXED_EASER_JOB_CITIES.has(citySlug);
+}
+
+export function isActiveEaserMarket(citySlug) {
+  return ACTIVE_EASER_MARKETS.has(citySlug);
 }

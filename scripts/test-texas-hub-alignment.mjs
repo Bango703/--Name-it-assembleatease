@@ -39,4 +39,24 @@ for (const [city, slug] of hubs) {
   assert.match(page, /href="\/book\?service=Furniture\+Assembly"/, `${city} page must keep its existing booking path.`);
 }
 
-console.log('Texas hub alignment passed: Austin, Houston, San Antonio, and Dallas are visible, indexable, linked, and keep their existing booking paths.');
+const confirmedEaserMarkets = [
+  ['Lubbock', 'lubbock'],
+  ['Tyler', 'tyler'],
+];
+
+for (const [city, slug] of confirmedEaserMarkets) {
+  const customerRoute = `/furniture-assembly-${slug}-tx`;
+  const easerRoute = `/easer-jobs-${slug}-tx`;
+  assert.ok(sitemap.includes(`<loc>https://www.assembleatease.com${customerRoute}</loc>`), `${city} customer page must remain in the sitemap.`);
+  assert.ok(sitemap.includes(`<loc>https://www.assembleatease.com${easerRoute}</loc>`), `${city} Easer page must remain in the sitemap.`);
+
+  const customerPage = readFileSync(new URL(`../furniture-assembly-${slug}-tx.html`, import.meta.url), 'utf8');
+  assert.doesNotMatch(customerPage, /<meta\s+name="robots"[^>]*\bnoindex\b/i, `${city} customer page must remain indexable.`);
+  assert.match(customerPage, /href="\/book\?service=Furniture\+Assembly"/, `${city} customer page must keep its booking path.`);
+
+  const easerPage = readFileSync(new URL(`../easer-jobs-${slug}-tx.html`, import.meta.url), 'utf8');
+  assert.match(easerPage, /<meta name="robots" content="index, follow"\s*\/>/, `${city} Easer page must remain indexable.`);
+  assert.match(easerPage, new RegExp(`href="/assembler/apply\\?city=${city.replace(' ', '%20')}"`), `${city} Easer page must keep its city application path.`);
+}
+
+console.log('Texas market alignment passed: major hubs plus Lubbock and Tyler remain visible, indexable, and keep their booking/application paths.');

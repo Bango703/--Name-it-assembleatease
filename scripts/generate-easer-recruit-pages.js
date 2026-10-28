@@ -21,7 +21,11 @@ import { fileURLToPath } from 'url';
 import { buildPublicCookieConsentBlock } from './lib/public-consent.mjs';
 import { buildPublicFooterBlock } from './lib/public-footer.mjs';
 import { buildPublicNavBlock } from './lib/public-nav.mjs';
-import { ALL_TEXAS_CITIES, isIndexedEaserJobsPage } from './lib/texas-cities.mjs';
+import {
+  ALL_TEXAS_CITIES,
+  isActiveEaserMarket,
+  isIndexedEaserJobsPage,
+} from './lib/texas-cities.mjs';
 import { fitTitle } from './lib/seo-title.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -31,13 +35,6 @@ const TODAY = '2026-08-06';
 // page silently expires every posting (Google drops them). Google: omit it when the
 // posting does not expire.
 const ORIGIN = 'https://www.assembleatease.com';
-
-// The cities we actively dispatch in today (mirrors SERVED in assets/js/aae-location.js).
-// Served -> "actively booking"; everything else -> honest "expanding / be first in line".
-const SERVED_SLUGS = new Set([
-  'austin', 'round-rock', 'cedar-park', 'georgetown', 'pflugerville', 'kyle',
-  'buda', 'lakeway', 'bee-cave', 'manor', 'leander', 'hutto',
-]);
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -231,7 +228,7 @@ ${buildPublicCookieConsentBlock()}
 
 // ── CITY RECRUITMENT PAGE ──
 function buildCityPage(city) {
-  const served = SERVED_SLUGS.has(city.slug);
+  const served = isActiveEaserMarket(city.slug);
   const url = `${ORIGIN}/easer-jobs-${city.slug}-tx`;
   const title = fitTitle(`Furniture Assembly & TV Mounting Jobs in ${city.name}, TX`, ' | Become an Easer');
   const metaDesc = `Earn as an independent assembly and TV-mounting pro in ${city.name}, TX. Set your own schedule, bring your own tools, and keep 70% of every job.`;
@@ -318,7 +315,7 @@ function buildHubPage() {
 
   const cityLinks = [...ALL_TEXAS_CITIES]
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((c) => `<a href="/easer-jobs-${c.slug}-tx">${esc(c.name)}${SERVED_SLUGS.has(c.slug) ? '' : ''}</a>`)
+    .map((c) => `<a href="/easer-jobs-${c.slug}-tx">${esc(c.name)}</a>`)
     .join('\n      ');
 
   const hubJobPosting = jobPostingSchema({ name: 'Texas', slug: 'texas' }, true, 'Independent Furniture Assembly & TV Mounting Contractor (Easer) - Texas').replace('"addressLocality":"Texas"', '"addressLocality":"Austin"');
