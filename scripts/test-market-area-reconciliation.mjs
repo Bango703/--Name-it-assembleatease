@@ -74,6 +74,7 @@ async function request(tables = {}, config = {}, requestOptions = {}) {
     getSupabase: () => sb,
     verifyOwner: () => requestOptions.authorized !== false,
     now: () => new Date('2026-09-23T12:00:00Z'),
+    loadLossCauses: async () => new Map(),
     getEaserReadiness: async (profile, options) => {
       observedReadiness.push({ profile, options });
       return getEaserReadiness(profile, { ...options, connectRequired: false });

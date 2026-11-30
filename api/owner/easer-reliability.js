@@ -6,7 +6,9 @@ import { sendPushToUser } from '../_push.js';
 import {
   loadEaserStrikeSummary, excuseEaserCancellation,
   CONFIRMED_ISSUES, recordConfirmedIssue, loadEaserStrikes, pauseEaserIfOverLimit,
+  reliabilityWindowStartIso,
 } from '../_easer-reliability.js';
+import { loadEaserLostJobs } from '../booking/_loss-cause.js';
 
 /**
  * Owner view of an Easer's reliability strikes, and the owner's actions.
@@ -27,7 +29,16 @@ export default async function handler(req, res) {
     if (!easerId) return res.status(400).json({ error: 'easerId is required' });
     try {
       const summary = await loadEaserStrikeSummary(sb, easerId);
-      return res.status(200).json(summary);
+      // Lost bookings this Easer is named in (booking/_loss-cause.js), in the
+      // same window as strikes. Shown, never counted as strikes: an Easer an
+      // owner assigned without asking was not given a choice.
+      let lostJobs = null;
+      try {
+        lostJobs = await loadEaserLostJobs(sb, easerId, { sinceIso: reliabilityWindowStartIso() });
+      } catch (error) {
+        console.error('[owner-easer-reliability] lost jobs read failed:', error?.message || error);
+      }
+      return res.status(200).json({ ...summary, lostJobs });
     } catch (error) {
       console.error('[owner-easer-reliability] read failed:', error?.message || error);
       return res.status(503).json({ error: 'Reliability history could not be read.' });

@@ -12673,6 +12673,21 @@ window.intelQuick = intelQuick;
   // Server decides and counts (api/_easer-reliability.js); this only renders
   // and sends the owner's excuse. Excusing never reactivates a paused Easer.
   var RELIABILITY_KIND_LABEL = { grace: 'Within 15 min of accepting', advance: '24+ hours notice', late: 'Under 24 hours notice', same_day: 'Same day', no_show: 'No-show (confirmed)', late_arrival: 'Late arrival (confirmed)', quality: 'Workmanship problem (confirmed)', damage: 'Property damage (confirmed)' };
+  // Lost bookings this Easer is named in, decided on the server
+  // (api/booking/_loss-cause.js). The heading count is the list's length.
+  function easerLostJobsHtml(data) {
+    var head = '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin:12px 0 4px">Lost jobs, last ' + esc(data.windowDays) + ' days</div>';
+    if (data.lostJobs == null) return head + '<div style="font-size:0.78rem;color:var(--muted)">Lost jobs could not be read. This is not a count of zero.</div>';
+    if (!data.lostJobs.length) return head + '<div style="font-size:0.78rem;color:var(--muted)">None.</div>';
+    return head + '<div style="font-weight:700;color:#b45309">' + data.lostJobs.length + ' lost job' + (data.lostJobs.length === 1 ? '' : 's') + '</div>'
+      + data.lostJobs.map(function(j) {
+        var when = j.date ? formatDate(j.date) : '';
+        return '<div style="padding:6px 0;border-top:1px solid var(--border)">'
+          + '<div style="font-weight:600;color:var(--ink)">' + esc(j.ref || 'Booking') + ' · ' + esc(j.text) + '</div>'
+          + '<div style="font-size:0.72rem;color:var(--muted)">' + esc([j.service, j.city, when, 'Lost: ' + j.label].filter(Boolean).join(' · ')) + '</div></div>';
+      }).join('');
+  }
+
   async function loadEaserReliability(easerId) {
     var box = document.getElementById('asm-reliability-panel');
     if (!box) return;
@@ -12697,7 +12712,8 @@ window.intelQuick = intelQuick;
       box.innerHTML = '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Reliability</div>'
         + '<div style="font-weight:700;color:' + (data.strikes >= data.pauseAtStrikes ? '#b91c1c' : data.strikes > 0 ? '#b45309' : 'var(--ink)') + '">'
         + data.strikes + ' strike' + (data.strikes === 1 ? '' : 's') + ' in the last ' + data.windowDays + ' days (pause at ' + data.pauseAtStrikes + ')</div>'
-        + (rows || '<div style="font-size:0.78rem;color:var(--muted)">No strikes in this window.</div>');
+        + (rows || '<div style="font-size:0.78rem;color:var(--muted)">No strikes in this window.</div>')
+        + easerLostJobsHtml(data);
     } catch (err) {
       box.innerHTML = '<div style="font-size:0.78rem;color:#b91c1c">' + esc(err.message || 'Reliability could not be loaded.') + '</div>';
     }

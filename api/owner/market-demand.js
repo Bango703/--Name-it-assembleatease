@@ -4,6 +4,7 @@ import { normalizeAssemblerProfile } from '../_assembler-state.js';
 import { resolveMarketArea, knownMarketAreas } from '../_market-area.js';
 import { BOOKING_STATUS, TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
 import { loadTravelRadii } from '../_easer-work-preferences.js';
+import { loadLossCauses } from '../booking/_loss-cause.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
 import { EASER_READINESS_FIELDS } from '../_easer-readiness-select.js';
@@ -44,6 +45,7 @@ export function createMarketDemandHandler(dependencies = {}) {
   const supabase = dependencies.getSupabase || getSupabase;
   const ownerAuthorized = dependencies.verifyOwner || verifyOwner;
   const readinessFor = dependencies.getEaserReadiness || getEaserReadiness;
+  const lossCausesFor = dependencies.loadLossCauses || loadLossCauses;
   const now = dependencies.now || (() => new Date());
   return async function handler(req, res) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -77,6 +79,21 @@ export function createMarketDemandHandler(dependencies = {}) {
   // Collapse only pending unpaid retries with the same complete job coordinates.
   // Separate times/addresses and confirmed jobs are real demand, not duplicates.
   const bookingSignalsRaw = bookings.map(formatBookingSignal);
+  // Why each lost booking was lost, and which Easer did what (booking/_loss-cause.js).
+  let lossUnavailable = false;
+  if (bookingSignalsRaw.some(signal => signal.outcome === 'closed')) {
+    try {
+      const causes = await lossCausesFor(sb, bookings);
+      for (const signal of bookingSignalsRaw) {
+        const loss = causes.get(signal.bookingId);
+        if (loss) signal.loss = { cause: loss.cause, label: loss.label, detail: loss.detail, easerCaused: loss.easerCaused,
+          easers: loss.easers.map(e => ({ id: e.id, name: e.name, act: e.act })) };
+      }
+    } catch (error) {
+      lossUnavailable = true;
+      console.error('Market demand loss causes failed:', error?.message || error);
+    }
+  }
   const seenDemandKeys = new Set();
   const bookingSignals = bookingSignalsRaw.filter(signal => {
     const emailKey = String(signal.customerEmail || '').trim().toLowerCase();
@@ -128,6 +145,7 @@ export function createMarketDemandHandler(dependencies = {}) {
   if (reviewRecords.length) warnings.push(reviewRecords.length === 1
     ? '1 Easer or waitlist record needs its location checked; it is still counted.'
     : `${reviewRecords.length} Easer or waitlist records need their location checked; they are still counted.`);
+  if (lossUnavailable) warnings.push('Why lost bookings were lost could not be read; they show their status only.');
   if (bookingsResult.totalCount > allBookings.length) warnings.push(`Booking demand contains the latest ${allBookings.length} of ${bookingsResult.totalCount} booking records. Easer supply is loaded in full.`);
   if (requestsResult.totalCount > requests.length) warnings.push(`Unbooked demand contains the latest ${requests.length} of ${requestsResult.totalCount} request records. Easer supply is loaded in full.`);
   const topMarkets = marketRows.slice().sort((a, b) => {
