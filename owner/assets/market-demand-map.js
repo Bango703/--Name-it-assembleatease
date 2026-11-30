@@ -120,7 +120,9 @@
       ? '<button type="button" class="md-link" data-demand-booking="' + esc(row.bookingId) + '">' + esc(row.requestRef || row.bookingId) + '</button>'
       : '<span class="md-ref">' + esc(row.requestRef || 'Request') + '</span>';
     // The tag says what became of it (row.outcome, decided on the server).
+    // A lost booking says why (row.loss, from the server's loss rule).
     var tag = row.recordType !== 'booking' ? chip('warn', 'Not booked')
+      : row.outcome === 'closed' && row.loss ? chip(row.loss.easerCaused ? 'bad' : 'info', row.loss.label)
       : row.outcome === 'closed' ? chip('info', sentence(row.status))
       : row.outcome === 'completed' ? chip('ok', 'Completed')
       : row.needsManualDispatch === true ? chip('bad', 'You assign')
@@ -132,7 +134,9 @@
     return '<li class="md-row"><div class="md-row-top">' + ref
       + (row.customerName ? '<span class="md-row-name">' + esc(row.customerName) + '</span>' : '')
       + '<span class="md-row-end">' + value + tag + '</span></div>'
-      + '<div class="md-row-sub">' + esc(sub) + (showStatus ? ' · ' + esc(sentence(row.status)) : '') + '</div></li>';
+      + '<div class="md-row-sub">' + esc(sub) + (showStatus ? ' · ' + esc(sentence(row.status)) : '') + '</div>'
+      + (row.outcome === 'closed' && row.loss && row.loss.detail ? '<div class="md-row-sub' + (row.loss.easerCaused ? ' md-bad-text' : '') + '">' + esc(row.loss.detail) + '</div>' : '')
+      + '</li>';
   }
 
   function personRowHtml(row) {
@@ -372,7 +376,7 @@
       (selected.demandRows || []).filter(placed).forEach(function (row) {
         var booking = row.recordType === 'booking';
         var closed = booking && row.outcome === 'closed';
-        var label = !booking ? 'Not booked' : closed ? sentence(row.status) : row.outcome === 'completed' ? 'Completed' : 'Booked';
+        var label = !booking ? 'Not booked' : closed ? (row.loss ? row.loss.label : sentence(row.status)) : row.outcome === 'completed' ? 'Completed' : 'Booked';
         L.circleMarker([row.lat, row.lng], { radius: 6, className: closed ? 'md-request md-request-closed' : booking ? 'md-request md-request-booked' : 'md-request' })
           .bindTooltip(esc(row.requestRef || 'Request') + ' · ' + esc(row.requestedService || '') + ' · ' + esc(label), { direction: 'top' })
           .addTo(layers.requests);
@@ -412,7 +416,7 @@
 
   function legendHtml(areaOpen) {
     return (areaOpen
-      ? '<span><i class="md-key md-key-booked"></i>Booked or completed</span><span><i class="md-key md-key-open"></i>Not booked</span><span><i class="md-key md-key-closed"></i>Cancelled</span>'
+      ? '<span><i class="md-key md-key-booked"></i>Booked or completed</span><span><i class="md-key md-key-open"></i>Not booked</span><span><i class="md-key md-key-closed"></i>Lost</span>'
       : '<span><i class="md-key md-key-bubble"></i>Requests per area, coloured by coverage</span>')
       + '<span><i class="md-key md-key-ready"></i>Ready Easer</span>'
       + '<span><i class="md-key md-key-reach"></i>Travel distance</span>'
