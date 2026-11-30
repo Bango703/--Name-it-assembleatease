@@ -89,7 +89,14 @@ assert.match(ownerBookingApi, /service_zip: serviceLocation\.zip/);
 // Market Demand map (owner, 2026-11-30): bookings and requests together, and booked apart.
 const demandMap = await source('owner/assets/market-demand-map.js');
 assert.match(demandMap, /figure\('Requests', rows\(data, 'demand'\)\.length, 'demand'/);
-assert.match(demandMap, /figure\('Booked', rows\(data, 'bookings'\)\.length, 'bookings'/);
+assert.match(demandMap, /figure\('Bookings', rows\(data, 'bookings'\)\.length, 'bookings'/);
+// What became of each booking is decided on the server (live, 2026-11-30: two
+// cancelled Lubbock jobs were tagged "Booked").
+const { bookingOutcome } = await import('../api/owner/market-demand.js');
+assert.deepEqual(['pending', 'confirmed', 'in_progress', 'completed', 'cancelled', 'declined', 'refunded'].map(bookingOutcome),
+  ['open', 'open', 'open', 'completed', 'closed', 'closed', 'closed']);
+assert.match(marketApi, /outcome: bookingOutcome\(booking\.status\)/);
+assert.match(demandMap, /row\.outcome === 'closed' \? chip\('info', sentence\(row\.status\)\)/, 'a cancelled booking is tagged with its status');
 assert.match(ownerUi, /openDemandBooking/);
 
 assert.match(damageUpload, /createOperationCase/);

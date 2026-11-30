@@ -97,7 +97,7 @@
   // the server's summaryRows list; the figure shown is its length.
   var LISTS = {
     demand: { title: 'All requests', kind: 'demand', source: 'requests' },
-    bookings: { title: 'Booked', kind: 'demand', source: null },
+    bookings: { title: 'Bookings', kind: 'demand', source: null },
     manualAssignment: { title: 'Waiting for you to assign', kind: 'demand', source: null },
     ready: { title: 'Ready Easers', kind: 'people', source: 'supply' },
     allEasers: { title: 'All Easers', kind: 'people', source: 'supply' },
@@ -119,17 +119,20 @@
     var ref = row.bookingId
       ? '<button type="button" class="md-link" data-demand-booking="' + esc(row.bookingId) + '">' + esc(row.requestRef || row.bookingId) + '</button>'
       : '<span class="md-ref">' + esc(row.requestRef || 'Request') + '</span>';
-    var waiting = row.needsManualDispatch === true;
-    var tag = row.recordType === 'booking'
-      ? (waiting ? chip('bad', 'You assign') : chip('brand', 'Booked'))
-      : chip('warn', 'Not booked');
+    // The tag says what became of it (row.outcome, decided on the server).
+    var tag = row.recordType !== 'booking' ? chip('warn', 'Not booked')
+      : row.outcome === 'closed' ? chip('info', sentence(row.status))
+      : row.outcome === 'completed' ? chip('ok', 'Completed')
+      : row.needsManualDispatch === true ? chip('bad', 'You assign')
+      : chip('brand', 'Booked');
+    var showStatus = row.recordType === 'booking' && row.status && row.outcome === 'open';
     var place = [row.city, row.zip].filter(Boolean).join(' ');
     var sub = [row.requestedService, dateText(row.requestedDate), place || 'Location not recorded'].filter(Boolean).join(' · ');
     var value = row.estimatedRevenue == null ? '<span class="md-row-muted">Not priced</span>' : '<span class="md-row-value">' + esc(money(row.estimatedRevenue)) + '</span>';
     return '<li class="md-row"><div class="md-row-top">' + ref
       + (row.customerName ? '<span class="md-row-name">' + esc(row.customerName) + '</span>' : '')
       + '<span class="md-row-end">' + value + tag + '</span></div>'
-      + '<div class="md-row-sub">' + esc(sub) + (row.recordType === 'booking' && row.status ? ' · ' + esc(sentence(row.status)) : '') + '</div></li>';
+      + '<div class="md-row-sub">' + esc(sub) + (showStatus ? ' · ' + esc(sentence(row.status)) : '') + '</div></li>';
   }
 
   function personRowHtml(row) {
@@ -170,7 +173,7 @@
     var st = statusOf(market);
     var src = state.data ? sources(state.data) : { supply: true };
     var bits = [plural(market.requestCount || 0, 'request', 'requests')];
-    if (market.bookedCount) bits.push(market.bookedCount + ' booked');
+    if (market.bookedCount) bits.push(plural(market.bookedCount, 'booking', 'bookings'));
     bits.push(src.supply && market.readyEasers != null ? plural(market.readyEasers, 'ready Easer', 'ready Easers') : 'Easers unknown');
     var offMap = market.point ? '' : '<span class="md-area-off">Not on map</span>';
     return '<li><button type="button" class="md-area" data-md-city="' + esc(market.marketKey) + '">'
@@ -190,7 +193,7 @@
     }
     html += '<div class="md-figures">'
       + figure('Requests', rows(data, 'demand').length, 'demand', src.requests)
-      + figure('Booked', rows(data, 'bookings').length, 'bookings', true)
+      + figure('Bookings', rows(data, 'bookings').length, 'bookings', true)
       + figure('You assign', rows(data, 'manualAssignment').length, 'manualAssignment', true)
       + figure('Ready Easers', rows(data, 'ready').length, 'ready', src.supply)
       + '</div>';
@@ -236,7 +239,7 @@
       + (market.point ? '' : '<p class="md-muted">These records have no Texas ZIP the map can place.</p>')
       + '<dl class="v2-facts md-facts">'
       + fact('Requests', market.requestCount || 0)
-      + fact('Booked', market.bookedCount || 0)
+      + fact('Bookings', market.bookedCount || 0)
       + fact('Not booked', market.unbookedCount || 0)
       + fact('You assign', market.manualDispatchCount || 0)
       + fact('Ready Easers', src.supply ? ready + ' of ' + approved + ' approved' : unknown)
@@ -367,9 +370,11 @@
     var selected = state.view.kind === 'city' ? findMarket(state.view.key) : null;
     if (selected) {
       (selected.demandRows || []).filter(placed).forEach(function (row) {
-        var booked = row.recordType === 'booking';
-        L.circleMarker([row.lat, row.lng], { radius: 6, className: booked ? 'md-request md-request-booked' : 'md-request' })
-          .bindTooltip(esc(row.requestRef || 'Request') + ' · ' + esc(row.requestedService || '') + ' · ' + (booked ? 'Booked' : 'Not booked'), { direction: 'top' })
+        var booking = row.recordType === 'booking';
+        var closed = booking && row.outcome === 'closed';
+        var label = !booking ? 'Not booked' : closed ? sentence(row.status) : row.outcome === 'completed' ? 'Completed' : 'Booked';
+        L.circleMarker([row.lat, row.lng], { radius: 6, className: closed ? 'md-request md-request-closed' : booking ? 'md-request md-request-booked' : 'md-request' })
+          .bindTooltip(esc(row.requestRef || 'Request') + ' · ' + esc(row.requestedService || '') + ' · ' + esc(label), { direction: 'top' })
           .addTo(layers.requests);
       });
     }
@@ -407,7 +412,7 @@
 
   function legendHtml(areaOpen) {
     return (areaOpen
-      ? '<span><i class="md-key md-key-booked"></i>Booked</span><span><i class="md-key md-key-open"></i>Not booked</span>'
+      ? '<span><i class="md-key md-key-booked"></i>Booked or completed</span><span><i class="md-key md-key-open"></i>Not booked</span><span><i class="md-key md-key-closed"></i>Cancelled</span>'
       : '<span><i class="md-key md-key-bubble"></i>Requests per area, coloured by coverage</span>')
       + '<span><i class="md-key md-key-ready"></i>Ready Easer</span>'
       + '<span><i class="md-key md-key-reach"></i>Travel distance</span>'

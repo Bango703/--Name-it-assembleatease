@@ -14,10 +14,10 @@ const SHOTS = process.env.HYBRID_SHOTS || '';
 const ready = { id: 'e1', recordType: 'easer', name: 'Alex Example', status: 'active', applicationStatus: 'approved', city: 'Austin', state: 'TX', zip: '78701', lat: 30.2711, lng: -97.7437, radiusMiles: 50, eligible: true, isAvailable: true, missingItems: [] };
 const held = { id: 'e2', recordType: 'easer', name: 'Blake Pending', status: 'active', applicationStatus: 'approved', city: 'Houston', state: 'TX', zip: '77002', lat: 29.7559, lng: -95.3573, radiusMiles: 25, eligible: false, isAvailable: false, missingItems: ['Current contractor agreement'] };
 const waiting = { id: 'w1', recordType: 'waitlist', name: 'Casey Waiting', status: 'pending', city: 'Lubbock', state: 'TX', zip: '79401', lat: 33.5862, lng: -101.8467, radiusMiles: null };
-const booking = (ref, over) => ({ id: ref, bookingId: ref, requestRef: ref, recordType: 'booking', status: 'confirmed', customerName: 'Jordan Customer', requestedService: 'Furniture Assembly', requestedDate: '2026-12-04', estimatedRevenue: 22835, ...over });
+const booking = (ref, over) => ({ id: ref, bookingId: ref, requestRef: ref, recordType: 'booking', status: 'confirmed', outcome: 'open', customerName: 'Jordan Customer', requestedService: 'Furniture Assembly', requestedDate: '2026-12-04', estimatedRevenue: 22835, ...over });
 const austinRows = [
   booking('AAE-AUS00001', { city: 'Austin', zip: '78704', lat: 30.2433, lng: -97.7659 }),
-  booking('AAE-AUS00002', { city: 'Round Rock', zip: '78664', lat: 30.5148, lng: -97.6681, status: 'completed' }),
+  booking('AAE-AUS00002', { city: 'Round Rock', zip: '78664', lat: 30.5148, lng: -97.6681, status: 'cancelled', outcome: 'closed' }),
   { id: 'r1', requestRef: 'MR-AUS0003', recordType: 'request', status: 'new', customerName: 'Riley Request', city: 'Austin', zip: '78745', lat: 30.2072, lng: -97.7997, requestedService: 'TV Mounting', estimatedRevenue: null },
 ];
 const houstonRows = [
@@ -91,7 +91,7 @@ test('the map and the area panel draw the server snapshot, and every figure open
 
   // Figures are list lengths and open their lists.
   const panel = page.locator('#md-panel-body');
-  await expect(panel.locator('.md-figure')).toHaveText(['4Requests', '3Booked', '1You assign', '1Ready Easers']);
+  await expect(panel.locator('.md-figure')).toHaveText(['4Requests', '3Bookings', '1You assign', '1Ready Easers']);
   await expect(panel).toContainText('no usable city or state');
   await panel.locator('[data-md-list="ready"]').click();
   await expect(panel.locator('h3')).toHaveText('Ready Easers (1)');
@@ -114,7 +114,11 @@ test('the map and the area panel draw the server snapshot, and every figure open
   await expect(panel.locator('.v2-section').first().locator('.md-row')).toHaveCount(3);
   await expect(panel).toContainText('Not booked');
   await expect(page.locator('#md-map path.md-request')).toHaveCount(3);
-  await expect(page.locator('#md-map path.md-request-booked')).toHaveCount(2);
+  await expect(page.locator('#md-map path.md-request-booked')).toHaveCount(1);
+  // A cancelled booking says Cancelled, never Booked (live, 2026-11-30).
+  const cancelled = panel.locator('.md-row', { hasText: 'AAE-AUS00002' });
+  await expect(cancelled.locator('.c-pill')).toHaveText('Cancelled');
+  await expect(page.locator('#md-map path.md-request-closed')).toHaveCount(1);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-market-demand-area.png` });
   await panel.locator('[data-md-back]').click();
   await expect(page.locator('#md-map path.md-request')).toHaveCount(0);

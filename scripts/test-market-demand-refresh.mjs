@@ -149,7 +149,7 @@ assert.match(partial.panel(),/Waitlist: Unknown/);
 assert.match(partial.panel(),/Locations to check: Unknown/);
 partial.md().render(snapshot({sourceStatus:{requests:'unavailable'},markets:[market(0)]}));
 assert.match(partial.panel(),/<span class="md-figure-value">Unknown<\/span><span class="md-figure-label">Requests/);
-assert.match(partial.panel(),/<span class="md-figure-value">0<\/span><span class="md-figure-label">Booked/);
+assert.match(partial.panel(),/<span class="md-figure-value">0<\/span><span class="md-figure-label">Bookings/);
 
 // Poll only while visible/authenticated, refresh on focus/visibility, stop the timer on leaving.
 const polling=harness();
