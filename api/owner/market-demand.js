@@ -2,7 +2,7 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { normalizeAssemblerProfile } from '../_assembler-state.js';
 import { resolveMarketArea, knownMarketAreas } from '../_market-area.js';
-import { TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
+import { BOOKING_STATUS, TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
 import { loadTravelRadii } from '../_easer-work-preferences.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
@@ -301,6 +301,9 @@ function formatBookingSignal(booking) {
     requestRef: booking.ref,
     recordType: 'booking',
     status: booking.status || 'pending',
+    // What became of the booking, so a cancelled job is never labelled booked:
+    // 'completed', 'closed' (cancelled, declined or refunded) or 'open'.
+    outcome: bookingOutcome(booking.status),
     paymentStatus: booking.payment_status || null,
     source: booking.booking_attribution?.utmSource
       || booking.booking_attribution?.source
@@ -495,6 +498,12 @@ function updateSupplyCounts(supply) {
   supply.onlineReadyEasers = supply.rows.online.length;
   supply.easerApplications = supply.rows.pending.length;
   supply.waitlistEasers = supply.rows.waitlist.length;
+}
+
+export function bookingOutcome(status) {
+  const value = String(status || '').trim().toLowerCase();
+  if (value === BOOKING_STATUS.COMPLETED) return 'completed';
+  return TERMINAL_BOOKING_STATUSES.includes(value) ? 'closed' : 'open';
 }
 
 function normalizeDemandSignal(signal) {
