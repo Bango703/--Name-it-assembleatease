@@ -68,6 +68,9 @@ console.log('PASS owner dashboard polish: one Refresh, report on Financials, one
   assert.match(read('owner/assets/vendor/leaflet/LICENSE'), /BSD 2-Clause/i, 'Leaflet ships with its licence');
   const map = read('owner/assets/market-demand-map.js');
   assert.match(map, /OpenStreetMap<\/a> contributors/, 'map data is attributed');
+  // Live, 2026-11-30: a fractional zoom (zoomSnap 0.25) scaled tiles by part of a
+  // pixel and Chrome drew white lines where tiles meet. Whole zoom steps only.
+  assert.doesNotMatch(map, /zoomSnap|zoomDelta/, 'whole zoom steps, so no white lines between map tiles');
   assert.doesNotMatch(map, /#[0-9a-fA-F]{3,6}\b/, 'colours come from the console tokens');
   assert.doesNotMatch(map, /fetch\(/, 'the module draws the snapshot it is given; it fetches nothing');
   const css = read('owner/assets/console.css');
