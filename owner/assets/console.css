@@ -218,12 +218,12 @@ body { background: var(--c-bg); color: var(--c-text); }
 #an-finance-warning:empty, #an-empty-period:empty { display: none !important; }
 
 /* ── Every other owner table drawn like the console table ────────────────── */
-.pro-table, #asm-table, #wl-table, #cust-table, #md-requests-table { font-size: 13px !important; border-collapse: collapse !important; }
-.pro-table th, #asm-table th, #wl-table th, #cust-table th, #md-requests-table th {
+.pro-table, #asm-table, #wl-table, #cust-table { font-size: 13px !important; border-collapse: collapse !important; }
+.pro-table th, #asm-table th, #wl-table th, #cust-table th th {
   background: var(--c-sunken) !important; padding: 8px 16px !important; font-size: 11px !important; font-weight: 600 !important;
   letter-spacing: .06em !important; text-transform: uppercase; color: var(--c-muted) !important; border-bottom: 1px solid var(--c-line) !important; white-space: nowrap;
 }
-.pro-table td, #asm-table td, #wl-table td, #cust-table td, #md-requests-table td {
+.pro-table td, #asm-table td, #wl-table td, #cust-table td td {
   padding: 11px 16px !important; border-bottom: 1px solid var(--c-line) !important; vertical-align: middle;
 }
 .pro-table tbody tr:hover td, #asm-table tbody tr:hover td, #cust-table tbody tr:hover td { background: var(--c-sunken); }
@@ -231,7 +231,7 @@ body { background: var(--c-bg); color: var(--c-text); }
 #analytics-view .stats-row.c-metrics, .stats-row.c-metrics { gap: 1px !important; }
 #fin-subtabs { display: inline-flex; margin-bottom: 16px; }
 /* Plain tables sit on the same white panel as every other list. */
-#cust-table, #asm-table, #wl-table, #md-requests-table, .pro-table { background: var(--c-surface); box-shadow: 0 0 0 1px var(--c-line); border-radius: var(--c-radius); }
+#cust-table, #asm-table, #wl-table, .pro-table { background: var(--c-surface); box-shadow: 0 0 0 1px var(--c-line); border-radius: var(--c-radius); }
 /* Each Financials group has as many columns as tiles, so no row ends early. */
 #analytics-view .stats-row.c-metrics.c-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
 #analytics-view .stats-row.c-metrics.c-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
@@ -521,31 +521,12 @@ body { background: var(--c-bg); color: var(--c-text); }
 }
 .cases-pane[hidden] { display: none !important; }
 
-/* Market Demand (owner console v2). */
-#market-demand-view { display: flex; flex-direction: column; gap: 14px; }
-#market-demand-view[style*="display: none"], #market-demand-view[style*="display:none"] { display: none; }
-.md-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 0; }
-.md-kpi { cursor: default; position: relative; }
-.md-kpi .kpi-label { font-size: 12.5px; color: var(--c-muted); font-weight: 600; }
-/* Seven cards on one row: no icon, and nothing cut off (a money figure must never end in "..."). */
-.md-kpi .kpi-icon { display: none; }
-.md-kpi .kpi-label, .md-kpi .kpi-sub { white-space: normal; }
-.md-kpi .kpi-value { overflow: visible; text-overflow: clip; }
-.md-kpi .md-summary-rows { font-size: 11.5px !important; margin-top: 2px !important; position: relative; }
-.md-kpi .md-summary-rows details > summary { color: var(--c-brand-ink); font-weight: 600; list-style: none; }
-.md-kpi .md-summary-rows details > summary::-webkit-details-marker { display: none; }
-.md-kpi .md-summary-rows details[open] > ul { position: absolute; z-index: 30; top: 100%; left: -60px; width: 300px; max-height: 260px !important; overflow-y: auto; margin-top: 6px; padding: 10px 12px 10px 26px !important; background: var(--c-surface); border: 1px solid var(--c-line-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(15, 23, 32, .12); font-size: 12px; }
+/* Market Demand: Houston dispatch block and shared text (owner console v2). */
 .md-status { font-size: 12px; color: var(--c-muted); margin: -6px 0 0; }
-.md-row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .md-muted { font-size: 12px; color: var(--c-muted); margin: 0; }
 .md-acq-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 12.5px; }
-.md-coverage-card .md-coverage { flex-direction: row; flex-wrap: wrap; gap: 8px 22px; margin-bottom: 12px; }
-.md-coverage-note { margin-top: 10px; }
-.md-count-zero { color: var(--c-muted); }
-.md-records .md-recon { font-size: 12.5px; }
 .md-browser-setting { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; color: var(--c-muted); padding: 0 2px; }
 .md-browser-setting label { color: var(--c-soft); }
-.md-requests-table td { vertical-align: top; }
 /* Greater Houston dispatch card. */
 .dh-banner { padding: 9px 12px; border: 1px solid var(--c-line); border-radius: 8px; font-size: 13px; margin: 6px 0 8px; }
 .dh-banner-warn { border-color: var(--c-warn); background: var(--c-warn-wash); }
@@ -557,33 +538,10 @@ body { background: var(--c-bg); color: var(--c-text); }
 .dh-check-fired { color: var(--c-warn); }
 .dh-check-clear { color: var(--c-muted); }
 .dh-check-detail { color: var(--c-muted); }
-.dh-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 8px 0 10px; }
-.dh-stat { border: 1px solid var(--c-line); border-radius: 8px; padding: 8px 10px; }
-.dh-stat-label { font-size: 11.5px; color: var(--c-muted); }
-.dh-stat-value { font-weight: 700; font-size: 14px; margin-top: 2px; }
+.dh-facts { margin: 8px 0 4px; }
 .dh-none { margin: 4px 0 6px; }
 .dh-list-title { font-size: 13px; font-weight: 700; margin: 12px 0 4px; }
-.md-card-title { font-size: 14.5px; font-weight: 700; margin: 0 0 8px; }
 .md-acq select { height: 30px; border: 1px solid var(--c-line-strong); border-radius: 6px; }
-.md-acq #acquisition-report { max-height: 220px; overflow: auto; }
-.md-coverage { display: flex; flex-direction: column; gap: 8px; }
-.md-cov-row { display: grid; grid-template-columns: auto 24px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 12.5px; }
-.md-cov-row strong { text-align: center; }
-.md-cov-row span:last-child { color: var(--c-soft); overflow-wrap: anywhere; }
-.md-recon { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; }
-.md-recon:empty { display: none; }
-.md-areas { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
-.md-areas > div:not(.md-market-card):not(.empty-state) { grid-column: 1 / -1; margin: 0 !important; }
-.md-market-card { margin: 0 !important; border-color: var(--c-line) !important; }
-.md-market-card .md-metrics-grid { gap: 6px !important; }
-.md-table-wrap { overflow: auto; max-height: 48vh; }
-#md-requests-table th { position: sticky; top: 0; background: var(--c-surface); }
-@media (max-width: 1100px) {
-  .md-row2 { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 900px) {
-  .md-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 
 /* Follow-ups (owner, 2026-11-15). */
 .dg-card .detail-field.dg-wide { display: block; }
@@ -602,14 +560,6 @@ body { background: var(--c-bg); color: var(--c-text); }
 .inbox-toolbar .inbox-muted { margin: 0; }
 @media (max-width: 1099px) { .inbox-split { grid-template-columns: minmax(0, 1fr); } .inbox-side { position: static; } }
 
-/* Market Demand: acquisition reads in full (no inner scroll) beside the trend; area figures stay on one line. */
-.md-acq #acquisition-report { max-height: none; overflow: visible; }
-.md-market-card .md-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
-.md-market-card .md-metrics-grid > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.md-market-card .md-metrics-grid summary { white-space: nowrap; }
-.md-other-areas { grid-column: 1 / -1; }
-.md-other-areas > summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--c-brand-ink); padding: 4px 0; }
-.md-other-areas > .md-areas { margin-top: 10px; }
 
 /* ── Owner console v2, every screen (owner, 2026-11-16) ─────────────────────
    The frame Bookings, Financials, Cases and Market Demand set: number cards
@@ -742,3 +692,97 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 #asm-table td:nth-child(10) { white-space: nowrap; }
 /* A record panel is a page of content, not a column of stretched items. */
 .v2-card.v2-detail { display: block; }
+
+/* ── Market Demand map (owner, 2026-11-30) ──────────────────────────────────
+   The map of Texas beside the area panel (owner/assets/market-demand-map.js).
+   Leaflet draws; every colour is a console token. */
+.md-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; min-height: 0; }
+.md-map-card { position: relative; min-height: 520px; }
+.md-map { position: absolute; inset: 0; background: var(--c-sunken); font-family: inherit; }
+.md-map .leaflet-tile-pane { filter: grayscale(1) contrast(0.92) brightness(1.04); }
+.md-map .leaflet-control-attribution { font-size: 10.5px; background: rgba(255, 255, 255, 0.85); }
+.md-map .leaflet-control-zoom a { color: var(--c-soft); }
+.md-map .leaflet-tooltip { font-family: inherit; font-size: 12px; font-weight: 600; color: var(--c-text); border-color: var(--c-line-strong); box-shadow: 0 4px 14px rgba(15, 23, 32, .12); }
+.md-reach-toggle { position: absolute; z-index: 500; top: 12px; left: 12px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--c-surface); border: 1px solid var(--c-line-strong); border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--c-soft); box-shadow: 0 2px 8px rgba(15, 23, 32, .08); cursor: pointer; }
+.md-map-legend { position: absolute; z-index: 500; left: 12px; bottom: 26px; display: flex; flex-wrap: wrap; gap: 6px 14px; max-width: calc(100% - 24px); padding: 7px 11px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--c-line); border-radius: 8px; font-size: 11.5px; color: var(--c-soft); }
+.md-map-legend:empty { display: none; }
+.md-map-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.md-key { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.md-key-bubble { width: 14px; height: 14px; background: conic-gradient(var(--c-ok) 0 33%, var(--c-warn) 0 66%, var(--c-bad) 0); }
+.md-key-ready { width: 10px; height: 10px; background: var(--c-brand); box-shadow: 0 0 0 2px var(--c-brand-ink); }
+.md-key-booked { width: 10px; height: 10px; background: var(--c-ok); }
+.md-key-open { width: 10px; height: 10px; background: var(--c-warn); }
+.md-key-reach { background: rgba(0, 191, 255, 0.12); border: 1.5px solid var(--c-brand); }
+.md-key-easer { width: 10px; height: 10px; background: var(--c-surface); border: 2px solid var(--c-muted); }
+.md-map-fallback { position: absolute; z-index: 501; inset: auto 12px 12px 12px; margin: 0; padding: 10px 12px; background: var(--c-warn-wash); border: 1px solid var(--c-line); border-radius: 8px; font-size: 12.5px; color: var(--c-warn); }
+.md-map-fallback[hidden] { display: none; }
+
+/* Map marks. Leaflet sets stroke/fill attributes; these classes win. */
+.md-bubble-icon { background: none; border: 0; }
+.md-bubble { display: flex; align-items: center; justify-content: center; border-radius: 50%; color: var(--c-surface); font-size: 12.5px; font-weight: 700; border: 2px solid var(--c-surface); box-shadow: 0 2px 10px rgba(15, 23, 32, .25); cursor: pointer; transition: transform .12s ease; }
+.md-bubble:hover { transform: scale(1.08); box-shadow: 0 0 0 3px var(--c-brand), 0 2px 10px rgba(15, 23, 32, .25); }
+.md-bubble.md-tone-ok { background: var(--c-ok); }
+.md-bubble.md-tone-warn { background: var(--c-warn); }
+.md-bubble.md-tone-bad { background: var(--c-bad); }
+.md-bubble.md-tone-brand { background: var(--c-brand-ink); }
+.md-bubble.md-tone-info { background: var(--c-info); }
+path.md-reach { stroke: var(--c-brand); stroke-width: 1.5; stroke-opacity: 0.7; fill: var(--c-brand); fill-opacity: 0.07; }
+path.md-easer { stroke: var(--c-muted); stroke-width: 2; fill: var(--c-surface); fill-opacity: 1; }
+path.md-easer-ready { stroke: var(--c-brand-ink); fill: var(--c-brand); }
+path.md-request { stroke: var(--c-surface); stroke-width: 1.5; fill: var(--c-warn); fill-opacity: 0.95; }
+path.md-request-booked { fill: var(--c-ok); }
+
+/* Area panel. */
+.md-panel { min-height: 0; padding: 12px 0 0; }
+.md-panel > .md-status { margin: 0; padding: 0 16px 10px; border-bottom: 1px solid var(--c-line); }
+.md-panel-body { overflow-y: auto; min-height: 0; flex: 1; padding: 12px 16px 16px; }
+.md-figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.md-figure { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 11px; border: 1px solid var(--c-line); border-radius: 8px; background: var(--c-surface); font-family: inherit; text-align: left; min-width: 0; }
+button.md-figure { cursor: pointer; }
+button.md-figure:hover { border-color: var(--c-brand); }
+.md-figure-value { font-size: 19px; font-weight: 700; color: var(--c-text); line-height: 1.2; }
+.md-figure-label { font-size: 12px; color: var(--c-muted); font-weight: 600; }
+.md-h { font-size: 12px; font-weight: 700; color: var(--c-muted); text-transform: uppercase; letter-spacing: .04em; margin: 16px 0 6px; }
+.md-areas-list, .md-rows { list-style: none; margin: 0; padding: 0; }
+.md-area { display: flex; align-items: center; gap: 10px; padding: 9px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: 8px; background: none; font-family: inherit; text-align: left; cursor: pointer; }
+.md-area:hover { background: var(--c-sunken); }
+.md-areas-list li + li .md-area { border-top: 1px solid var(--c-line); border-radius: 0; }
+.md-areas-list li + li .md-area:hover { border-radius: 0; }
+.md-area-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.md-area-dot.md-tone-ok { background: var(--c-ok); }
+.md-area-dot.md-tone-warn { background: var(--c-warn); }
+.md-area-dot.md-tone-bad { background: var(--c-bad); }
+.md-area-dot.md-tone-brand { background: var(--c-brand-ink); }
+.md-area-dot.md-tone-info { background: var(--c-info); }
+.md-area-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.md-area-name { font-size: 13px; font-weight: 600; color: var(--c-text); }
+.md-area-sub { font-size: 12px; color: var(--c-muted); }
+.md-area-off { margin-left: 6px; font-weight: 600; color: var(--c-soft); }
+.md-quiet { margin-top: 10px; font-size: 12px; color: var(--c-muted); }
+.md-quiet summary { cursor: pointer; font-weight: 600; color: var(--c-soft); }
+.md-quiet p { margin: 6px 0 0; line-height: 1.5; }
+.md-records-line { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--c-line); font-size: 12px; color: var(--c-muted); }
+.md-link { padding: 0; border: 0; background: none; font-family: inherit; font-size: inherit; font-weight: 600; color: var(--c-brand-ink); cursor: pointer; text-align: left; }
+.md-link:hover { text-decoration: underline; }
+.md-back { padding: 0; margin: 0 0 10px; border: 0; background: none; font-family: inherit; font-size: 12.5px; font-weight: 600; color: var(--c-brand-ink); cursor: pointer; }
+.md-back::before { content: "\2190"; margin-right: 6px; }
+.md-city-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.md-city-head h3 { font-size: 17px; font-weight: 700; margin: 0; }
+.md-facts { margin: 12px 0 0; }
+.md-row { padding: 9px 0; border-bottom: 1px solid var(--c-line); font-size: 12.5px; }
+.md-row:last-child { border-bottom: 0; }
+.md-row-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.md-row-name { color: var(--c-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.md-row-strong { color: var(--c-text); font-weight: 600; }
+.md-row-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.md-row-value { font-weight: 700; color: var(--c-text); }
+.md-row-muted { font-size: 12px; color: var(--c-muted); }
+.md-row-sub { margin-top: 2px; color: var(--c-muted); line-height: 1.45; overflow-wrap: anywhere; }
+.md-ref { font-weight: 600; color: var(--c-text); }
+.md-empty { margin: 6px 0; font-size: 12.5px; color: var(--c-muted); }
+.md-bad-text { color: var(--c-bad); }
+@media (max-width: 1199px) {
+  .md-map-layout { grid-template-columns: minmax(0, 1fr); }
+  .md-map-card { min-height: 440px; }
+  .md-panel-body { max-height: none; }
+}

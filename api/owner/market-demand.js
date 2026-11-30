@@ -2,7 +2,8 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { normalizeAssemblerProfile } from '../_assembler-state.js';
 import { resolveMarketArea, knownMarketAreas } from '../_market-area.js';
-import { TERMINAL_BOOKING_STATUSES } from '../_source-of-truth.js';
+import { TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
+import { loadTravelRadii } from '../_easer-work-preferences.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
 import { EASER_READINESS_FIELDS } from '../_easer-readiness-select.js';
@@ -92,8 +93,12 @@ export function createMarketDemandHandler(dependencies = {}) {
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
   const supplyAvailable = !easersResult.error;
   const waitlistAvailable = !waitlistResult.error;
+  // Travel distance comes from the loader dispatch uses (its own query, so a
+  // database without migration 132 still loads): a ring on the map is the
+  // reach dispatch applies, never a second opinion.
+  const radii = supplyAvailable ? await loadTravelRadii(sb, (easersResult.data || []).map(profile => profile.id)) : new Map();
   const easers = supplyAvailable ? await Promise.all((easersResult.data || []).map(async profile => {
-    const easer = normalizeAssemblerProfile(profile);
+    const easer = normalizeAssemblerProfile({ ...profile, travel_radius_miles: radii.get(profile.id) ?? null });
     // This report shows job eligibility only. Connect affects payout setup,
     // never isReady; avoid a Stripe account retrieval on every dashboard poll.
     return { ...easer, marketReadiness: await readinessFor(easer, { requireAvailability: false, stripeAccount: null }) };
@@ -111,14 +116,18 @@ export function createMarketDemandHandler(dependencies = {}) {
     waitlistResult.error ? 'Easer waitlist is unavailable. Waitlist counts are unknown; other Easer counts are unaffected.' : null,
   ].filter(Boolean);
   const unlocatedCount = demandSignals.filter(signal => !signal.city || !signal.state).length;
-  if (unlocatedCount) warnings.push(`${unlocatedCount} demand signal(s) have no usable city/state and remain visible as Unlocated.`);
+  if (unlocatedCount) warnings.push(unlocatedCount === 1
+    ? '1 request has no usable city or state; it is listed under Location review.'
+    : `${unlocatedCount} requests have no usable city or state; they are listed under Location review.`);
 
   const marketSupply = buildSupplyByMarket(easers, waitlist);
   const marketRows = buildMarketRows(demandSignals, marketSupply, { supplyAvailable, waitlistAvailable });
   const allSupplyRows = kind => Array.from(marketSupply.values()).flatMap(market => market.rows[kind]);
   const profileCount = kind => supplyAvailable ? allSupplyRows(kind).length : null;
   const reviewRecords = [...allSupplyRows('all'), ...allSupplyRows('waitlist')].filter(row => row.locationIssue);
-  if (reviewRecords.length) warnings.push(`${reviewRecords.length} Easer or waitlist record(s) need location review and remain included in totals.`);
+  if (reviewRecords.length) warnings.push(reviewRecords.length === 1
+    ? '1 Easer or waitlist record needs its location checked; it is still counted.'
+    : `${reviewRecords.length} Easer or waitlist records need their location checked; they are still counted.`);
   if (bookingsResult.totalCount > allBookings.length) warnings.push(`Booking demand contains the latest ${allBookings.length} of ${bookingsResult.totalCount} booking records. Easer supply is loaded in full.`);
   if (requestsResult.totalCount > requests.length) warnings.push(`Unbooked demand contains the latest ${requests.length} of ${requestsResult.totalCount} request records. Easer supply is loaded in full.`);
   const topMarkets = marketRows.slice().sort((a, b) => {
@@ -303,6 +312,7 @@ function formatBookingSignal(booking) {
     city: location.city,
     state: location.state,
     zip: location.zip,
+    ...mapPoint(location.zip),
     marketArea: resolveMarketArea({ city: booking.service_city, state: booking.service_state, zip: booking.service_zip, address: booking.address }),
     requestedService: booking.service,
     requestedDate: booking.date,
@@ -371,6 +381,7 @@ function buildMarketRows(signals, supplyMap, options = {}) {
       bookedRows: market.demandRows.filter(signal => signal.recordType === 'booking'),
       unbookedRows: market.demandRows.filter(signal => signal.recordType !== 'booking'),
       supplyRows: market.supplyRows,
+      point: marketPoint(market),
     };
     row.demandToSupplyRatio = supplyAvailable && market.coverageKnown && row.readyEasers > 0 ? row.requestCount / row.readyEasers : null;
     row.activationStatus = getActivationStatus(row, active);
@@ -424,7 +435,38 @@ function personRow(profile, area, recordType) {
     marketKey: area.marketKey, marketLabel: area.marketLabel, recordType,
     isAvailable: profile.is_available === true, eligible: profile.marketReadiness?.isReady === true,
     missingItems: profile.marketReadiness?.missingItems || [], locationIssue: area.locationIssue,
+    ...mapPoint(profile.zip),
+    // The distance dispatch uses for this Easer's offers; waitlist entries have none.
+    radiusMiles: recordType === 'easer' ? easerTravelRadiusMiles(profile) : null,
   };
+}
+
+/**
+ * Where a record sits on the owner's map: the ZIP's Census point
+ * (zipLocation, the same table dispatch measures distance with). A ZIP that
+ * cannot be placed gives null coordinates, so the record is listed, not drawn.
+ */
+function mapPoint(zip) {
+  const location = zipLocation(zip);
+  return location
+    ? { lat: location.lat, lng: location.lng, approximateLocation: location.precision !== 'zip' }
+    : { lat: null, lng: null, approximateLocation: false };
+}
+
+/**
+ * The market's dot on the map: the centre of its requests, or, with no
+ * requests, of its Easers and waitlist. Null when nothing in it can be placed,
+ * and for a group that is not a place (records whose location needs review, or
+ * an area outside the configured markets): those are listed, not drawn.
+ */
+function marketPoint(market) {
+  if (market.locationIssue || market.coverageKnown === false) return null;
+  const placed = rows => rows.filter(row => Number.isFinite(row.lat) && Number.isFinite(row.lng));
+  let points = placed(market.demandRows || []);
+  if (!points.length) points = placed([...(market.supplyRows?.all || []), ...(market.supplyRows?.waitlist || [])]);
+  if (!points.length) return null;
+  const mean = key => Math.round((points.reduce((sum, row) => sum + row[key], 0) / points.length) * 10000) / 10000;
+  return { lat: mean('lat'), lng: mean('lng') };
 }
 
 function emptyRows() {
@@ -489,6 +531,7 @@ function formatRequest(request) {
     city: location.city,
     state: location.state,
     zip: location.zip,
+    ...mapPoint(location.zip),
     marketArea: resolveMarketArea({ city: request.city, state: request.state, zip: request.zip_code, address: request.address }),
     requestedService: request.requested_service,
     requestedDate: request.requested_date,

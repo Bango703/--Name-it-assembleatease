@@ -1,9 +1,10 @@
-// Greater Houston dispatch card in the signed-in owner console (owner,
+// Greater Houston dispatch block in the signed-in owner console (owner,
 // 2026-11-18: "test the dashboard using authenticated owner access and
 // realistic production-shaped data"). The report is built by the server's own
 // function from rows shaped exactly like production bookings, offers and
-// Easers. The card only renders what the server sent, and only after the
-// owner's session token reaches the endpoint.
+// Easers. It sits inside the Houston area on the Market Demand map (owner,
+// 2026-11-30), renders only what the server sent, and only after the owner's
+// session token reaches the endpoint.
 // DH_REPORT=<path to a report JSON> renders a saved report instead (local only).
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -31,7 +32,12 @@ const MARKET_DEMAND = {
   generatedAt: '2026-11-18T23:00:00Z', supplyAvailable: true, waitlistAvailable: true,
   sourceStatus: { easers: 'available', waitlist: 'available', bookings: 'available', requests: 'available' },
   summary: { demandSignals: 0, bookedDemand: 0, unbookedDemand: 0, manualDispatchDemand: 0, readyEasers: 0, easerSupplyByMarket: 0, totalPotentialRevenue: 0 },
-  trend: [], markets: [], requests: [], warnings: [],
+  trend: [], requests: [], warnings: [],
+  markets: [{ marketKey: 'houston', marketLabel: 'Houston area', city: 'Houston', state: 'TX', isActiveMarket: true, coverageKnown: true,
+    activationStatus: 'COVERAGE NEEDED', requestCount: 1, bookedCount: 1, unbookedCount: 0, manualDispatchCount: 0, potentialRevenue: null,
+    topServices: [], requestedZips: ['77584'], totalEasers: 0, approvedEasers: 0, readyEasers: 0, waitlistEasers: 0, point: { lat: 29.5577, lng: -95.2856 },
+    demandRows: [{ id: 'b3', bookingId: 'b3', requestRef: 'AAE-TESTPEARL3', recordType: 'booking', status: 'confirmed', city: 'Pearland', zip: '77584', lat: 29.5577, lng: -95.2856, requestedService: 'Mounting & Hanging', requestedDate: '2026-11-19' }],
+    supplyRows: { all: [], approved: [], ready: [], online: [], pending: [], waitlist: [], reviewRecords: [] } }],
   summaryRows: { demand: [], bookings: [], unbooked: [], manualAssignment: [], ready: [], approved: [], priced: [], allEasers: [], pending: [], reviewRecords: [], waitlist: [] },
 };
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -58,12 +64,14 @@ async function signInAndOpen(page, dispatchHealth) {
   await expect(page.locator('#login-btn')).toBeHidden();
   await page.locator('a[data-view="market-demand"]').first().click();
   await expect(page.locator('.topbar-title')).toHaveText('Market Demand');
+  await page.locator('#md-panel-body [data-md-city="houston"]').click();
+  await expect(page.locator('#md-panel-body h3')).toHaveText('Houston area');
   return seen;
 }
 
 test('signed-in owner sees the Greater Houston dispatch card built from the server report', async ({ page }) => {
   const seen = await signInAndOpen(page, (route) => json(route, REPORT));
-  const card = page.locator('#dispatch-health-card');
+  const card = page.locator('#md-panel-body .v2-section', { has: page.locator('#dh-status') });
   await expect(card).toBeVisible();
   await expect(page.locator('#dh-status')).toContainText(`Last ${REPORT.windowDays} days`);
   expect(seen.authorization).toBe('Bearer e2e-session');
