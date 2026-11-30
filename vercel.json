@@ -86,10 +86,12 @@
       "includeFiles": "{index.html,assets/js/booking-source-of-truth.js,assets/js/catalog-search.js}"
     },
     "api/cron/ai-assist.js": {
-      "includeFiles": "{index.html,assets/js/booking-source-of-truth.js}"
+      "includeFiles": "{index.html,assets/js/booking-source-of-truth.js}",
+      "maxDuration": 300
     },
     "api/owner/ai-assist.js": {
-      "includeFiles": "{index.html,assets/js/booking-source-of-truth.js}"
+      "includeFiles": "{index.html,assets/js/booking-source-of-truth.js}",
+      "maxDuration": 300
     }
   },
   "crons": [

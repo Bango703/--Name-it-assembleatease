@@ -10,10 +10,11 @@ import {
   AiAssistError,
   aiAssistClient,
   assessCase,
-  assessMessage,
+  callerWords,
   caseCloseCandidate,
-  reviewCaseForClosing,
 } from './_ai-assist.js';
+import { researchMessage, researchCase, verifyCaseClose, laterBookingsFor, softStopsOnly, AI_RESEARCH_CLOSE_REASONS } from './_ai-agent.js';
+import { findSmsContact } from './_sms-conversations.js';
 
 // AI assist, the database side: which messages, texts and cases need a
 // suggestion, saving it, and recording what the owner did with it. The rules
@@ -21,9 +22,11 @@ import {
 //
 // Flags (Vercel env):
 //   AI_ASSIST_ENABLED      on unless set to "false"; needs ANTHROPIC_API_KEY.
-//   AI_AUTO_REPLY_ENABLED  off unless set to "true". When on, a routine reply
-//                          to a customer on a booking thread sends without the
-//                          owner, through the owner's own send path.
+//   AI_AUTO_REPLY_ENABLED  on unless set to "false" (owner, 2026-11-30: "ai
+//                          must ... act just like a human"). A routine reply
+//                          the AI researched (a booking thread or a text, to a
+//                          customer or an Easer) sends without the owner,
+//                          through the owner's own send path.
 //   AI_CASE_AUTOCLOSE_ENABLED  on unless set to "false" (owner, 2026-11-26:
 //                          "close it without me"). Closes only cases the
 //                          records AND the AI both clear (api/_ai-assist.js).
@@ -38,7 +41,7 @@ export function aiAssistEnabled(env = process.env) {
 }
 
 export function autoReplyEnabled(env = process.env) {
-  return aiAssistEnabled(env) && String(env.AI_AUTO_REPLY_ENABLED || '').toLowerCase() === 'true';
+  return aiAssistEnabled(env) && String(env.AI_AUTO_REPLY_ENABLED || '').toLowerCase() !== 'false';
 }
 
 export function caseAutoCloseEnabled(env = process.env) {
@@ -138,6 +141,31 @@ export async function sendAsOwner({ bookingId, target, body }) {
   return payload;
 }
 
+/** Reply to a text conversation through POST /api/owner/sms-messages, as the owner's Messages screen does. */
+export async function sendTextAsOwner({ conversationId, body }) {
+  const session = createOwnerSessionToken();
+  if (!session) throw new AiAssistError('Owner sessions are not configured, so nothing can send automatically.', 'OWNER_SESSION_MISSING');
+  const { default: smsHandler } = await import('./owner/sms-messages.js');
+  let status = 200;
+  let payload = null;
+  const res = {
+    status(code) { status = code; return this; },
+    json(data) { payload = data; return this; },
+    setHeader() { return this; },
+  };
+  await smsHandler({
+    method: 'POST',
+    headers: { authorization: `Bearer ${session.token}`, 'x-forwarded-for': 'ai-assist' },
+    body: { conversationId, body },
+    query: { conversationId },
+    socket: {},
+  }, res);
+  if (status !== 200 || payload?.error) {
+    throw new AiAssistError(payload?.error || `The text was not sent (${status}).`, 'AUTO_SEND_FAILED');
+  }
+  return payload;
+}
+
 // ── Database ─────────────────────────────────────────────────────────────────
 
 async function loadBookingContext(sb, bookingId) {
@@ -182,7 +210,7 @@ async function saveFailure(sb, draft, error) {
 }
 
 /** Write (or rewrite) the suggestion for one booking message. */
-export async function draftForMessage(sb, { message, audience }, { client = aiAssistClient(), force = false } = {}) {
+export async function draftForMessage(sb, { message, audience }, { client = aiAssistClient(), force = false, timeLeft = () => true } = {}) {
   let { draft, claimed } = await claim(sb, {
     kind: 'message',
     booking_id: message.booking_id,
@@ -210,7 +238,8 @@ export async function draftForMessage(sb, { message, audience }, { client = aiAs
       .eq('booking_id', message.booking_id)
       .order('created_at', { ascending: true })
       .limit(60);
-    const result = await assessMessage({ client, kind: 'message', audience, booking, thread: thread || [], inbound: message });
+    // Research the account first: the person, their bookings, the Easer (api/_ai-agent.js).
+    const result = await researchMessage({ client, sb, kind: 'message', audience, booking, thread: thread || [], inbound: message, timeLeft });
     const { data: saved } = await sb.from('ai_assist_drafts').update({
       status: 'drafted',
       category: result.category,
@@ -234,9 +263,9 @@ export async function draftForMessage(sb, { message, audience }, { client = aiAs
   }
 }
 
-/** Write (or rewrite) the suggestion for one inbound text. Texts never send on their own. */
-export async function draftForText(sb, text, { client = aiAssistClient(), force = false } = {}) {
-  const { data: conversation } = await sb.from('sms_conversations').select('id, booking_id, easer_id').eq('id', text.conversation_id).maybeSingle();
+/** Write (or rewrite) the suggestion for one inbound text. It may send only when the number is on record. */
+export async function draftForText(sb, text, { client = aiAssistClient(), force = false, timeLeft = () => true } = {}) {
+  const { data: conversation } = await sb.from('sms_conversations').select('id, phone, booking_id, easer_id').eq('id', text.conversation_id).maybeSingle();
   const audience = conversation?.easer_id ? 'easer' : 'customer';
   let { draft, claimed } = await claim(sb, {
     kind: 'sms',
@@ -260,7 +289,11 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
     if (!draft) return existing;
   }
   try {
-    const booking = await loadBookingContext(sb, draft.booking_id);
+    // Who is this number? A customer on a booking or an Easer on record (the
+    // same lookup the owner's text reply uses).
+    let contact = { booking: null, easer: null };
+    try { contact = conversation?.phone ? await findSmsContact(sb, conversation.phone) : contact; } catch { /* unknown number */ }
+    const booking = await loadBookingContext(sb, draft.booking_id || contact.booking?.id || null);
     const { data: texts } = await sb.from('sms_messages')
       .select('direction, sender, body, occurred_at')
       .eq('conversation_id', text.conversation_id)
@@ -271,11 +304,14 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
       recipient_type: t.direction === 'outbound' ? audience : 'owner',
       body: t.body,
     }));
-    const result = await assessMessage({ client, kind: 'sms', audience: audience === 'easer' ? 'assembler' : 'customer', booking, thread, inbound: text });
+    const result = await researchMessage({
+      client, sb, kind: 'sms', audience: audience === 'easer' ? 'assembler' : 'customer', booking, thread, inbound: text,
+      phone: conversation?.phone || null, knownContact: Boolean(contact.booking || contact.easer), timeLeft,
+    });
     const { data: saved } = await sb.from('ai_assist_drafts').update({
       status: 'drafted',
       category: result.category,
-      routine: false,
+      routine: result.routine,
       urgent: result.urgent,
       summary: result.summary,
       draft_body: result.reply,
@@ -396,25 +432,27 @@ export async function reconcileDrafts(sb, { bookingId = null, smsConversationId 
 }
 
 /** Send a routine customer reply when automatic replies are on. */
-export async function maybeAutoSend(sb, draft, { env = process.env, send = sendAsOwner } = {}) {
+export async function maybeAutoSend(sb, draft, { env = process.env, send = sendAsOwner, sendText = sendTextAsOwner } = {}) {
   if (!autoReplyEnabled(env)) return { sent: false, reason: 'Automatic replies are off.' };
-  if (draft?.kind !== 'message' || draft.status !== 'drafted' || !draft.routine || draft.audience !== 'customer') {
-    return { sent: false, reason: 'Not a routine customer reply.' };
+  if (!['message', 'sms'].includes(draft?.kind) || draft.status !== 'drafted' || !draft.routine) {
+    return { sent: false, reason: 'Not a routine reply.' };
   }
-  // Still the latest thing the customer said, and still unanswered.
-  const { data: later } = await sb.from('messages')
-    .select('id, sender, recipient_type, body, created_at')
-    .eq('booking_id', draft.booking_id)
-    .gt('created_at', draft.source_created_at)
-    .limit(5);
+  if (draft.kind === 'message' && !['customer', 'assembler'].includes(draft.audience)) return { sent: false, reason: 'No one to send it to.' };
+  // Still the latest thing they said, and still unanswered.
+  const later = draft.kind === 'sms'
+    ? (await sb.from('sms_messages').select('id').eq('conversation_id', draft.sms_conversation_id).gt('occurred_at', draft.source_created_at).limit(5)).data
+    : (await sb.from('messages').select('id, sender, recipient_type, body, created_at').eq('booking_id', draft.booking_id).gt('created_at', draft.source_created_at).limit(5)).data;
   if ((later || []).length) return { sent: false, reason: 'The thread moved on.' };
   // Claim before sending, so two runs never send twice.
   const { data: claimedRow } = await sb.from('ai_assist_drafts')
     .update({ status: 'auto_sent', decided_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     .eq('id', draft.id).eq('status', 'drafted').select('id').maybeSingle();
   if (!claimedRow) return { sent: false, reason: 'Already handled.' };
+  const body = `${draft.draft_body}\n\n${AUTO_REPLY_NOTE}`;
   try {
-    const result = await send({ bookingId: draft.booking_id, target: 'customer', body: `${draft.draft_body}\n\n${AUTO_REPLY_NOTE}` });
+    const result = draft.kind === 'sms'
+      ? await sendText({ conversationId: draft.sms_conversation_id, body })
+      : await send({ bookingId: draft.booking_id, target: draft.audience === 'assembler' ? 'assembler' : 'customer', body });
     await sb.from('ai_assist_drafts').update({ sent_message_id: result?.message?.id || null, updated_at: new Date().toISOString() }).eq('id', draft.id);
     return { sent: true };
   } catch (error) {
@@ -431,15 +469,16 @@ export async function maybeAutoSend(sb, draft, { env = process.env, send = sendA
 }
 
 /** One pass: record outcomes, write new suggestions, send routine replies when allowed. */
-export async function runAiAssist(sb, { env = process.env, client = aiAssistClient(env), deadlineMs = 50_000, limits = { messages: 6, texts: 3, cases: 3 } } = {}) {
+export async function runAiAssist(sb, { env = process.env, client = aiAssistClient(env), deadlineMs = 230_000, limits = { messages: 4, texts: 3, cases: 2, closeReviews: 3 } } = {}) {
   const started = Date.now();
-  const timeLeft = () => Date.now() - started < deadlineMs;
+  // Research takes up to a minute: start a new one only with that much left.
+  const timeLeft = () => Date.now() - started < deadlineMs - 60_000;
   const summary = { enabled: aiAssistEnabled(env), autoReply: autoReplyEnabled(env), autoClose: caseAutoCloseEnabled(env), reconciled: 0, drafted: 0, failed: 0, autoSent: 0, casesReviewed: 0, casesClosed: 0, errors: [] };
   if (!summary.enabled) return summary;
 
   // Close the easy cases first, so no suggestion is written for a case that is about to close.
   if (summary.autoClose) {
-    const closing = await reviewCasesForClosing(sb, { client, limit: limits.closeReviews ?? 5, timeLeft });
+    const closing = await reviewCasesForClosing(sb, { client, limit: limits.closeReviews ?? 3, timeLeft, deadline: () => Date.now() - started < deadlineMs });
     summary.casesReviewed = closing.reviewed;
     summary.casesClosed = closing.closed;
     summary.failed += closing.failed;
@@ -466,7 +505,7 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     const row = known.get(item.message.id);
     if (row && !(row.status === 'failed' && row.attempts < MAX_ATTEMPTS)) continue;
     messageBudget -= 1;
-    const draft = await draftForMessage(sb, item, { client });
+    const draft = await draftForMessage(sb, item, { client, timeLeft: () => Date.now() - started < deadlineMs });
     if (draft?.status === 'drafted') {
       summary.drafted += 1;
       const auto = await maybeAutoSend(sb, draft, { env });
@@ -493,9 +532,12 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     const row = knownTexts.get(text.id);
     if (row && !(row.status === 'failed' && row.attempts < MAX_ATTEMPTS)) continue;
     textBudget -= 1;
-    const draft = await draftForText(sb, text, { client });
-    if (draft?.status === 'drafted') summary.drafted += 1;
-    else if (draft?.status === 'failed') { summary.failed += 1; summary.errors.push(draft.error_text); }
+    const draft = await draftForText(sb, text, { client, timeLeft: () => Date.now() - started < deadlineMs });
+    if (draft?.status === 'drafted') {
+      summary.drafted += 1;
+      const auto = await maybeAutoSend(sb, draft, { env });
+      if (auto.sent) summary.autoSent += 1;
+    } else if (draft?.status === 'failed') { summary.failed += 1; summary.errors.push(draft.error_text); }
   }
 
   // Open cases without a suggestion.
@@ -542,7 +584,7 @@ export function alreadyReviewed(events = [], reasons = [], now = Date.now()) {
 
 /** The internal note a close leaves; the case list reads its prefix as "Closed by AI". */
 export function aiCloseNote(reason, note) {
-  return `${AI_CASE_CLOSE_PREFIX} (${AI_CASE_CLOSE_REASONS[reason] || reason}). ${String(note || '').trim()}`.trim();
+  return `${AI_CASE_CLOSE_PREFIX} (${AI_CASE_CLOSE_REASONS[reason] || AI_RESEARCH_CLOSE_REASONS[reason] || reason}). ${String(note || '').trim()}`.trim();
 }
 
 /**
@@ -551,7 +593,7 @@ export function aiCloseNote(reason, note) {
  * function the owner's Close uses (transitionOperationCase), as the system
  * actor "AI assistant", and sends nobody a message.
  */
-export async function reviewCasesForClosing(sb, { client = aiAssistClient(), limit = 5, timeLeft = () => true, now = Date.now() } = {}) {
+export async function reviewCasesForClosing(sb, { client = aiAssistClient(), limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor } = {}) {
   const result = { reviewed: 0, closed: 0, failed: 0, errors: [], closedRefs: [] };
   // Every case, whatever its age: an open case from two months ago is exactly
   // the kind that needed closing (owner, 2026-11-27: seven open cases from
@@ -565,8 +607,13 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
   for (const operationCase of open) {
     if (result.reviewed >= limit || !timeLeft()) break;
     // Cheap blockers first: no database reads for a case that can never close.
+    // A case whose only stop words are "cancel" or a price question is still
+    // researched: a finished booking or an old unbooked lead may settle it
+    // (verifyCaseClose allows nothing else for it).
+    const personText = `${operationCase.subject || ''} ${callerWords(operationCase.description)}`;
+    const softOnly = softStopsOnly(personText);
     const quick = caseCloseCandidate({ operationCase, now });
-    if (quick.blockers.some((b) => /always wait|not open|less than 2 hours|mentions/.test(b))) continue;
+    if (quick.blockers.some((b) => /always wait|not open|less than 2 hours/.test(b) || (/mentions/.test(b) && !softOnly))) continue;
 
     const { data: events } = await sb.from('operations_case_events')
       .select('event_type, actor_type, actor_name, note, public_message, metadata, created_at')
@@ -575,21 +622,26 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
       ? await sb.from('bookings').select('*').eq('id', operationCase.booking_id).maybeSingle()
       : { data: null };
     const proof = caseCloseCandidate({ operationCase, booking, events: events || [], earlierCases: all, now });
-    if (proof.blockers.length || !proof.reasons.length) continue;
+    const blockers = proof.blockers.filter((b) => !(softOnly && /mentions/.test(b)));
+    if (blockers.length) continue;
     if (alreadyReviewed(events || [], proof.reasons, now)) continue;
 
     result.reviewed += 1;
     let review;
+    let verdict;
     try {
-      review = await reviewCaseForClosing({ client, operationCase, booking, events: events || [], reasons: proof.reasons, duplicateOf: proof.duplicateOf });
+      review = await research({ client, sb, operationCase, booking, events: events || [], provenReasons: proof.reasons, duplicateOf: proof.duplicateOf, timeLeft: deadline });
+      const later = review.close && review.reason === 'stale_lead' ? await laterBookings(sb, operationCase) : [];
+      verdict = verifyCaseClose({ review, operationCase, events: events || [], provenReasons: proof.reasons, softStopOnly: softOnly, laterBookings: later, now });
     } catch (reviewError) {
       result.failed += 1;
       result.errors.push(`${operationCase.case_ref}: ${reviewError?.message || reviewError}`);
       continue;
     }
-    const metadata = { aiReview: true, decision: review.close ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, model: review.model };
+    const checked = [...review.seen.bookings.keys(), ...review.seen.cases.keys()].filter((r) => r !== operationCase.case_ref).slice(0, 6);
+    const metadata = { aiReview: true, decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, evidence: review.evidence, checked, model: review.model };
     try {
-      if (review.close && canTransitionOperationCase(operationCase.status, 'closed')) {
+      if (verdict.ok && canTransitionOperationCase(operationCase.status, 'closed')) {
         await transitionOperationCase(sb, {
           caseId: operationCase.id,
           expectedStatus: operationCase.status,
@@ -599,25 +651,27 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
           note: aiCloseNote(review.reason, review.note),
           confirmed: true,
         });
-        // The status change carries the note; this records the AI's review for
-        // the next pass (alreadyReviewed) and for the owner's audit.
+        // The status change carries the note; this records the review for the
+        // next pass (alreadyReviewed) and for the owner's audit.
         await appendOperationCaseEvent(sb, {
           caseId: operationCase.id,
           eventType: 'internal_note',
           actorType: 'system',
           actorName: AI_REVIEW_ACTOR,
-          note: `AI review: closed. Proven: ${proof.reasons.map((r) => AI_CASE_CLOSE_REASONS[r]).join('; ')}.`,
+          note: `AI review: closed. ${verdict.why}.${checked.length ? ` Checked ${checked.join(', ')}.` : ''}`,
           metadata,
         });
         result.closed += 1;
         result.closedRefs.push(operationCase.case_ref);
       } else {
+        const why = review.close ? ` Not closed: ${verdict.why}` : '';
+        const next = review.nextStep ? ` Next: ${review.nextStep}` : '';
         await appendOperationCaseEvent(sb, {
           caseId: operationCase.id,
           eventType: 'internal_note',
           actorType: 'system',
           actorName: AI_REVIEW_ACTOR,
-          note: `AI review: left open. ${review.note || 'The AI was not certain it needs nothing more.'}`,
+          note: `AI review: left open. ${review.note || 'The AI was not certain it needs nothing more.'}${why}${next}${checked.length ? ` Checked ${checked.join(', ')}.` : ''}`.slice(0, 2000),
           metadata,
         });
       }
