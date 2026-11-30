@@ -312,7 +312,7 @@
       if (fallback) fallback.hidden = false;
       return null;
     }
-    var map = L.map(host, { zoomControl: false, attributionControl: true, minZoom: 5, maxZoom: 13, zoomSnap: 0.25, worldCopyJump: false });
+    var map = L.map(host, { zoomControl: false, attributionControl: true, minZoom: 5, maxZoom: 13, worldCopyJump: false });
     map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
     L.control.zoom({ position: 'topright' }).addTo(map);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
