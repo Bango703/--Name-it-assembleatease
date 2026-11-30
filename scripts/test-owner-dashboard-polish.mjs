@@ -47,27 +47,39 @@ assert.match(read('owner/assets/console.css'), /\.modal h3 \{ font-family: inher
 
 console.log('PASS owner dashboard polish: one Refresh, report on Financials, one create button, honest social note, call formats, console type in pop-ups');
 
-// ── Market Demand layout (owner, 2026-11-27: "marketdemand is just messy") ──
+// ── Market Demand map (owner, 2026-11-27 "marketdemand is just messy"; 2026-11-30
+// "can you just do like a mapping thing with an actual real map with information?") ──
 {
   const view = page.slice(page.indexOf('<div id="market-demand-view"'), page.indexOf('<!-- ─── WAITLIST VIEW ─── -->'));
-  const coverage = view.slice(view.indexOf('md-coverage-card'), view.indexOf('<div class="md-row2">'));
-  assert.ok(coverage.includes('id="md-coverage"') && coverage.includes('id="md-top-markets"'), 'one coverage card: the summary sits over the area cards');
-  assert.equal((view.match(/<h3>Market Coverage/g) || []).length, 1, 'coverage is not shown twice');
-  const acq = view.slice(view.indexOf('class="fin-card md-acq"'), view.indexOf('id="dispatch-health-card"'));
-  assert.doesNotMatch(acq, /acquisition-internal/, 'the browser setting is not inside the report');
-  assert.match(view, /<div class="md-browser-setting">[\s\S]*id="acquisition-internal"/, 'the browser setting sits at the foot of the page');
-  assert.ok(view.indexOf('md-coverage-card') < view.indexOf('md-row2') && view.indexOf('md-row2') < view.indexOf('dispatch-health-card')
-    && view.indexOf('dispatch-health-card') < view.indexOf('md-requests-table') && view.indexOf('md-requests-table') < view.indexOf('id="md-reconciliation"'),
-  'order: coverage, trend and acquisition, Houston, activity, records');
+  assert.match(view, /id="md-map"/, 'a real map');
+  assert.match(view, /id="md-panel-body"/, 'one panel beside it');
+  for (const gone of ['md-stats-row', 'md-trend', 'md-coverage', 'md-top-markets', 'md-requests-table', 'md-reconciliation', 'dispatch-health-card', 'acquisition-report', 'acquisition-internal']) {
+    assert.doesNotMatch(view, new RegExp(`id="${gone}"`), `${gone}: removed from the map screen, not moved around on it`);
+  }
+  assert.equal((view.match(/class="(?:v2-card|fin-card)[^"]*"/g) || []).length, 2, 'two cards: the map and the panel');
+  // The acquisition report and the analytics setting live on Marketing, and load there.
+  const marketing = page.slice(page.indexOf('<div id="marketing-view"'), page.indexOf('<div id="marketing-view"') + 12000);
+  assert.match(marketing, /id="acquisition-report"[\s\S]*id="acquisition-internal"/, 'acquisition and the browser setting are on Marketing');
+  assert.match(page, /view === 'marketing'\)[^\n]*window\.OwnerAcquisition\.load\(\)/, 'Marketing loads the acquisition report');
+  assert.doesNotMatch(page.slice(page.indexOf('function startMarketDemand()'), page.indexOf('function refreshMarketAfterEaserChange()')), /OwnerAcquisition/, 'the map does not load the acquisition report');
+  // Leaflet is self-hosted (the CSP allows no outside stylesheet) and loads before the module.
+  assert.ok(page.indexOf('/owner/assets/vendor/leaflet/leaflet.js') > 0 && page.indexOf('/owner/assets/vendor/leaflet/leaflet.js') < page.indexOf('/owner/assets/market-demand-map.js'));
+  assert.match(page, /href="\/owner\/assets\/vendor\/leaflet\/leaflet\.css"/);
+  assert.match(read('owner/assets/vendor/leaflet/LICENSE'), /BSD 2-Clause/i, 'Leaflet ships with its licence');
+  const map = read('owner/assets/market-demand-map.js');
+  assert.match(map, /OpenStreetMap<\/a> contributors/, 'map data is attributed');
+  assert.doesNotMatch(map, /#[0-9a-fA-F]{3,6}\b/, 'colours come from the console tokens');
+  assert.doesNotMatch(map, /fetch\(/, 'the module draws the snapshot it is given; it fetches nothing');
   const css = read('owner/assets/console.css');
-  assert.doesNotMatch(css, /\.md-row3|\.md-acq \{ grid-column/, 'no rule pushes acquisition off the trend row');
-  assert.match(css, /\.md-kpi \.kpi-value \{ overflow: visible; text-overflow: clip; \}/, 'a money figure is never cut off');
-  assert.match(page, /if \(!rows\.length\) return '<span class="md-count-zero">'/, 'a zero count is plain text, not an empty drop-down');
+  assert.doesNotMatch(css, /\.md-kpis|\.md-row2|\.md-market-card|#md-requests-table/, 'no rules left for the old report');
+  // Houston dispatch block reads as compact rows inside the Houston area.
   const dh = page.slice(page.indexOf('function dhList('), page.indexOf('function renderMarketDemand('));
   assert.match(dh, /<details class="dh-checks"><summary>All recruitment checks/, 'the rule list is folded');
   assert.match(dh, /None in this window: /, 'empty lists fold into one line');
   assert.match(dh, /formatDate\(r\.date\)/, 'readable dates');
+  assert.doesNotMatch(dh, /<table/, 'no wide tables in the side panel');
   assert.doesNotMatch(page.slice(page.indexOf('async function loadDispatchHealth()'), page.indexOf('function dhPct(')), /'Last ' \+ d\.windowDays \+ ' days, ZIPs '/, 'never prints "undefined"');
   assert.doesNotMatch(read('api/owner/_dispatch-health.js'), /\(s\)/, 'plain plurals in the recruitment checks');
+  assert.doesNotMatch(read('api/owner/market-demand.js'), /\w\(s\)/, 'plain plurals in the Market Demand warnings');
 }
-console.log('PASS Market Demand: one coverage card, trend beside acquisition, Houston card tidy, records and setting at the foot');
+console.log('PASS Market Demand: a real map beside one panel, acquisition on Marketing, Houston dispatch as compact rows');

@@ -2067,7 +2067,7 @@ async function collectExperienceChecks(page, spec, width, observedApis) {
         bookings: '#bookings-list .booking-card',
         cases: '#cases-list .cases-list-item',
         customers: '#cust-tbody tr',
-        'market-demand': '#md-top-markets > *, #md-requests-tbody tr',
+        'market-demand': '#md-panel-body .md-area, #md-panel-body .md-figure',
         reviews: '#reviews-list > *',
         marketing: '#mk-recent-body tr, #mk-social-body tr',
         analytics: '#an-ledger-body tr, #an-payout-body tr, #tax-body tr',

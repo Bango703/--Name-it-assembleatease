@@ -46,6 +46,21 @@ for (const [count, rows] of [['approvedEasers','approved'], ['readyEasers','read
   assert.equal(sanAntonio[count], sanAntonio.supplyRows[rows].length);
 }
 assert.equal(sanAntonio.activationStatus, 'READY');
+// The map (owner, 2026-11-30): each record carries its ZIP point and each Easer
+// the travel distance dispatch uses; the area sits at the centre of its records.
+for (const row of sanAntonio.supplyRows.all) {
+  assert.ok(Number.isFinite(row.lat) && Number.isFinite(row.lng), `${row.id} is placed on the map`);
+  assert.equal(row.radiusMiles, 50, 'No saved distance means the dispatch default');
+}
+assert.equal(sanAntonio.supplyRows.waitlist[0].radiusMiles, null, 'A waitlist entry has no travel distance');
+assert.ok(sanAntonio.point && Math.abs(sanAntonio.point.lat - 29.4) < 0.2 && Math.abs(sanAntonio.point.lng + 98.5) < 0.2, 'San Antonio sits at San Antonio');
+assert.equal(markets.find(row => row.marketKey === 'el_paso').point, null, 'An area with no records is not drawn');
+const notPlaces = buildMarketRows([
+  { recordType: 'request', city: 'Austin', state: 'TX', zip: '', status: 'new', lat: 30.27, lng: -97.74 },
+  { recordType: 'booking', city: 'Reno', state: 'NV', zip: '89501', status: 'pending', lat: null, lng: null },
+], new Map()).filter(row => row.requestCount);
+assert.equal(notPlaces.length, 2);
+for (const row of notPlaces) assert.equal(row.point, null, `${row.marketKey} is listed, not drawn`);
 for (const patch of [
   { sms_consent_at: null }, { sms_opted_out_at: '2026-09-22' },
   { application_decision_key: 'decision-in-flight' }, { application_fee_refunded: true },
@@ -119,29 +134,31 @@ function fn(name) {
   return dashboard.slice(start, end);
 }
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-const elements = new Map([['md-top-markets', { innerHTML: '' }]]);
 const uiContext = vm.createContext({
-  esc, asmConnectRequired: true, document: { getElementById: id => elements.get(id) },
+  esc, asmConnectRequired: true, window: {}, document: { getElementById: () => null },
   fmt$: value => '$' + (value / 100).toFixed(2),
 });
-const rendererNames = ['mdCountRows','mdSupplyCount','mdDemandCount','mdMiniMetric','mdStatusPill','renderMarketRows','payoutCapabilityBadge','easerTierBadge'];
-vm.runInContext(rendererNames.map(fn).join('\n'), uiContext);
-uiContext.renderMarketRows(markets);
-const marketHtml = elements.get('md-top-markets').innerHTML;
-assert.match(marketHtml, /Top services/);
-assert.match(marketHtml, /No requests recorded yet/);
-assert.match(marketHtml, /ZIPs:/);
-assert.match(marketHtml, /Pending applications: 1/);
-assert.match(marketHtml, /Eligible Easers: 3/);
-assert.match(marketHtml, /Availability on: 2/);
+vm.runInContext(['payoutCapabilityBadge','easerTierBadge'].map(fn).join('\n'), uiContext);
+// The Market Demand area panel (owner/assets/market-demand-map.js) on the server's own rows.
+vm.runInContext(await readFile(new URL('../owner/assets/market-demand-map.js', import.meta.url), 'utf8'), uiContext);
+const snapshotSources = { supplyAvailable: true, waitlistAvailable: true, sourceStatus: {} };
+const marketHtml = uiContext.window.OwnerMarketDemand._cityHtml(sanAntonio, snapshotSources);
+assert.match(marketHtml, /<dt>Ready Easers<\/dt><dd>3 of 4 approved<\/dd>/);
+assert.match(marketHtml, /<dt>Availability on<\/dt><dd>2<\/dd>/);
+assert.match(marketHtml, /<dt>Applications<\/dt><dd>1<\/dd>/);
+assert.match(marketHtml, /<dt>Waitlist<\/dt><dd>1<\/dd>/);
+assert.match(marketHtml, /No requests recorded in this area/);
+assert.match(marketHtml, /Easers \(6\)/, 'every Easer record in the area, ready or not');
+assert.match(marketHtml, /data-demand-easer="rejected">[^<]*<\/button><span class="md-row-end"><span class="c-pill c-pill--info">Rejected</, 'a rejected account says so');
 assert.match(marketHtml, /data-demand-easer="ready-a"/);
-assert.doesNotMatch(marketHtml, /No services yet/);
+assert.match(marketHtml, /Travels up to 50 mi/);
+assert.doesNotMatch(marketHtml, /data-demand-easer="waiting"/, 'a waitlist entry is not an Easer link');
 assert.match(uiContext.payoutCapabilityBadge({ stripe_connect_payouts_enabled: true }), />Enabled</);
 assert.match(uiContext.payoutCapabilityBadge({ stripe_connect_payouts_enabled: false }), />Not enabled</);
 uiContext.asmConnectRequired = false;
 assert.match(uiContext.payoutCapabilityBadge({}), /MANUAL PAYOUT/);
 assert.match(uiContext.easerTierBadge('professional'), /Stored platform tier/);
-assert.doesNotMatch(uiContext.mdSupplyCount('Ready', [{ id: 'safe', name: '<script>alert(1)</script>' }]), /<script>/);
+assert.doesNotMatch(uiContext.window.OwnerMarketDemand._cityHtml({ ...sanAntonio, marketLabel: '<script>x</script>', supplyRows: { ...sanAntonio.supplyRows, all: [{ id: 'safe', recordType: 'easer', name: '<script>alert(1)</script>' }] } }, snapshotSources), /<script>/);
 for (const script of dashboard.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
   if (script[1].trim()) new vm.Script(script[1]);
 }

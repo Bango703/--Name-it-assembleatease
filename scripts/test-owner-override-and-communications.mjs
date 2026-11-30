@@ -129,7 +129,9 @@ assert.equal(dallas.potentialRevenue, 12_500);
 assert.equal(dallas.pricedRequestCount, 1);
 assert.equal(formatRequest({ estimated_revenue: 0 }).estimatedRevenue, null);
 assert.equal(formatRequest({ estimated_revenue: 0, verified_revenue_cents: 22_500 }).estimatedRevenue, 22_500);
-assert.match(ownerUi, /Priced Demand/);
-assert.match(ownerUi, /Not priced/);
+// Market Demand map (owner, 2026-11-30): priced demand only where a price exists; an unpriced request says so.
+const demandMap = await readFile(new URL('../owner/assets/market-demand-map.js', import.meta.url), 'utf8');
+assert.match(demandMap, /market\.potentialRevenue != null \? fact\('Priced demand'/);
+assert.match(demandMap, /row\.estimatedRevenue == null \? '<span class="md-row-muted">Not priced<\/span>'/);
 
 console.log('Owner override, damage, communication, evidence, consent, and Market Demand checks passed.');

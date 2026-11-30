@@ -33,11 +33,14 @@
   <script src="/owner/assets/cases.js" defer></script>
   <script src="/owner/assets/voice-calls.js" defer></script>
   <script src="/owner/assets/acquisition.js" defer></script>
+  <script src="/owner/assets/vendor/leaflet/leaflet.js" defer></script>
+  <script src="/owner/assets/market-demand-map.js" defer></script>
   <script src="/owner/assets/partners.js" defer></script>
   <script src="/owner/assets/gift-cards.js" defer></script>
   <script src="/owner/assets/ai-assist.js" defer></script>
   <script src="/owner/assets/messages.js" defer></script>
   <script src="/owner/assets/website-photos.js" defer></script>
+  <link rel="stylesheet" href="/owner/assets/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/owner/assets/owner.css" />
   <link rel="stylesheet" href="/owner/assets/website-photos.css" />
   <link rel="stylesheet" href="/owner/assets/console.css" />
@@ -626,63 +629,20 @@
       </div>
 
       <!-- ─── MARKET DEMAND VIEW ─── -->
-      <div id="market-demand-view" style="display:none">
-        <div class="kpi-row md-kpis" id="md-stats-row">
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-brand"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15 9a3 3 0 0 1 0 6"/></svg></span><span class="kpi-body"><span class="kpi-label">Demand Signals</span><span class="kpi-value stat-value" id="md-active">&mdash;</span><span class="kpi-sub">Bookings and requests</span></span></div>
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-ok"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span><span class="kpi-body"><span class="kpi-label">Recorded Bookings</span><span class="kpi-value stat-value" id="md-emerging">&mdash;</span><span class="kpi-sub">Test bookings excluded</span></span></div>
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-info"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span><span class="kpi-body"><span class="kpi-label">Unbooked Requests</span><span class="kpi-value stat-value" id="md-requests">&mdash;</span><span class="kpi-sub">Asked, not booked</span></span></div>
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-warn"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></span><span class="kpi-body"><span class="kpi-label">Manual Assignment</span><span class="kpi-value stat-value" id="md-conversion">&mdash;</span><span class="kpi-sub">You assign the Easer</span></span></div>
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-brand"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg></span><span class="kpi-body"><span class="kpi-label">Eligible Easers</span><span class="kpi-value stat-value" id="md-supply">&mdash;</span><span class="kpi-sub">Ready for jobs</span></span></div>
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-ok"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span><span class="kpi-body"><span class="kpi-label">Approved Easers</span><span class="kpi-value stat-value" id="md-approved-supply">&mdash;</span><span class="kpi-sub">Includes eligible</span></span></div>
-          <div class="kpi md-kpi"><span class="kpi-icon kpi-ok"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="kpi-body"><span class="kpi-label">Priced Demand</span><span class="kpi-value stat-value" id="md-potential">&mdash;</span><span class="kpi-sub">Where a price exists</span></span></div>
-        </div>
-        <p id="md-snapshot-status" class="md-status" role="status">Market data has not been loaded.</p>
-        <!-- Market Demand layout (owner, 2026-11-27: "marketdemand is just messy"). One coverage card
-             (the status summary sits over the area cards), then the trend beside acquisition, the Houston
-             dispatch card, demand activity, and the records behind the counts. Every count still opens its rows. -->
-        <div class="fin-card md-coverage-card">
-          <div class="fin-card-head"><h3>Market Coverage</h3><span class="fin-card-note">Ready: three or more eligible Easers. Coverage needed: none in the area. Unverified: the recorded location cannot prove coverage.</span></div>
-          <div id="md-coverage" class="md-coverage"><div class="fin-empty">Loading coverage...</div></div>
-          <div id="md-top-markets" class="md-areas"></div>
-          <p class="fin-card-note md-coverage-note">Central Texas dispatches automatically; other Texas bookings need you to assign an Easer. Areas use configured ZIP regions, not driving distance.</p>
-        </div>
-        <div class="md-row2">
-          <div class="fin-card">
-            <div class="fin-card-head"><h3>Demand Trend</h3></div>
-            <div id="md-trend" class="fin-chart"><div class="fin-empty">Loading demand...</div></div>
+      <!-- Market Demand map (owner, 2026-11-30: "an actual real map with information"). The map of
+           Texas and the area panel; every figure opens its rows. Built by owner/assets/market-demand-map.js. -->
+      <div id="market-demand-view" class="v2-screen v2-fixed" style="display:none">
+        <div class="md-map-layout v2-fill">
+          <div class="v2-card md-map-card">
+            <div id="md-map" class="md-map" role="region" aria-label="Map of requests and Easer travel distance across Texas"></div>
+            <label class="md-reach-toggle"><input type="checkbox" id="md-reach-toggle" checked> Travel distance</label>
+            <div id="md-map-legend" class="md-map-legend"></div>
+            <p id="md-map-fallback" class="md-map-fallback" hidden>The map could not load. The list beside it has every figure.</p>
           </div>
-          <div class="fin-card md-acq">
-            <div class="fin-card-head"><h3 id="acquisition-heading">Acquisition and completed jobs</h3></div>
-            <div class="md-acq-controls">
-              <label for="acquisition-period">Bookings created</label>
-              <select id="acquisition-period"><option value="28">Last 28 complete days</option><option value="90">Last 90 complete days</option><option value="all" selected>All time</option></select>
-              <button type="button" class="btn c-sm" id="acquisition-refresh">Refresh report</button>
-            </div>
-            <p id="acquisition-status" role="status" class="md-muted">Report has not loaded.</p>
-            <div id="acquisition-report"></div>
-          </div>
-        </div>
-        <div class="fin-card" id="dispatch-health-card">
-          <div class="fin-card-head"><h3>Greater Houston dispatch</h3></div>
-          <p id="dh-status" class="md-status" role="status">Dispatch health has not been loaded.</p>
-          <div id="dh-body"></div>
-        </div>
-        <div class="fin-card">
-          <div class="fin-card-head"><h3>Demand Activity</h3><span class="fin-card-note">Eligible Easers are included in Approved. Availability on does not confirm a free slot.</span></div>
-          <div class="md-table-wrap">
-            <table id="md-requests-table" class="fin-table md-requests-table">
-              <thead><tr><th>Ref</th><th>Customer</th><th>Market</th><th>Service</th><th>Date</th><th class="fin-num">Value</th><th>Status</th></tr></thead>
-              <tbody id="md-requests-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-        <div class="fin-card md-records">
-          <div class="fin-card-head"><h3>Records behind the counts</h3><span class="fin-card-note">Every Easer, application and waitlist entry, including any that need a location checked.</span></div>
-          <div id="md-reconciliation" class="md-recon"></div>
-        </div>
-        <div class="md-browser-setting">
-          <label><input type="checkbox" id="acquisition-internal"> Exclude this browser from website analytics</label>
-          <span id="acquisition-internal-status" role="status">Applies to subsequent public-page loads in this browser. Booking and payment records remain unchanged.</span>
+          <aside class="v2-card md-panel">
+            <p id="md-snapshot-status" class="md-status" role="status">Market data has not been loaded.</p>
+            <div id="md-panel-body" class="md-panel-body"></div>
+          </aside>
         </div>
       </div>
 
@@ -908,6 +868,23 @@
           <div class="kpi is-static"><span class="kpi-icon kpi-info"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span><span class="kpi-body"><span class="kpi-value" id="mk-social-queued">&mdash;</span><span class="kpi-label">Queued vs target</span><span class="kpi-sub">Posts waiting in Buffer</span></span></div>
           <div class="kpi is-static"><span class="kpi-icon kpi-warn"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span><span class="kpi-body"><span class="kpi-value" id="mk-social-below">&mdash;</span><span class="kpi-label">Below target</span><span class="kpi-sub">Channels to top up</span></span></div>
           <div class="kpi is-static"><span class="kpi-icon kpi-bad"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg></span><span class="kpi-body"><span class="kpi-value" id="mk-social-errors">&mdash;</span><span class="kpi-label">Social errors</span><span class="kpi-sub">Recent failures</span></span></div>
+        </div>
+
+        <div class="v2-card md-acq">
+            <div class="v2-card-head"><div><h3 id="acquisition-heading">Acquisition and completed jobs</h3></div></div>
+            <div class="v2-card-body">
+            <div class="md-acq-controls">
+              <label for="acquisition-period">Bookings created</label>
+              <select id="acquisition-period"><option value="28">Last 28 complete days</option><option value="90">Last 90 complete days</option><option value="all" selected>All time</option></select>
+              <button type="button" class="btn c-sm" id="acquisition-refresh">Refresh report</button>
+            </div>
+            <p id="acquisition-status" role="status" class="md-muted">Report has not loaded.</p>
+            <div id="acquisition-report"></div>
+            </div>
+            <div class="v2-foot md-browser-setting">
+              <label><input type="checkbox" id="acquisition-internal"> Exclude this browser from website analytics</label>
+              <span id="acquisition-internal-status" role="status">Applies to subsequent public-page loads in this browser. Booking and payment records remain unchanged.</span>
+            </div>
         </div>
 
         <div class="v2-card">
@@ -3303,7 +3280,7 @@ window.intelQuick = intelQuick;
       else if (currentView === 'market-demand') await loadMarketDemand();
       else if (currentView === 'reviews') { await loadReviews(); }
       else if (currentView === 'website-photos') { if (window.OwnerWebsitePhotos) await window.OwnerWebsitePhotos.refresh(); }
-      else if (currentView === 'marketing') { await loadMarketing(); }
+      else if (currentView === 'marketing') { await loadMarketing(); if (window.OwnerAcquisition) window.OwnerAcquisition.load(); }
       else if (currentView === 'today') { await loadBookings(); renderTodayView(); }
       else if (currentView === 'customers') { await loadBookings(); renderCustomers(); }
       else if (currentView === 'analytics') { await renderAnalytics(); }
@@ -8924,10 +8901,10 @@ window.intelQuick = intelQuick;
     customers: 'Everyone who has booked, with their history.',
     partners: 'Partner leads, accounts and the bookings they bring.',
     giftcards: 'Gift cards and the Move-In Pass.',
-    'market-demand': 'Where demand comes from, how each channel performs, and coverage by market.',
+    'market-demand': 'Requests and Easer coverage across Texas.',
     reviews: 'What customers said about finished jobs.',
     'website-photos': 'Completion photos: save the best, then post them to a service page.',
-    marketing: 'Campaigns, tracking and content.',
+    marketing: 'Campaigns, channel results, tracking and content.',
     intelligence: 'Website chat conversations and AI alerts.'
   };
   function setTopbarSub(view) {
@@ -8982,7 +8959,7 @@ window.intelQuick = intelQuick;
       else if (view === 'reviews')     { $reviewsView.style.display='';     $topbarTitle.textContent='Customer Reviews'; loadReviews(); }
       else if (view === 'website-photos') { $websitePhotosView.style.display=''; $topbarTitle.textContent='Website Photos'; stopLiveOps(); if (window.OwnerWebsitePhotos) window.OwnerWebsitePhotos.load(); }
       else if (view === 'customers')   { $customersView.style.display='';   $topbarTitle.textContent='Customers'; renderCustomers(); }
-      else if (view === 'marketing')   { $marketingView.style.display='';   $topbarTitle.textContent='Marketing'; loadMarketing(); }
+      else if (view === 'marketing')   { $marketingView.style.display='';   $topbarTitle.textContent='Marketing'; loadMarketing(); if (window.OwnerAcquisition) window.OwnerAcquisition.load(); }
       else if (view === 'analytics')     { $analyticsView.style.display='';     $topbarTitle.textContent='Financials'; renderAnalytics(); }
       else if (view === 'intelligence')  { $intelligenceView.style.display='';  $topbarTitle.textContent='AI Intelligence'; loadSiteChatInbox(); }
     });
@@ -11371,7 +11348,6 @@ window.intelQuick = intelQuick;
   function startMarketDemand() {
     stopMarketDemand();
     loadMarketDemand();
-    if (window.OwnerAcquisition) window.OwnerAcquisition.load();
     _marketDemandTimer = setInterval(function() {
       if (currentView === 'market-demand' && ownerSessionToken && !document.hidden) loadMarketDemand();
     }, 30000);
@@ -11417,31 +11393,21 @@ window.intelQuick = intelQuick;
     } catch(e) {
       if (request !== _marketDemandRequest) return;
       marketSnapshotStatus(_marketDemandHasSnapshot ? 'Refresh failed. Showing the previous snapshot; current counts are unverified.' : 'Market data unavailable. Counts are unknown; retry Refresh.', true);
-      if (!_marketDemandHasSnapshot) {
-        document.getElementById('md-top-markets').innerHTML = '<div style="color:var(--red);font-size:0.85rem">Market data could not be loaded. This is not a count of zero.</div>';
-        document.getElementById('md-requests-tbody').innerHTML = '<tr><td colspan="7" style="padding:1rem;color:var(--red)">Demand activity unavailable.</td></tr>';
-      }
+      if (!_marketDemandHasSnapshot && window.OwnerMarketDemand) window.OwnerMarketDemand.showFailure();
       var badge = document.getElementById('nav-market-demand');
       if (badge) { badge.textContent = '!'; badge.title = 'Market data could not be refreshed'; badge.style.display = ''; }
     }
   }
 
   function mdSetLoading() {
-    ['md-active','md-emerging','md-requests','md-conversion','md-supply','md-approved-supply','md-potential'].forEach(function(id){
-      var el = document.getElementById(id);
-      if (el) el.textContent = '—';
-      var prior = el && el.parentNode.querySelector('.md-summary-rows');
-      if (prior) prior.remove();
-    });
-    document.getElementById('md-top-markets').innerHTML = '<div style="color:var(--muted);font-size:0.85rem">Loading demand markets...</div>';
-    document.getElementById('md-reconciliation').innerHTML = '';
-    document.getElementById('md-requests-tbody').innerHTML = '<tr><td colspan="7" style="padding:1rem;color:var(--muted)">Loading market requests...</td></tr>';
+    if (window.OwnerMarketDemand) window.OwnerMarketDemand.showLoading();
   }
 
   // Greater Houston dispatch health (owner, 2026-11-18). Every number is
   // computed on the server (api/owner/_dispatch-health.js) and each count sits
   // beside the rows it counts. Triggers start recruitment; they never limit ads.
   var _dispatchHealthRequest = 0;
+  window.loadDispatchHealth = function() { return loadDispatchHealth(); };
   async function loadDispatchHealth() {
     var request = ++_dispatchHealthRequest;
     var status = document.getElementById('dh-status');
@@ -11466,14 +11432,21 @@ window.intelQuick = intelQuick;
 
   function dhPct(v) { return v == null ? 'not enough data' : Math.round(v * 100) + '%'; }
   function dhMin(v) { return v == null ? 'not enough data' : (v >= 120 ? (Math.round(v / 6) / 10) + ' h' : v + ' min'); }
+  // Compact rows for the side panel on the Market Demand map: the ref, then
+  // each filled-in column. Service and city read without a label.
   function dhList(title, rows, cols) {
     if (!rows.length) return '';
     var head = '<h4 class="dh-list-title">' + esc(title) + ' (' + rows.length + ')</h4>';
-    return head + '<div class="fin-table-wrap"><table class="fin-table"><thead><tr>'
-      + cols.map(function(c) { return '<th style="text-align:left">' + esc(c[0]) + '</th>'; }).join('')
-      + '</tr></thead><tbody>' + rows.map(function(row) {
-        return '<tr>' + cols.map(function(c) { var v = c[1](row); return '<td>' + esc(v == null ? '' : v) + '</td>'; }).join('') + '</tr>';
-      }).join('') + '</tbody></table></div>';
+    return head + '<ul class="md-rows">' + rows.map(function(row) {
+      var parts = cols.slice(1).map(function(c) {
+        var v = c[1](row);
+        v = v == null ? '' : String(v).trim();
+        if (!v) return '';
+        return c[0] === 'Service' || c[0] === 'City' ? v : c[0] + ': ' + v;
+      }).filter(Boolean);
+      return '<li class="md-row"><div class="md-row-top"><span class="md-ref">' + esc(cols[0][1](row) || '') + '</span></div>'
+        + '<div class="md-row-sub">' + esc(parts.join(' · ')) + '</div></li>';
+    }).join('') + '</ul>';
   }
   function renderDispatchHealth(d) {
     var s = d.summary || {};
@@ -11496,9 +11469,9 @@ window.intelQuick = intelQuick;
       ['Cancelled or declined', String(s.cancelled || 0)],
       ['Ready Easers in this market', (s.readyEasers || 0) + ' of ' + (s.easersOnRecord || 0) + ' on record'],
     ];
-    var statHtml = '<div class="dh-stats">'
-      + stats.map(function(x) { return '<div class="dh-stat"><div class="dh-stat-label">' + esc(x[0]) + '</div><div class="dh-stat-value">' + esc(x[1]) + '</div></div>'; }).join('')
-      + '</div>';
+    var statHtml = '<dl class="v2-facts dh-facts">'
+      + stats.map(function(x) { return '<div><dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd></div>'; }).join('')
+      + '</dl>';
     var lists = [['Unassigned now', d.unassigned], ['Cancelled or declined', d.cancellations], ['Completed', d.completedJobs], ['Slowest assignments', d.assignments]];
     var emptyLists = lists.filter(function(l) { return !(l[1] || []).length; }).map(function(l) { return l[0]; });
     return triggerHtml + statHtml
@@ -11510,110 +11483,14 @@ window.intelQuick = intelQuick;
   }
 
 
+  // The map and the area panel are drawn by owner/assets/market-demand-map.js
+  // from this one snapshot (owner, 2026-11-30).
   function renderMarketDemand(data) {
-    var s = data.summary || {};
-    var supplyAvailable = data.supplyAvailable !== false;
-    var requestsAvailable = (data.sourceStatus || {}).requests !== 'unavailable';
-    var expanded = new Set(Array.from(document.querySelectorAll('#market-demand-view details[open][data-md-key]')).map(function(item) { return item.dataset.mdKey; }));
-    document.getElementById('md-active').textContent = requestsAvailable ? s.demandSignals || 0 : 'Unknown';
-    document.getElementById('md-emerging').textContent = s.bookedDemand || 0;
-    document.getElementById('md-requests').textContent = requestsAvailable ? s.unbookedDemand || 0 : 'Unknown';
-    document.getElementById('md-conversion').textContent = s.manualDispatchDemand || 0;
-    document.getElementById('md-supply').textContent = supplyAvailable ? s.readyEasers || 0 : 'Unknown';
-    document.getElementById('md-approved-supply').textContent = supplyAvailable ? s.easerSupplyByMarket || 0 : 'Unknown';
-    document.getElementById('md-potential').textContent = !requestsAvailable ? 'Unknown' : s.totalPotentialRevenue == null
-      ? '—'
-      : fmt$(s.totalPotentialRevenue);
-    if (data.setupNeeded) {
-      document.getElementById('md-top-markets').innerHTML = '<div style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:0.9rem 1rem;font-size:0.85rem;font-weight:600">' + esc(data.setupMessage || 'Run migration 017_market_requests.sql to enable market demand tracking.') + '</div>';
-      document.getElementById('md-requests-tbody').innerHTML = '<tr><td colspan="7" style="padding:1.25rem;color:var(--muted);text-align:center">Market demand tracking is not enabled yet.</td></tr>';
-      return;
-    }
-    renderMarketRows(data.markets || [], data);
-    renderMarketSummaryLinks(data.summaryRows || {}, data);
-    renderDemandTrend(data.trend || []);
-    renderMarketCoverage(data.markets || [], data);
-    if (Array.isArray(data.topAcquisitionSources) && data.topAcquisitionSources.length) {
-      document.getElementById('md-top-markets').insertAdjacentHTML(
-        'afterbegin',
-        '<div style="background:#f8fafc;border:1px solid #e2e8f0;color:#334155;border-radius:8px;padding:0.75rem 0.85rem;margin-bottom:0.75rem;font-size:0.8rem;line-height:1.5"><strong>Booking sources:</strong> '
-          + data.topAcquisitionSources.map(function(item){ return esc(item.source) + ' (' + Number(item.count || 0) + ')'; }).join(', ')
-          + '</div>'
-      );
-    }
-    renderMarketRequests(data.requests || []);
-    document.querySelectorAll('#market-demand-view details[data-md-key]').forEach(function(item) { if (expanded.has(item.dataset.mdKey)) item.open = true; });
-    if (Array.isArray(data.warnings) && data.warnings.length) {
-      document.getElementById('md-top-markets').insertAdjacentHTML(
-        'afterbegin',
-        '<div style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:8px;padding:0.75rem 0.85rem;margin-bottom:0.75rem;font-size:0.8rem;line-height:1.5">'
-          + esc(data.warnings.join(' '))
-          + ' Counts use the available sources. Unavailable sources must not be treated as zero.</div>'
-      );
-    }
+    if (window.OwnerMarketDemand) window.OwnerMarketDemand.render(data);
   }
 
-  function mdCountRows(label, rows, kind) {
-    if (!rows.length) return '<span class="md-count-zero">' + esc(label) + ': 0</span>';
-    var items = rows.map(function(row) {
-      if (kind === 'supply' || kind === 'waitlist') {
-        var title = kind === 'supply' && row.recordType !== 'waitlist'
-          ? '<button type="button" class="btn" data-demand-easer="' + esc(row.id) + '">' + esc(row.name || 'Unnamed Easer') + '</button>'
-          : esc(row.name || 'Waitlist entry');
-        var location = [row.city, row.state, row.zip].filter(Boolean).join(', ');
-        var detail = [row.status, row.applicationStatus && 'Application: ' + row.applicationStatus].filter(Boolean).join(' · ');
-        var eligibility = row.eligible === true ? 'Readiness checks passed' : row.eligible === false ? 'Not yet eligible' : '';
-        var availability = typeof row.isAvailable === 'boolean' ? 'Availability switched ' + (row.isAvailable ? 'on' : 'off') : '';
-        var blockers = Array.isArray(row.missingItems) && row.missingItems.length ? 'Needs: ' + row.missingItems.join('; ') : '';
-        return '<li style="margin-bottom:0.55rem">' + title + ' ' + esc(detail)
-          + '<div>Recorded location: ' + esc(location || 'Not provided') + '</div>'
-          + (row.marketLabel ? '<div>Area: ' + esc(row.marketLabel) + '</div>' : '')
-          + (eligibility || availability ? '<div>' + esc([eligibility, availability].filter(Boolean).join(' · ')) + '</div>' : '')
-          + (blockers ? '<div>' + esc(blockers) + '</div>' : '')
-          + (row.locationIssue ? '<div style="color:var(--red)">' + esc(row.locationIssue) + '</div>' : '') + '</li>';
-      }
-      return '<li>' + (row.bookingId ? '<button type="button" class="btn" data-demand-booking="' + esc(row.bookingId) + '">' + esc(row.requestRef || row.id) + '</button>' : esc(row.requestRef || row.id)) + ' ' + esc(row.requestedService || '') + ' &middot; ' + esc(row.requestedDate || 'Date not set') + '</li>';
-    }).join('');
-    var key = label + '|' + rows.map(function(row) { return row.id || row.bookingId || row.requestRef || ''; }).join('|');
-    return '<details data-md-key="' + esc(key) + '" style="min-width:0;max-width:100%"><summary style="cursor:pointer;overflow-wrap:anywhere">' + esc(label) + ': ' + rows.length + '</summary><ul style="padding-left:1rem;max-height:180px;overflow:auto;overflow-wrap:anywhere">' + (items || '<li>None in this snapshot</li>') + '</ul></details>';
-  }
-
-  function mdSupplyCount(label, rows, waitlist, available) {
-    if (available === false) return '<div>' + esc(label) + ': Unknown <span style="color:var(--muted)">(source unavailable)</span></div>';
-    return mdCountRows(label, rows, waitlist ? 'waitlist' : 'supply');
-  }
-
-  function mdDemandCount(label, rows, available) {
-    return '<div style="background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:0.55rem 0.65rem;min-width:0;font-size:0.75rem">' + (available === false ? esc(label) + ': Unknown (request source unavailable)' : mdCountRows(label, rows, 'demand')) + '</div>';
-  }
-
-  function renderMarketSummaryLinks(rows, data) {
-    data = data || {};
-    [['md-active','demand'], ['md-emerging','bookings'], ['md-requests','unbooked'], ['md-conversion','manualAssignment'], ['md-supply','ready'], ['md-approved-supply','approved'], ['md-potential','priced']].forEach(function(item) {
-      var host = document.getElementById(item[0]).parentNode;
-      var prior = host.querySelector('.md-summary-rows');
-      if (prior) prior.remove();
-      var list = document.createElement('div');
-      list.className = 'md-summary-rows';
-      list.style.cssText = 'font-size:0.72rem;margin-top:0.5rem';
-      var kpiRows = rows[item[1]] || [];
-      var kpiUnknown = (['demand','unbooked','priced'].includes(item[1]) && (data.sourceStatus || {}).requests === 'unavailable')
-        || (['ready','approved'].includes(item[1]) && data.supplyAvailable === false);
-      list.innerHTML = !kpiUnknown && !kpiRows.length ? ''
-        : ['demand','unbooked','priced'].includes(item[1]) && (data.sourceStatus || {}).requests === 'unavailable'
-        ? 'Complete count unavailable: request source could not be read.'
-        : ['ready','approved'].includes(item[1])
-        ? mdSupplyCount('View records', rows[item[1]] || [], false, data.supplyAvailable !== false)
-        : mdCountRows('View records', rows[item[1]] || [], 'demand');
-      host.appendChild(list);
-    });
-    document.getElementById('md-reconciliation').innerHTML = mdSupplyCount('All Easer profiles', rows.allEasers || [], false, data.supplyAvailable !== false)
-      + mdSupplyCount('Pending applications', rows.pending || [], false, data.supplyAvailable !== false)
-      + mdSupplyCount('Location records to review', rows.reviewRecords || [], false, data.supplyAvailable !== false && data.waitlistAvailable !== false)
-      + mdSupplyCount('Waitlist', rows.waitlist || [], true, data.waitlistAvailable !== false);
-  }
-
-  document.getElementById('market-demand-view').addEventListener('click', async function(event) {
+  // Record links on the map panel and in the acquisition report (Marketing).
+  async function openDemandRecord(event) {
     var booking = event.target.closest('[data-demand-booking]');
     if (booking) { await window.openDemandBooking(booking.dataset.demandBooking); return; }
     var easer = event.target.closest('[data-demand-easer]');
@@ -11625,128 +11502,11 @@ window.intelQuick = intelQuick;
       if (profile) showAssemblerDetail(profile);
       else toast('This Easer record could not be loaded. Refresh the market snapshot.', 'error');
     } finally { easer.disabled = false; }
+  }
+  ['market-demand-view', 'marketing-view'].forEach(function(id) {
+    var view = document.getElementById(id);
+    if (view) view.addEventListener('click', openDemandRecord);
   });
-
-
-  // ── Market Demand charts (owner console, 2026-11-13) ──────────────────────
-  // The trend is the server's per-month count (data.trend); coverage lists the
-  // server's market rows by their status, with each market named.
-  function renderDemandTrend(trend) {
-    var el = document.getElementById('md-trend');
-    if (!el) return;
-    var months = trend.filter(function(m) { return m.month; }).slice(-8);
-    var undated = trend.filter(function(m) { return !m.month; })[0];
-    if (!months.length) { el.innerHTML = '<div class="fin-empty">No demand recorded yet.</div>'; return; }
-    var W = 460, H = 200, padL = 34, padB = 26, padT = 10, plotW = W - padL - 10, plotH = H - padB - padT;
-    var max = Math.max.apply(null, months.map(function(m) { return m.demandSignals; }).concat([1]));
-    var y = function(v) { return padT + plotH - (v / max) * plotH; };
-    var step = plotW / months.length, barW = Math.min(30, step * 0.5);
-    var ticks = '';
-    var tickCount = Math.min(4, max);
-    for (var t = 0; t <= tickCount; t++) {
-      var val = Math.round(max * t / tickCount), ty = y(val);
-      ticks += '<line x1="' + padL + '" x2="' + (W - 10) + '" y1="' + ty + '" y2="' + ty + '" class="fin-grid"/><text x="' + (padL - 6) + '" y="' + (ty + 4) + '" text-anchor="end" class="fin-axis">' + val + '</text>';
-    }
-    var bars = '', points = [];
-    months.forEach(function(m, i) {
-      var cx = padL + step * i + step / 2;
-      var title = finMonthLabel(m.month) + ': ' + m.demandSignals + ' demand signals, ' + m.bookings + ' bookings';
-      bars += '<rect class="fin-bar-a" x="' + (cx - barW / 2) + '" y="' + y(m.demandSignals) + '" width="' + barW + '" height="' + Math.max(0, y(0) - y(m.demandSignals)) + '"><title>' + esc(title) + '</title></rect>'
-        + '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" class="fin-axis">' + esc(finMonthLabel(m.month)) + '</text>';
-      points.push(cx + ',' + y(m.bookings));
-    });
-    el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Demand signals and bookings by month">' + ticks + bars
-      + '<polyline class="fin-line" points="' + points.join(' ') + '"/>' + points.map(function(pt) { var xy = pt.split(','); return '<circle class="fin-dot" cx="' + xy[0] + '" cy="' + xy[1] + '" r="3.5"/>'; }).join('') + '</svg>'
-      + '<div class="fin-legend"><span><i class="fin-key-a"></i>Demand signals</span><span><i class="fin-key-line"></i>Recorded bookings</span></div>'
-      + (undated ? '<div class="fin-card-note">' + undated.demandSignals + ' undated signal' + (undated.demandSignals === 1 ? '' : 's') + ' not on the chart.</div>' : '');
-  }
-  function renderMarketCoverage(markets, data) {
-    var el = document.getElementById('md-coverage');
-    if (!el) return;
-    if (!markets.length) { el.innerHTML = '<div class="fin-empty">No market records yet.</div>'; return; }
-    var supplyAvailable = data.supplyAvailable !== false;
-    var groups = {};
-    var order = [];
-    markets.forEach(function(m) {
-      var status = supplyAvailable ? String(m.activationStatus || 'COLLECTING DEMAND').toUpperCase() : 'SUPPLY UNAVAILABLE';
-      if (!groups[status]) { groups[status] = []; order.push(status); }
-      groups[status].push(m.marketLabel || m.market || 'Unnamed area');
-    });
-    el.innerHTML = order.map(function(status) {
-      return '<div class="md-cov-row">' + mdStatusPill(status) + '<strong>' + groups[status].length + '</strong><span>' + esc(groups[status].join(', ')) + '</span></div>';
-    }).join('');
-  }
-
-  function renderMarketRows(markets, data) {
-    data = data || {};
-    var el = document.getElementById('md-top-markets');
-    if (!markets.length) {
-      el.innerHTML = '<div class="empty-state" style="padding:2rem 1rem"><div class="empty-state-title">No market records available</div><div class="empty-state-desc">Booking demand and Easer locations will appear here when recorded. Check source status above.</div></div>';
-      return;
-    }
-    var mdCard = function(m) {
-      var services = (m.topServices || []).map(function(s){ return esc(s.service) + ' (' + s.count + ')'; }).join(', ') || 'No requests recorded yet';
-      var supply = m.supplyRows || {};
-      var available = data.supplyAvailable !== false && m.approvedEasers !== null;
-      var waitlistAvailable = data.waitlistAvailable !== false && m.waitlistEasers !== null;
-      var requestsAvailable = (data.sourceStatus || {}).requests !== 'unavailable';
-      return '<div class="md-market-card" style="border:1px solid var(--border);border-radius:10px;padding:0.9rem 1rem;background:var(--surface)">'
-        + '<div class="md-market-header" style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.8rem;margin-bottom:0.55rem">'
-        + '<div style="min-width:0;overflow-wrap:anywhere"><div style="font-size:0.96rem;font-weight:800;color:var(--text)">' + esc(m.marketLabel || m.market) + '</div>'
-        + '<div style="font-size:0.75rem;color:var(--muted);margin-top:0.15rem">' + (m.coverageKnown ? 'Configured ZIP service area' : m.marketKey === 'location-review' ? 'Records needing location review' : 'Recorded location; service area unverified') + '</div></div>'
-        + mdStatusPill(available ? m.activationStatus : 'SUPPLY UNAVAILABLE')
-        + '</div>'
-        + '<div class="md-metrics-grid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0.6rem;margin-bottom:0.65rem">'
-        + mdDemandCount('All Demand', m.demandRows || [], requestsAvailable)
-        + mdDemandCount('Bookings', m.bookedRows || [])
-        + mdDemandCount('Unbooked', m.unbookedRows || [], requestsAvailable)
-        + mdMiniMetric('Priced', !requestsAvailable ? 'Unknown' : m.potentialRevenue == null ? 'Not priced' : fmt$(m.potentialRevenue))
-        + '</div>'
-        + '<div style="font-size:0.78rem;color:var(--soft);line-height:1.55"><strong style="color:var(--text)">Top services:</strong> ' + services + ' &middot; <span style="color:var(--muted)">ZIPs: ' + esc((m.requestedZips || []).join(', ') || 'None') + '</span></div>'
-        + '<div style="display:flex;flex-wrap:wrap;gap:0.6rem;font-size:0.75rem;margin-top:0.5rem">'
-        + mdSupplyCount('Approved', supply.approved || [], false, available)
-        + mdSupplyCount('Eligible Easers', supply.ready || [], false, available)
-        + mdSupplyCount('Availability on', supply.online || [], false, available)
-        + mdSupplyCount('Pending applications', supply.pending || [], false, available)
-        + '</div>'
-        + (m.locationIssue ? '<div style="font-size:0.75rem;color:var(--red);margin-top:0.4rem">' + esc(m.locationIssue) + '</div>' : '')
-        + '</div>';
-    };
-    // Configured service areas first; locations that cannot prove coverage fold
-    // into one section, every one still listed (owner, 2026-11-15: "neat").
-    var known = markets.filter(function(m) { return m.coverageKnown; });
-    var other = markets.filter(function(m) { return !m.coverageKnown; });
-    el.innerHTML = (known.length ? known : other).map(mdCard).join('')
-      + (known.length && other.length
-        ? '<details class="md-other-areas"><summary>Unverified and review locations (' + other.length + ')</summary><div class="md-areas">' + other.map(mdCard).join('') + '</div></details>'
-        : '');
-  }
-
-  function renderMarketRequests(requests) {
-    var tbody = document.getElementById('md-requests-tbody');
-    if (!requests.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="padding:1.5rem;text-align:center;color:var(--muted)">No booking or request demand has been recorded yet.</td></tr>';
-      return;
-    }
-    tbody.innerHTML = requests.slice(0, 80).map(function(r) {
-      var ref = esc(r.requestRef || '—');
-      var refCell = r.bookingId
-        ? '<button type="button" class="btn" style="font-size:0.72rem;padding:0.25rem 0.5rem" onclick="openDemandBooking(\'' + esc(String(r.bookingId)) + '\')">' + ref + '</button>'
-        : ref;
-      var status = r.recordType === 'booking'
-        ? 'BOOKING · ' + (String(r.paymentStatus || '').toLowerCase() === 'failed' ? 'PAYMENT FAILED' : String(r.status || 'pending').toUpperCase())
-        : String(r.status || 'new').toUpperCase();
-      return '<tr>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border);font-weight:700;color:var(--text)">' + refCell + '</td>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border)"><div style="font-weight:700;color:var(--text)">' + esc(r.customerName || '—') + '</div><div style="font-size:0.72rem;color:var(--muted)">' + esc(r.customerEmail || '') + '</div></td>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border)">' + esc(r.city || '—') + ', ' + esc(r.state || '') + '<div style="font-size:0.72rem;color:var(--muted)">' + esc(r.zip || '') + '</div></td>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border)">' + esc(r.requestedService || '—') + '</td>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border)">' + esc(r.requestedDate || '—') + '<div style="font-size:0.72rem;color:var(--muted)">' + esc(r.desiredTime || '') + '</div></td>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border);text-align:right;font-weight:700">' + (r.estimatedRevenue == null ? '<span style="color:var(--muted);font-weight:500">Not priced</span>' : fmt$(r.estimatedRevenue)) + '</td>'
-        + '<td style="padding:0.65rem 0.75rem;border-bottom:1px solid var(--border)">' + mdStatusPill(status) + '</td>'
-        + '</tr>';
-    }).join('');
-  }
 
   window.openOwnerBookingRecord = async function(bookingId, tabName) {
     stopMarketDemand();
@@ -11767,23 +11527,6 @@ window.intelQuick = intelQuick;
   window.openDemandBooking = async function(bookingId) {
     return window.openOwnerBookingRecord(bookingId, null);
   };
-
-  function mdMiniMetric(label, value) {
-    return '<div style="background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:0.55rem 0.65rem;min-width:0"><div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em">' + esc(label) + '</div><div style="font-size:0.92rem;font-weight:800;color:var(--text);margin-top:0.15rem;overflow-wrap:anywhere">' + esc(String(value)) + '</div></div>';
-  }
-
-  function mdStatusPill(status) {
-    var s = String(status || 'COLLECTING DEMAND').toUpperCase();
-    var color = '#075985', bg = '#e0f2fe', border = '#bae6fd';
-    if (s === 'READY') { color = '#065f46'; bg = '#d1fae5'; border = '#a7f3d0'; }
-    else if (s === 'COVERAGE NEEDED') { color = '#991b1b'; bg = '#fef2f2'; border = '#fecaca'; }
-    else if (s === 'OWNER ASSIGNMENT') { color = '#9a3412'; bg = '#fff7ed'; border = '#fed7aa'; }
-    else if (s === 'LIMITED COVERAGE') { color = '#92400e'; bg = '#fef3c7'; border = '#fde68a'; }
-    else if (s === 'READY TO REVIEW') { color = '#92400e'; bg = '#fef3c7'; border = '#fde68a'; }
-    else if (s === 'WATCH') { color = '#1d4ed8'; bg = '#dbeafe'; border = '#bfdbfe'; }
-    else if (s === 'NEW') { color = '#075985'; bg = '#e0f2fe'; border = '#bae6fd'; }
-    return '<span style="display:inline-flex;align-items:center;border:1px solid ' + border + ';background:' + bg + ';color:' + color + ';border-radius:999px;padding:0.2rem 0.55rem;font-size:0.66rem;font-weight:900;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap">' + esc(s.replace(/_/g, ' ')) + '</span>';
-  }
 
   // ─── Waitlist ───
   var allWaitlistEntries = [];

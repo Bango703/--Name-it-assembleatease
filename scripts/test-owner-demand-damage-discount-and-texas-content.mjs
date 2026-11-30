@@ -86,8 +86,10 @@ assert.match(marketApi, /manualDispatchDemand/);
 assert.match(marketApi, /unlocatedCount/);
 assert.match(bookingApi, /service_city: serviceLocation\.city/);
 assert.match(ownerBookingApi, /service_zip: serviceLocation\.zip/);
-assert.match(ownerUi, /Demand Signals/);
-assert.match(ownerUi, /Recorded Bookings/);
+// Market Demand map (owner, 2026-11-30): bookings and requests together, and booked apart.
+const demandMap = await source('owner/assets/market-demand-map.js');
+assert.match(demandMap, /figure\('Requests', rows\(data, 'demand'\)\.length, 'demand'/);
+assert.match(demandMap, /figure\('Booked', rows\(data, 'bookings'\)\.length, 'bookings'/);
 assert.match(ownerUi, /openDemandBooking/);
 
 assert.match(damageUpload, /createOperationCase/);

@@ -353,7 +353,9 @@ test('Marketing and AI Intelligence: one row of number cards, titled cards, no r
   await expect(page.locator('#marketing-stats-row .kpi')).toHaveCount(8);
   await expect(page.locator('#mk-redemptions')).toHaveText('2');
   await expect(page.locator('#marketing-view h2')).toHaveCount(0);
-  await expect(page.locator('#marketing-view .v2-card-head h3')).toHaveText(['Social automation', 'Promo Control', 'Live promo settings', 'Recent redemptions']);
+  await expect(page.locator('#marketing-view .v2-card-head h3')).toHaveText(['Acquisition and completed jobs', 'Social automation', 'Promo Control', 'Live promo settings', 'Recent redemptions']);
+  // The acquisition report and the analytics browser setting moved here from Market Demand (owner, 2026-11-30).
+  await expect(page.locator('#marketing-view #acquisition-internal')).toBeVisible();
   await shot(page, 'marketing');
   await page.locator('a[data-view="intelligence"]').first().click();
   await expect(page.locator('#intel-stats-row .kpi')).toHaveCount(4);
