@@ -25,5 +25,5 @@ assert.equal(normalizeConsentMethod('app_book_button_notice'), 'app_book_button_
 assert.equal(normalizeConsentMethod('anything else'), 'online_checkout_checkbox', 'only known methods are recorded');
 assert.deepEqual([...CONSENT_METHODS].sort(), ['app_book_button_notice', 'online_checkout_checkbox', 'web_book_button_notice']);
 const booking = read('api/booking.js');
-assert.match(booking, /buildCustomerConsentRecord\(req, consentMethod\)/, 'the stored record says how the customer agreed');
+assert.match(booking, /buildCustomerConsentRecord\(req, consentMethod, legalConsent\)/, 'the stored record says how the customer agreed, and which version');
 console.log('PASS consent notice: no switch or checkbox, agreement stated beside the button, method recorded truthfully.');

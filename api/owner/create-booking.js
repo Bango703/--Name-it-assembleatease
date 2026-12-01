@@ -74,8 +74,10 @@ export default async function handler(req, res) {
     if (sendConfirmation === true) {
       return res.status(400).json({ error: 'Customer communication for this booking stays in Thumbtack.', code: 'THUMBTACK_CUSTOMER_EMAIL_DISABLED' });
     }
-  } else {
-    const legalConsent = validateCustomerLegalConsent({
+  }
+  let legalConsent = null;
+  if (!isThumbtackBooking) {
+    legalConsent = validateCustomerLegalConsent({
       termsAccepted: customerTermsAcceptedByOwner,
       termsVersion,
       privacyNoticeVersion,
@@ -285,7 +287,7 @@ export default async function handler(req, res) {
     price_override_reason: reason,
     standard_price_cents: standardCents,
     owner_booking_note: cleanNote,
-    ...(!isThumbtackBooking ? buildCustomerConsentRecord(req, 'owner_attested_customer_agreement') : {}),
+    ...(!isThumbtackBooking ? buildCustomerConsentRecord(req, 'owner_attested_customer_agreement', legalConsent || {}) : {}),
   };
   if (rebookSource) {
     insertPayload.rebooked_from_booking_id = rebookSource.id;
