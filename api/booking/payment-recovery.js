@@ -83,7 +83,7 @@ async function startRecovery(req, res) {
       privacyNoticeVersion: req.body?.privacyNoticeVersion,
     });
     if (!consent.ok) return res.status(consent.status).json({ error: consent.error, code: consent.code });
-    const consentRecord = buildCustomerConsentRecord(req, 'online_checkout_checkbox');
+    const consentRecord = buildCustomerConsentRecord(req, 'online_checkout_checkbox', consent);
     const { data: consentRows, error: consentError } = await sb.from('bookings').update(consentRecord)
       .eq('id', booking.id)
       .eq('status', booking.status)

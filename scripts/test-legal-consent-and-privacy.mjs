@@ -6,6 +6,8 @@ import {
   PRIVACY_NOTICE_VERSION,
   buildCustomerConsentRecord,
   validateCustomerLegalConsent,
+  EARLIER_CUSTOMER_TERMS_VERSIONS,
+  EARLIER_PRIVACY_NOTICE_VERSIONS,
 } from '../api/_legal-consent.js';
 import { CONTRACTOR_AGREEMENT_VERSION } from '../api/_assembler-onboarding.js';
 
@@ -13,11 +15,21 @@ const ROOT = process.cwd();
 const read = (path) => readFileSync(join(ROOT, path), 'utf8');
 
 assert.equal(validateCustomerLegalConsent({}).code, 'TERMS_ACCEPTANCE_REQUIRED');
-assert.equal(validateCustomerLegalConsent({
-  termsAccepted: true,
-  termsVersion: 'stale',
-  privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
-}).code, 'LEGAL_VERSION_CHANGED');
+// An update never stops a booking (owner, 2026-11-30): an earlier version is
+// booked and recorded as the version the customer saw; a missing or unknown one
+// records the version live at that moment.
+const earlier = validateCustomerLegalConsent({ termsAccepted: true, termsVersion: '2026-11-26-ai-replies-v1', privacyNoticeVersion: '2026-11-26-ai-replies-v1' });
+assert.deepEqual(earlier, { ok: true, termsVersion: '2026-11-26-ai-replies-v1', privacyNoticeVersion: '2026-11-26-ai-replies-v1' });
+const unknown = validateCustomerLegalConsent({ termsAccepted: true, termsVersion: 'stale' });
+assert.deepEqual(unknown, { ok: true, termsVersion: CUSTOMER_TERMS_VERSION, privacyNoticeVersion: PRIVACY_NOTICE_VERSION });
+assert.equal(buildCustomerConsentRecord({ headers: {} }, 'web_book_button_notice', earlier).customer_terms_version, '2026-11-26-ai-replies-v1', 'the record keeps the version they saw');
+assert.equal(buildCustomerConsentRecord({ headers: {} }, 'web_book_button_notice').customer_terms_version, CUSTOMER_TERMS_VERSION);
+assert.ok(!EARLIER_CUSTOMER_TERMS_VERSIONS.includes(CUSTOMER_TERMS_VERSION) && !EARLIER_PRIVACY_NOTICE_VERSIONS.includes(PRIVACY_NOTICE_VERSION), 'the live version is not in the earlier list');
+assert.equal(EARLIER_CUSTOMER_TERMS_VERSIONS.length, new Set(EARLIER_CUSTOMER_TERMS_VERSIONS).size);
+for (const rel of ['api/booking.js', 'api/booking/payment-recovery.js', 'api/owner/create-booking.js', 'api/_legal-consent.js']) {
+  assert.doesNotMatch(read(rel), /LEGAL_VERSION_CHANGED/, `${rel}: a version change never refuses a booking`);
+}
+assert.match(read('api/booking.js'), /buildCustomerConsentRecord\(req, consentMethod, legalConsent\)/, 'the booking records the version accepted');
 assert.equal(validateCustomerLegalConsent({
   termsAccepted: true,
   termsVersion: CUSTOMER_TERMS_VERSION,
@@ -66,7 +78,7 @@ assert.ok(!JSON.stringify(record).includes('203.0.113.8'), 'Raw IP must not be s
 
 const bookingApi = read('api/booking.js');
 assert.match(bookingApi, /validateCustomerLegalConsent/);
-assert.match(bookingApi, /\.\.\.buildCustomerConsentRecord\(req, consentMethod\)/, 'the consent record says how the customer agreed (2026-10-15)');
+assert.match(bookingApi, /\.\.\.buildCustomerConsentRecord\(req, consentMethod, legalConsent\)/, 'the consent record says how the customer agreed (2026-10-15) and which version');
 assert.match(bookingApi, /LEGAL_CONSENT_MIGRATION_REQUIRED/);
 const bookingPage = read('book.html');
 assert.match(bookingPage, /fetch\('\/api\/legal-config'/);

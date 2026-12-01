@@ -613,7 +613,7 @@ export default async function handler(req, res) {
       sms_consent_at: new Date().toISOString(),
       sms_consent_source: 'customer_booking_checkout',
     } : {}),
-    ...buildCustomerConsentRecord(req, consentMethod),
+    ...buildCustomerConsentRecord(req, consentMethod, legalConsent),
   };
 
   let activeBookingInsertPayload = bookingInsertPayload;
