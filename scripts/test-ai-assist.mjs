@@ -346,8 +346,9 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
   assert.deepEqual(caseCloseCandidate({ operationCase: { ...base, booking_id: null, source: 'contact_form' }, events: created, now }).reasons, ['spam']);
   assert.deepEqual(caseCloseCandidate({ operationCase: base, booking: { status: 'confirmed' }, events: created, now }).reasons, [], 'nothing proven: nothing to ask the AI');
 
-  const review = { event_type: 'internal_note', actor_type: 'system', actor_name: 'AI assistant', metadata: { aiReview: true, reasons: ['answered'] }, created_at: at(5) };
+  const review = { event_type: 'internal_note', actor_type: 'system', actor_name: 'AI assistant', metadata: { aiReview: true, researched: true, reasons: ['answered'] }, created_at: at(5) };
   assert.equal(alreadyReviewed([...created, review], ['answered'], now), true);
+  assert.equal(alreadyReviewed([...created, { ...review, metadata: { aiReview: true, reasons: ['answered'] } }], ['answered'], now), false, 'a review that did not research the account does not count');
   assert.equal(alreadyReviewed([...created, review], ['answered', 'duplicate'], now), false, 'new proof: look again');
   assert.equal(alreadyReviewed([...created, review, { event_type: 'internal_note', actor_type: 'owner', actor_name: 'Owner', created_at: at(1) }], ['answered'], now), false, 'someone added to the case: look again');
   assert.equal(alreadyReviewed([...created, { ...review, created_at: at(80) }], ['answered'], now), false, 'three days later: look again');

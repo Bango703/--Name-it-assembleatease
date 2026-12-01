@@ -293,10 +293,37 @@ async function getTexts(sb, rawPhone) {
 export function bookingMatchesCasePerson(booking, operationCase) {
   if (!booking || !operationCase) return false;
   if (operationCase.booking_id && operationCase.booking_id === booking.id) return true;
-  const email = String(operationCase.customer_email || '').trim().toLowerCase();
-  if (email && email === String(booking.customer_email || '').trim().toLowerCase()) return true;
+  if (sameEmail(operationCase.customer_email, booking.customer_email)) return true;
   const phone = last10(operationCase.customer_phone);
   return phone.length === 10 && phone === last10(booking.customer_phone);
+}
+
+/**
+ * The same address, or the same name before the @ with a one- or two-letter
+ * slip in the domain (live, 2026-11-30: a case typed leeb721@yhotmail.com for
+ * the booking's leeb721@hotmail.com). The part before the @ must match exactly.
+ */
+export function sameEmail(a, b) {
+  const [localA, domainA] = String(a || '').trim().toLowerCase().split('@');
+  const [localB, domainB] = String(b || '').trim().toLowerCase().split('@');
+  if (!localA || !domainA || !localB || !domainB) return false;
+  if (localA !== localB) return false;
+  if (domainA === domainB) return true;
+  return localA.length >= 5 && editDistance(domainA, domainB) <= 2;
+}
+
+function editDistance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = temp;
+    }
+  }
+  return row[b.length];
 }
 
 export { last10 };
