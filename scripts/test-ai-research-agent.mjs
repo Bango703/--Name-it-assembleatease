@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { researchAndDecide, researchMessage, verifyCaseClose, softStopsOnly, STALE_LEAD_DAYS } from '../api/_ai-agent.js';
-import { runResearchTool, newSeen, bookingMatchesCasePerson, RESEARCH_TOOLS } from '../api/_ai-research.js';
+import { runResearchTool, newSeen, bookingMatchesCasePerson, sameEmail, RESEARCH_TOOLS } from '../api/_ai-research.js';
 import { reviewCasesForClosing } from '../api/_ai-assist-runner.js';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -153,6 +153,13 @@ console.log('PASS replies: routine only after the AI opened the booking; a text 
   const review = (over) => ({ close: true, reason: 'booking_resolved', evidence: ['AAE-KGHIYYXOOY'], seen, ...over });
   assert.equal(bookingMatchesCasePerson(andreBooking, caseRow), true, 'same phone, any formatting');
   assert.equal(bookingMatchesCasePerson(andreBooking, { ...caseRow, customer_phone: '+15125550199' }), false);
+  // Live, 2026-11-30: the case had leeb721@yhotmail.com, the booking leeb721@hotmail.com.
+  assert.equal(sameEmail('leeb721@yhotmail.com', 'leeb721@hotmail.com'), true, 'a slip in the domain');
+  assert.equal(sameEmail('LeeB721@Hotmail.com ', 'leeb721@hotmail.com'), true);
+  assert.equal(sameEmail('leeb722@hotmail.com', 'leeb721@hotmail.com'), false, 'the name before the @ must match exactly');
+  assert.equal(sameEmail('leeb721@gmail.com', 'leeb721@hotmail.com'), false, 'a different provider is a different address');
+  assert.equal(sameEmail('ab@gmial.com', 'ab@gmail.com'), false, 'too short to trust a slip');
+  assert.equal(bookingMatchesCasePerson({ ...andreBooking, customer_email: 'leeb721@hotmail.com' }, { ...caseRow, customer_phone: null, customer_email: 'leeb721@yhotmail.com' }), true);
   assert.equal(verifyCaseClose({ review: review(), operationCase: caseRow, now }).ok, true);
   assert.match(verifyCaseClose({ review: review(), operationCase: { ...caseRow, customer_phone: '+15125550199' }, now }).why, /this person's and finished/);
   assert.equal(verifyCaseClose({ review: review({ evidence: ['AAE-OTHER'] }), operationCase: caseRow, now }).ok, false, 'a booking it never opened proves nothing');

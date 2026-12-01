@@ -573,7 +573,9 @@ const sameSet = (a = [], b = []) => a.length === b.length && a.every((x) => b.in
  * again when the proof changes, when someone adds to the case, or after 3 days.
  */
 export function alreadyReviewed(events = [], reasons = [], now = Date.now()) {
-  const reviews = events.filter((e) => e.actor_name === AI_REVIEW_ACTOR && e.metadata?.aiReview === true);
+  // Only a review that researched the account counts (2026-11-30): notes from
+  // the earlier text-only reviewer kept every case from a real look for 3 days.
+  const reviews = events.filter((e) => e.actor_name === AI_REVIEW_ACTOR && e.metadata?.aiReview === true && e.metadata?.researched === true);
   const lastReview = reviews[reviews.length - 1];
   if (!lastReview) return false;
   const lastOther = [...events].reverse().find((e) => e.actor_name !== AI_REVIEW_ACTOR && e.event_type !== 'notification_attempted');
@@ -639,7 +641,7 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
       continue;
     }
     const checked = [...review.seen.bookings.keys(), ...review.seen.cases.keys()].filter((r) => r !== operationCase.case_ref).slice(0, 6);
-    const metadata = { aiReview: true, decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, evidence: review.evidence, checked, model: review.model };
+    const metadata = { aiReview: true, researched: true, decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, evidence: review.evidence, checked, model: review.model };
     try {
       if (verdict.ok && canTransitionOperationCase(operationCase.status, 'closed')) {
         await transitionOperationCase(sb, {
