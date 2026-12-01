@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // AI assist (owner, 2026-11-26): "can i implement ai to handle messaging and cases ?"
-// then "okay" to: drafts for the owner first, routine replies send on their own
-// only once switched on.
+// then "okay" to drafts first; then (2026-11-30) "ai must be smart and act just
+// like a human. ai must research account detail before responding or closing".
 //
 // Locks:
-//   1. nothing sends unless AI_AUTO_REPLY_ENABLED=true, and then only a routine
-//      reply to a customer on a booking thread, decided in code after the model;
+//   1. routine replies send on their own unless AI_AUTO_REPLY_ENABLED=false:
+//      booking threads to customers or Easers, and texts from a number on
+//      record, decided in code after the model researched the account;
 //   2. money, cancelling, damage, safety and complaints always wait for the owner;
 //   3. a reply carrying a price, link, phone number, email or internal words waits;
 //   4. the model call is the documented shape (model, fallbacks, structured output);
@@ -17,8 +18,9 @@ import { readFileSync } from 'node:fs';
 import {
   AI_ASSIST_MODEL, AI_CATEGORIES, AI_ROUTINE_CATEGORIES, AUTO_REPLY_NOTE,
   assessCase, assessMessage, draftProblems, hardStopIn, routineDecision, systemPrompt,
-  caseCloseCandidate, reviewCaseForClosing, isAiClosure,
+  caseCloseCandidate, isAiClosure,
 } from '../api/_ai-assist.js';
+import { researchCase } from '../api/_ai-agent.js';
 import {
   aiAssistEnabled, autoReplyEnabled, draftOutcome, maybeAutoSend, messagesNeedingReply, textsNeedingReply,
   alreadyReviewed, aiCloseNote, caseAutoCloseEnabled, reviewCasesForClosing,
@@ -34,22 +36,24 @@ const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8'
   assert.equal(aiAssistEnabled({ ANTHROPIC_API_KEY: 'k' }), true);
   assert.equal(aiAssistEnabled({}), false, 'no key, no AI');
   assert.equal(aiAssistEnabled({ ANTHROPIC_API_KEY: 'k', AI_ASSIST_ENABLED: 'false' }), false);
-  assert.equal(autoReplyEnabled({ ANTHROPIC_API_KEY: 'k' }), false, 'automatic replies are off until switched on');
-  assert.equal(autoReplyEnabled({ ANTHROPIC_API_KEY: 'k', AI_AUTO_REPLY_ENABLED: 'true' }), true);
-  assert.equal(autoReplyEnabled({ ANTHROPIC_API_KEY: 'k', AI_AUTO_REPLY_ENABLED: 'true', AI_ASSIST_ENABLED: 'false' }), false);
+  assert.equal(autoReplyEnabled({ ANTHROPIC_API_KEY: 'k' }), true, 'automatic replies are on, as the owner asked (2026-11-30)');
+  assert.equal(autoReplyEnabled({ ANTHROPIC_API_KEY: 'k', AI_AUTO_REPLY_ENABLED: 'false' }), false, 'the owner can still switch them off');
+  assert.equal(autoReplyEnabled({ ANTHROPIC_API_KEY: 'k', AI_ASSIST_ENABLED: 'false' }), false);
+  assert.equal(autoReplyEnabled({}), false, 'no key, nothing sends');
 }
-console.log('PASS flags: drafts need a key; automatic replies are off unless AI_AUTO_REPLY_ENABLED=true');
+console.log('PASS flags: drafts need a key; automatic replies are on unless AI_AUTO_REPLY_ENABLED=false');
 
 // ── 2. What may ever send on its own ────────────────────────────────────────
 {
   const ok = { kind: 'message', audience: 'customer', category: 'arrival_time', answerableFromRecord: true, inbound: 'What time is the pro coming tomorrow?', reply: 'Dana is booked for tomorrow between 10:00 AM and 12:00 PM.' };
   assert.equal(routineDecision(ok).routine, true);
   for (const [change, why] of [
-    [{ kind: 'sms' }, /Texts always wait/],
+    [{ kind: 'sms' }, /not on any booking or Easer account/],
     [{ kind: 'case' }, /Cases always wait/],
-    [{ audience: 'assembler' }, /Replies to Easers always wait/],
+    [{ audience: 'assembler' }, /When the pro is coming waits for you/],
     [{ category: 'money' }, /Charges, refunds or prices waits/],
-    [{ answerableFromRecord: false }, /does not fully answer/],
+    [{ answerableFromRecord: false }, /not fully answer/],
+    [{ inbound: 'I already paid for this' }, /mentions "paid"/],
     [{ inbound: 'When is the pro coming? Also I want a refund.' }, /mentions "refund"/],
     [{ inbound: 'Can I cancel and rebook?' }, /mentions "cancel"/],
     [{ inbound: 'The pro scratched my floor' }, /mentions "scratched"/],
@@ -65,13 +69,19 @@ console.log('PASS flags: drafts need a key; automatic replies are off unless AI_
     assert.equal(d.routine, false, JSON.stringify(change));
     assert.ok(d.reasons.some((r) => why.test(r)), `${JSON.stringify(change)}: ${d.reasons.join(' ')}`);
   }
+  // A text from a number on record may send; an Easer's routine question may send.
+  assert.equal(routineDecision({ ...ok, kind: 'sms', knownContact: true }).routine, true);
+  const easerOk = { kind: 'message', audience: 'assembler', category: 'job_details', answerableFromRecord: true, inbound: 'Is the gate code in the notes?', reply: 'Yes, the gate code is at the front desk.' };
+  assert.equal(routineDecision(easerOk).routine, true);
+  assert.equal(routineDecision({ ...easerOk, category: 'easer_request' }).routine, false, 'an Easer needing something waits');
+  assert.equal(routineDecision({ ...easerOk, inbound: 'When do I get my payout?' }).routine, false, 'pay questions wait');
   assert.equal(hardStopIn('please call the police'), 'police');
   assert.equal(hardStopIn('What time is my appointment?'), null);
   assert.deepEqual(draftProblems('Thanks, see you tomorrow.'), []);
   assert.deepEqual(findCustomerLanguageViolations(AUTO_REPLY_NOTE), [], 'the automated-reply line is customer language');
   for (const key of Object.keys(AI_ROUTINE_CATEGORIES)) assert.ok(AI_CATEGORIES[key]);
 }
-console.log('PASS routine rule: only clean customer replies the record answers; money, cancelling, damage, safety, complaints wait');
+console.log('PASS routine rule: clean replies the records answer, to customers, Easers and known numbers; money, cancelling, damage, safety, complaints wait');
 
 // ── 3. The model call ───────────────────────────────────────────────────────
 const booking = {
@@ -196,7 +206,7 @@ function fakeDb({ later = [], claimOk = true } = {}) {
       gt(...a) { ops.push(['gt', ...a]); return b; },
       limit() { return b; },
       maybeSingle() { return Promise.resolve({ data: claimOk ? { id: 'd1' } : null, error: null }); },
-      then(resolve) { resolve(table === 'messages' ? { data: later, error: null } : { data: null, error: null }); },
+      then(resolve) { resolve(['messages', 'sms_messages'].includes(table) ? { data: later, error: null } : { data: null, error: null }); },
     };
     return b;
   };
@@ -204,31 +214,39 @@ function fakeDb({ later = [], claimOk = true } = {}) {
 }
 {
   const draft = { id: 'd1', kind: 'message', status: 'drafted', routine: true, audience: 'customer', booking_id: 'b1', source_created_at: 't', draft_body: 'Dana is booked for 10 AM.' };
-  const on = { ANTHROPIC_API_KEY: 'k', AI_AUTO_REPLY_ENABLED: 'true' };
+  const on = { ANTHROPIC_API_KEY: 'k' };
   const sends = [];
+  const texts = [];
   const send = async (x) => { sends.push(x); return { success: true, message: { id: 'm9' } }; };
+  const sendText = async (x) => { texts.push(x); return { success: true }; };
 
-  let r = await maybeAutoSend(fakeDb(), draft, { env: { ANTHROPIC_API_KEY: 'k' }, send });
-  assert.equal(r.sent, false); assert.equal(sends.length, 0, 'off: nothing is sent');
-  r = await maybeAutoSend(fakeDb(), { ...draft, routine: false }, { env: on, send });
+  let r = await maybeAutoSend(fakeDb(), draft, { env: { ANTHROPIC_API_KEY: 'k', AI_AUTO_REPLY_ENABLED: 'false' }, send, sendText });
+  assert.equal(r.sent, false); assert.equal(sends.length, 0, 'switched off: nothing is sent');
+  r = await maybeAutoSend(fakeDb(), { ...draft, routine: false }, { env: on, send, sendText });
   assert.equal(r.sent, false); assert.equal(sends.length, 0);
-  r = await maybeAutoSend(fakeDb(), { ...draft, audience: 'assembler' }, { env: on, send });
-  assert.equal(r.sent, false); assert.equal(sends.length, 0, 'Easer replies never send on their own');
-  r = await maybeAutoSend(fakeDb(), { ...draft, kind: 'sms' }, { env: on, send });
-  assert.equal(r.sent, false); assert.equal(sends.length, 0, 'texts never send on their own');
-  r = await maybeAutoSend(fakeDb({ later: [{ id: 'x' }] }), draft, { env: on, send });
+  r = await maybeAutoSend(fakeDb(), { ...draft, kind: 'case' }, { env: on, send, sendText });
+  assert.equal(r.sent, false); assert.equal(sends.length, 0, 'a case update never sends on its own');
+  r = await maybeAutoSend(fakeDb({ later: [{ id: 'x' }] }), draft, { env: on, send, sendText });
   assert.equal(r.sent, false); assert.equal(sends.length, 0, 'a thread that moved on is left to the owner');
-  r = await maybeAutoSend(fakeDb({ claimOk: false }), draft, { env: on, send });
+  r = await maybeAutoSend(fakeDb({ claimOk: false }), draft, { env: on, send, sendText });
   assert.equal(r.sent, false); assert.equal(sends.length, 0, 'claimed by another run: not sent twice');
 
   const db = fakeDb();
-  r = await maybeAutoSend(db, draft, { env: on, send });
+  r = await maybeAutoSend(db, draft, { env: on, send, sendText });
   assert.equal(r.sent, true);
   assert.deepEqual(sends[0], { bookingId: 'b1', target: 'customer', body: `Dana is booked for 10 AM.\n\n${AUTO_REPLY_NOTE}` }, 'marked as automated, to the customer');
   assert.equal(db.writes[0].values.status, 'auto_sent', 'claimed before sending');
+  r = await maybeAutoSend(fakeDb(), { ...draft, audience: 'assembler' }, { env: on, send, sendText });
+  assert.equal(r.sent, true);
+  assert.equal(sends[1].target, 'assembler', 'a routine Easer reply goes to the Easer');
+  r = await maybeAutoSend(fakeDb(), { ...draft, kind: 'sms', sms_conversation_id: 'conv1' }, { env: on, send, sendText });
+  assert.equal(r.sent, true);
+  assert.deepEqual(texts[0], { conversationId: 'conv1', body: `Dana is booked for 10 AM.\n\n${AUTO_REPLY_NOTE}` }, 'a text reply goes back in the same conversation');
+  r = await maybeAutoSend(fakeDb({ later: [{ id: 't2' }] }), { ...draft, kind: 'sms', sms_conversation_id: 'conv1' }, { env: on, send, sendText });
+  assert.equal(r.sent, false, 'a text conversation that moved on is left to the owner');
 
   const failing = fakeDb();
-  r = await maybeAutoSend(failing, draft, { env: on, send: async () => { throw new Error('Mail is down'); } });
+  r = await maybeAutoSend(failing, draft, { env: on, send: async () => { throw new Error('Mail is down'); }, sendText });
   assert.equal(r.sent, false);
   const back = failing.writes.find((w) => w.values.status === 'drafted');
   assert.ok(back && back.values.routine === false && /Automatic send failed: Mail is down/.test(back.values.review_note), 'a failed send goes back to the owner with the reason');
@@ -236,8 +254,9 @@ function fakeDb({ later = [], claimOk = true } = {}) {
   const runner = read('api/_ai-assist-runner.js');
   assert.match(runner, /const \{ default: messageHandler \} = await import\('\.\/booking\/message\.js'\);/, 'automatic replies use the owner send path');
   assert.match(runner, /body: \{ bookingId, sender: 'owner', target, body \}/);
+  assert.match(runner, /const \{ default: smsHandler \} = await import\('\.\/owner\/sms-messages\.js'\);/, 'automatic texts use the owner text reply path');
 }
-console.log('PASS automatic replies: off by default; on, only routine customer replies, claimed once, marked, through the owner send path');
+console.log('PASS automatic replies: on unless switched off; routine replies to customers, Easers and known numbers, claimed once, marked, through the owner send paths');
 
 // ── 7. The dashboard never sends ────────────────────────────────────────────
 {
@@ -279,7 +298,8 @@ console.log('PASS dashboard: Use this reply fills the reply box on all three scr
   assert.match(read('docs/platform/24-SCHEDULER-CATALOG.yaml'), /'\*\/5 \* \* \* \*'/);
 
   const privacy = read('privacy.html');
-  assert.match(privacy, /so it can draft replies and summaries that our team reviews/);
+  assert.match(privacy, /together with your history with us \(your bookings, earlier messages and cases\), so it can answer routine questions and draft replies and summaries that our team reviews/, 'the notice says the AI looks up account history');
+  assert.match(privacy, /may be answered automatically by message or text/);
   assert.match(privacy, /that reply is marked as automated/);
 }
 console.log('PASS setup: migration statuses match the code, cron every 5 minutes, facts shipped, Privacy Notice says it');
@@ -326,16 +346,6 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
   assert.deepEqual(caseCloseCandidate({ operationCase: { ...base, booking_id: null, source: 'contact_form' }, events: created, now }).reasons, ['spam']);
   assert.deepEqual(caseCloseCandidate({ operationCase: base, booking: { status: 'confirmed' }, events: created, now }).reasons, [], 'nothing proven: nothing to ask the AI');
 
-  const ask = (output) => reviewCaseForClosing({ client: fakeClient(output), operationCase: base, booking: null, events: created, reasons: ['booking_finished'] });
-  assert.equal((await ask({ decision: 'close', reason: 'booking_finished', certain: true, note: 'Job done.' })).close, true);
-  assert.equal((await ask({ decision: 'close', reason: 'booking_finished', certain: false, note: 'x' })).close, false, 'not certain: stays open');
-  assert.equal((await ask({ decision: 'close', reason: 'spam', certain: true, note: 'x' })).close, false, 'a reason the records did not prove: stays open');
-  assert.equal((await ask({ decision: 'keep_open', reason: 'none', certain: true, note: 'x' })).close, false);
-  assert.equal((await reviewCaseForClosing({ client: null, operationCase: base, reasons: [] })).close, false, 'no proof: the AI is not asked');
-  const schemaCall = fakeClient({ decision: 'keep_open', reason: 'none', certain: false, note: 'x' });
-  await reviewCaseForClosing({ client: schemaCall, operationCase: base, booking: null, events: created, reasons: ['test', 'duplicate'] });
-  assert.deepEqual(schemaCall.calls[0].output_config.format.schema.properties.reason.enum, ['test', 'duplicate', 'none'], 'the AI can only name proven reasons');
-
   const review = { event_type: 'internal_note', actor_type: 'system', actor_name: 'AI assistant', metadata: { aiReview: true, reasons: ['answered'] }, created_at: at(5) };
   assert.equal(alreadyReviewed([...created, review], ['answered'], now), true);
   assert.equal(alreadyReviewed([...created, review], ['answered', 'duplicate'], now), false, 'new proof: look again');
@@ -371,11 +381,15 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
       return b;
     },
   };
-  const client = fakeClient({ decision: 'close', reason: 'booking_finished', certain: true, note: 'The job was completed and nobody has written since.' });
-  const run = await reviewCasesForClosing(db, { client, now });
+  const researched = [];
+  const research = async ({ operationCase, provenReasons }) => {
+    researched.push({ ref: operationCase.case_ref, provenReasons });
+    return { close: true, reason: 'booking_finished', certain: true, evidence: [], note: 'The job was completed and nobody has written since.', nextStep: '', seen: { bookings: new Map([['AAE-B9', {}]]), cases: new Map() }, toolCalls: 2, model: 'm' };
+  };
+  const run = await reviewCasesForClosing(db, { client: {}, now, research });
   assert.equal(run.closed, 1);
   assert.deepEqual(run.closedRefs, ['AAE-CS-K1'], 'the damage case was never closed');
-  assert.equal(client.calls.length, 1, 'one AI call: the damage case cost nothing');
+  assert.deepEqual(researched, [{ ref: 'AAE-CS-K1', provenReasons: ['booking_finished'] }], 'one research: the damage case cost nothing');
   const t = rpcs.find((x) => x.name === 'transition_operations_case_v1');
   assert.equal(t.args.p_target_status, 'closed');
   assert.equal(t.args.p_actor_type, 'system');
@@ -413,9 +427,14 @@ console.log('PASS case closing: records prove a reason AND the AI is certain; ne
   assert.ok(refund.blockers.some((b) => /mentions "refund"/.test(b)), 'what the caller said still counts');
   assert.match(read('api/ai/support.js'), /\.\.\.INTAKE_SYSTEM_LINES\);/, 'the intake writes the same lines the check skips');
   assert.match(read('api/ai/support.js'), /\n\s+INTAKE_ITEMS_NOTE,\n/);
-  const ask = fakeClient({ decision: 'keep_open', reason: 'none', certain: false, note: 'A pricing question is a lead.' });
-  await reviewCaseForClosing({ client: ask, operationCase: phoneCase, booking: null, events: [], reasons: ['spam'] });
-  assert.match(ask.calls[0].messages[0].content, /A real question about our services, prices or availability is never spam/, 'a lead is never closed as spam');
+  const calls = [];
+  const ask = { beta: { messages: { create: async (params) => {
+    calls.push(params);
+    return { stop_reason: 'tool_use', model: AI_ASSIST_MODEL, content: [{ type: 'tool_use', id: 't1', name: 'submit_case_decision', input: { decision: 'keep_open', reason: 'none', certain: false, evidence: [], note: 'A pricing question is a lead.', next_step: 'Reply with a price.' } }] };
+  } } } };
+  await researchCase({ client: ask, sb: null, operationCase: { ...phoneCase, case_ref: 'AAE-AI-1' }, booking: null, events: [], provenReasons: ['spam'] });
+  assert.match(calls[0].messages[0].content, /A real question about our services, prices or availability is never spam/, 'a lead is never closed as spam');
+  assert.deepEqual(calls[0].tools.find((t) => t.name === 'submit_case_decision').input_schema.properties.reason.enum, ['spam', 'booking_resolved', 'stale_lead', 'none'], 'the AI can only name proven reasons or ones code checks');
 }
 console.log('PASS intake wording: our disclaimer is skipped, the caller’s words are checked, a lead is never spam');
 

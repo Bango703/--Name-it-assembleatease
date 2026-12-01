@@ -20,17 +20,19 @@ export function callerWords(description) {
 // paths the owner uses.
 //
 // What may send without the owner is decided here, in code, after the model has
-// answered, never by the model alone:
-//   - only a reply to a CUSTOMER on a booking thread (texts and Easer threads
-//     never send on their own: a text does not prove who is writing, and an
-//     Easer message is work the owner owns);
-//   - only a ROUTINE category the booking record fully answers;
-//   - never when the customer's message touches money, cancelling, damage,
-//     safety or a complaint (HARD_STOP), whatever the model decided;
+// answered, never by the model alone (owner, 2026-11-30: "ai must be smart and
+// act just like a human. ai must research account detail before responding"):
+//   - a reply on a booking thread or a text, to a customer or an Easer, after
+//     the AI researched the account (api/_ai-agent.js);
+//   - a text only when the number belongs to a customer or Easer on record;
+//   - only a ROUTINE category the records fully answer (an Easer: job details,
+//     using the app, thanks);
+//   - never when the message touches money, cancelling, damage, safety or a
+//     complaint (HARD_STOP), whatever the model decided;
 //   - never when the reply carries a price, a link, a phone number, an email,
 //     internal words, or a justification (draftProblems);
-//   - and only when AI_AUTO_REPLY_ENABLED=true. Until then everything is a
-//     draft the owner sends or dismisses.
+//   - automatic sending is on unless AI_AUTO_REPLY_ENABLED=false. Everything
+//     else is a draft the owner sends or dismisses.
 
 export const AI_ASSIST_MODEL = 'claude-opus-5-5';
 
@@ -43,6 +45,18 @@ export const AI_ROUTINE_CATEGORIES = Object.freeze({
   photos_upload: 'Sending photos or details',
   thanks: 'Thanks, nothing to answer',
   general_question: 'General question about our service',
+});
+
+/** Questions from an Easer the records can answer. */
+export const AI_EASER_ROUTINE_CATEGORIES = Object.freeze({
+  job_details: 'Job details: address, time, items',
+  app_help: 'Using the Easer app',
+});
+
+/** Categories that may be answered without the owner, per audience. */
+const ROUTINE_FOR = Object.freeze({
+  customer: Object.keys(AI_ROUTINE_CATEGORIES),
+  easer: [...Object.keys(AI_EASER_ROUTINE_CATEGORIES), 'thanks'],
 });
 
 /** Everything the owner answers. */
@@ -58,7 +72,7 @@ export const AI_OWNER_CATEGORIES = Object.freeze({
   other: 'Something else',
 });
 
-export const AI_CATEGORIES = Object.freeze({ ...AI_ROUTINE_CATEGORIES, ...AI_OWNER_CATEGORIES });
+export const AI_CATEGORIES = Object.freeze({ ...AI_ROUTINE_CATEGORIES, ...AI_EASER_ROUTINE_CATEGORIES, ...AI_OWNER_CATEGORIES });
 
 export const AI_CASE_PRIORITIES = Object.freeze(['low', 'normal', 'high', 'urgent']);
 
@@ -67,11 +81,16 @@ export const AUTO_REPLY_NOTE = 'Automated reply. Reply here to reach our team.';
 
 // Words in the customer's own message that keep a reply with the owner, even
 // if the model called it routine.
-const HARD_STOP = /\b(refund\w*|charg(?:e|ed|es|ing)|money|pay(?:ment|ing|s)?|price\w*|cost\w*|fees?|discount\w*|coupon\w*|credit|cancel\w*|damag\w*|broke|broken|scratch\w*|dent\w*|leak\w*|injur\w*|hurt|unsafe|danger\w*|police|lawyer|attorney|sue|lawsuit|complain\w*|scam\w*|fraud\w*|rude|angry|upset|terrible|awful|worst|cash|venmo|zelle|paypal|cash ?app|bbb|chargeback|dispute\w*)\b/i;
+const HARD_STOP = /\b(refund\w*|charg(?:e|ed|es|ing)|money|pay(?:ment|ing|s)?|paid|payouts?|price\w*|cost\w*|fees?|discount\w*|coupon\w*|credit|cancel\w*|damag\w*|broke|broken|scratch\w*|dent\w*|leak\w*|injur\w*|hurt|unsafe|danger\w*|police|lawyer|attorney|sue|lawsuit|complain\w*|scam\w*|fraud\w*|rude|angry|upset|terrible|awful|worst|cash|venmo|zelle|paypal|cash ?app|bbb|chargeback|dispute\w*)\b/i;
 
 export function hardStopIn(text) {
   const match = String(text || '').match(HARD_STOP);
   return match ? match[0].toLowerCase() : null;
+}
+
+/** Every HARD_STOP word in the text, lowercase. */
+export function hardStopsIn(text) {
+  return [...String(text || '').matchAll(new RegExp(HARD_STOP.source, 'gi'))].map((m) => m[0].toLowerCase());
 }
 
 /**
@@ -100,12 +119,13 @@ export function draftProblems(reply, { customerFacing = true } = {}) {
  * May this reply send without the owner? Returns { routine, reasons }. The
  * reasons are shown to the owner when the answer is no.
  */
-export function routineDecision({ kind, audience, category, answerableFromRecord, inbound, reply }) {
+export function routineDecision({ kind, audience, category, answerableFromRecord, inbound, reply, knownContact = false }) {
   const reasons = [];
-  if (kind !== 'message') reasons.push(kind === 'sms' ? 'Texts always wait for you.' : 'Cases always wait for you.');
-  if (audience !== 'customer') reasons.push('Replies to Easers always wait for you.');
-  if (!Object.prototype.hasOwnProperty.call(AI_ROUTINE_CATEGORIES, category)) reasons.push(`${AI_CATEGORIES[category] || 'This topic'} waits for you.`);
-  if (!answerableFromRecord) reasons.push('The booking record does not fully answer it.');
+  const who = audience === 'customer' ? 'customer' : 'easer';
+  if (kind !== 'message' && kind !== 'sms') reasons.push('Cases always wait for you.');
+  if (kind === 'sms' && !knownContact) reasons.push('The number is not on any booking or Easer account.');
+  if (!ROUTINE_FOR[who].includes(category)) reasons.push(`${AI_CATEGORIES[category] || 'This topic'} waits for you.`);
+  if (!answerableFromRecord) reasons.push('The records do not fully answer it.');
   const stop = hardStopIn(inbound);
   if (stop) reasons.push(`The message mentions "${stop}".`);
   reasons.push(...draftProblems(reply, { customerFacing: audience === 'customer' }));
@@ -146,6 +166,9 @@ How replies are written:
 
 Categories that the booking record can answer:
 ${categoryList(AI_ROUTINE_CATEGORIES)}
+
+Categories for an Easer's question that the records can answer:
+${categoryList(AI_EASER_ROUTINE_CATEGORIES)}
 
 Categories the team answers (still write a short holding reply that promises nothing):
 ${categoryList(AI_OWNER_CATEGORIES)}
@@ -352,9 +375,10 @@ export async function assessCase({ client, operationCase, booking, events = [] }
 // "i want it to review and close cases without me. like just look into see
 // whats easy to close and close it without me."
 //
-// Two keys must both turn: CODE proves a reason from the records
-// (caseCloseCandidate), then the AI, shown that proof, must be certain the case
-// needs nothing more (reviewCaseForClosing). Either one alone closes nothing.
+// Two keys must both turn: CODE finds no blocker and proves what it can from
+// the records (caseCloseCandidate); the AI researches the account and names a
+// reason (api/_ai-agent.js researchCase); code then confirms that reason from
+// what the AI opened (verifyCaseClose). Either one alone closes nothing.
 // Damage, quality, payment, dispute, safety and no-show cases, and anything
 // marked high or critical, are never closed by the AI. A close writes an
 // internal note and sends no message; the owner can reopen it.
@@ -441,59 +465,5 @@ export function caseCloseCandidate({ operationCase, booking = null, events = [],
   return { reasons, blockers, duplicateOf: earlier ? (earlier.case_ref || earlier.id) : null };
 }
 
-const CLOSE_INSTRUCTIONS = [
-  'Close only if the case clearly needs nothing more from the team: no promise is outstanding, nobody is waiting for an answer, no money, damage, safety or complaint is involved, and closing would not leave a real customer or Easer without help.',
-  'If in any doubt, keep it open. A case left open costs the owner a minute; a case closed wrongly costs a customer.',
-  'spam means an advertisement, phishing, a sales pitch to us, a test, gibberish, or a message that asks AssembleAtEase for nothing. A real question about our services, prices or availability is never spam, however old or unanswered: that is a lead, and it stays open.',
-  'reason: the proven reason that applies, or "none". certain: true only if you have no doubt.',
-  'note: one or two plain sentences for the owner’s case timeline saying what you checked and why it can close or must stay open. Facts only.',
-];
-
-/**
- * The AI's half: shown the case and the reasons the records prove, is it sure
- * the case needs nothing more? Returns { close, reason, note, model }. close is
- * true only when the AI is certain AND names one of the proven reasons.
- */
-export async function reviewCaseForClosing({ client, operationCase, booking, events = [], reasons = [], duplicateOf = null }) {
-  if (!reasons.length) return { close: false, reason: null, note: 'No reason to close was proven.', model: null };
-  const schema = {
-    type: 'object',
-    properties: {
-      decision: { type: 'string', enum: ['close', 'keep_open'] },
-      reason: { type: 'string', enum: [...reasons, 'none'] },
-      certain: { type: 'boolean' },
-      note: { type: 'string' },
-    },
-    required: ['decision', 'reason', 'certain', 'note'],
-    additionalProperties: false,
-  };
-  const proven = reasons.map((r) => `- ${r}: ${AI_CASE_CLOSE_REASONS[r]}${r === 'duplicate' && duplicateOf ? ` (earlier case ${duplicateOf})` : ''}`);
-  const userText = [
-    'Task: decide whether this support case can be closed without the owner.',
-    '',
-    '<case>',
-    `Type: ${operationCaseTypeLabel(operationCase.case_type)}`,
-    `Status: ${operationCaseOwnerStatusLabel(operationCase.status)}`,
-    `Subject: ${operationCase.subject}`,
-    `Description: ${String(operationCase.description || '').slice(0, 3000)}`,
-    `Opened by: ${operationCase.created_by_type}${operationCase.created_by_name ? ` (${operationCase.created_by_name})` : ''}`,
-    '</case>',
-    '',
-    '<case_history oldest_first="true">',
-    ...events.slice(-15).map((e) => `[${e.event_type} by ${e.actor_name || e.actor_type}] ${String(e.public_message || e.note || '').slice(0, 800)}`),
-    '</case_history>',
-    '',
-    '<booking_record>',
-    ...bookingLines(booking, 'owner'),
-    '</booking_record>',
-    '',
-    'What the records prove:',
-    ...proven,
-    '',
-    ...CLOSE_INSTRUCTIONS,
-  ].join('\n');
-  const { output, model } = await callModel(client, { userText, schema });
-  const reason = reasons.includes(output.reason) ? output.reason : null;
-  const note = String(output.note || '').trim().slice(0, 1200);
-  return { close: output.decision === 'close' && output.certain === true && Boolean(reason), reason, note, model };
-}
+// The AI's half of closing a case is api/_ai-agent.js (researchCase): it looks
+// the person and their bookings up first, and verifyCaseClose checks its reason.
