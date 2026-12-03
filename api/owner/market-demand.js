@@ -97,7 +97,7 @@ export function createMarketDemandHandler(dependencies = {}) {
   const seenDemandKeys = new Set();
   const bookingSignals = bookingSignalsRaw.filter(signal => {
     const emailKey = String(signal.customerEmail || '').trim().toLowerCase();
-    if (!emailKey || signal.status !== 'pending' || !['pending', 'failed'].includes(signal.paymentStatus)) return true;
+    if (!emailKey || !isUnfinishedCheckout(signal.status, signal.paymentStatus)) return true;
     const coordinates = [signal.requestedService, signal.requestedDate, signal.zip, signal.desiredTime, signal.address];
     if (coordinates.some(value => !String(value || '').trim())) return true;
     const key = JSON.stringify([emailKey, ...coordinates.map(value => String(value).trim().replace(/\s+/g, ' ').toLowerCase())]);
@@ -320,8 +320,9 @@ function formatBookingSignal(booking) {
     recordType: 'booking',
     status: booking.status || 'pending',
     // What became of the booking, so a cancelled job is never labelled booked:
-    // 'completed', 'closed' (cancelled, declined or refunded) or 'open'.
-    outcome: bookingOutcome(booking.status),
+    // 'completed', 'closed' (cancelled, declined or refunded), 'unpaid' (the
+    // customer has not finished paying) or 'open'.
+    outcome: bookingOutcome(booking.status, booking.payment_status),
     paymentStatus: booking.payment_status || null,
     source: booking.booking_attribution?.utmSource
       || booking.booking_attribution?.source
@@ -518,10 +519,22 @@ function updateSupplyCounts(supply) {
   supply.waitlistEasers = supply.rows.waitlist.length;
 }
 
-export function bookingOutcome(status) {
+/**
+ * A checkout the customer has not finished: the booking still waits on its
+ * first payment (a Klarna or bank redirect left open, a declined card). It is a
+ * booking record, but not a job anyone can staff yet (live, 2026-12-03: a
+ * Grand Prairie booking sat on Klarna's page and the map called it "Booked").
+ */
+export function isUnfinishedCheckout(status, paymentStatus) {
+  return String(status || '').trim().toLowerCase() === BOOKING_STATUS.PENDING
+    && ['pending', 'failed'].includes(String(paymentStatus || '').trim().toLowerCase());
+}
+
+export function bookingOutcome(status, paymentStatus) {
   const value = String(status || '').trim().toLowerCase();
   if (value === BOOKING_STATUS.COMPLETED) return 'completed';
-  return TERMINAL_BOOKING_STATUSES.includes(value) ? 'closed' : 'open';
+  if (TERMINAL_BOOKING_STATUSES.includes(value)) return 'closed';
+  return isUnfinishedCheckout(value, paymentStatus) ? 'unpaid' : 'open';
 }
 
 function normalizeDemandSignal(signal) {
@@ -537,6 +550,7 @@ function normalizeDemandSignal(signal) {
     state: location.state,
     zip: location.zip,
     status: String(signal.status || 'new').toLowerCase(),
+    paymentStatus: signal.paymentStatus || null,
     requestedService: signal.requestedService || signal.requested_service || null,
     estimatedRevenue: signal.estimatedRevenue ?? requestRevenueCents(signal),
     needsManualDispatch: signal.needsManualDispatch === true || signal.needs_manual_dispatch === true,
@@ -586,8 +600,11 @@ function isActiveMarket(city, state) {
   return normalizeServiceState(state) === 'TX';
 }
 
+// Waiting for the owner to assign: never a checkout the customer has not paid,
+// because assigning it is refused until the payment is authorized.
 function isManualAssignmentSignal(signal) {
-  return signal.needsManualDispatch === true && !TERMINAL_BOOKING_STATUSES.includes(signal.status);
+  return signal.needsManualDispatch === true && !TERMINAL_BOOKING_STATUSES.includes(signal.status)
+    && !isUnfinishedCheckout(signal.status, signal.paymentStatus);
 }
 
 function cents(value) {
