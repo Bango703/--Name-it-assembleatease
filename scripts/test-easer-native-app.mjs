@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { MAX_UPLOAD_BYTES, IMAGE_MAX_EDGE_PX } from '../api/_upload-limits.js';
 import { EASER_STAGE } from '../api/_source-of-truth.js';
+import { assertFrameSpec, assertPhotos, frameWords } from './lib/app-store-frames-spec.mjs';
 
 const read = (f) => readFileSync(f, 'utf8');
 const APP = 'mobile/ios/App/App';
@@ -441,42 +442,84 @@ assert.doesNotMatch(assignApi, /\(booking\.date \|\| ''\)/, 'no raw stored date 
 // ── 8. The website is untouched by the app build ─────────────────────────────
 assert.equal(JSON.parse(read('mobile/capacitor.config.json')).server.url, 'https://www.assembleatease.com/app', 'Android keeps its existing shell; iOS no longer reads this');
 
-// ── 9. App Store screenshots (owner, 2026-11-21) ─────────────────────────────
-// A simulator-only copy built from the same sources; App.xcodeproj stays the one that ships.
+// ── 9. App Store screenshots (owner, 2026-11-21; v3 2026-12-03) ──────────────
+// A simulator-only copy built from the same sources; App.xcodeproj stays the one
+// that ships. Its requests are answered by sample jobs (SCREENSHOT_FIXTURES), so
+// the screens are captured with no account, no password and no live data.
 {
-  const shotsSpec = read('mobile/ios/App/screenshots.yml');
+  const lf = (f) => read(f).replace(/\r\n/g, '\n');
+  const shotsSpec = lf('mobile/ios/App/screenshots.yml');
   assert.match(shotsSpec, /sources:\s*\n\s*- path: App\n[\s\S]*- path: \.\.\/Shared/, 'built from the release sources');
   assert.match(shotsSpec, /PRODUCT_BUNDLE_IDENTIFIER: com\.assembleatease\.easer\n/);
   assert.equal((shotsSpec.match(/CODE_SIGNING_ALLOWED: NO/g) || []).length, 2, 'never signed');
   assert.match(shotsSpec, /EaserScreenshots:[\s\S]*EaserShotsUITests/);
+  assert.match(shotsSpec, /- path: Screenshots\n/, 'the sample answers are compiled into the screenshot build');
+  assert.match(shotsSpec, /SWIFT_ACTIVE_COMPILATION_CONDITIONS: "\$\(inherited\) SCREENSHOT_FIXTURES"/);
   const pbx = read('mobile/ios/App/App.xcodeproj/project.pbxproj');
-  assert.ok(!/UITests|EaserShots|EaserStoreScreenshots/.test(pbx), 'the shipping project has no screenshot code');
+  assert.ok(!/UITests|EaserShots|EaserStoreScreenshots|ScreenshotFixture|screenshot-fixtures|SCREENSHOT_FIXTURES/.test(pbx), 'the shipping project has no screenshot code or sample data');
+  assert.ok(!/SCREENSHOT_FIXTURES|App\/Screenshots/.test(lf('mobile/ios/Customer/project.yml')), 'nor does the customer app');
   assert.match(read('.gitignore'), /mobile\/ios\/App\/EaserShots\.xcodeproj\//, 'the generated project is not committed');
+  // The shared client answers from samples only inside #if SCREENSHOT_FIXTURES.
+  const client = lf('mobile/ios/Shared/APIClient.swift');
+  assert.ok(!/ScreenshotFixture/.test(client.replace(/#if SCREENSHOT_FIXTURES\n[\s\S]*?#(?:else|endif)/g, '')), 'sample answers exist only in the screenshot build');
+  assert.match(client, /#if SCREENSHOT_FIXTURES\n\s*session = ScreenshotFixtures\.session\n\s*#else\n\s*SessionVault\.clearIfFreshInstall\(\)\n\s*session = SessionVault\.load\(\)\n\s*#endif/, 'the shipping apps still load the saved session');
+  assert.match(lf('mobile/ios/App/Screenshots/ScreenshotFixtures.swift'), /^#if SCREENSHOT_FIXTURES\n[\s\S]*\n#endif\n?$/, 'the whole fixture file is behind the flag');
 
-  const shots = read('mobile/ios/App/UITests/EaserStoreScreenshots.swift');
-  const spec = JSON.parse(read('mobile/ios/App/UITests/store-captions.json'));
+  // The samples are true to the platform: every route is a request the app makes,
+  // every price is the catalog's, every pay figure the Easer's share after the fee,
+  // and the payout words, travel distances and referral terms are the server's.
+  const fixtures = JSON.parse(lf('mobile/ios/App/Screenshots/screenshot-fixtures.json')).routes;
+  const appSource = Object.values(swift).join('\n');
+  for (const route of Object.keys(fixtures)) {
+    assert.ok(appSource.includes(route.replace(/^\/rest\/v1\//, 'rest/v1/')), `${route}: a request the app makes`);
+  }
+  const { getBookingCatalog } = await import('../api/_pricing.js');
+  const { getPlatformFeePct, TRAVEL_RADIUS_MILES } = await import('../api/_source-of-truth.js');
+  const { summarizeEaserEarnings } = await import('../api/assembler/_earnings.js');
+  const { serviceNames, WEEKDAYS } = await import('../api/_easer-work-preferences.js');
+  const { EASER_REFERRAL_POLICY, referralLink } = await import('../api/_easer-referrals.js');
+  const prices = new Map(Object.values(getBookingCatalog().subcategories).flat().flatMap((group) => group.items || []).map((item) => [item.name, item.price]));
+  const easerShare = (100 - getPlatformFeePct(false)) / 100;
+  const sampleJobs = fixtures['/api/booking/my-assignments'].bookings;
+  const payByJob = new Map();
+  for (const job of sampleJobs) {
+    const subtotal = job._booking_items.flatMap((group) => group.items).reduce((sum, item) => {
+      assert.ok(prices.has(item.name), `${job.id}: "${item.name}" is a catalog item`);
+      return sum + prices.get(item.name) * item.quantity;
+    }, 0);
+    assert.equal(job._pay_estimate_lo, Math.round(subtotal * 100 * easerShare), `${job.id}: pay is the catalog price less the platform fee`);
+    payByJob.set(job.id, job._pay_estimate_lo);
+  }
+  const ledger = fixtures['/api/assembler/earnings'];
+  const earningsJs = read('api/assembler/_earnings.js');
+  for (const earning of ledger.earnings) {
+    assert.equal(earning.amount_cents, payByJob.get(earning.booking_id), `${earning.booking_id}: earned what the job paid`);
+    assert.ok(earningsJs.includes(`statusLabel = '${earning.payout.status_label}'`), `${earning.booking_id}: "${earning.payout.status_label}" is the server's payout word`);
+  }
+  const summary = summarizeEaserEarnings(ledger.earnings);
+  for (const key of ['completed_jobs', 'total_earned_cents', 'paid_cents', 'awaiting_payout_cents', 'on_hold_cents']) {
+    assert.equal(ledger.summary[key], summary[key], `earnings summary ${key} adds up the way the server adds it`);
+  }
+  const prefs = fixtures['/api/assembler/work-preferences'];
+  assert.deepEqual(prefs.allServices, serviceNames(), 'the services are the catalog\'s');
+  assert.deepEqual(prefs.weekdays, [...WEEKDAYS]);
+  assert.deepEqual(prefs.travelArea.options, [...TRAVEL_RADIUS_MILES.options], 'the travel distances are the ones dispatch offers');
+  const referral = fixtures['/api/assembler/referral'];
+  assert.deepEqual(referral.terms, { rewardCents: EASER_REFERRAL_POLICY.rewardCents, qualifyingJobs: EASER_REFERRAL_POLICY.qualifyingJobs, windowDays: EASER_REFERRAL_POLICY.windowDays }, 'the referral terms are the policy');
+  assert.equal(referral.link, referralLink(referral.code), 'the referral link is built the way the server builds it');
+
+  const shots = lf('mobile/ios/App/UITests/EaserStoreScreenshots.swift');
+  const spec = JSON.parse(lf('mobile/ios/App/UITests/store-captions.json'));
   const saved = [...shots.matchAll(/save\("([^"]+)"\)/g)].map((m) => m[1]);
-  assert.deepEqual([...saved].sort(), Object.keys(spec.frames).filter((n) => spec.frames[n].layout !== 'work').sort(), 'every screen taken has a frame');
-  assert.deepEqual([...spec.order].sort(), Object.keys(spec.frames).sort(), 'the App Store order lists each frame once');
-  assert.equal(spec.frames[spec.order[0]].layout, 'billboard');
-  assert.match(shots, /env\["EASER_DEMO_EMAIL"\][\s\S]*env\["EASER_DEMO_PASSWORD"\]/, 'credentials come from the workflow');
-  assert.ok(!/typeText\("/.test(shots), 'no credential is written in the test');
-  assert.match(shots, /throw XCTSkip/, 'without credentials it skips instead of failing');
+  assertFrameSpec(spec, saved);
+  assertPhotos(spec, { extension: /\.jpg$/, noCameraData: true });
+  assert.ok(!/typeText\(|EASER_DEMO_|secureTextFields/.test(shots), 'the test signs in to no account and types nothing');
   const es = JSON.parse(read('mobile/ios/Localization/es.json')).strings;
   for (const [, en, spanish] of shots.matchAll(/^\s*"([^"]+)": "([^"]+)",$/gm)) {
     assert.equal(spanish, es[en], `the screenshot test taps "${en}" as the app shows it in Spanish`);
   }
-  // Real jobs from bookings cleared for marketing, location data removed, each once.
-  const photos = Object.values(spec.frames).flatMap((f) => [f.photo, ...(f.photos || [])]).filter(Boolean);
-  assert.equal(new Set(photos).size, photos.length, 'no photo twice in the set');
-  for (const photo of photos) {
-    assert.match(photo, /^images\/real-[a-z0-9-]+\.jpg$/);
-    const bytes = readFileSync(photo);
-    assert.ok(!bytes.includes(Buffer.from('Exif\0\0')), `${photo}: no camera or location data`);
-  }
   // Recruiting words match what the platform pays.
-  const { EASER_REFERRAL_POLICY } = await import('../api/_easer-referrals.js');
-  const refer = spec.frames['06-refer'];
+  const refer = spec.frames.refer;
   const dollars = `$${EASER_REFERRAL_POLICY.rewardCents / 100}`;
   for (const lang of ['en', 'es']) {
     assert.ok(refer[lang].headline.includes(dollars), `${lang}: the referral amount is ${dollars}`);
@@ -484,15 +527,14 @@ assert.equal(JSON.parse(read('mobile/capacitor.config.json')).server.url, 'https
   }
   for (const [name, frame] of Object.entries(spec.frames)) {
     for (const lang of ['en', 'es']) {
-      const words = `${frame[lang].headline} ${frame[lang].subline || ''}`;
-      assert.ok(frame[lang].headline.length <= 34, `${name} ${lang}: two lines at most`);
+      const words = frameWords(frame, lang).join(' ');
       assert.ok(!/employee|empleado|salary|salario|guaranteed|garantizad|hourly|por hora/i.test(words), `${name} ${lang}: independent-contractor wording, no promised pay`);
     }
   }
   const codemagicYaml = read('codemagic.yaml');
   const workflow = codemagicYaml.slice(codemagicYaml.indexOf('  easer-screenshots:'));
   assert.match(workflow, /xcodegen generate --spec screenshots\.yml/);
-  assert.match(workflow, /export TEST_RUNNER_EASER_DEMO_EMAIL="\$EASER_DEMO_EMAIL" TEST_RUNNER_EASER_DEMO_PASSWORD="\$EASER_DEMO_PASSWORD"/);
+  assert.ok(!/EASER_DEMO_|easer_screenshots/.test(workflow.slice(0, workflow.indexOf('artifacts:'))), 'the workflow needs no account');
   assert.match(workflow, /app-store-frames\.py [^\n]*--captions mobile\/ios\/App\/UITests\/store-captions\.json/);
   assert.ok(!/build-ipa|app_store_connect|publishing:/.test(workflow.slice(0, workflow.indexOf('artifacts:'))), 'nothing is signed or sent to Apple');
 }

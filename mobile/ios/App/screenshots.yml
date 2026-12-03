@@ -1,10 +1,12 @@
 # Easer app App Store screenshots (codemagic.yaml easer-screenshots).
 # XcodeGen builds a simulator-only project from the same Swift sources, assets and
-# String Catalogs as the release app, plus a UI test that signs in to the App
-# Review demo Easer and saves each screen in English and Spanish.
+# String Catalogs as the release app, plus a UI test that saves each screen in
+# English and Spanish. SCREENSHOT_FIXTURES answers the app's requests from
+# Screenshots/screenshot-fixtures.json (sample jobs at catalog prices), so no one
+# signs in and no live data is touched.
 # App.xcodeproj stays the only project that ships: this one is never signed,
-# never archived and never uploaded. The generated EaserShots.xcodeproj is not
-# committed.
+# never archived and never uploaded, and only it compiles Screenshots/. The
+# generated EaserShots.xcodeproj is not committed.
 name: EaserShots
 options:
   bundleIdPrefix: com.assembleatease
@@ -37,8 +39,10 @@ targets:
           - "capacitor.config.json"
           - "GoogleService-Info.plist"
       - path: ../Shared
+      - path: Screenshots
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SCREENSHOT_FIXTURES"
         PRODUCT_BUNDLE_IDENTIFIER: com.assembleatease.easer
         PRODUCT_NAME: Easer
         INFOPLIST_FILE: App/Info.plist
