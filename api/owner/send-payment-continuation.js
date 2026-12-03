@@ -17,33 +17,51 @@ export default async function handler(req, res) {
 
   const bookingId = String(req.body?.bookingId || '').trim();
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
+  const result = await sendPaymentContinuation({ sb: getSupabase(), bookingId, actor: 'owner' });
+  return res.status(result.status).json(result.body);
+}
+
+const ACTORS = Object.freeze({
+  owner: { actorType: 'owner', actorName: 'Owner' },
+  // The automatic follow-up for a checkout left unfinished (cron/checkout-followup.js).
+  system: { actorType: 'system', actorName: 'AssembleAtEase' },
+});
+
+/**
+ * Email the customer a fresh secure link to finish paying. One implementation
+ * for the owner's button and the automatic follow-up, so both carry the same
+ * locks, token rotation and rollback. Returns { status, body }; never throws
+ * for an expected refusal.
+ */
+export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }) {
+  const who = ACTORS[actor] || ACTORS.owner;
+  const reply = (status, body) => ({ status, body });
   if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_PUBLISHABLE_KEY) {
-    return res.status(503).json({ error: 'Secure payment recovery is not configured.' });
+    return reply(503, { error: 'Secure payment recovery is not configured.' });
   }
 
-  const sb = getSupabase();
   const { data: booking, error: bookingError } = await sb.from('bookings')
-    .select('id, ref, service, source, external_platform, status, payment_status, dispatch_status, customer_name, customer_email, total_price, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, created_at, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at')
+    .select('id, ref, service, date, time, payment_method_type, source, external_platform, status, payment_status, dispatch_status, customer_name, customer_email, total_price, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, created_at, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at')
     .eq('id', bookingId)
     .maybeSingle();
 
-  if (bookingError) return res.status(503).json({ error: 'Booking payment state could not be verified.' });
-  if (!booking) return res.status(404).json({ error: 'Booking not found' });
+  if (bookingError) return reply(503, { error: 'Booking payment state could not be verified.' });
+  if (!booking) return reply(404, { error: 'Booking not found' });
   if (booking.external_platform === 'thumbtack') {
-    return res.status(409).json({
+    return reply(409, {
       error: 'Thumbtack customer communications stay in Thumbtack. Create a secure AAE authorization link and share it in that conversation.',
       code: 'THUMBTACK_EMAIL_PAYMENT_DISABLED',
     });
   }
-  if (!booking.customer_email) return res.status(409).json({ error: 'This booking has no customer email address.' });
+  if (!booking.customer_email) return reply(409, { error: 'This booking has no customer email address.' });
   if (hasActiveFinancialOperation(booking)) {
-    return res.status(409).json({
+    return reply(409, {
       error: 'Another payment or cancellation operation is in progress. Resolve it before contacting the customer.',
       code: 'FINANCIAL_OPERATION_IN_PROGRESS',
     });
   }
   if (!canRecoverPaymentNow(booking)) {
-    return res.status(409).json({
+    return reply(409, {
       error: 'Only an incomplete standard card authorization can receive a payment continuation email.',
       code: 'PAYMENT_RECOVERY_NOT_ALLOWED',
     });
@@ -55,9 +73,12 @@ export default async function handler(req, res) {
     intent = await stripe.paymentIntents.retrieve(booking.stripe_payment_intent_id);
   } catch (stripeError) {
     console.error('[send-payment-continuation] Stripe lookup failed:', stripeError?.message || stripeError);
-    return res.status(502).json({ error: 'Stripe payment state could not be verified. No email was sent.' });
+    return reply(502, { error: 'Stripe payment state could not be verified. No email was sent.' });
   }
 
+  // Declined (the bank or Klarna said no) or unfinished (the customer stopped
+  // before paying). The email says which, never a decline that did not happen.
+  const declined = booking.payment_status === 'failed' || Boolean(intent?.last_payment_error);
   let validation = validateBookingPaymentIntent(booking, intent);
   if (!validation.ok) {
     console.error('[send-payment-continuation] PaymentIntent mismatch:', {
@@ -65,7 +86,7 @@ export default async function handler(req, res) {
       paymentIntentId: intent?.id || null,
       errors: validation.errors,
     });
-    return res.status(409).json({
+    return reply(409, {
       error: 'Stripe payment details do not match this booking. Reconcile the booking before contacting the customer.',
       code: 'PAYMENT_RECOVERY_STRIPE_MISMATCH',
     });
@@ -79,7 +100,7 @@ export default async function handler(req, res) {
       paymentStatus: booking.payment_status,
     });
     if (!preCreateState.ok) {
-      return res.status(preCreateState.status).json({
+      return reply(preCreateState.status, {
         error: preCreateState.status >= 500
           ? 'Booking payment state could not be verified. No new authorization was created.'
           : 'Booking payment state changed or another financial operation started. No new authorization was created.',
@@ -109,7 +130,7 @@ export default async function handler(req, res) {
       }, { idempotencyKey: `booking-payment-recovery-replace-${booking.id}-${oldIntentId}` });
     } catch (replacementError) {
       console.error('[send-payment-continuation] Replacement PaymentIntent failed:', replacementError?.message || replacementError);
-      return res.status(502).json({ error: 'A new secure card authorization could not be prepared. No email was sent.' });
+      return reply(502, { error: 'A new secure card authorization could not be prepared. No email was sent.' });
     }
 
     const replacementValidation = validateBookingPaymentIntent({ ...booking, stripe_payment_intent_id: replacement.id }, replacement);
@@ -121,7 +142,7 @@ export default async function handler(req, res) {
         paymentIntentId: replacement.id,
         context: 'send-payment-continuation-invalid-replacement',
       });
-      return res.status(502).json({ error: 'Stripe returned an invalid replacement authorization. No email was sent.' });
+      return reply(502, { error: 'Stripe returned an invalid replacement authorization. No email was sent.' });
     }
     const { data: linkedRows, error: linkError } = await sb.from('bookings').update({
       stripe_payment_intent_id: replacement.id,
@@ -149,7 +170,7 @@ export default async function handler(req, res) {
           description: 'A replacement PaymentIntent was created, but its booking linkage could not be verified. It was not cancelled automatically.',
           paymentIntentId: replacement.id,
         });
-        return res.status(503).json({
+        return reply(503, {
           error: 'The new authorization linkage could not be verified. No email was sent; owner reconciliation is required.',
           code: 'PAYMENT_RECOVERY_LINKAGE_AMBIGUOUS',
         });
@@ -189,7 +210,7 @@ export default async function handler(req, res) {
             paymentIntentId: replacement.id,
             error: recoveryError?.message || null,
           });
-          return res.status(recoveryError ? 503 : 409).json({
+          return reply(recoveryError ? 503 : 409, {
             error: 'The new authorization linkage is still being resolved. No email was sent.',
             code: 'PAYMENT_RECOVERY_LINKAGE_AMBIGUOUS',
           });
@@ -205,7 +226,7 @@ export default async function handler(req, res) {
             context: 'send-payment-continuation-link-conflict',
           });
         }
-        return res.status(linkError ? 503 : 409).json({
+        return reply(linkError ? 503 : 409, {
           error: 'Booking state changed before the new authorization could be linked. No email was sent.',
           code: 'PAYMENT_RECOVERY_LINK_CONFLICT',
         });
@@ -214,9 +235,9 @@ export default async function handler(req, res) {
     await logActivity(sb, {
       bookingId: booking.id,
       eventType: 'payment_recovery_intent_replaced',
-      actorType: 'owner',
-      actorName: 'Owner',
-      description: 'Owner prepared a replacement secure card authorization after Stripe released the prior hold.',
+      actorType: who.actorType,
+      actorName: who.actorName,
+      description: `${who.actorName} prepared a replacement secure card authorization after Stripe released the prior hold.`,
       metadata: { oldPaymentIntentId: oldIntentId, newPaymentIntentId: replacement.id },
     }).catch(error => console.error('[send-payment-continuation] Replacement activity log failed:', error?.message || error));
     booking.stripe_payment_intent_id = replacement.id;
@@ -226,13 +247,13 @@ export default async function handler(req, res) {
   }
 
   if (intent.status === 'requires_capture') {
-    return res.status(409).json({
+    return reply(409, {
       error: 'The card is already authorized. Reconcile booking confirmation instead of requesting payment again.',
       code: 'PAYMENT_ALREADY_AUTHORIZED',
     });
   }
   if (!isRecoverablePaymentIntentStatus(intent.status)) {
-    return res.status(409).json({
+    return reply(409, {
       error: `This Stripe payment cannot be continued from its current state (${intent.status}).`,
       code: 'PAYMENT_INTENT_NOT_RECOVERABLE',
     });
@@ -255,9 +276,9 @@ export default async function handler(req, res) {
       .is('financial_reconciliation_required_at', null)
       .is('cancellation_reconciliation_required_at', null)
       .select('id');
-    if (resetError) return res.status(503).json({ error: 'The recoverable payment state could not be saved. No email was sent.' });
+    if (resetError) return reply(503, { error: 'The recoverable payment state could not be saved. No email was sent.' });
     if (!resetRows?.length) {
-      return res.status(409).json({ error: 'Booking payment state changed. Refresh before sending a continuation email.' });
+      return reply(409, { error: 'Booking payment state changed. Refresh before sending a continuation email.' });
     }
     booking.payment_status = 'pending';
   }
@@ -282,7 +303,7 @@ export default async function handler(req, res) {
     : tokenRotation.is('payment_recovery_token_hash', null);
   const { data: tokenRows, error: tokenError } = await tokenRotation.select('id');
   if (tokenError || !tokenRows?.length) {
-    return res.status(tokenError ? 503 : 409).json({
+    return reply(tokenError ? 503 : 409, {
       error: tokenError
         ? 'A fresh secure payment link could not be saved. No email was sent.'
         : 'Booking state changed or another financial operation started. No email was sent.',
@@ -296,20 +317,25 @@ export default async function handler(req, res) {
   const firstName = String(booking.customer_name || 'there').trim().split(/\s+/)[0] || 'there';
   const emailResult = await sendEmail({
     to: booking.customer_email,
-    subject: `Continue your secure booking payment - ${booking.ref}`,
+    subject: continuationSubject(booking, declined),
     replyTo: ownerEmail(),
-    html: buildContinuationEmail({ booking, continuationUrl, total, firstName }),
+    html: buildContinuationEmail({ booking, continuationUrl, total, firstName, declined }),
     meta: {
       bookingId: booking.id,
       notificationType: 'payment_continuation',
       recipientType: 'customer',
       dedupeWindowMin: 2,
+      // The retry queue resends this email only while its link is still the current one.
+      paymentRecoveryTokenHash: nextGuestTokenHash,
     },
   }).catch(error => ({ ok: false, error: error?.message || String(error) }));
 
   const emailDelivered = emailResult?.ok === true && emailResult?.suppressed !== true;
+  // A provider hiccup queues this same email for resending. Its link must keep
+  // working, so the token stays; the retry queue checks it is still current.
+  const emailQueued = !emailDelivered && emailResult?.retryScheduled === true;
   let tokenRollbackFailed = false;
-  if (!emailDelivered) {
+  if (!emailDelivered && !emailQueued) {
     const { data: rollbackRows, error: rollbackError } = await sb.from('bookings').update({
       payment_recovery_token_hash: previousPaymentTokenHash,
     })
@@ -340,32 +366,36 @@ export default async function handler(req, res) {
 
   await logActivity(sb, {
     bookingId: booking.id,
-    eventType: emailDelivered ? 'payment_continuation_sent' : 'payment_continuation_failed',
-    actorType: 'owner',
-    actorName: 'Owner',
+    eventType: emailDelivered ? 'payment_continuation_sent' : (emailQueued ? 'payment_continuation_queued' : 'payment_continuation_failed'),
+    actorType: who.actorType,
+    actorName: who.actorName,
     description: emailDelivered
       ? 'Secure payment continuation email accepted for sending to the customer.'
-      : 'Payment continuation was requested, but delivery was not confirmed and the new secure token was rolled back when possible.',
+      : emailQueued
+        ? 'The email provider did not accept the payment continuation email yet. It is queued to resend automatically with the same secure link.'
+        : 'Payment continuation was requested, but delivery was not confirmed and the new secure token was rolled back when possible.',
     metadata: {
       paymentIntentId: intent.id,
       stripeStatus: intent.status,
       emailError: emailResult?.error || null,
       emailSuppressed: emailResult?.suppressed === true,
-      priorTokenRestored: !emailDelivered && !tokenRollbackFailed,
+      emailQueued,
+      priorTokenRestored: !emailDelivered && !emailQueued && !tokenRollbackFailed,
       tokenRollbackFailed,
     },
   }).catch(error => console.error('[send-payment-continuation] Activity log failed:', error?.message || error));
 
-  return res.status(200).json({
+  return reply(200, {
     success: true,
     bookingId: booking.id,
     bookingRef: booking.ref,
     paymentStatus: booking.payment_status,
     stripeStatus: intent.status,
     emailDelivered,
+    emailQueued,
     warnings: emailDelivered
       ? []
-      : [
+      : emailQueued ? ['payment_continuation_email_queued'] : [
           'payment_continuation_email_failed',
           ...(tokenRollbackFailed ? ['payment_continuation_token_rollback_failed'] : []),
         ],
@@ -453,6 +483,30 @@ function hasActiveFinancialOperation(booking) {
 }
 
 /**
+ * Why the customer is being written to, in their words:
+ *   'declined'   the bank or Klarna said no
+ *   'unfinished' a checkout left before paying (status pending, nothing declined)
+ *   'due'        any other payment still owed (a hold that died, an active job)
+ */
+export function continuationKind(booking, declined) {
+  if (declined) return 'declined';
+  return booking?.status === 'pending' ? 'unfinished' : 'due';
+}
+
+export function continuationSubject(booking, declined) {
+  return continuationKind(booking, declined) === 'unfinished'
+    ? `Finish your booking - ${booking.ref}`
+    : `Continue your secure booking payment - ${booking.ref}`;
+}
+
+function appointmentText(booking) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(booking.date || ''))
+    ? new Date(`${booking.date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+    : '';
+  return [day, booking.time].filter(Boolean).join(', ');
+}
+
+/**
  * A FRAGMENT, not a document.
  *
  * The hand-rolled version was its own little design system: a text wordmark
@@ -462,20 +516,33 @@ function hasActiveFinancialOperation(booking) {
  * is the last impression a payment email should give.
  *
  * As a fragment it inherits the logo, the spacing, the brand colour and the
- * full footer, and there is nothing left here to drift. The copy says nothing
- * about timing or the appointment: this email goes out whether the job is next
- * week, happening now, or already finished.
+ * full footer, and there is nothing left here to drift. Only an unfinished
+ * checkout names the appointment (it is always before the job); the other
+ * kinds go out whether the job is next week, happening now, or finished.
  */
-function buildContinuationEmail({ booking, continuationUrl, total, firstName }) {
+export function buildContinuationEmail({ booking, continuationUrl, total, firstName, declined = false }) {
+  const kind = continuationKind(booking, declined);
+  const job = kind === 'unfinished' ? [booking.service, appointmentText(booking)].filter(Boolean).join(' on ') : '';
+  const heading = kind === 'unfinished'
+    ? `Finish your booking ${esc(booking.ref)}`
+    : kind === 'declined'
+      ? `We could not take payment for booking ${esc(booking.ref)}`
+      : `Payment needed for booking ${esc(booking.ref)}`;
+  const line = kind === 'unfinished'
+    ? `Hi ${esc(firstName)}, your ${esc(job || 'booking')} is not confirmed yet. Finish paying to lock it in.`
+    : kind === 'declined'
+      ? `Hi ${esc(firstName)}, your payment did not go through.`
+      : `Hi ${esc(firstName)}, the payment for this booking is not complete.`;
+  const action = kind === 'unfinished' ? 'Finish booking' : 'Update payment details';
   return `
-    <p style="margin:0 0 10px;font-size:22px;font-weight:700;color:#1a1a1a">We could not take payment for booking ${esc(booking.ref)}</p>
-    <p style="margin:0 0 20px;font-size:15px;color:#52525b;line-height:1.7">Hi ${esc(firstName)}, your card did not go through.</p>
+    <p style="margin:0 0 10px;font-size:22px;font-weight:700;color:#1a1a1a">${heading}</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#52525b;line-height:1.7">${line}</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:8px;margin-bottom:22px"><tr><td style="padding:18px 20px">
       <p style="margin:0 0 4px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#71717a">Total</p>
       <p style="margin:0;font-size:28px;font-weight:700;color:#1a1a1a">${esc(total)}</p>
     </td></tr></table>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:18px"><tr><td style="text-align:center">
-      <a href="${esc(continuationUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:14px 32px;border-radius:6px;text-decoration:none;font-size:15px;font-weight:700">Update payment details</a>
+      <a href="${esc(continuationUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:14px 32px;border-radius:6px;text-decoration:none;font-size:15px;font-weight:700">${action}</a>
     </td></tr></table>
     <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Did not book this? Reply to this email or call (979) 232-5139.</p>`;
 }

@@ -20,6 +20,19 @@ export function isRecoverablePaymentIntentStatus(status) {
   return RECOVERABLE_PAYMENT_INTENT_STATUSES.includes(String(status || ''));
 }
 
+/**
+ * A checkout the customer has not finished: the booking still waits on its
+ * first payment (a Klarna redirect left open, a declined card). It is a booking
+ * record, but not a job anyone can staff yet. Market Demand labels it, and
+ * cron/checkout-followup.js emails the customer a link to finish (live,
+ * 2026-12-03: a Grand Prairie Klarna checkout sat unfinished, the map called it
+ * "Booked", and the customer heard nothing until the owner wrote by hand).
+ */
+export function isUnfinishedCheckout(status, paymentStatus) {
+  return String(status || '').trim().toLowerCase() === 'pending'
+    && STANDARD_RECOVERY_PAYMENT_STATUSES.includes(String(paymentStatus || '').trim().toLowerCase());
+}
+
 export function isStandardRecoveryBooking(booking = {}) {
   const paymentStatus = String(booking.payment_status || '');
   const initialPayment = booking.status === 'pending'
