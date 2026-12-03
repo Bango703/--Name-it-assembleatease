@@ -28,3 +28,12 @@ A Grand Prairie customer booked Office Assembly for the next day and chose Klarn
 
 ## Guard
 `scripts/test-checkout-followup.mjs` (in `npm run test:launch:recent`).
+
+## Follow-up the same evening: one booking stage
+At 21:50 UTC the owner was emailed "1 booking nobody is working on" for the same unpaid checkout, after the customer had been sent a link. The owner: "the system dont even understand that the customer hasnt paid ... every area has its own thing going on."
+
+Counted, not assumed: five surfaces named a booking's stage with their own rules. Market Demand called this booking "Payment not finished", the stranded email called it a job nobody staffed ("never reached confirmed"), Live Ops left it out, and the customer's list hid it. Two of those rules were the same fact written twice (`customerCheckoutUnfinished`, `isUnfinishedCheckout`). The ops alert would have repeated the stranded email's mistake on the appointment day ("no Pro assigned").
+
+Fix: `api/booking/_booking-stage.js` names every booking's stage once, from the rules that already own each fact. Live Ops, the stranded email, Market Demand, the customer list, the checkout follow-up and the ops alert read it. An unpaid checkout reaches the owner only when the payment email did not reach the customer, and then says so. Live Ops shows "Payment needs fixing" for a confirmed job whose payment is not ready, instead of "Needs Easer", and the screen no longer keeps its own label table. Market Demand's area panel shows how requests ended, one line per outcome, each opening into its requests. Guard: `scripts/test-booking-stage.mjs`.
+
+Not yet on the shared stage: the remaining Live Ops alert filters (`unassigned`, `unassigned_stale`, `today_unassigned`), `_dispatch-health.js`, and the daily summary's "pending" count. None of them calls an unpaid checkout unassigned work (the first two read confirmed bookings only); dispatch health counts a confirmed job whose payment is not ready as unassigned, and the daily summary mixes unpaid checkouts with open quotes. Tracked as ONE-BOOKING-STAGE-REST.

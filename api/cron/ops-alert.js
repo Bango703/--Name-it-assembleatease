@@ -6,6 +6,7 @@ import { logCron } from './_cron-logger.js';
 import { formatUsPhone } from '../_phone.js';
 import { isOwnerManualOfflineBooking } from '../_owner-easer.js';
 import { isOpenCustomQuote, isQuoteAwaitingPrice, quoteSlotStillOpen } from '../booking/_quote-state.js';
+import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
 
 /**
  * GET /api/cron/ops-alert  — every 30 min.
@@ -70,7 +71,12 @@ export function classifyOpsIssue(b, { now = Date.now(), todayStr = chicagoTodayI
     const apptMs = appointmentTimestampMs(effectiveDate, effectiveTime);
     const hrsAway = apptMs != null ? (apptMs - now) / 3600000 : 99;
     if (hrsAway <= CRITICAL_WINDOW_HRS) {
-      issue = { sev: 'CRITICAL', label: `Today at ${effectiveTime || 'TBD'} — no Pro assigned, ~${Math.max(0, Math.round(hrsAway))}h away` };
+      // An unpaid checkout is the customer's move, not a job nobody staffed
+      // (booking/_booking-stage.js; only status and payment status are read,
+      // both selected below).
+      issue = bookingStage(b) === BOOKING_STAGE.PAYMENT_UNFINISHED
+        ? { sev: 'HIGH', label: `Today at ${effectiveTime || 'TBD'} — the customer has not finished paying, so no Pro can be assigned` }
+        : { sev: 'CRITICAL', label: `Today at ${effectiveTime || 'TBD'} — no Pro assigned, ~${Math.max(0, Math.round(hrsAway))}h away` };
     }
   } else if (b.assembler_id && !b.assembler_accepted_at && b.status === 'confirmed' && b.assigned_at) {
     const mins = (now - new Date(b.assigned_at).getTime()) / 60000;

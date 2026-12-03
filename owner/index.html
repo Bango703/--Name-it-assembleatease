@@ -9112,16 +9112,7 @@ window.intelQuick = intelQuick;
     // was in none of those arrays, and the owner had to open Bookings to find it.
     var activeEl = document.getElementById('ops-active');
     var active = d.activeJobs || [];
-    var stageLabels = {
-      in_progress: 'In progress', arrived: 'Arrived', en_route: 'En route',
-      scheduled: 'Scheduled', awaiting_accept: 'Awaiting accept',
-      needs_easer: 'Needs Easer', return_visit: 'Return visit',
-    };
-    var stageKinds = {
-      in_progress: 'ok', arrived: 'brand', en_route: 'brand',
-      scheduled: 'brand', awaiting_accept: 'info',
-      needs_easer: 'warn', return_visit: 'brand',
-    };
+    // Stage, label and colour are the server's (booking/_booking-stage.js).
     activeEl.innerHTML = !active.length ? cEmpty('No active jobs right now.') : cTable(
       [{ t: 'Job', w: '44%' }, { t: 'When', w: '22%' }, { t: 'Status', w: '34%' }],
       active.map(function(b) {
@@ -9132,7 +9123,7 @@ window.intelQuick = intelQuick;
             + '<span class="c-sub">' + esc(b.assembler_name || 'Unassigned') + ' &middot; ' + esc(b.customer_name || 'Customer') + '</span>'
             + '<span class="c-sub c-mono">' + esc(b.ref) + '</span>',
           when + (b._stage_time ? '<span class="c-sub">' + esc(b._stage_time) + '</span>' : ''),
-          cPill(stageKinds[b._stage] || 'info', stageLabels[b._stage] || 'Active') + arrivalBadge(b),
+          cPill(b._stage_kind || 'info', b._stage_label || 'Active') + arrivalBadge(b),
         ];
       }),
       active.map(function(b) { return 'class="c-click" onclick="opsAction(\'review_timeline\',\'' + b.id + '\')"'; })

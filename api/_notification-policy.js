@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'crypto';
 import { appointmentTimeZone, localCalendarDate } from './booking/_appt-date.js';
 
-const SUCCESS = new Set(['provider_accepted', 'sent', 'delivered', 'delivery_delayed']);
+/** A notification the provider took: what counts as having reached someone. */
+export const NOTIFICATION_SUCCESS_STATUSES = Object.freeze(['provider_accepted', 'sent', 'delivered', 'delivery_delayed']);
+const SUCCESS = new Set(NOTIFICATION_SUCCESS_STATUSES);
 const ROUTINE = new Set(['reminder', 'easer_reminder', 'appointment_day_of', 'review_request', 'followup', 'easer_coaching']);
 const SNAPSHOT_KEYS = ['status', 'date', 'time', 'assembler_id', 'assembler_accepted_at', 'rescheduled_at', 'payment_status', 'return_visit_required', 'return_visit_date', 'return_visit_time', 'guest_mutation_token_hash', 'customer_email', 'customer_phone', 'is_test_booking', 'arrival_nudge_count', 'arrival_nudge_sent_at', 'checked_in_at', 'service', 'customer_name', 'address', 'service_city', 'service_zip', 'assembler_name', 'return_visit_remaining_scope', 'return_visit_scheduled_at', 'financial_operation_key', 'financial_operation_type', 'financial_operation_started_at', 'financial_reconciliation_required_at', 'cancellation_reconciliation_required_at', 'stripe_dispute_id', 'stripe_dispute_status'];
 const SNAPSHOT_COLUMNS = ['id', ...SNAPSHOT_KEYS, 'sms_consent_at', 'sms_opted_out_at'].join(',');

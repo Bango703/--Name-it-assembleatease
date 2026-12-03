@@ -85,8 +85,10 @@ export default async function handler(req, res) {
   const emailResult = await sendEmail({
     to: ownerEmail(),
     subject: `${fresh.length} booking${fresh.length === 1 ? '' : 's'} nobody is working on — ${money(total)}`,
-    html: `<p><strong>${fresh.length} paid-intent booking${fresh.length === 1 ? ' has' : 's have'} been sitting unassigned`
-      + ` for more than ${STRANDED_AFTER_MINUTES} minutes.</strong> No Easer has been offered ${fresh.length === 1 ? 'it' : 'them'}.</p>
+    // Each row says where it actually stands (booking/_booking-stage.js): an
+    // unpaid checkout is never described as a paid job nobody staffed.
+    html: `<p><strong>${fresh.length} booking${fresh.length === 1 ? ' has' : 's have'} been open for more than`
+      + ` ${STRANDED_AFTER_MINUTES} minutes with nothing moving ${fresh.length === 1 ? 'it' : 'them'}.</strong></p>
       <table style="border-collapse:collapse;font-size:13px;width:100%">
         <tr style="background:#f8fafc">
           <th style="padding:8px 10px;text-align:left">Ref</th>
@@ -98,11 +100,8 @@ export default async function handler(req, res) {
         </tr>
         ${fresh.map(row).join('')}
       </table>
-      <p style="margin-top:16px">Open the booking in the dashboard to assign an Easer by hand, or contact the customer.
-      Nothing has been changed automatically.</p>
-      <p style="font-size:12px;color:#64748b">On 2026-08-18 three bookings worth $987 sat exactly like this for four days
-      and were never shown to anyone, because no cron watched bookings that had not reached confirmed. This alert exists
-      so that cannot repeat quietly.</p>`,
+      <p style="margin-top:16px">Open the booking in the dashboard to assign an Easer or contact the customer.
+      Nothing has been changed automatically.</p>`,
     replyTo: ownerEmail(),
     meta: { notificationType: 'stranded_booking_alert', recipientType: 'owner', disableDedupe: true },
   }).catch(err => ({ ok: false, error: err?.message || String(err) }));

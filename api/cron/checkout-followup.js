@@ -1,6 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { logCron } from './_cron-logger.js';
-import { isUnfinishedCheckout } from '../booking/_pending-payment-recovery.js';
+import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
 import { sendPaymentContinuation } from '../owner/send-payment-continuation.js';
 
 /**
@@ -33,7 +33,7 @@ function chicagoToday(now) {
 /** Should this booking get the automatic follow-up now? */
 export function needsCheckoutFollowUp(booking, { now = Date.now(), alreadySent = false } = {}) {
   if (!booking || booking.is_test_booking === true || alreadySent) return false;
-  if (!isUnfinishedCheckout(booking.status, booking.payment_status)) return false;
+  if (bookingStage(booking) !== BOOKING_STAGE.PAYMENT_UNFINISHED) return false;
   if (!booking.stripe_payment_intent_id || !booking.customer_email) return false;
   if (booking.external_platform) return false;
   const created = Date.parse(booking.created_at || '');

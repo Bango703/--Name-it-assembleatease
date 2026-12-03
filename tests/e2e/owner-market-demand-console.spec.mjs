@@ -9,6 +9,7 @@
 //   - nothing runs off the side of a desktop window.
 // /api/* is answered here; map tiles are blocked (no outside calls in tests).
 import { test, expect } from '@playwright/test';
+import { demandRowTag, groupDemandOutcomes } from '../../api/owner/market-demand.js';
 
 const SHOTS = process.env.HYBRID_SHOTS || '';
 const ready = { id: 'e1', recordType: 'easer', name: 'Alex Example', status: 'active', applicationStatus: 'approved', city: 'Austin', state: 'TX', zip: '78701', lat: 30.2711, lng: -97.7437, radiusMiles: 50, eligible: true, isAvailable: true, missingItems: [] };
@@ -23,6 +24,9 @@ const austinRows = [
 const houstonRows = [
   booking('AAE-HOU00001', { city: 'Katy', zip: '77449', lat: 29.8352, lng: -95.7343, needsManualDispatch: true, requestedService: 'Outdoor & Playsets' }),
 ];
+// Tags and outcome lines come from the server's own functions, so this proves
+// the panel draws the server verdict and keeps none of its own.
+for (const row of [...austinRows, ...houstonRows]) row.tag = demandRowTag(row);
 const supply = (all, readyRows, extra = {}) => ({ all, approved: all, ready: readyRows, online: readyRows.filter(r => r.isAvailable), pending: [], waitlist: [], reviewRecords: [], ...extra });
 const market = (key, label, status, over) => ({
   marketKey: key, marketLabel: label, city: label, state: 'TX', isActiveMarket: true, coverageKnown: true, activationStatus: status,
@@ -36,9 +40,9 @@ const DATA = {
   summary: { demandSignals: 4, bookedDemand: 3, unbookedDemand: 1, manualDispatchDemand: 1, readyEasers: 1, ownerActionRequired: 2 },
   markets: [
     market('central_texas', 'Austin / Central Texas', 'LIMITED COVERAGE', { requestCount: 3, bookedCount: 2, unbookedCount: 1, potentialRevenue: 45670, pricedRequestCount: 2,
-      topServices: [{ service: 'Furniture Assembly', count: 2 }], requestedZips: ['78664', '78704', '78745'], demandRows: austinRows,
+      topServices: [{ service: 'Furniture Assembly', count: 2 }], requestedZips: ['78664', '78704', '78745'], demandRows: austinRows, outcomeGroups: groupDemandOutcomes(austinRows),
       totalEasers: 1, approvedEasers: 1, readyEasers: 1, supplyRows: supply([ready], [ready]), point: { lat: 30.3218, lng: -97.7446 } }),
-    market('houston', 'Houston area', 'OWNER ASSIGNMENT', { requestCount: 1, bookedCount: 1, manualDispatchCount: 1, demandRows: houstonRows,
+    market('houston', 'Houston area', 'OWNER ASSIGNMENT', { requestCount: 1, bookedCount: 1, manualDispatchCount: 1, demandRows: houstonRows, outcomeGroups: groupDemandOutcomes(houstonRows),
       totalEasers: 1, approvedEasers: 1, readyEasers: 0, supplyRows: supply([held], []), point: { lat: 29.8352, lng: -95.7343 } }),
     market('lubbock', 'Lubbock area', 'COVERAGE NEEDED', { waitlistEasers: 1, supplyRows: supply([], [], { waitlist: [waiting] }), point: { lat: 33.5862, lng: -101.8467 } }),
     market('el_paso', 'El Paso and Far West Texas', 'COVERAGE NEEDED'),
@@ -111,13 +115,21 @@ test('the map and the area panel draw the server snapshot, and every figure open
   await expect(panel.locator('h3')).toHaveText('Austin / Central Texas');
   await expect(panel.locator('.md-city-head .c-pill')).toHaveText('Limited coverage');
   await expect(panel.locator('.v2-section h4').first()).toHaveText('Requests (3)');
+  // One line per outcome, closed, each count the rows it opens into (owner, 2026-12-03).
+  const outcomes = panel.locator('.md-outcome');
+  await expect(outcomes.locator('summary')).toHaveText(['Booked1', 'Cancelled1', 'Not booked1']);
+  await expect(panel.locator('.md-outcome[open]')).toHaveCount(0);
+  await expect(panel.locator('.md-row').first()).toBeHidden();
   await expect(panel.locator('.v2-section').first().locator('.md-row')).toHaveCount(3);
-  await expect(panel).toContainText('Not booked');
+  await expect(panel.locator('.md-facts')).not.toContainText('You assign');
+  await panel.locator('[data-md-outcome="closed_cancelled"] summary').click();
   await expect(page.locator('#md-map path.md-request')).toHaveCount(3);
   await expect(page.locator('#md-map path.md-request-booked')).toHaveCount(1);
   // A cancelled booking says Cancelled, never Booked (live, 2026-11-30).
-  const cancelled = panel.locator('.md-row', { hasText: 'AAE-AUS00002' });
-  await expect(cancelled.locator('.c-pill')).toHaveText('Cancelled');
+  const cancelled = panel.locator('[data-md-outcome="closed_cancelled"]');
+  await expect(cancelled.locator('summary .c-pill')).toHaveText('Cancelled');
+  await expect(cancelled.locator('.md-row', { hasText: 'AAE-AUS00002' })).toBeVisible();
+  await expect(cancelled.locator('.md-row .c-pill')).toHaveCount(0);
   await expect(page.locator('#md-map path.md-request-closed')).toHaveCount(1);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-market-demand-area.png` });
   await panel.locator('[data-md-back]').click();

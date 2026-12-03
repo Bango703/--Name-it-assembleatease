@@ -14,6 +14,7 @@
 // (Articles 1, 2 and 4).
 
 import { slotStartMinutes } from '../_easer-work-preferences.js';
+import { bookingStage, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
 
 // Ordered by what an operator needs to see first: work happening right now,
 // then work that is set, then work still waiting on someone.
@@ -24,6 +25,7 @@ export const ACTIVE_JOB_STAGE_ORDER = Object.freeze([
   'scheduled',
   'awaiting_accept',
   'needs_easer',
+  'payment_hold',
   'return_visit',
 ]);
 
@@ -50,17 +52,12 @@ export function isOperationalBooking(booking) {
 
 /**
  * The stage an operator would name out loud. 'scheduled' is the one that had no
- * home before: assigned, accepted, and simply waiting for the day.
+ * home before: assigned, accepted, and simply waiting for the day. Decided in
+ * booking/_booking-stage.js, the one stage rule every surface shares; an
+ * unassigned job whose payment is not ready is 'payment_hold', never 'needs_easer'.
  */
 export function activeJobStage(booking) {
-  const status = String(booking?.status || '');
-  if (status === 'completed') return 'return_visit';
-  if (status === 'in_progress') return 'in_progress';
-  if (status === 'arrived') return 'arrived';
-  if (status === 'en_route') return 'en_route';
-  if (!booking?.assembler_id) return 'needs_easer';
-  if (!booking?.assembler_accepted_at) return 'awaiting_accept';
-  return 'scheduled';
+  return bookingStage(booking);
 }
 
 /**
@@ -76,19 +73,24 @@ export function orderByStartTime(rows = []) {
 /**
  * The list Live Ops shows and counts.
  *
- * 'pending' is excluded because those bookings have not been paid for yet and
- * live in the payment panels; everything else that is operational appears here,
- * so no job can be counted without being visible.
+ * Only active stages are listed. A checkout not paid, an open quote or a request
+ * not yet confirmed lives in the payment and request panels; a refunded booking
+ * is closed. Everything listed is counted, so no job can be counted without
+ * being visible. The label is the server's (_stage_label), so the screen never
+ * keeps its own.
  *
  * @param {Array} operationalBookings bookings already filtered by isOperationalBooking
- * @returns {Array} each booking with _stage, _stage_date and _stage_time
+ * @returns {Array} each booking with _stage, _stage_label, _stage_kind, _stage_date and _stage_time
  */
 export function buildActiveJobs(operationalBookings = []) {
   return operationalBookings
-    .filter(booking => String(booking?.status || '') !== 'pending')
-    .map(booking => ({
+    .map(booking => ({ booking, stage: activeJobStage(booking) }))
+    .filter(({ stage }) => ACTIVE_JOB_STAGE_ORDER.includes(stage))
+    .map(({ booking, stage }) => ({
       ...booking,
-      _stage: activeJobStage(booking),
+      _stage: stage,
+      _stage_label: BOOKING_STAGE_INFO[stage].label,
+      _stage_kind: BOOKING_STAGE_INFO[stage].kind,
       _stage_date: operationalDate(booking),
       _stage_time: operationalTime(booking),
     }))

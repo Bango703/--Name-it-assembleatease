@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { bookingLossCause, LOSS_EVENT_TYPES } from '../api/booking/_loss-cause.js';
-import { createMarketDemandHandler } from '../api/owner/market-demand.js';
+import { createMarketDemandHandler, demandRowTag, groupDemandOutcomes } from '../api/owner/market-demand.js';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const OWNER = 'owner-account';
@@ -132,12 +132,13 @@ assert.equal(failedLoss.body.summaryRows.bookings.find(row => row.bookingId === 
 const ctx = vm.createContext({ window: {}, document: { getElementById: () => null } });
 vm.runInContext(read('owner/assets/market-demand-map.js'), ctx);
 const market = { marketKey: 'houston', marketLabel: 'Houston area', activationStatus: 'LIMITED COVERAGE', requestCount: 1, bookedCount: 1, unbookedCount: 0,
-  manualDispatchCount: 0, potentialRevenue: null, demandRows: [lostSignal], supplyRows: { all: [], approved: [], ready: [], online: [], pending: [], waitlist: [] }, point: null };
+  manualDispatchCount: 0, potentialRevenue: null, demandRows: [lostSignal], outcomeGroups: groupDemandOutcomes([lostSignal]), supplyRows: { all: [], approved: [], ready: [], online: [], pending: [], waitlist: [] }, point: null };
 const html = ctx.window.OwnerMarketDemand._cityHtml(market, { supplyAvailable: true, waitlistAvailable: true, sourceStatus: {} });
 assert.match(html, /<span class="c-pill c-pill--bad">Easer dropped it<\/span>/);
 assert.match(html, /Phil P\. cancelled after accepting\./);
 const notEaser = { ...lostSignal, loss: { cause: 'payment_failed', label: 'Card payment failed', detail: null, easerCaused: false, easers: [] } };
-assert.match(ctx.window.OwnerMarketDemand._cityHtml({ ...market, demandRows: [notEaser] }, { sourceStatus: {} }), /<span class="c-pill c-pill--info">Card payment failed<\/span>/);
+notEaser.tag = demandRowTag(notEaser);
+assert.match(ctx.window.OwnerMarketDemand._cityHtml({ ...market, demandRows: [notEaser], outcomeGroups: groupDemandOutcomes([notEaser]) }, { sourceStatus: {} }), /<span class="c-pill c-pill--info">Card payment failed<\/span>/);
 
 // The Easer record lists the lost jobs the Easer is named in.
 const reliabilityApi = read('api/owner/easer-reliability.js');

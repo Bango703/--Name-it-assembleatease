@@ -34,6 +34,10 @@ const booking = (overrides = {}) => ({
   assembler_id: null,
   assembler_accepted_at: null,
   return_visit_required: false,
+  // A held card: the state every staffed job is in (booking/_booking-stage.js).
+  payment_status: 'authorized',
+  stripe_payment_intent_id: 'pi_test',
+  total_price: 12000,
   ...overrides,
 });
 
@@ -57,6 +61,8 @@ const booking = (overrides = {}) => ({
 {
   const cases = [
     [booking({ assembler_id: null }), 'needs_easer'],
+    // Unassigned with no usable payment is the customer's move, not a job to staff.
+    [booking({ assembler_id: null, payment_status: 'failed' }), 'payment_hold'],
     [booking({ assembler_id: 'e1' }), 'awaiting_accept'],
     [booking({ assembler_id: 'e1', assembler_accepted_at: 'now' }), 'scheduled'],
     [booking({ status: 'en_route', assembler_id: 'e1', assembler_accepted_at: 'now' }), 'en_route'],
@@ -80,13 +86,14 @@ const booking = (overrides = {}) => ({
     booking({ ref: 'B', status: 'cancelled' }),
     booking({ ref: 'C', status: 'declined' }),
     booking({ ref: 'D', status: 'completed' }),                    // finished, nothing owed
+    booking({ ref: 'R', status: 'refunded', assembler_id: 'e1' }), // closed, even though Live Ops calls it operational
     booking({ ref: 'E', assembler_id: 'e1', assembler_accepted_at: 'now' }),
     booking({ ref: 'F', status: 'en_route', assembler_id: 'e1', assembler_accepted_at: 'now' }),
   ];
   const operational = rows.filter(isOperationalBooking);
   const list = buildActiveJobs(operational);
   assert.deepEqual(list.map(job => job.ref).sort(), ['E', 'F'],
-    'cancelled, declined, finished and unpaid bookings are not active jobs');
+    'cancelled, declined, refunded, finished and unpaid bookings are not active jobs');
   // This is the invariant the screen broke: the number IS the list.
   assert.equal(list.length, buildActiveJobs(operational).length);
 }
@@ -130,7 +137,9 @@ const panel = dashboard.slice(dashboard.indexOf("var activeEl = document.getElem
 assert.match(panel, /var active = d\.activeJobs \|\| \[\];/, 'the panel renders the server list');
 assert.doesNotMatch(panel, /d\.enRoute\s*\|\|\s*\[\]\)\.concat/,
   'and never rebuilds its own idea of what is active');
-assert.match(panel, /b\._stage/, 'the stage badge comes from the server verdict');
+assert.match(panel, /b\._stage_label/, 'the stage badge comes from the server verdict');
+assert.doesNotMatch(panel, /var stageLabels = \{/, 'and the screen keeps no label table of its own');
+assert.equal(buildActiveJobs([booking({ assembler_id: null, payment_status: 'failed' })])[0]._stage_label, 'Payment needs fixing');
 
 // ── 7. Today's schedule reads in clock order (2026-11-16) ──────────────────
 // Slot text compared as text put "11:00 AM" above "8:00 AM".

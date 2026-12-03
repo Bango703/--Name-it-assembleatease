@@ -65,9 +65,15 @@ const quoteSent = { ...tyler, payment_status: 'quote_pending_approval', quote_am
     'a sent quote whose time is still open is the customer\'s move');
   const passed = classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T19:30:00Z') });
   assert.match(passed.label, /requested time .* has passed — resend it with a new date/);
-  // Fixed-price bookings keep their alerts.
-  const today = classifyOpsIssue({ ...tyler, payment_status: 'pending', needs_manual_dispatch: false }, { now: at8 });
+  // Fixed-price bookings keep their alerts, each saying what is actually missing.
+  // An unpaid checkout is the customer's move (owner, 2026-12-03: "the system
+  // dont even understand that the customer hasnt paid").
+  const unpaid = classifyOpsIssue({ ...tyler, payment_status: 'pending', needs_manual_dispatch: false }, { now: at8 });
+  assert.equal(unpaid.label, 'Today at 2:00 PM – 4:00 PM — the customer has not finished paying, so no Pro can be assigned');
+  assert.equal(unpaid.sev, 'HIGH');
+  const today = classifyOpsIssue({ ...tyler, status: 'confirmed', payment_status: 'authorized', needs_manual_dispatch: false }, { now: at8 });
   assert.match(today.label, /^Today at 2:00 PM – 4:00 PM — no Pro assigned/);
+  assert.equal(today.sev, 'CRITICAL');
   // Owner, 2026-11-08: the App Review test job emailed "needs manual assignment" every six hours.
   assert.equal(classifyOpsIssue({ status: 'confirmed', needs_manual_dispatch: true, dispatch_status: null, date: '2026-11-02', is_test_booking: true }, { now: at8 }), null, 'a test booking never emails the owner');
   assert.match(await readFile(new URL('../api/cron/ops-alert.js', import.meta.url), 'utf8'), /payment_method_type, is_test_booking, created_at'\)/, 'the scan selects is_test_booking, or the skip could never fire');

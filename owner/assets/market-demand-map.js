@@ -114,19 +114,14 @@
     return true;
   }
 
-  function demandRowHtml(row) {
+  function demandRowHtml(row, inGroup) {
     var ref = row.bookingId
       ? '<button type="button" class="md-link" data-demand-booking="' + esc(row.bookingId) + '">' + esc(row.requestRef || row.bookingId) + '</button>'
       : '<span class="md-ref">' + esc(row.requestRef || 'Request') + '</span>';
-    // The tag says what became of it (row.outcome, decided on the server).
-    // A lost booking says why (row.loss, from the server's loss rule).
-    var tag = row.recordType !== 'booking' ? chip('warn', 'Not booked')
-      : row.outcome === 'closed' && row.loss ? chip(row.loss.easerCaused ? 'bad' : 'info', row.loss.label)
-      : row.outcome === 'closed' ? chip('info', sentence(row.status))
-      : row.outcome === 'completed' ? chip('ok', 'Completed')
-      : row.outcome === 'unpaid' ? chip('warn', 'Payment not finished')
-      : row.needsManualDispatch === true ? chip('bad', 'You assign')
-      : chip('brand', 'Booked');
+    // The tag says what became of it, decided on the server (row.tag, from
+    // demandRowTag); the area's outcome lines count the same verdict.
+    // Inside an outcome line the line already names it; the row does not repeat it.
+    var tag = row.tag && !inGroup ? chip(row.tag.kind, row.tag.label) : '';
     var showStatus = row.recordType === 'booking' && row.status && row.outcome === 'open';
     var place = [row.city, row.zip].filter(Boolean).join(' ');
     var sub = [row.requestedService, dateText(row.requestedDate), place || 'Location not recorded'].filter(Boolean).join(' · ');
@@ -162,7 +157,8 @@
 
   function listHtml(list, kind, empty) {
     if (!list.length) return '<p class="md-empty">' + esc(empty || 'None in this snapshot.') + '</p>';
-    return '<ul class="md-rows">' + list.map(kind === 'people' ? personRowHtml : demandRowHtml).join('') + '</ul>';
+    var draw = kind === 'people' ? personRowHtml : kind === 'grouped' ? function (row) { return demandRowHtml(row, true); } : function (row) { return demandRowHtml(row, false); };
+    return '<ul class="md-rows">' + list.map(draw).join('') + '</ul>';
   }
 
   // ── Panel: overview ──────────────────────────────────────────────────────
@@ -240,9 +236,6 @@
       + (market.point ? '' : '<p class="md-muted">These records have no Texas ZIP the map can place.</p>')
       + '<dl class="v2-facts md-facts">'
       + fact('Requests', market.requestCount || 0)
-      + fact('Bookings', market.bookedCount || 0)
-      + fact('Not booked', market.unbookedCount || 0)
-      + fact('You assign', market.manualDispatchCount || 0)
       + fact('Ready Easers', src.supply ? readyRows.length : unknown)
       + (market.potentialRevenue != null ? fact('Priced demand', money(market.potentialRevenue) + ' (' + plural(market.pricedRequestCount || 0, 'priced request', 'priced requests') + ')') : '')
       + ((market.topServices || []).length ? fact('Top services', market.topServices.map(function (t) { return t.service + ' (' + t.count + ')'; }).join(', ')) : '')
@@ -251,8 +244,14 @@
     if (market.marketKey === HOUSTON_KEY) {
       html += '<section class="v2-section"><h4>Dispatch</h4><p id="dh-status" class="md-status" role="status">Loading dispatch health...</p><div id="dh-body"></div></section>';
     }
+    // How the area's requests ended, one line each; a line opens into its
+    // requests (owner, 2026-12-03: the full list belongs on Bookings).
+    var groups = market.outcomeGroups || [];
     html += '<section class="v2-section"><h4>Requests (' + (market.demandRows || []).length + ')</h4>'
-      + listHtml(market.demandRows || [], 'demand', 'No requests recorded in this area.') + '</section>';
+      + (groups.length ? '<div class="md-outcomes">' + groups.map(function (g) {
+        return '<details class="md-outcome" data-md-outcome="' + esc(g.key) + '"><summary>' + chip(g.kind, g.label)
+          + '<span class="md-outcome-count">' + esc(g.count) + '</span></summary>' + listHtml(g.rows || [], 'grouped') + '</details>';
+      }).join('') + '</div>' : '<p class="md-empty">No requests recorded in this area.</p>') + '</section>';
     // Only the Easers who can take a job here (owner, 2026-12-03).
     html += '<section class="v2-section"><h4>Ready Easers (' + (src.supply ? readyRows.length : unknown) + ')</h4>'
       + (src.supply ? listHtml(readyRows, 'people', 'No ready Easers in this area.') : '<p class="md-empty">Easer records could not be read. This is not a count of zero.</p>') + '</section>';
@@ -361,7 +360,8 @@
         var booking = row.recordType === 'booking';
         var closed = booking && row.outcome === 'closed';
         var unpaid = booking && row.outcome === 'unpaid';
-        var label = !booking ? 'Not booked' : closed ? (row.loss ? row.loss.label : sentence(row.status)) : row.outcome === 'completed' ? 'Completed' : unpaid ? 'Payment not finished' : 'Booked';
+        // The dot says what the row says: the server's tag (demandRowTag).
+        var label = row.tag ? row.tag.label : '';
         L.circleMarker([row.lat, row.lng], { radius: 6, className: closed ? 'md-request md-request-closed' : booking && !unpaid ? 'md-request md-request-booked' : 'md-request' })
           .bindTooltip(esc(row.requestRef || 'Request') + ' · ' + esc(row.requestedService || '') + ' · ' + esc(label), { direction: 'top' })
           .addTo(layers.requests);
