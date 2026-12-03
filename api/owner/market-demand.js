@@ -5,6 +5,7 @@ import { resolveMarketArea, knownMarketAreas } from '../_market-area.js';
 import { BOOKING_STATUS, TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
 import { loadTravelRadii } from '../_easer-work-preferences.js';
 import { loadLossCauses } from '../booking/_loss-cause.js';
+import { isUnfinishedCheckout } from '../booking/_pending-payment-recovery.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
 import { EASER_READINESS_FIELDS } from '../_easer-readiness-select.js';
@@ -519,16 +520,8 @@ function updateSupplyCounts(supply) {
   supply.waitlistEasers = supply.rows.waitlist.length;
 }
 
-/**
- * A checkout the customer has not finished: the booking still waits on its
- * first payment (a Klarna or bank redirect left open, a declined card). It is a
- * booking record, but not a job anyone can staff yet (live, 2026-12-03: a
- * Grand Prairie booking sat on Klarna's page and the map called it "Booked").
- */
-export function isUnfinishedCheckout(status, paymentStatus) {
-  return String(status || '').trim().toLowerCase() === BOOKING_STATUS.PENDING
-    && ['pending', 'failed'].includes(String(paymentStatus || '').trim().toLowerCase());
-}
+// One rule for "the customer has not finished paying" (booking/_pending-payment-recovery.js).
+export { isUnfinishedCheckout };
 
 export function bookingOutcome(status, paymentStatus) {
   const value = String(status || '').trim().toLowerCase();

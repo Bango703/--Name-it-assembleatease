@@ -3,6 +3,7 @@ import { bookingsWithOpenCase } from './_review-email.js';
 import { ruleFor } from './_announcements.js';
 import { ASSEMBLECASH } from './_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from './_source-of-truth.js';
+import { canRecoverPaymentNow } from './booking/_pending-payment-recovery.js';
 
 // Re-evaluate deferred routine messages just before sending. Their original
 // snapshot proves what was true when queued, not what is still wanted now.
@@ -26,6 +27,16 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
       if (!snapshot || fields.some(field => !Object.hasOwn(snapshot, field)
           || (snapshot[field] ?? null) !== (booking[field] ?? null))) {
         return { ok: false, reason: 'payment_review_context_changed' };
+      }
+      return { ok: true };
+    }
+    if (type === 'payment_continuation') {
+      // A payment link is resent only while the booking still owes payment and
+      // the link in this email is still the one that works.
+      if (!booking || booking.id !== (row.booking_id || meta.bookingId) || booking.is_test_booking === true
+          || !canRecoverPaymentNow(booking)
+          || !meta.paymentRecoveryTokenHash || booking.payment_recovery_token_hash !== meta.paymentRecoveryTokenHash) {
+        return { ok: false, reason: 'payment_link_no_longer_current' };
       }
       return { ok: true };
     }

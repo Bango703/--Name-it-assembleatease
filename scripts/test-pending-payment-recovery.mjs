@@ -130,7 +130,9 @@ assert.ok(
   ownerSend.indexOf('const { data: tokenRows') < ownerSend.indexOf('const emailResult = await sendEmail'),
   'the fresh random token hash must be committed before its raw token is emailed',
 );
-assert.match(ownerSend, /if \(!emailDelivered\)[\s\S]*payment_recovery_token_hash: previousPaymentTokenHash/);
+// A failed email restores the prior link; an email queued to resend keeps the
+// link it carries (test-checkout-followup holds the retry side of that).
+assert.match(ownerSend, /if \(!emailDelivered && !emailQueued\)[\s\S]*payment_recovery_token_hash: previousPaymentTokenHash/);
 assert.match(ownerSend, /\.eq\('payment_recovery_token_hash', nextGuestTokenHash\)/);
 assert.doesNotMatch(ownerSend, /guest_mutation_token_hash: nextGuestTokenHash/, 'payment email must not invalidate booking-management links');
 assert.match(ownerSend, /payment_recovery_token_rollback_failed/);

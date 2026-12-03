@@ -6479,7 +6479,9 @@ window.intelQuick = intelQuick;
         });
         var recoveryData = await recoveryResponse.json().catch(function(){ return {}; });
         if (!recoveryResponse.ok || recoveryData.error) throw new Error(recoveryData.error || 'Payment email could not be sent');
-        if (recoveryData.emailDelivered === false) {
+        if (recoveryData.emailQueued === true) {
+          toast('The email service is busy. The payment email will resend automatically with the same link.', 'success');
+        } else if (recoveryData.emailDelivered === false) {
           var rollbackWarning = Array.isArray(recoveryData.warnings)
             && recoveryData.warnings.includes('payment_continuation_token_rollback_failed');
           toast(rollbackWarning

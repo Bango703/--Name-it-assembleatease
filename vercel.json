@@ -212,6 +212,10 @@
       "schedule": "20,50 * * * *"
     },
     {
+      "path": "/api/cron/checkout-followup",
+      "schedule": "*/10 * * * *"
+    },
+    {
       "path": "/api/cron/private-call-recordings",
       "schedule": "40 9 * * *"
     },
