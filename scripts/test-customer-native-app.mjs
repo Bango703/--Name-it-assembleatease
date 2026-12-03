@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { customerPaymentSummary } from '../api/booking/_customer-payment-summary.js';
+import { assertFrameSpec, assertPhotos, frameWords } from './lib/app-store-frames-spec.mjs';
 
 // Line endings normalised: a Windows checkout (CRLF) must pass the same checks as CI (LF).
 const read = (f) => readFileSync(f, 'utf8').replace(/^﻿/, '').replace(/\r\n/g, '\n');
@@ -585,18 +586,17 @@ const app = Object.values(customer).join('\n');
   assert.doesNotMatch(quoteBranch, /CardSheet|cardSetup/, 'nothing in the quote branch asks for a card');
 }
 
-// App Store screenshots (owner, 2026-11-06): three bare screens became six,
-// each with one headline on the brand colour, made from the real app by the
-// customer-screenshots workflow.
+// App Store screenshots (owner, 2026-11-06; v3 2026-12-03: "i want the picture
+// looks alive and vibrant ... look at other competitors"). Made from the real app
+// by the customer-screenshots workflow: real job photos, the real screen in a
+// phone, pieces of it lifted out, and only promises the site already makes.
 {
   const shots = unwrapLocalized(read('mobile/ios/Customer/UITests/StoreScreenshots.swift'));
   const spec = JSON.parse(read('mobile/ios/Customer/UITests/store-captions.json'));
   const saved = [...shots.matchAll(/save\("([^"]+)"\)/g)].map((m) => m[1]);
   assert.equal(saved.length, 6, `six screens are taken (${saved})`);
-  const screenFrames = Object.entries(spec.frames).filter(([, f]) => f.layout !== 'work').map(([name]) => name);
-  assert.deepEqual([...saved].sort(), [...screenFrames].sort(), 'every screen taken has a frame, and every screen frame has a screen');
-  assert.deepEqual([...spec.order].sort(), Object.keys(spec.frames).sort(), 'the App Store order lists each frame once');
-  assert.equal(spec.frames[spec.order[0]].layout, 'billboard', 'the first frame is the billboard');
+  assertFrameSpec(spec, saved);
+  assertPhotos(spec);
   assert.match(shots, /func testCaptureEnglish\(\)[\s\S]*func testCaptureSpanish\(\)/, 'every screen in both languages');
   assert.ok(shots.includes('"-AppleLanguages", "(\\(language))"'), 'each run launches the app in its language');
   assert.ok(!/signIn|sign-in code|typeText\("[^"]*@/.test(shots.replace(/before sign-in/g, '')), 'the screenshots browse as a guest and never sign in');
@@ -605,23 +605,12 @@ const app = Object.values(customer).join('\n');
   for (const [, en, spanish] of shots.matchAll(/^\s*"([^"]+)": "([^"]+)",$/gm)) {
     assert.equal(spanish, es[en], `the screenshot test taps "${en}" as the app shows it in Spanish`);
   }
-  // Photos: real jobs already on the website, each once, never a TV showing a league or a brand.
-  const photos = Object.values(spec.frames).flatMap((f) => [f.photo, ...(f.photos || [])]).filter(Boolean);
-  assert.equal(new Set(photos).size, photos.length, 'no photo twice in the set');
-  for (const photo of photos) {
-    assert.match(photo, /^images\/real-[a-z0-9-]+\.(jpg|png)$/, `${photo}: a real job photo`);
-    assert.ok(existsSync(photo), `${photo} exists`);
-  }
-  assert.ok(!photos.some((p) => /hero-real-tv-console|real-tv-mount-console/.test(p)), 'no screen showing a sports league or app logos');
-  for (const [name, frame] of Object.entries(spec.frames)) {
-    for (const lang of ['en', 'es']) {
-      const caption = frame[lang];
-      assert.ok(caption?.headline && caption.headline.length <= 34, `${name} ${lang}: a headline of at most 34 characters (two lines)`);
-      const words = caption.headline + ' ' + (caption.subline || '');
-      assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(words), `${name} ${lang}: no emojis`);
-      assert.ok(!/\b(cheap|cheapest|discount|bargain|budget|barato|descuento|ganga)\b/i.test(words), `${name} ${lang}: premium positioning`);
-      assert.ok(!/background[- ]check|antecedentes|insured|asegurad|licensed|licenciad/i.test(words), `${name} ${lang}: no claim the platform cannot back`);
-    }
+  // Every promise on a frame is one the platform keeps: identity verification is a
+  // readiness requirement, and nothing claims a check or cover we do not have.
+  const allWords = Object.values(spec.frames).flatMap((f) => [...frameWords(f, 'en'), ...frameWords(f, 'es')]).join(' ');
+  assert.ok(!/background[- ]check|antecedentes|insured|asegurad|licensed|licenciad/i.test(allWords), 'no claim the platform cannot back');
+  if (/ID-verified|verificad/i.test(allWords)) {
+    assert.match(read('api/_easer-readiness.js'), /missingItems\.push\('Identity verified'\)/, 'ID-verified: no Easer is ready for jobs without identity verification');
   }
   const frames = read('scripts/app-store-frames.py');
   const css = read('assets/css/marketing.css');

@@ -1,57 +1,56 @@
 {
-  "_about": "App Store screenshots for the customer app, in English and Spanish. StoreScreenshots.swift takes each screen by the name on the left; scripts/app-store-frames.py lays out each frame. 'order' is the order on the App Store; the first three appear in search results. Photos are real jobs already on the website (images/real-*), each used once. Owner approves the words.",
-  "order": ["01-home", "04-order", "02-search", "05-when", "06-bundles", "07-work", "03-furniture-list"],
+  "_about": "App Store screenshots for the customer app, in English and Spanish (v3, 2026-12-03). StoreScreenshots.swift saves each raw screen; each frame names the screen its phone shows ('phone.screen') and the pieces of it lifted out ('lift', boxes in raw-screen pixels). scripts/app-store-frames.py lays out each frame; 'order' is the order on the App Store, and the first three appear in search results. Frames 1 and 2 share one photo as a panorama. Photos are real jobs already on the website (images/real-*). Every promise is one the site already makes: pros complete identity verification, bring their own tools, and the card is charged after the job. Owner approves the words.",
+  "order": ["home", "price", "when", "search", "work"],
   "frames": {
-    "01-home": {
-      "layout": "billboard",
-      "photo": "images/real-tv-setup-console.jpg",
-      "focus": 0.3,
+    "home": {
+      "photo": "images/real-fitness-home-gym.jpg", "pano": [0, 2], "curve": [1440, 1440, 250], "fy": 0.25, "blur": 1.2,
       "en": { "headline": "Home setup, done right", "subline": "Furniture, TV mounting, smart home and more" },
-      "es": { "headline": "Armado e instalación, bien hecho", "subline": "Muebles, TV, casa inteligente y más" }
+      "es": { "headline": "Armado e instalación, bien hecho", "subline": "Muebles, TV, casa inteligente y más" },
+      "phone": { "screen": "01-home", "width": 900, "at": [800, 2040], "angle": 6 },
+      "lift": [ { "box": [48, 420, 1272, 596], "zoom": 1.2, "radius": 40 } ],
+      "trust": {
+        "en": ["ID-verified pros", "Pros bring their own tools"],
+        "es": ["Profesionales verificados", "Traen sus propias herramientas"],
+        "anchor": [660, 1960], "size": 50, "min_w": 880, "min_h": 330
+      }
     },
-    "04-order": {
-      "layout": "screen",
-      "photo": "images/real-furniture-dresser-wood.jpg",
+    "price": {
+      "photo": "images/real-fitness-home-gym.jpg", "pano": [1, 2], "curve": [1440, 1440, 250], "fy": 0.25, "blur": 1.2,
       "en": { "headline": "See the price before you book", "subline": "You pay when the job is done" },
-      "es": { "headline": "Ve el precio antes de reservar", "subline": "Pagas cuando el trabajo termina" }
+      "es": { "headline": "Ve el precio antes de reservar", "subline": "Pagas cuando el trabajo termina" },
+      "phone": { "screen": "04-order", "width": 900, "at": [540, 2040], "angle": -6 },
+      "lift": [ { "box": [80, 1712, 1240, 2176], "zoom": 1.25, "radius": 44, "clean": true } ],
+      "override": {
+        "es": {
+          "phone": { "screen": "04-order", "width": 900, "at": [540, 2470], "angle": -6 },
+          "lift": [ { "box": [60, 560, 1260, 1040], "zoom": 1.25, "radius": 44 } ]
+        }
+      }
     },
-    "02-search": {
-      "layout": "screen",
-      "photo": "images/real-tv-dawg-days.jpg",
-      "focus": 0.35,
-      "en": { "headline": "Type the job. Add it in one tap", "subline": "Mount a TV, build a dresser, hang a mirror" },
-      "es": { "headline": "Escribe el trabajo y agrégalo", "subline": "Instala una TV, arma una cómoda, cuelga un espejo" }
-    },
-    "05-when": {
-      "layout": "screen",
-      "photo": "images/real-smarthome-doorbell-adt.jpg",
+    "when": {
+      "photo": "images/real-smarthome-doorbell-vivint.png", "curve": [1300, 1460, 110], "fx": 0.62, "fy": 0.4, "blur": 1.4,
       "en": { "headline": "Pick a day and an arrival window", "subline": "A local pro comes to you" },
-      "es": { "headline": "Elige el día y la hora de llegada", "subline": "Un profesional local va a tu casa" }
+      "es": { "headline": "Elige el día y la hora de llegada", "subline": "Un profesional local va a tu casa" },
+      "phone": { "screen": "05-when", "width": 900, "at": [690, 2050], "angle": -4 },
+      "lift": [ { "box": [62, 1790, 1262, 1925], "zoom": 1.3, "radius": 36 } ],
+      "pills": [ { "en": "2-hour arrival windows", "es": "Ventanas de llegada de 2 horas", "left": 92, "at": [0, 900] } ]
     },
-    "06-bundles": {
-      "layout": "screen",
-      "photo": "images/real-office-home-ldesk.jpg",
-      "en": { "headline": "Whole rooms in one booking", "subline": "Bedroom, living room, home office, move-in" },
-      "es": { "headline": "Cuartos completos en una reserva", "subline": "Recámara, sala, oficina en casa, mudanza" }
+    "search": {
+      "photo": "images/real-tv-setup-console.jpg", "curve": [1500, 1340, 100], "fy": 0.18, "blur": 0.8,
+      "en": { "headline": "Type the job. Add it in one tap", "subline": "Mount a TV, build a dresser, hang a mirror" },
+      "es": { "headline": "Escribe el trabajo y agrégalo", "subline": "Instala una TV, arma una cómoda, cuelga un espejo" },
+      "phone": { "screen": "02-search", "width": 1000, "at": [660, 2478], "angle": -3 },
+      "lift": [ { "box": [60, 1010, 1260, 1245], "zoom": 1.2, "radius": 36 } ]
     },
-    "07-work": {
-      "layout": "work",
-      "photos": [
-        "images/real-fitness-home-gym.jpg",
-        "images/real-outdoor-patio-gray.jpg",
-        "images/real-office-workstations.jpg",
-        "images/real-smarthome-doorbell-vivint.png",
-        "images/real-outdoor-covered-patio.jpg",
-        "images/real-office-cabinets.jpg"
-      ],
-      "en": { "headline": "Real jobs, finished right", "subline": "Home gyms, patios, offices and smart homes" },
-      "es": { "headline": "Trabajos reales, bien terminados", "subline": "Gimnasios, patios, oficinas y casas inteligentes" }
-    },
-    "03-furniture-list": {
-      "layout": "screen",
-      "photo": "images/real-furniture-dresser-white.png",
-      "en": { "headline": "Every piece, listed", "subline": "Beds, dressers, desks, sofas and more" },
-      "es": { "headline": "Cada mueble, en la lista", "subline": "Camas, cómodas, escritorios, sofás y más" }
+    "work": {
+      "en": { "headline": "Real jobs, finished right", "subline": "Offices, patios, bedrooms and storage" },
+      "es": { "headline": "Trabajos reales, bien terminados", "subline": "Oficinas, patios, recámaras y almacenaje" },
+      "stack": [
+        { "photo": "images/real-office-workstations.jpg", "size": [820, 560], "fx": 0.95, "at": [450, 1180], "angle": 5, "label": { "en": "Office build-out", "es": "Oficina" } },
+        { "photo": "images/real-outdoor-covered-patio.jpg", "size": [700, 525], "at": [900, 1640], "angle": -4, "label": { "en": "Patio set", "es": "Muebles de patio" } },
+        { "photo": "images/real-furniture-dresser-white.png", "size": [760, 460], "at": [440, 2120], "angle": 4, "label": { "en": "Dresser", "es": "Cómoda" } },
+        { "photo": "images/real-office-cabinets.jpg", "size": [520, 690], "fy": 0.4, "at": [930, 2520], "angle": -5, "label": { "en": "Cabinets", "es": "Gabinetes" } }
+      ]
     }
   }
 }

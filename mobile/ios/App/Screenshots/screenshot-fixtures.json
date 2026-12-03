@@ -1,0 +1,126 @@
+{
+  "_about": "Sample answers for the Easer app's App Store screenshots only (ScreenshotFixtures.swift; compiled into the EaserShots project from screenshots.yml, never into App.xcodeproj). Each route is a path the app calls; each answer has the server's shape. Prices are the website catalog's and every pay figure is the Easer's share after the platform fee; the referral terms and travel distances are the server's (scripts/test-easer-native-app.mjs checks all of it). '@day+N' becomes a date N days from the capture; '@at+N[m|h|d]' a timestamp.",
+  "routes": {
+    "/rest/v1/profiles": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "role": "assembler",
+        "full_name": "Jordan Rivera",
+        "city": "Austin",
+        "state": "TX",
+        "zip": "78704",
+        "tier": "professional",
+        "is_available": true,
+        "identity_verified": true,
+        "review_count": 0,
+        "created_at": "@at-90d"
+      }
+    ],
+    "/api/booking/my-assignments": {
+      "access": { "newOffersAllowed": true },
+      "bookings": [
+        {
+          "id": "sample-offer-tv", "ref": "AAE-7K2M4Q9TXA", "service": "Mounting & Hanging", "status": "confirmed",
+          "date": "@day+1", "time": "10:00 AM - 12:00 PM", "_offer_location": "Round Rock, TX 78664",
+          "_offer_token": "sample-offer", "_offer_expires_at": "@at+18m", "_can_decline": true,
+          "_pay_estimate_lo": 10430, "_crew_size": 1,
+          "_booking_items": [ { "label": "Mounting & Hanging", "items": [ { "name": "TV 56\"–65\" (standard wall)", "quantity": 1 } ] } ]
+        },
+        {
+          "id": "sample-bed-dresser", "ref": "AAE-3HD8PWN2QE", "service": "Furniture Assembly", "status": "confirmed",
+          "date": "@day+2", "time": "1:00 PM - 3:00 PM", "address": "Cedar Park, TX 78613",
+          "assembler_accepted_at": "@at-1d", "customer_name": "Taylor Brooks", "_private_call": true,
+          "details": "Bed and dresser go in the upstairs bedroom. The boxes are already in the room.",
+          "_pay_estimate_lo": 15960, "_crew_size": 1,
+          "_booking_items": [ { "label": "Furniture Assembly", "items": [ { "name": "Bed frame — queen", "quantity": 1 }, { "name": "Dresser (up to 6 drawers)", "quantity": 1 } ] } ]
+        },
+        {
+          "id": "sample-desk", "ref": "AAE-9TQ4XRM6LB", "service": "Office Assembly", "status": "confirmed",
+          "date": "@day+4", "time": "9:00 AM - 11:00 AM", "address": "Austin, TX 78704",
+          "assembler_accepted_at": "@at-2d", "customer_name": "Morgan Lee", "_private_call": true,
+          "_pay_estimate_lo": 12530, "_crew_size": 1,
+          "_booking_items": [ { "label": "Office Assembly", "items": [ { "name": "Desk (L-shape / executive)", "quantity": 1 } ] } ]
+        },
+        {
+          "id": "sample-doorbell", "ref": "AAE-5MW2KC8VHN", "service": "Smart Home", "status": "completed",
+          "date": "@day-9", "time": "2:00 PM - 4:00 PM", "address": "Pflugerville, TX 78660",
+          "assembler_accepted_at": "@at-11d", "completed_at": "@at-9d", "customer_name": "Casey Nguyen",
+          "_pay_estimate_lo": 6230, "_crew_size": 1,
+          "_booking_items": [ { "label": "Smart Home", "items": [ { "name": "Smart doorbell — wireless / battery-powered", "quantity": 1 } ] } ]
+        },
+        {
+          "id": "sample-treadmill", "ref": "AAE-8PL3RT6WYC", "service": "Fitness Equipment", "status": "completed",
+          "date": "@day-6", "time": "10:00 AM - 12:00 PM", "address": "Georgetown, TX 78628",
+          "assembler_accepted_at": "@at-8d", "completed_at": "@at-6d", "customer_name": "Riley Parker",
+          "_pay_estimate_lo": 15330, "_crew_size": 1,
+          "_booking_items": [ { "label": "Fitness Equipment", "items": [ { "name": "Treadmill assembly", "quantity": 1 } ] } ]
+        },
+        {
+          "id": "sample-bookcases", "ref": "AAE-2VN7QH4XDK", "service": "Furniture Assembly", "status": "completed",
+          "date": "@day-3", "time": "4:00 PM - 6:00 PM", "address": "Austin, TX 78745",
+          "assembler_accepted_at": "@at-5d", "completed_at": "@at-3d", "customer_name": "Avery Johnson",
+          "_pay_estimate_lo": 13860, "_crew_size": 1,
+          "_booking_items": [ { "label": "Furniture Assembly", "items": [ { "name": "Bookcase / shelving unit (up to 5 shelves)", "quantity": 2 } ] } ]
+        },
+        {
+          "id": "sample-tv-55", "ref": "AAE-6RC9MZ3TPF", "service": "Mounting & Hanging", "status": "completed",
+          "date": "@day-1", "time": "12:00 PM - 2:00 PM", "address": "Round Rock, TX 78681",
+          "assembler_accepted_at": "@at-3d", "completed_at": "@at-1d", "customer_name": "Jamie Torres",
+          "_pay_estimate_lo": 8330, "_crew_size": 1,
+          "_booking_items": [ { "label": "Mounting & Hanging", "items": [ { "name": "TV 41\"–55\" (standard wall)", "quantity": 1 } ] } ]
+        }
+      ]
+    },
+    "/api/assembler/readiness": {
+      "readiness": { "isReady": true, "requirementsReady": true, "missingItems": [], "suspended": false }
+    },
+    "/api/assembler/earnings": {
+      "earnings": [
+        { "booking_id": "sample-tv-55", "booking_ref": "AAE-6RC9MZ3TPF", "service": "Mounting & Hanging", "earning_type": "completed_job", "earned_at": "@at-1d", "amount_cents": 8330,
+          "payout": { "disposition": "transferred", "status_label": "Processing", "status_message": "Your payout is processing. We'll update this status when it is complete." } },
+        { "booking_id": "sample-bookcases", "booking_ref": "AAE-2VN7QH4XDK", "service": "Furniture Assembly", "earning_type": "completed_job", "earned_at": "@at-3d", "amount_cents": 13860,
+          "payout": { "disposition": "pending", "status_label": "Pending", "status_message": "Your payout is ready and waiting to be sent." } },
+        { "booking_id": "sample-treadmill", "booking_ref": "AAE-8PL3RT6WYC", "service": "Fitness Equipment", "earning_type": "completed_job", "earned_at": "@at-6d", "amount_cents": 15330,
+          "payout": { "disposition": "paid", "status_label": "Paid", "status_message": "Your payout is complete." } },
+        { "booking_id": "sample-doorbell", "booking_ref": "AAE-5MW2KC8VHN", "service": "Smart Home", "earning_type": "completed_job", "earned_at": "@at-9d", "amount_cents": 6230,
+          "payout": { "disposition": "paid", "status_label": "Paid", "status_message": "Your payout is complete." } }
+      ],
+      "summary": { "completed_jobs": 4, "total_earned_cents": 43750, "paid_cents": 21560, "awaiting_payout_cents": 22190, "on_hold_cents": 0 }
+    },
+    "/api/assembler/notifications": {
+      "notifications": [
+        { "id": "sample-notice-offer", "title": "New job offer", "detail": "Mounting & Hanging in Round Rock, TX 78664.", "createdAt": "@at-2m", "read": false,
+          "bookingId": "sample-offer-tv", "action": "job", "actionLabel": "View job", "category": "jobs" }
+      ]
+    },
+    "/api/assembler/sms-preference": { "enabled": true, "hasPhone": true, "optedOut": false },
+    "/api/assembler/required-actions": { "actions": [] },
+    "/api/assembler/reliability": { "strikes": 0, "windowDays": 90, "pauseAtStrikes": 3, "paused": false },
+    "/api/assembler/work-preferences": {
+      "allServices": ["Furniture Assembly", "Mounting & Hanging", "Smart Home", "Outdoor & Playsets", "Office Assembly", "Fitness Equipment", "Other"],
+      "weekdays": ["sun", "mon", "tue", "wed", "thu", "fri", "sat"],
+      "services": null,
+      "availability": {
+        "mon": [ { "start": "08:00", "end": "18:00" } ],
+        "tue": [ { "start": "08:00", "end": "18:00" } ],
+        "wed": [ { "start": "08:00", "end": "18:00" } ],
+        "thu": [ { "start": "08:00", "end": "18:00" } ],
+        "fri": [ { "start": "08:00", "end": "16:00" } ],
+        "sat": [ { "start": "09:00", "end": "14:00" } ]
+      },
+      "unavailable": false,
+      "travelArea": { "homeZip": "78704", "homeCity": "Austin", "areaLabel": "Austin area", "located": true, "radiusMiles": 25, "options": [15, 25, 50, 75], "unavailable": false }
+    },
+    "/api/assembler/referral": {
+      "ok": true, "eligible": true, "code": "JORDAN482",
+      "link": "https://www.assembleatease.com/become-an-easer?utm_source=easer_referral&utm_medium=referral&utm_campaign=referral_jordan482",
+      "terms": { "rewardCents": 7500, "qualifyingJobs": 2, "windowDays": 90 },
+      "referrals": []
+    },
+    "/api/assembler/reviews": { "reviews": [] },
+    "/api/assembler/connect-status": { "enabled": true, "payoutsEnabled": true, "accountId": "acct_sample" },
+    "/api/assembler/payout-preference": { "preference": "standard" },
+    "/api/booking/message": { "messages": [] },
+    "/api/booking/customer-photos": { "photos": [] }
+  }
+}

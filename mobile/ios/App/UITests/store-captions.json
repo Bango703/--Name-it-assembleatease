@@ -1,42 +1,45 @@
 {
-  "_about": "App Store screenshots for the Easer app, in English and Spanish. EaserStoreScreenshots.swift takes each screen by the name on the left; scripts/app-store-frames.py lays out each frame. The listing recruits pros: pay before accepting, jobs within their distance, paid after every job. Photos are real jobs from bookings cleared for marketing (Terms on or after 2026-10-20), metadata removed, each used once. The referral figures come from EASER_REFERRAL_POLICY (scripts/test-easer-native-app.mjs checks them). Owner approves the words.",
-  "order": ["01-today", "02-jobs", "03-job", "04-earnings", "05-job-area", "06-refer"],
+  "_about": "App Store screenshots for the Easer app, in English and Spanish (v3, 2026-12-03). EaserStoreScreenshots.swift saves each raw screen from the screenshot build, which shows sample jobs at catalog prices (mobile/ios/App/Screenshots/screenshot-fixtures.json); each frame names the screen its phone shows and the pieces of it lifted out. scripts/app-store-frames.py lays out each frame. The listing recruits pros: pay before accepting, jobs within their distance, paid after every job. Photos are real jobs from bookings cleared for marketing or already on the website, metadata removed; frames 1 and 2 share one photo as a panorama. The referral figures come from EASER_REFERRAL_POLICY (scripts/test-easer-native-app.mjs checks them). Owner approves the words.",
+  "order": ["today", "offer", "job", "earnings", "area", "refer"],
   "frames": {
-    "01-today": {
-      "layout": "billboard",
-      "photo": "images/real-outdoor-playset-slide.jpg",
-      "focus": 0.45,
+    "today": {
+      "photo": "images/real-office-home-ldesk.jpg", "pano": [0, 2], "curve": [1440, 1440, 250], "fy": 0.3, "blur": 1.0,
       "en": { "headline": "Get paid for jobs near you", "subline": "Assembly, TV mounting and smart home work" },
-      "es": { "headline": "Gana dinero con trabajos cerca", "subline": "Armado, instalación de TV y casa inteligente" }
+      "es": { "headline": "Gana dinero con trabajos cerca", "subline": "Armado, instalación de TV y casa inteligente" },
+      "phone": { "screen": "01-today", "width": 900, "at": [800, 2040], "angle": 6 },
+      "pills": [
+        { "en": "Choose your hours", "es": "Elige tu horario", "at": [400, 2420] },
+        { "en": "Choose how far you travel", "es": "Elige qué tan lejos viajas", "at": [520, 2600] }
+      ]
     },
-    "02-jobs": {
-      "layout": "screen",
-      "photo": "images/real-outdoor-dome-climber.jpg",
-      "focus": 0.55,
+    "offer": {
+      "photo": "images/real-office-home-ldesk.jpg", "pano": [1, 2], "curve": [1440, 1440, 250], "fy": 0.3, "blur": 1.0,
       "en": { "headline": "See the pay before you accept", "subline": "Every offer shows what you earn" },
-      "es": { "headline": "Ve el pago antes de aceptar", "subline": "Cada oferta muestra lo que ganas" }
+      "es": { "headline": "Ve el pago antes de aceptar", "subline": "Cada oferta muestra lo que ganas" },
+      "phone": { "screen": "02-offer", "width": 900, "at": [540, 2040], "angle": -6 }
     },
-    "03-job": {
-      "layout": "screen",
-      "photo": "images/real-outdoor-catio.jpg",
-      "focus": 0.4,
+    "job": {
+      "photo": "images/real-outdoor-playset-slide.jpg", "curve": [1300, 1460, 110], "fy": 0.45, "blur": 0.6,
       "en": { "headline": "Every detail in one place", "subline": "Address, items, notes and photos" },
-      "es": { "headline": "Todos los detalles en un lugar", "subline": "Dirección, artículos, notas y fotos" }
+      "es": { "headline": "Todos los detalles en un lugar", "subline": "Dirección, artículos, notas y fotos" },
+      "phone": { "screen": "03-job", "width": 900, "at": [690, 2050], "angle": -4 }
     },
-    "04-earnings": {
-      "layout": "screen",
+    "earnings": {
+      "photo": "images/real-outdoor-dome-climber.jpg", "curve": [1460, 1300, 110], "fy": 0.5, "blur": 0.6,
       "en": { "headline": "Paid after every job", "subline": "Straight to your bank account" },
-      "es": { "headline": "Cobra después de cada trabajo", "subline": "Directo a tu cuenta bancaria" }
+      "es": { "headline": "Cobra después de cada trabajo", "subline": "Directo a tu cuenta bancaria" },
+      "phone": { "screen": "04-earnings", "width": 900, "at": [650, 2050], "angle": 4 }
     },
-    "05-job-area": {
-      "layout": "screen",
+    "area": {
+      "photo": "images/real-outdoor-catio.jpg", "curve": [1300, 1460, 110], "fy": 0.4, "blur": 0.6,
       "en": { "headline": "Jobs within your distance", "subline": "Choose how far you travel and when you work" },
-      "es": { "headline": "Trabajos a la distancia que elijas", "subline": "Elige qué tan lejos viajas y cuándo trabajas" }
+      "es": { "headline": "Trabajos a la distancia que elijas", "subline": "Elige qué tan lejos viajas y cuándo trabajas" },
+      "phone": { "screen": "05-job-area", "width": 900, "at": [690, 2050], "angle": -4 }
     },
-    "06-refer": {
-      "layout": "screen",
+    "refer": {
       "en": { "headline": "Refer a pro, earn $75", "subline": "Paid once they finish 2 paid jobs" },
-      "es": { "headline": "Recomienda y gana $75", "subline": "Se paga cuando complete 2 trabajos pagados" }
+      "es": { "headline": "Recomienda y gana $75", "subline": "Se paga cuando complete 2 trabajos pagados" },
+      "phone": { "screen": "06-refer", "width": 960, "at": [660, 1990], "angle": 0 }
     }
   }
 }

@@ -32,12 +32,20 @@ class APIClient {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if SCREENSHOT_FIXTURES
+        // App Store screenshot build only (mobile/ios/App/screenshots.yml): sample answers, no network.
+        config.protocolClasses = [ScreenshotFixtureProtocol.self]
+        #endif
         return URLSession(configuration: config)
     }()
 
     init() {
+        #if SCREENSHOT_FIXTURES
+        session = ScreenshotFixtures.session
+        #else
         SessionVault.clearIfFreshInstall()
         session = SessionVault.load()
+        #endif
     }
 
     /// The words when an email and password do not match.
