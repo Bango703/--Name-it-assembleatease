@@ -19,10 +19,7 @@
       "en": { "headline": "See the pay before you accept", "subline": "Every offer shows what you earn" },
       "es": { "headline": "Ve el pago antes de aceptar", "subline": "Cada oferta muestra lo que ganas" },
       "phone": { "screen": "02-offer", "width": 900, "at": [540, 2040], "angle": -6 },
-      "lift": [
-        { "box": [80, 776, 1276, 1160], "zoom": 1.28, "radius": 44 },
-        { "box": [60, 2556, 1276, 2736], "zoom": 1.12, "radius": 40, "shift": [0, -190] }
-      ]
+      "lift": [ { "box": [80, 776, 1276, 1160], "zoom": 1.28, "radius": 44 } ]
     },
     "job": {
       "photo": "images/real-outdoor-playset-slide.jpg", "curve": [1300, 1460, 110], "fy": 0.45, "blur": 0.6,
