@@ -88,8 +88,11 @@
     for (var i = 0; i < list.length; i++) if (list[i].marketKey === key) return list[i];
     return null;
   }
+  // Market Demand is demand and the supply that can take it: an area counts
+  // when it has requests or ready Easers (owner, 2026-12-03: rejected and
+  // not-ready records live on the Easers page, not here).
   function hasActivity(market) {
-    return (market.requestCount || 0) > 0 || (market.totalEasers || 0) > 0 || (market.waitlistEasers || 0) > 0 || Boolean(market.locationIssue);
+    return (market.requestCount || 0) > 0 || (market.readyEasers || 0) > 0 || Boolean(market.locationIssue);
   }
 
   // ── Lists ────────────────────────────────────────────────────────────────
@@ -100,9 +103,6 @@
     bookings: { title: 'Bookings', kind: 'demand', source: null },
     manualAssignment: { title: 'Waiting for you to assign', kind: 'demand', source: null },
     ready: { title: 'Ready Easers', kind: 'people', source: 'supply' },
-    allEasers: { title: 'All Easers', kind: 'people', source: 'supply' },
-    pending: { title: 'Applications', kind: 'people', source: 'supply' },
-    waitlist: { title: 'Waitlist', kind: 'people', source: 'waitlist' },
     reviewRecords: { title: 'Locations to check', kind: 'people', source: 'supplyAndWaitlist' },
   };
   function listKnown(data, name) {
@@ -110,7 +110,6 @@
     var need = LISTS[name].source;
     if (need === 'requests') return src.requests;
     if (need === 'supply') return src.supply;
-    if (need === 'waitlist') return src.waitlist;
     if (need === 'supplyAndWaitlist') return src.supply && src.waitlist;
     return true;
   }
@@ -210,12 +209,12 @@
     var quiet = markets(data).filter(function (m) { return !hasActivity(m); });
     html += '<h4 class="md-h">Areas</h4>';
     html += active.length ? '<ul class="md-areas-list">' + active.map(areaRowHtml).join('') + '</ul>'
-      : '<p class="md-empty">No requests or Easers recorded yet.</p>';
+      : '<p class="md-empty">No requests or ready Easers yet.</p>';
     if (quiet.length) {
-      html += '<details class="md-quiet"><summary>' + esc(plural(quiet.length, 'area', 'areas')) + ' with no requests or Easers yet</summary><p>'
+      html += '<details class="md-quiet"><summary>' + esc(plural(quiet.length, 'area', 'areas')) + ' with no requests or ready Easers yet</summary><p>'
         + esc(quiet.map(function (m) { return m.marketLabel || m.city; }).join(', ')) + '</p></details>';
     }
-    var records = [['allEasers', 'All Easers'], ['pending', 'Applications'], ['waitlist', 'Waitlist'], ['reviewRecords', 'Locations to check']];
+    var records = [['reviewRecords', 'Locations to check']];
     html += '<div class="md-records-line">' + records.map(function (r) {
       var known = listKnown(data, r[0]);
       return known
@@ -232,10 +231,7 @@
     var st = statusOf(market);
     var src = sources(data);
     var supply = market.supplyRows || {};
-    var ready = (supply.ready || []).length;
-    var approved = (supply.approved || []).length;
-    var easers = supply.all || [];
-    var waitlist = supply.waitlist || [];
+    var readyRows = supply.ready || [];
     var unknown = 'Unknown';
     var html = '<button type="button" class="md-back" data-md-back>All areas</button>'
       + '<div class="md-city-head"><h3>' + esc(market.marketLabel || market.city) + '</h3>' + chip(st[0], st[1]) + '</div>'
@@ -247,10 +243,7 @@
       + fact('Bookings', market.bookedCount || 0)
       + fact('Not booked', market.unbookedCount || 0)
       + fact('You assign', market.manualDispatchCount || 0)
-      + fact('Ready Easers', src.supply ? ready + ' of ' + approved + ' approved' : unknown)
-      + fact('Availability on', src.supply ? (supply.online || []).length : unknown)
-      + fact('Applications', src.supply ? (supply.pending || []).length : unknown)
-      + fact('Waitlist', src.waitlist ? waitlist.length : unknown)
+      + fact('Ready Easers', src.supply ? readyRows.length : unknown)
       + (market.potentialRevenue != null ? fact('Priced demand', money(market.potentialRevenue) + ' (' + plural(market.pricedRequestCount || 0, 'priced request', 'priced requests') + ')') : '')
       + ((market.topServices || []).length ? fact('Top services', market.topServices.map(function (t) { return t.service + ' (' + t.count + ')'; }).join(', ')) : '')
       + ((market.requestedZips || []).length ? fact('ZIPs', market.requestedZips.join(', ')) : '')
@@ -260,12 +253,9 @@
     }
     html += '<section class="v2-section"><h4>Requests (' + (market.demandRows || []).length + ')</h4>'
       + listHtml(market.demandRows || [], 'demand', 'No requests recorded in this area.') + '</section>';
-    html += '<section class="v2-section"><h4>Easers (' + (src.supply ? easers.length : unknown) + ')</h4>'
-      + (src.supply ? listHtml(easers, 'people', 'No Easers recorded in this area.') : '<p class="md-empty">Easer records could not be read. This is not a count of zero.</p>') + '</section>';
-    if (!src.waitlist || waitlist.length) {
-      html += '<section class="v2-section"><h4>Waitlist (' + (src.waitlist ? waitlist.length : unknown) + ')</h4>'
-        + (src.waitlist ? listHtml(waitlist, 'people') : '<p class="md-empty">The waitlist could not be read. This is not a count of zero.</p>') + '</section>';
-    }
+    // Only the Easers who can take a job here (owner, 2026-12-03).
+    html += '<section class="v2-section"><h4>Ready Easers (' + (src.supply ? readyRows.length : unknown) + ')</h4>'
+      + (src.supply ? listHtml(readyRows, 'people', 'No ready Easers in this area.') : '<p class="md-empty">Easer records could not be read. This is not a count of zero.</p>') + '</section>';
     return html;
   }
 
@@ -354,20 +344,13 @@
     var src = sources(data);
 
     if (src.supply) {
-      // Approved Easers and open applications (the server's lists); a rejected
-      // or closed account is not supply and is not drawn.
-      var seen = {};
-      rows(data, 'approved').concat(rows(data, 'pending')).filter(function (row) {
-        if (!row || seen[row.id]) return false;
-        seen[row.id] = true;
-        return placed(row);
-      }).forEach(function (row) {
-        var ready = row.eligible === true;
-        if (ready && state.reach && row.radiusMiles) {
+      // Ready Easers only (the server's list), each with its travel distance.
+      rows(data, 'ready').filter(placed).forEach(function (row) {
+        if (state.reach && row.radiusMiles) {
           L.circle([row.lat, row.lng], { radius: row.radiusMiles * METRES_PER_MILE, className: 'md-reach', interactive: false }).addTo(layers.reach);
         }
-        L.circleMarker([row.lat, row.lng], { radius: 5, className: ready ? 'md-easer md-easer-ready' : 'md-easer' })
-          .bindTooltip(esc(row.name || 'Easer') + ' · ' + (ready ? 'Ready, travels up to ' + row.radiusMiles + ' mi' : 'Not ready yet'), { direction: 'top' })
+        L.circleMarker([row.lat, row.lng], { radius: 5, className: 'md-easer md-easer-ready' })
+          .bindTooltip(esc(row.name || 'Easer') + ' · Ready, travels up to ' + row.radiusMiles + ' mi', { direction: 'top' })
           .addTo(layers.easers);
       });
     }
@@ -410,7 +393,7 @@
     var market = state.view.kind === 'city' ? findMarket(state.view.key) : null;
     if (!map || !market) return;
     var points = (market.demandRows || []).filter(placed).map(function (r) { return [r.lat, r.lng]; })
-      .concat(((market.supplyRows || {}).all || []).filter(placed).map(function (r) { return [r.lat, r.lng]; }));
+      .concat(((market.supplyRows || {}).ready || []).filter(placed).map(function (r) { return [r.lat, r.lng]; }));
     if (points.length > 1) map.flyToBounds(points, { padding: [50, 50], maxZoom: 9, duration: 0.6 });
     else if (points.length === 1) map.flyTo(points[0], 9, { duration: 0.6 });
     else if (market.point) map.flyTo([market.point.lat, market.point.lng], 9, { duration: 0.6 });
@@ -421,8 +404,7 @@
       ? '<span><i class="md-key md-key-booked"></i>Booked or completed</span><span><i class="md-key md-key-open"></i>Not booked</span><span><i class="md-key md-key-closed"></i>Lost</span>'
       : '<span><i class="md-key md-key-bubble"></i>Requests per area, coloured by coverage</span>')
       + '<span><i class="md-key md-key-ready"></i>Ready Easer</span>'
-      + '<span><i class="md-key md-key-reach"></i>Travel distance</span>'
-      + '<span><i class="md-key md-key-easer"></i>Easer not ready</span>';
+      + '<span><i class="md-key md-key-reach"></i>Travel distance</span>';
   }
 
   // ── Actions ──────────────────────────────────────────────────────────────

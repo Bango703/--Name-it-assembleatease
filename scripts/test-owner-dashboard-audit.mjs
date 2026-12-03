@@ -111,7 +111,7 @@ assert.match(payoutMutation, /await loadBookings\(true\);\s*await loadPayoutLedg
 assert.doesNotMatch(ownerUi, /id="test-push-btn"/);
 assert.doesNotMatch(ownerUi, /deleteReview\(/);
 assert.match(ownerUi, /s\.readyEasers \|\| 0/);
-assert.match(await read('owner/assets/market-demand-map.js'), /fact\('Availability on', src\.supply \? \(supply\.online \|\| \[\]\)\.length/);
+assert.match(await read('owner/assets/market-demand-map.js'), /fact\('Ready Easers', src\.supply \? readyRows\.length : unknown\)/, 'Market Demand shows ready Easers only');
 assert.doesNotMatch(ownerUi, /id="fin-assumption-reserve">2%/);
 assert.match(ownerUi, /Add to Buffer Queue/);
 assert.match(ownerUi, /Confirm Buffer queue/);
@@ -129,7 +129,7 @@ assert.match(ownerUi, /Pending confirmation/i);
 assert.match(ownerUi, /owner-responsive-table/);
 assert.match(ownerUi, /MutationObserver/);
 assert.match(ownerUi, /aria-haspopup="dialog"/);
-assert.match(await read('owner/assets/market-demand-map.js'), /ready \+ ' of ' \+ approved \+ ' approved'/, 'approved Easers are shown apart from ready ones');
+assert.match(await read('owner/assets/market-demand-map.js'), /listHtml\(readyRows, 'people', 'No ready Easers in this area\.'\)/, 'an area lists its ready Easers only');
 assert.match(ownerUi, /connect-disabled/);
 assert.doesNotMatch(ownerUi, /fin-assumption-processing">2\.9%/);
 assert.doesNotMatch(ownerUi, /\{ label: 'Pending', val: s\.pendingPayment/);

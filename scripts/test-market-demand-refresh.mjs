@@ -86,33 +86,34 @@ assert.equal(race.get('nav-market-demand').textContent,2);
 // Every area is reachable: active areas listed, quiet ones named in one line.
 assert.match(race.panel(),/Austin \/ Central Texas/);
 assert.match(race.panel(),/Fixture area 14/,'The 13th-15th areas must not disappear');
-assert.match(race.panel(),/14 areas with no requests or Easers yet/);
+assert.match(race.panel(),/14 areas with no requests or ready Easers yet/);
 // Figures are list lengths and open their lists.
 assert.match(race.panel(),/data-md-list="ready"><span class="md-figure-value">1</);
-assert.match(race.panel(),/All Easers: 2/);
-// An area: detailed Easer records, blockers, availability and travel distance.
+assert.match(race.panel(),/Locations to check: 2/);
+assert.doesNotMatch(race.panel(),/All Easers|Applications:|Waitlist:/,'Market Demand shows ready supply only (owner, 2026-12-03)');
+// An area: its ready Easers with location, availability and travel distance;
+// a held or rejected account is not listed here.
 race.md().select('fixture-0');
 assert.match(race.panel(),/Recorded location: Round Rock, TX, 78664/);
-assert.match(race.panel(),/Needs: Current contractor agreement/);
+assert.doesNotMatch(race.panel(),/Fixture Held Easer|Needs: Current contractor agreement/);
 assert.match(race.panel(),/Availability off/);
 assert.match(race.panel(),/Travels up to 50 mi/);
-assert.match(race.panel(),/<dt>Ready Easers<\/dt><dd>1 of 2 approved<\/dd>/);
-assert.match(race.panel(),/Recorded city differs from ZIP area/);
+assert.match(race.panel(),/<dt>Ready Easers<\/dt><dd>1<\/dd>/);
+assert.match(race.panel(),/Ready Easers \(1\)/);
 assert.match(race.panel(),/data-demand-easer="00000000-0000-4000-8000-000000000001"/);
 // The open area survives a poll.
 const keepArea=race.context.loadMarketDemand(); race.respond(4,snapshot()); await keepArea;
-assert.match(race.panel(),/Needs: Current contractor agreement/,'a refresh keeps the open area');
+assert.match(race.panel(),/Recorded location: Round Rock, TX, 78664/,'a refresh keeps the open area');
 race.md().back();
-// Total lists: waitlist entries are listed but are not Easer links.
-race.md().openList('waitlist');
+// Total lists: Locations to check lists waitlist entries, but they are not Easer links.
+race.md().openList('reviewRecords');
 assert.match(race.panel(),/Fixture Waiting Applicant/);
 assert.doesNotMatch(race.panel(),/data-demand-easer="waitlist-fixture"/);
-race.md().openList('reviewRecords');
 assert.match(race.panel(),/Locations to check \(2\)/);
 race.md().back();
 // Names are escaped.
-race.md().render(snapshot({summaryRows:{...snapshot().summaryRows,allEasers:[{...profile,name:'<script>bad</script>',missingItems:['<img src=x>']}]}}));
-race.md().openList('allEasers');
+race.md().render(snapshot({summaryRows:{...snapshot().summaryRows,ready:[{...profile,name:'<script>bad</script>',missingItems:['<img src=x>']}]}}));
+race.md().openList('ready');
 assert.doesNotMatch(race.panel(),/<script>|<img src=x>/);
 race.md().back();
 race.md().render(snapshot());
@@ -138,14 +139,13 @@ const partial=harness();
 partial.md().render(snapshot({supplyAvailable:false,markets:[{...market(0),activationStatus:'SUPPLY UNAVAILABLE'}]}));
 assert.match(partial.panel(),/<span class="md-figure-value">Unknown<\/span><span class="md-figure-label">Ready Easers/);
 assert.match(partial.panel(),/Easers unknown/);
-assert.match(partial.panel(),/All Easers: Unknown/);
+assert.match(partial.panel(),/Locations to check: Unknown/);
 assert.doesNotMatch(partial.panel(),/data-md-list="ready"/,'an unknown figure does not open a list');
 partial.md().select('fixture-0');
 assert.match(partial.panel(),/Easer records could not be read\. This is not a count of zero\./);
 partial.md().back();
 partial.md().render(snapshot({waitlistAvailable:false,markets:[market(0)]}));
 assert.match(partial.panel(),/data-md-list="ready"><span class="md-figure-value">1</);
-assert.match(partial.panel(),/Waitlist: Unknown/);
 assert.match(partial.panel(),/Locations to check: Unknown/);
 partial.md().render(snapshot({sourceStatus:{requests:'unavailable'},markets:[market(0)]}));
 assert.match(partial.panel(),/<span class="md-figure-value">Unknown<\/span><span class="md-figure-label">Requests/);
