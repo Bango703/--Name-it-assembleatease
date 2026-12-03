@@ -92,10 +92,24 @@ assert.match(demandMap, /figure\('Requests', rows\(data, 'demand'\)\.length, 'de
 assert.match(demandMap, /figure\('Bookings', rows\(data, 'bookings'\)\.length, 'bookings'/);
 // What became of each booking is decided on the server (live, 2026-11-30: two
 // cancelled Lubbock jobs were tagged "Booked").
-const { bookingOutcome } = await import('../api/owner/market-demand.js');
-assert.deepEqual(['pending', 'confirmed', 'in_progress', 'completed', 'cancelled', 'declined', 'refunded'].map(bookingOutcome),
+const { bookingOutcome, isUnfinishedCheckout } = await import('../api/owner/market-demand.js');
+assert.deepEqual(['pending', 'confirmed', 'in_progress', 'completed', 'cancelled', 'declined', 'refunded'].map(status => bookingOutcome(status, 'authorized')),
   ['open', 'open', 'open', 'completed', 'closed', 'closed', 'closed']);
-assert.match(marketApi, /outcome: bookingOutcome\(booking\.status\)/);
+assert.match(marketApi, /outcome: bookingOutcome\(booking\.status, booking\.payment_status\)/);
+// A checkout the customer has not finished paying is never "Booked" (live,
+// 2026-12-03: a Grand Prairie booking sat on Klarna's page, tagged Booked).
+assert.equal(bookingOutcome('pending', 'pending'), 'unpaid');
+assert.equal(bookingOutcome('pending', 'failed'), 'unpaid');
+for (const paid of ['authorized', 'card_saved', 'deposit_paid', 'not_required', 'quote_pending_approval']) {
+  assert.equal(bookingOutcome('pending', paid), 'open', `${paid}: not an unfinished checkout`);
+}
+assert.equal(bookingOutcome('confirmed', 'pending'), 'open', 'a confirmed job stays booked');
+assert.equal(bookingOutcome('cancelled', 'pending'), 'closed');
+assert.equal(isUnfinishedCheckout('pending', 'pending'), true);
+assert.match(marketApi, /!isUnfinishedCheckout\(signal\.status, signal\.paymentStatus\)\) return true/, 'the retry collapse uses the same rule');
+assert.match(marketApi, /function isManualAssignmentSignal[\s\S]{0,200}!isUnfinishedCheckout\(signal\.status, signal\.paymentStatus\)/, 'an unpaid checkout is not waiting for the owner to assign');
+assert.match(demandMap, /row\.outcome === 'unpaid' \? chip\('warn', 'Payment not finished'\)/);
+assert.match(demandMap, /unpaid \? 'Payment not finished' : 'Booked'/, 'the map dot says it too');
 assert.match(demandMap, /row\.outcome === 'closed' \? chip\('info', sentence\(row\.status\)\)/, 'a cancelled booking is tagged with its status');
 assert.match(ownerUi, /openDemandBooking/);
 

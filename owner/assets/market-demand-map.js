@@ -125,6 +125,7 @@
       : row.outcome === 'closed' && row.loss ? chip(row.loss.easerCaused ? 'bad' : 'info', row.loss.label)
       : row.outcome === 'closed' ? chip('info', sentence(row.status))
       : row.outcome === 'completed' ? chip('ok', 'Completed')
+      : row.outcome === 'unpaid' ? chip('warn', 'Payment not finished')
       : row.needsManualDispatch === true ? chip('bad', 'You assign')
       : chip('brand', 'Booked');
     var showStatus = row.recordType === 'booking' && row.status && row.outcome === 'open';
@@ -376,8 +377,9 @@
       (selected.demandRows || []).filter(placed).forEach(function (row) {
         var booking = row.recordType === 'booking';
         var closed = booking && row.outcome === 'closed';
-        var label = !booking ? 'Not booked' : closed ? (row.loss ? row.loss.label : sentence(row.status)) : row.outcome === 'completed' ? 'Completed' : 'Booked';
-        L.circleMarker([row.lat, row.lng], { radius: 6, className: closed ? 'md-request md-request-closed' : booking ? 'md-request md-request-booked' : 'md-request' })
+        var unpaid = booking && row.outcome === 'unpaid';
+        var label = !booking ? 'Not booked' : closed ? (row.loss ? row.loss.label : sentence(row.status)) : row.outcome === 'completed' ? 'Completed' : unpaid ? 'Payment not finished' : 'Booked';
+        L.circleMarker([row.lat, row.lng], { radius: 6, className: closed ? 'md-request md-request-closed' : booking && !unpaid ? 'md-request md-request-booked' : 'md-request' })
           .bindTooltip(esc(row.requestRef || 'Request') + ' · ' + esc(row.requestedService || '') + ' · ' + esc(label), { direction: 'top' })
           .addTo(layers.requests);
       });
