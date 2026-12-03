@@ -323,7 +323,9 @@ def render(frame, screens, lang):
     canvas = background(frame)
     words = frame[lang]
     write_words(canvas, words['headline'], words.get('subline', ''), frame.get('size', HEADLINE_SIZE))
-    for item in frame.get('stack', []):
+    stack = frame.get('stack', [])
+    # A photo card sits behind the phone unless it is marked "over".
+    for item in [item for item in stack if not item.get('over')]:
         place(canvas, photo_stack_card(item, lang), item['at'], item.get('angle', 0), blur=40, offset=(0, 36))
     phone = None
     if frame.get('phone'):
@@ -338,6 +340,8 @@ def render(frame, screens, lang):
         cx, cy = phone.to_canvas((x0 + x1) / 2, (y0 + y1) / 2)
         dx, dy = lift.get('shift', [0, 0])
         place(canvas, card, (cx + dx, cy + dy), phone.angle + lift.get('turn', 0), blur=34, offset=(0, 30), opacity=135)
+    for item in [item for item in stack if item.get('over')]:
+        place(canvas, photo_stack_card(item, lang), item['at'], item.get('angle', 0), blur=40, offset=(0, 36))
     if frame.get('trust'):
         spec = frame['trust']
         card = trust_card(spec[lang], spec.get('size', 46), spec.get('min_w', 0), spec.get('min_h', 0))

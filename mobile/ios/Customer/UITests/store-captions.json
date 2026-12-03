@@ -45,11 +45,12 @@
     "work": {
       "en": { "headline": "Real jobs, finished right", "subline": "Offices, patios, bedrooms and storage" },
       "es": { "headline": "Trabajos reales, bien terminados", "subline": "Oficinas, patios, recámaras y almacenaje" },
+      "phone": { "screen": "03-furniture-list", "width": 820, "at": [830, 2080], "angle": 5 },
       "stack": [
-        { "photo": "images/real-office-workstations.jpg", "size": [820, 560], "fx": 0.95, "at": [450, 1180], "angle": 5, "label": { "en": "Office build-out", "es": "Oficina" } },
-        { "photo": "images/real-outdoor-covered-patio.jpg", "size": [700, 525], "at": [900, 1640], "angle": -4, "label": { "en": "Patio set", "es": "Muebles de patio" } },
-        { "photo": "images/real-furniture-dresser-white.png", "size": [760, 460], "at": [440, 2120], "angle": 4, "label": { "en": "Dresser", "es": "Cómoda" } },
-        { "photo": "images/real-office-cabinets.jpg", "size": [520, 690], "fy": 0.4, "at": [930, 2520], "angle": -5, "label": { "en": "Cabinets", "es": "Gabinetes" } }
+        { "photo": "images/real-office-workstations.jpg", "size": [660, 450], "fx": 0.95, "at": [400, 1010], "angle": -6, "label": { "en": "Office build-out", "es": "Oficina" } },
+        { "photo": "images/real-outdoor-covered-patio.jpg", "size": [540, 405], "at": [1010, 930], "angle": 6, "label": { "en": "Patio set", "es": "Muebles de patio" } },
+        { "photo": "images/real-furniture-dresser-white.png", "size": [560, 320], "at": [330, 1930], "angle": 4, "over": true, "label": { "en": "Dresser", "es": "Cómoda" } },
+        { "photo": "images/real-office-cabinets.jpg", "size": [380, 500], "fy": 0.4, "at": [300, 2480], "angle": -5, "over": true, "label": { "en": "Cabinets", "es": "Gabinetes" } }
       ]
     }
   }
