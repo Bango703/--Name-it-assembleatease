@@ -78,8 +78,8 @@ test('the map and the area panel draw the server snapshot, and every figure open
   const bubbles = page.locator('#md-map .md-bubble');
   await expect(bubbles).toHaveCount(2);
   await expect(bubbles.first()).toHaveText('3');
-  // Easers at their ZIPs; a ring only for the ready Easer's travel distance.
-  await expect(page.locator('#md-map path.md-easer')).toHaveCount(2);
+  // Ready Easers only, at their ZIPs, each with its travel distance (owner, 2026-12-03).
+  await expect(page.locator('#md-map path.md-easer')).toHaveCount(1);
   await expect(page.locator('#md-map path.md-easer-ready')).toHaveCount(1);
   await expect(page.locator('#md-map path.md-reach')).toHaveCount(1);
   await page.locator('#md-reach-toggle').uncheck();
@@ -100,11 +100,11 @@ test('the map and the area panel draw the server snapshot, and every figure open
   await panel.locator('[data-md-back]').click();
 
   // Areas with activity are listed; quiet ones fold into one line.
-  await expect(panel.locator('.md-area')).toHaveCount(3);
+  await expect(panel.locator('.md-area')).toHaveCount(2);
   await expect(panel.locator('.md-area').first()).toContainText('Austin / Central Texas');
-  await expect(panel.locator('.md-quiet summary')).toHaveText('1 area with no requests or Easers yet');
-  await expect(panel.locator('.md-records-line')).toContainText('All Easers: 2');
-  await expect(panel.locator('.md-records-line')).toContainText('Waitlist: 1');
+  await expect(panel.locator('.md-quiet summary')).toHaveText('2 areas with no requests or ready Easers yet');
+  await expect(panel.locator('.md-records-line')).toContainText('Locations to check');
+  await expect(panel.locator('.md-records-line')).not.toContainText('All Easers');
 
   // An area from the list: its records, and its requests drawn on the map.
   await panel.locator('[data-md-city="central_texas"]').click();
@@ -126,8 +126,9 @@ test('the map and the area panel draw the server snapshot, and every figure open
   // An area from the map: the Houston bubble opens Houston with its dispatch block.
   await bubbles.nth(1).click();
   await expect(panel.locator('h3')).toHaveText('Houston area');
-  await expect(panel).toContainText('Needs: Current contractor agreement');
-  await expect(panel).toContainText('Availability off');
+  // Houston's only Easer is not ready, so the area lists none (owner, 2026-12-03).
+  await expect(panel).toContainText('Ready Easers (0)');
+  await expect(panel).not.toContainText('Blake Pending');
   await expect(page.locator('#dh-status')).toContainText('Last 30 days');
   await panel.locator('[data-md-back]').click();
 

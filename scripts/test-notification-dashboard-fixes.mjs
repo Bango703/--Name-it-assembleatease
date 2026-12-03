@@ -143,16 +143,19 @@ vm.runInContext(['payoutCapabilityBadge','easerTierBadge'].map(fn).join('\n'), u
 vm.runInContext(await readFile(new URL('../owner/assets/market-demand-map.js', import.meta.url), 'utf8'), uiContext);
 const snapshotSources = { supplyAvailable: true, waitlistAvailable: true, sourceStatus: {} };
 const marketHtml = uiContext.window.OwnerMarketDemand._cityHtml(sanAntonio, snapshotSources);
-assert.match(marketHtml, /<dt>Ready Easers<\/dt><dd>3 of 4 approved<\/dd>/);
-assert.match(marketHtml, /<dt>Availability on<\/dt><dd>2<\/dd>/);
-assert.match(marketHtml, /<dt>Applications<\/dt><dd>1<\/dd>/);
-assert.match(marketHtml, /<dt>Waitlist<\/dt><dd>1<\/dd>/);
+// Only Easers who can take a job (owner, 2026-12-03: "i dont need to see
+// rejected like this on market demand ... one thing i should see is easers
+// who are ready"). Rejected, closed, not-ready and waitlist records live on
+// the Easers page.
+assert.match(marketHtml, /<dt>Ready Easers<\/dt><dd>3<\/dd>/);
+assert.doesNotMatch(marketHtml, /<dt>(Availability on|Applications|Waitlist)<\/dt>/);
 assert.match(marketHtml, /No requests recorded in this area/);
-assert.match(marketHtml, /Easers \(6\)/, 'every Easer record in the area, ready or not');
-assert.match(marketHtml, /data-demand-easer="rejected">[^<]*<\/button><span class="md-row-end"><span class="c-pill c-pill--info">Rejected</, 'a rejected account says so');
+assert.match(marketHtml, /Ready Easers \(3\)/);
 assert.match(marketHtml, /data-demand-easer="ready-a"/);
 assert.match(marketHtml, /Travels up to 50 mi/);
-assert.doesNotMatch(marketHtml, /data-demand-easer="waiting"/, 'a waitlist entry is not an Easer link');
+assert.doesNotMatch(marketHtml, /data-demand-easer="rejected"/, 'a rejected account is not listed');
+assert.doesNotMatch(marketHtml, /Waitlist \(/, 'no waitlist section');
+assert.doesNotMatch(marketHtml, /data-demand-easer="waiting"/);
 assert.match(uiContext.payoutCapabilityBadge({ stripe_connect_payouts_enabled: true }), />Enabled</);
 assert.match(uiContext.payoutCapabilityBadge({ stripe_connect_payouts_enabled: false }), />Not enabled</);
 uiContext.asmConnectRequired = false;
