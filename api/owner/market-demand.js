@@ -2,10 +2,11 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { normalizeAssemblerProfile } from '../_assembler-state.js';
 import { resolveMarketArea, knownMarketAreas } from '../_market-area.js';
-import { BOOKING_STATUS, TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
+import { TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '../_source-of-truth.js';
 import { loadTravelRadii } from '../_easer-work-preferences.js';
 import { loadLossCauses } from '../booking/_loss-cause.js';
 import { isUnfinishedCheckout } from '../booking/_pending-payment-recovery.js';
+import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
 import { EASER_READINESS_FIELDS } from '../_easer-readiness-select.js';
@@ -109,6 +110,9 @@ export function createMarketDemandHandler(dependencies = {}) {
   const requestSignals = unbookedRequests.map(request => formatRequest({ ...request, recordType: 'request' }));
   const demandSignals = [...bookingSignals, ...requestSignals]
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  // How each request ended, decided once: the tag on its row and the line it is
+  // counted under in its area are the same verdict.
+  for (const signal of demandSignals) signal.tag = demandRowTag(signal);
   const supplyAvailable = !easersResult.error;
   const waitlistAvailable = !waitlistResult.error;
   // Travel distance comes from the loader dispatch uses (its own query, so a
@@ -401,6 +405,7 @@ function buildMarketRows(signals, supplyMap, options = {}) {
       onlineReadyEasers: count('online'), easerApplications: count('pending'),
       waitlistEasers: waitlistAvailable ? market.supplyRows.waitlist.length : null,
       demandRows: market.demandRows,
+      outcomeGroups: groupDemandOutcomes(market.demandRows),
       bookedRows: market.demandRows.filter(signal => signal.recordType === 'booking'),
       unbookedRows: market.demandRows.filter(signal => signal.recordType !== 'booking'),
       supplyRows: market.supplyRows,
@@ -523,11 +528,62 @@ function updateSupplyCounts(supply) {
 // One rule for "the customer has not finished paying" (booking/_pending-payment-recovery.js).
 export { isUnfinishedCheckout };
 
+function statusWords(status) {
+  const text = String(status || '').replace(/_/g, ' ').trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'Closed';
+}
+
+/**
+ * How a request ended, in the owner's words: { key, label, kind }. The row's
+ * tag and the area line it is counted under (groupDemandOutcomes). A lost
+ * booking says why, from booking/_loss-cause.js.
+ */
+export function demandRowTag(row) {
+  if (row?.recordType !== 'booking') return { key: 'not_booked', label: 'Not booked', kind: 'warn' };
+  if (row.outcome === 'closed' && row.loss) {
+    return { key: `lost_${row.loss.cause}`, label: row.loss.label, kind: row.loss.easerCaused ? 'bad' : 'info' };
+  }
+  if (row.outcome === 'closed') return { key: `closed_${row.status}`, label: statusWords(row.status), kind: 'info' };
+  if (row.outcome === 'completed') return { key: 'completed', label: 'Completed', kind: 'ok' };
+  if (row.outcome === 'unpaid') return { key: 'unpaid', label: BOOKING_STAGE_INFO[BOOKING_STAGE.PAYMENT_UNFINISHED].label, kind: 'warn' };
+  if (row.needsManualDispatch === true) return { key: 'you_assign', label: 'You assign', kind: 'bad' };
+  return { key: 'booked', label: 'Booked', kind: 'brand' };
+}
+
+function outcomeRank(group) {
+  if (group.key === 'you_assign') return 0;
+  if (group.key === 'unpaid') return 1;
+  if (group.key === 'booked') return 2;
+  if (group.key === 'completed') return 3;
+  if (group.key.startsWith('lost_')) return group.kind === 'bad' ? 4 : 5;
+  if (group.key.startsWith('closed_')) return 6;
+  return 7;
+}
+
+/**
+ * An area's requests by how they ended (owner, 2026-12-03: every request in
+ * full was more than Market Demand needs). Each line's count is the length of
+ * the rows it carries, so a number always opens into exactly what it counted.
+ */
+export function groupDemandOutcomes(rows = []) {
+  const groups = new Map();
+  for (const row of rows) {
+    const tag = row.tag || demandRowTag(row);
+    const group = groups.get(tag.key) || { key: tag.key, label: tag.label, kind: tag.kind, rows: [] };
+    group.rows.push(row);
+    groups.set(tag.key, group);
+  }
+  return [...groups.values()]
+    .map(group => ({ ...group, count: group.rows.length }))
+    .sort((a, b) => outcomeRank(a) - outcomeRank(b) || b.count - a.count);
+}
+
+// What became of a booking, from the one stage rule (booking/_booking-stage.js).
 export function bookingOutcome(status, paymentStatus) {
-  const value = String(status || '').trim().toLowerCase();
-  if (value === BOOKING_STATUS.COMPLETED) return 'completed';
-  if (TERMINAL_BOOKING_STATUSES.includes(value)) return 'closed';
-  return isUnfinishedCheckout(value, paymentStatus) ? 'unpaid' : 'open';
+  const stage = bookingStage({ status, payment_status: paymentStatus });
+  if (stage === BOOKING_STAGE.COMPLETED || stage === BOOKING_STAGE.RETURN_VISIT) return 'completed';
+  if (stage === BOOKING_STAGE.CLOSED) return 'closed';
+  return stage === BOOKING_STAGE.PAYMENT_UNFINISHED ? 'unpaid' : 'open';
 }
 
 function normalizeDemandSignal(signal) {

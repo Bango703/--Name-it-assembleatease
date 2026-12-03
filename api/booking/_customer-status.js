@@ -1,6 +1,7 @@
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { awaitingReplacementPro } from './_easer-no-show.js';
 import { formatAppointmentDateShort } from './_appt-date.js';
+import { bookingStage, BOOKING_STAGE } from './_booking-stage.js';
 
 // "Arriving Tue, Oct 20, between 10:00 AM and 12:00 PM." The whole window the
 // customer booked, never only its start.
@@ -67,14 +68,14 @@ export function customerStatusLabel(b) {
  * Same fields as customerStatusLabel.
  */
 /**
- * A card checkout that never completed: the booking row exists (the owner sees
- * it as an attempt) but the card was never held. The customer's own list leaves
- * it out; a booking only appears there once it is real.
+ * A checkout that never completed: the booking row exists (the owner sees it
+ * as "Payment not finished") but nothing was paid. The customer's own list
+ * leaves it out; a booking only appears there once it is real. The stage is
+ * the shared one (booking/_booking-stage.js), so the owner and the customer
+ * are never told two different things.
  */
 export function customerCheckoutUnfinished(b) {
-  return b.status === BOOKING_STATUS.PENDING
-    && ['pending', 'failed'].includes(String(b.payment_status || ''))
-    && !!b.stripe_payment_intent_id;
+  return bookingStage(b) === BOOKING_STAGE.PAYMENT_UNFINISHED;
 }
 
 export const CUSTOMER_PROGRESS_STEPS = Object.freeze(['Booked', 'Pro confirmed', 'On the way', 'Arrived', 'Done']);

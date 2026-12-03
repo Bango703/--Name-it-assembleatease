@@ -3,7 +3,8 @@ import {
   TERMINAL_BOOKING_STATUSES,
   isTerminalBookingStatus,
 } from './_source-of-truth.js';
-import { isOpenCustomQuote } from './booking/_quote-state.js';
+import { bookingStage, BOOKING_STAGE } from './booking/_booking-stage.js';
+import { NOTIFICATION_SUCCESS_STATUSES } from './_notification-policy.js';
 
 /**
  * _stranded-bookings-core.js — the ONE answer to "which real bookings is nobody
@@ -58,10 +59,19 @@ export const WATCHED_ELSEWHERE = Object.freeze([
 // that a customer has already given up.
 export const STRANDED_AFTER_MINUTES = 45;
 
-/** Is this booking outside every other watcher, with nobody working on it? */
-export function isStranded(booking, { now = Date.now(), minutes = STRANDED_AFTER_MINUTES } = {}) {
+/**
+ * Is this booking outside every other watcher, with nobody working on it?
+ *
+ * `paymentEmailReached`: a payment email reached the customer. A checkout the
+ * customer has not paid is the customer's move, and cron/checkout-followup.js
+ * emails them a link; it is stranded only when that email never reached them
+ * (live, 2026-12-03: an unpaid Klarna checkout was mailed to the owner as a
+ * booking "nobody is working on", after the customer had been sent a link).
+ */
+export function isStranded(booking, { now = Date.now(), minutes = STRANDED_AFTER_MINUTES, paymentEmailReached = false } = {}) {
   if (!booking) return false;
   const status = String(booking.status || '').toLowerCase();
+  const stage = bookingStage(booking);
 
   // Finished, cancelled or refunded: nothing owed to anyone.
   if (isTerminalBookingStatus(status)) return false;
@@ -74,7 +84,9 @@ export function isStranded(booking, { now = Date.now(), minutes = STRANDED_AFTER
   // only the preliminary estimate. The owner's unpriced quotes are chased by
   // ops-alert in their own words (2026-10-28: Tyler Finn's Smart Home request
   // was reported here as a $353.98 paid booking dispatch had given up on).
-  if (isOpenCustomQuote(booking)) return false;
+  if (stage === BOOKING_STAGE.QUOTE_OPEN) return false;
+  // Waiting on the customer's payment, and the customer has the link to pay.
+  if (stage === BOOKING_STAGE.PAYMENT_UNFINISHED && paymentEmailReached) return false;
   // Another cron owns this state and is already chasing it.
   if (WATCHED_ELSEWHERE.includes(status)) return false;
 
@@ -88,6 +100,12 @@ export function strandedReason(booking) {
   const payment = String(booking?.payment_status || '').toLowerCase();
   const dispatch = String(booking?.dispatch_status || '').toLowerCase();
 
+  // The one case where nobody can work on it yet: the customer has not paid.
+  if (bookingStage(booking) === BOOKING_STAGE.PAYMENT_UNFINISHED) {
+    return payment === 'failed'
+      ? "The customer's payment did not go through, and no payment email has reached them."
+      : 'The customer has not finished paying, and no payment email has reached them.';
+  }
   if (dispatch === 'payment_hold' || payment === 'failed') {
     return 'The payment did not complete, so dispatch was paused and no Easer was ever offered this job.';
   }
@@ -118,7 +136,8 @@ export async function findStrandedBookings(sb, { now = Date.now(), minutes = STR
   const { data, error } = await sb
     .from('bookings')
     .select('id, ref, status, service, date, time, total_price, customer_name, customer_email, customer_phone, '
-      + 'assembler_id, payment_status, payment_method_type, dispatch_status, dispatch_paused, needs_manual_dispatch, source, is_test_booking, created_at')
+      + 'assembler_id, payment_status, payment_method_type, dispatch_status, dispatch_paused, needs_manual_dispatch, source, is_test_booking, created_at, '
+      + 'stripe_payment_intent_id')
     .not('status', 'in', `(${TERMINAL_BOOKING_STATUSES.join(',')})`)
     .is('assembler_id', null)
     .order('created_at', { ascending: false })
@@ -126,11 +145,30 @@ export async function findStrandedBookings(sb, { now = Date.now(), minutes = STR
 
   if (error) throw new Error(`stranded booking lookup failed: ${error.message || error}`);
 
+  const reached = await paymentEmailsReached(sb, (data || []).filter(b => bookingStage(b) === BOOKING_STAGE.PAYMENT_UNFINISHED));
   return (data || [])
-    .filter(b => isStranded(b, { now, minutes }))
+    .filter(b => isStranded(b, { now, minutes, paymentEmailReached: reached.has(b.id) }))
     .map(b => ({
       ...b,
       strandedReason: strandedReason(b),
       minutesStranded: Math.round((now - Date.parse(b.created_at)) / 60000),
     }));
+}
+
+/**
+ * Unpaid checkouts whose payment email reached the customer, or is queued to
+ * resend. An unreadable history throws: reporting a booking the customer was
+ * already asked to pay would be the false alarm this replaced.
+ */
+async function paymentEmailsReached(sb, bookings) {
+  const ids = bookings.map(b => b.id);
+  if (!ids.length) return new Set();
+  const { data, error } = await sb.from('notification_log')
+    .select('booking_id, status, next_attempt_at')
+    .eq('notification_type', 'payment_continuation')
+    .in('booking_id', ids);
+  if (error) throw new Error(`payment email lookup failed: ${error.message || error}`);
+  return new Set((data || [])
+    .filter(row => NOTIFICATION_SUCCESS_STATUSES.includes(row.status) || (row.status === 'failed' && row.next_attempt_at))
+    .map(row => row.booking_id));
 }

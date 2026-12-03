@@ -761,6 +761,12 @@ button.md-figure:hover { border-color: var(--c-brand); }
 .md-area-sub { font-size: 12px; color: var(--c-muted); }
 .md-area-off { margin-left: 6px; font-weight: 600; color: var(--c-soft); }
 .md-quiet { margin-top: 10px; font-size: 12px; color: var(--c-muted); }
+.md-outcomes { display: grid; gap: 6px; }
+.md-outcome { border: 1px solid var(--c-line); border-radius: var(--c-radius); padding: 0 10px; }
+.md-outcome summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; cursor: pointer; list-style: none; }
+.md-outcome summary::-webkit-details-marker { display: none; }
+.md-outcome-count { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--c-text); }
+.md-outcome[open] summary { border-bottom: 1px solid var(--c-line); }
 .md-quiet summary { cursor: pointer; font-weight: 600; color: var(--c-soft); }
 .md-quiet p { margin: 6px 0 0; line-height: 1.5; }
 .md-records-line { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--c-line); font-size: 12px; color: var(--c-muted); }

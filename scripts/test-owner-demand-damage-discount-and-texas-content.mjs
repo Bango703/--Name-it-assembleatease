@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseServiceLocation } from '../api/_booking-location.js';
-import { buildMarketRows, formatBookingSignal } from '../api/owner/market-demand.js';
+import { buildMarketRows, formatBookingSignal, demandRowTag } from '../api/owner/market-demand.js';
 import { discountFailure, loadDiscountEligibility } from '../api/owner/close-manual-balance-discount.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -108,9 +108,13 @@ assert.equal(bookingOutcome('cancelled', 'pending'), 'closed');
 assert.equal(isUnfinishedCheckout('pending', 'pending'), true);
 assert.match(marketApi, /!isUnfinishedCheckout\(signal\.status, signal\.paymentStatus\)\) return true/, 'the retry collapse uses the same rule');
 assert.match(marketApi, /function isManualAssignmentSignal[\s\S]{0,200}!isUnfinishedCheckout\(signal\.status, signal\.paymentStatus\)/, 'an unpaid checkout is not waiting for the owner to assign');
-assert.match(demandMap, /row\.outcome === 'unpaid' \? chip\('warn', 'Payment not finished'\)/);
-assert.match(demandMap, /unpaid \? 'Payment not finished' : 'Booked'/, 'the map dot says it too');
-assert.match(demandMap, /row\.outcome === 'closed' \? chip\('info', sentence\(row\.status\)\)/, 'a cancelled booking is tagged with its status');
+// The words are the server's (demandRowTag, from the shared booking stage);
+// the row chip and the map dot both draw them (test-booking-stage holds the rest).
+assert.equal(demandRowTag({ recordType: 'booking', outcome: 'unpaid', status: 'pending' }).label, 'Payment not finished');
+assert.deepEqual(demandRowTag({ recordType: 'booking', outcome: 'closed', status: 'cancelled' }), { key: 'closed_cancelled', label: 'Cancelled', kind: 'info' }, 'a cancelled booking is tagged with its status');
+assert.equal(demandRowTag({ recordType: 'booking', outcome: 'open', needsManualDispatch: true }).label, 'You assign');
+assert.match(demandMap, /var tag = row\.tag && !inGroup \? chip\(row\.tag\.kind, row\.tag\.label\) : '';/);
+assert.match(demandMap, /var label = row\.tag \? row\.tag\.label : '';/, 'the map dot says it too');
 assert.match(ownerUi, /openDemandBooking/);
 
 assert.match(damageUpload, /createOperationCase/);
