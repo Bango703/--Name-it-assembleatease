@@ -1,6 +1,7 @@
 ﻿import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { easerPayoutDueCents } from '../_source-of-truth.js';
+import { describeBookingStage, BOOKING_STAGE_FIELDS } from '../booking/_booking-stage.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -47,7 +48,7 @@ export default async function handler(req, res) {
         .eq('status', 'completed').gte('completed_at', yStart).lt('completed_at', yEnd),
       sb.from('bookings').select('id, ref').eq('is_test_booking', false)
         .eq('status', 'cancelled').gte('cancelled_at', yStart).lt('cancelled_at', yEnd),
-      sb.from('bookings').select('id').eq('is_test_booking', false).eq('status', 'pending'),
+      sb.from('bookings').select(['id', ...BOOKING_STAGE_FIELDS].join(', ')).eq('is_test_booking', false).eq('status', 'pending'),
       sb.from('profiles').select('id, full_name, email')
         .eq('role', 'assembler').eq('application_status', 'applied')
         .gte('created_at', yStart).lt('created_at', yEnd),
@@ -87,7 +88,7 @@ export default async function handler(req, res) {
       newBookings: newBookings || [],
       completedCount: (completedBookings || []).length,
       cancelledCount: (cancelledBookings || []).length,
-      pendingCount: (pendingAll || []).length,
+      notConfirmed: notConfirmedByStage(pendingAll || []),
       newApps: newApps || [],
       activeAssemblerCount: (activeAssemblers || []).length,
       revenue: revDisplay,
@@ -109,7 +110,23 @@ export default async function handler(req, res) {
   }
 }
 
-function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, pendingCount, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0 }) {
+/**
+ * Bookings not confirmed yet, by where they stand (booking/_booking-stage.js):
+ * an unpaid checkout is the customer's move, an open quote is a quote, and the
+ * rest are new. One number used to cover all three (owner, 2026-12-03).
+ */
+export function notConfirmedByStage(rows = []) {
+  const groups = new Map();
+  for (const row of rows) {
+    const stage = describeBookingStage(row);
+    const group = groups.get(stage.key) || { key: stage.key, label: stage.label, count: 0 };
+    group.count += 1;
+    groups.set(stage.key, group);
+  }
+  return { total: rows.length, stages: [...groups.values()].sort((a, b) => b.count - a.count) };
+}
+
+function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0 }) {
   const bookingRows = newBookings.length
     ? newBookings.map(b => `
       <tr>
@@ -183,9 +200,13 @@ function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCo
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px"><tr><td style="padding:14px 18px">
       <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px">
         <tr>
-          <td style="padding:4px 0;color:#71717a;width:50%">Pending Bookings (total)</td>
-          <td style="padding:4px 0;font-weight:600">${pendingCount} ${pendingCount > 5 ? '<span style="color:#dc2626">Action needed</span>' : ''}</td>
+          <td style="padding:4px 0;color:#71717a;width:50%">Not confirmed yet</td>
+          <td style="padding:4px 0;font-weight:600">${notConfirmed.total}</td>
         </tr>
+        ${notConfirmed.stages.map(stage => `<tr>
+          <td style="padding:2px 0 2px 12px;color:#71717a">${esc(stage.label)}</td>
+          <td style="padding:2px 0">${stage.count}</td>
+        </tr>`).join('')}
         <tr>
           <td style="padding:4px 0;color:#71717a">Active Easers</td>
           <td style="padding:4px 0;font-weight:600">${activeAssemblerCount}</td>

@@ -18,12 +18,15 @@ import { isBrowserExtensionNoise } from '../_runtime-noise.js';
 import { computeLeakageSignals } from '../booking/_leakage-signal.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
 import {
+  activeJobStage,
   buildActiveJobs,
   isOperationalBooking,
   operationalDate,
   operationalTime,
   orderByStartTime,
 } from './_active-jobs.js';
+import { BOOKING_STAGE } from '../booking/_booking-stage.js';
+import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -206,7 +209,9 @@ export default async function handler(req, res) {
   const thirtyMinAgo = new Date(now - 30 * 60 * 1000).toISOString();
   const twentyFourHoursAgo = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-  const bookingProjection = 'id, ref, is_test_booking, service, source, status, payment_status, payment_collected, amount_charged, refund_amount, payout_status, payout_review_status, assembler_due, pipeline_stage, customer_name, customer_email, customer_phone, date, time, return_visit_required, return_visit_date, return_visit_time, return_visit_completed_at, return_visit_completed_scope, return_visit_remaining_scope, address, service_zip, service_city, assembler_id, assembler_name, assembler_tier, assigned_at, assembler_accepted_at, checked_in_at, en_route_at, job_started_at, completed_at, authorization_capture_before, created_at, dispatch_offered_at, dispatch_status, dispatch_paused, needs_manual_dispatch, total_price, tax_amount, assemblecash_redeemed_cents, gift_card_applied_cents, review_reward_discount_cents, deposit_amount, stripe_payment_method_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, confirmed_by, quote_amount_cents, quote_sent_at, quote_expires_at, quote_approval_started_at, financial_operation_key, financial_operation_type, financial_operation_started_at, cancellation_reconciliation_required_at, cancellation_reconciliation_reason, financial_reconciliation_required_at, financial_reconciliation_reason, damage_review_status, damage_claim_opened_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_amount_cents, stripe_dispute_reason, stripe_dispute_opened_at, stripe_dispute_updated_at';
+  // Carries every column the shared booking stage reads (BOOKING_STAGE_FIELDS;
+  // test-booking-stage fails if one is missing).
+  const bookingProjection = 'id, ref, is_test_booking, service, source, status, payment_status, payment_method_type, payment_collected, amount_charged, refund_amount, payout_status, payout_review_status, assembler_due, pipeline_stage, customer_name, customer_email, customer_phone, date, time, return_visit_required, return_visit_date, return_visit_time, return_visit_completed_at, return_visit_completed_scope, return_visit_remaining_scope, address, service_zip, service_city, assembler_id, assembler_name, assembler_tier, assigned_at, assembler_accepted_at, checked_in_at, en_route_at, job_started_at, completed_at, authorization_capture_before, created_at, dispatch_offered_at, dispatch_status, dispatch_paused, needs_manual_dispatch, total_price, tax_amount, assemblecash_redeemed_cents, gift_card_applied_cents, review_reward_discount_cents, deposit_amount, stripe_payment_method_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, confirmed_by, quote_amount_cents, quote_sent_at, quote_expires_at, quote_approval_started_at, financial_operation_key, financial_operation_type, financial_operation_started_at, cancellation_reconciliation_required_at, cancellation_reconciliation_reason, financial_reconciliation_required_at, financial_reconciliation_reason, damage_review_status, damage_claim_opened_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_amount_cents, stripe_dispute_reason, stripe_dispute_opened_at, stripe_dispute_updated_at';
   const [bookingsRes, financialHoldsRes, easersRes, activeOffersRes, runtimeErrorsRes, failedNotificationsRes, cronErrorsRes, damageReportsRes, customerThreadRes] = await Promise.all([
     sb.from('bookings')
       .select(bookingProjection)
@@ -350,13 +355,19 @@ export default async function handler(req, res) {
     });
 
   // ── Categorize bookings ─────────────────────────────────────────
+  // Every category starts from the one stage rule (booking/_booking-stage.js),
+  // then splits by who moves it next. A job needing an Easer is staffed by
+  // dispatch, or by the owner's own account when the owner recorded it as paid
+  // offline.
+  const stageOf = b => activeJobStage(b);
+  const needsEaser = operationalBookings.filter(b => stageOf(b) === BOOKING_STAGE.NEEDS_EASER);
+  const dispatchNeedsEaser = needsEaser.filter(b => !isOwnerManualOfflineBooking(b));
   // unassigned: never dispatched, no active offers, not flagged manual
-  const unassigned = operationalBookings.filter(b =>
-    b.status === 'confirmed' && isBookingPaymentReadyForStaffing(b) && !b.assembler_id &&
+  const unassigned = dispatchNeedsEaser.filter(b =>
     !activeOfferBookingIds.has(b.id) && !b.dispatch_offered_at && !b.needs_manual_dispatch
   );
-  const ownerManualNeedsAssignment = operationalBookings
-    .filter(b => b.status === 'confirmed' && isOwnerManualOfflineBooking(b) && !b.assembler_id)
+  const ownerManualNeedsAssignment = needsEaser
+    .filter(b => isOwnerManualOfflineBooking(b))
     .map(b => ({ ...b, _dispatchState: 'owner_manual_assignment' }));
   // A completed test booking (the App Review job) took no real money, so it never
   // needs reconciling: listing it said "needing action" under "Nothing needs you".
@@ -375,31 +386,23 @@ export default async function handler(req, res) {
     .map(b => ({ ...b, _dispatchState: 'owner_manual_reconciliation' }));
 
   // awaitingDispatch: has live unexpired offers outstanding right now
-  const awaitingDispatch = operationalBookings
-    .filter(b =>
-      b.status === 'confirmed' && !b.assembler_id &&
-      isBookingPaymentReadyForStaffing(b) && activeOfferBookingIds.has(b.id) && !b.needs_manual_dispatch
-    )
+  const awaitingDispatch = dispatchNeedsEaser
+    .filter(b => activeOfferBookingIds.has(b.id) && !b.needs_manual_dispatch)
     .map(b => ({ ...b, _dispatchState: 'active_offers' }));
 
   // offersExpired: was dispatched but all offers expired/declined, not yet flagged manual
-  const offersExpired = operationalBookings
-    .filter(b =>
-      b.status === 'confirmed' && !b.assembler_id &&
-      isBookingPaymentReadyForStaffing(b) && !activeOfferBookingIds.has(b.id) && b.dispatch_offered_at && !b.needs_manual_dispatch
-    )
+  const offersExpired = dispatchNeedsEaser
+    .filter(b => !activeOfferBookingIds.has(b.id) && b.dispatch_offered_at && !b.needs_manual_dispatch)
     .map(b => ({ ...b, _dispatchState: 'offers_expired' }));
 
   // needsManual: max attempts reached or explicitly flagged for manual assignment
-  const needsManual = operationalBookings
-    .filter(b =>
-      b.status === 'confirmed' && isBookingPaymentReadyForStaffing(b) && !b.assembler_id && b.needs_manual_dispatch
-    )
+  const needsManual = dispatchNeedsEaser
+    .filter(b => b.needs_manual_dispatch)
     .map(b => ({ ...b, _dispatchState: 'needs_manual' }));
 
+  // Assigned and not yet accepted, on a job whose payment lets it be staffed.
   const awaitingAcceptance = operationalBookings.filter(b =>
-    b.assembler_id
-    && !b.assembler_accepted_at
+    stageOf(b) === BOOKING_STAGE.AWAITING_ACCEPT
     && b.status === 'confirmed'
     && (isBookingPaymentReadyForStaffing(b) || isOwnerManualOfflineBooking(b))
   );
@@ -416,21 +419,20 @@ export default async function handler(req, res) {
   // chip and the panel can never again describe different sets of jobs.
   const activeJobs = buildActiveJobs(operationalBookings);
 
+  // Not confirmed yet: an unpaid checkout, an open custom quote, or anything
+  // else received. Stages from the shared rule, so this panel and the owner's
+  // emails never name the same booking two ways.
   const pendingRows = operationalBookings.filter(b => b.status === 'pending');
-  const pendingPayment = pendingRows.filter(b => ['pending', 'failed'].includes(String(b.payment_status || '')));
-  const quoteNeedsPricing = pendingRows.filter(b => b.payment_status === 'card_saved');
-  const quoteAwaitingApproval = pendingRows.filter(b => b.payment_status === 'quote_pending_approval');
-  const quoteAuthorizationPending = pendingRows.filter(b => b.payment_status === 'quote_authorization_pending');
+  const pendingPayment = pendingRows.filter(b => stageOf(b) === BOOKING_STAGE.PAYMENT_UNFINISHED);
+  const openQuotes = pendingRows.filter(b => stageOf(b) === BOOKING_STAGE.QUOTE_OPEN);
+  const quoteNeedsPricing = openQuotes.filter(b => isQuoteAwaitingPrice(b));
+  const quoteAwaitingApproval = openQuotes.filter(b => b.payment_status === 'quote_pending_approval');
+  const quoteAuthorizationPending = openQuotes.filter(b => b.payment_status === 'quote_authorization_pending');
   const scheduledPaymentPending = operationalBookings.filter(b =>
     b.status === 'confirmed' && b.payment_status === 'card_saved'
   );
-  const pendingOther = pendingRows.filter(b => ![
-    'pending',
-    'failed',
-    'card_saved',
-    'quote_pending_approval',
-    'quote_authorization_pending',
-  ].includes(String(b.payment_status || '')));
+  // Every other unconfirmed booking, so each lands in exactly one pending panel.
+  const pendingOther = pendingRows.filter(b => ![BOOKING_STAGE.PAYMENT_UNFINISHED, BOOKING_STAGE.QUOTE_OPEN].includes(stageOf(b)));
 
   // Backward-compatible field consumed by the current owner page. Restrict it
   // to genuine standard payment recovery so quotes are never labeled as card
@@ -652,7 +654,7 @@ export default async function handler(req, res) {
   });
 
   // Stale unassigned (>2 hours old)
-  operationalBookings.filter(b => !b.assembler_id && b.status === 'confirmed' && isBookingPaymentReadyForStaffing(b)).forEach(b => {
+  dispatchNeedsEaser.forEach(b => {
     const age = (now_ts - new Date(b.created_at).getTime()) / 3600000;
     if (age > 2) alerts.push({
       type: 'unassigned_stale',
@@ -747,10 +749,11 @@ export default async function handler(req, res) {
   });
 
   // Today's jobs not yet assigned
-  const todayUnassigned = operationalBookings.filter(b =>
+  // A same-day job is chased only once its card hold is in place (or the owner
+  // recorded it as paid offline); a saved card still waiting for its hold is the
+  // payment panel's.
+  const todayUnassigned = needsEaser.filter(b =>
     operationalDate(b) === todayStr
-    && !b.assembler_id
-    && b.status === 'confirmed'
     && (isBookingPaymentReadyForDispatch(b) || isOwnerManualOfflineBooking(b))
   );
   todayUnassigned.forEach(b => alerts.push({

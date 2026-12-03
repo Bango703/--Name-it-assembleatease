@@ -6,7 +6,9 @@
 // two of them the same fact written twice.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bookingStage, describeBookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO } from '../api/booking/_booking-stage.js';
+import { bookingStage, describeBookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO, BOOKING_STAGE_FIELDS } from '../api/booking/_booking-stage.js';
+import { DISPATCH_HEALTH_BOOKING_SELECT } from '../api/owner/dispatch-health.js';
+import { notConfirmedByStage } from '../api/cron/daily-summary.js';
 import { activeJobStage, buildActiveJobs, ACTIVE_JOB_STAGE_ORDER } from '../api/owner/_active-jobs.js';
 import { isStranded, strandedReason, findStrandedBookings } from '../api/_stranded-bookings-core.js';
 import { bookingOutcome, demandRowTag, groupDemandOutcomes } from '../api/owner/market-demand.js';
@@ -107,6 +109,11 @@ const consumers = {
   'api/owner/market-demand.js': /import \{ bookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO \} from '\.\.\/booking\/_booking-stage\.js'/,
   'api/booking/_customer-status.js': /import \{ bookingStage, BOOKING_STAGE \} from '\.\/_booking-stage\.js'/,
   'api/cron/checkout-followup.js': /import \{ bookingStage, BOOKING_STAGE \} from '\.\.\/booking\/_booking-stage\.js'/,
+  // 2026-12-03, second pass (owner: "fix three"): Live Ops' own categories,
+  // dispatch health and the daily summary.
+  'api/owner/live-ops.js': /import \{ BOOKING_STAGE \} from '\.\.\/booking\/_booking-stage\.js'/,
+  'api/owner/_dispatch-health.js': /import \{ bookingStage, BOOKING_STAGE \} from '\.\.\/booking\/_booking-stage\.js'/,
+  'api/cron/daily-summary.js': /import \{ describeBookingStage, BOOKING_STAGE_FIELDS \} from '\.\.\/booking\/_booking-stage\.js'/,
 };
 for (const [file, pattern] of Object.entries(consumers)) {
   const src = read(file);
@@ -116,20 +123,72 @@ for (const [file, pattern] of Object.entries(consumers)) {
 assert.doesNotMatch(read('api/_stranded-bookings-core.js'), /isOpenCustomQuote/, 'the stranded rule takes "open quote" from the stage too');
 assert.equal(activeJobStage({ status: 'confirmed', payment_status: 'failed', total_price: 100 }), S.PAYMENT_HOLD, 'Live Ops is the shared stage');
 assert.ok(ACTIVE_JOB_STAGE_ORDER.includes(S.PAYMENT_HOLD));
+{
+  // Live Ops: every "needs an Easer" and pending panel starts from the stage.
+  const liveOps = read('api/owner/live-ops.js');
+  assert.match(liveOps, /const needsEaser = operationalBookings\.filter\(b => stageOf\(b\) === BOOKING_STAGE\.NEEDS_EASER\);/);
+  for (const name of ['unassigned', 'awaitingDispatch', 'offersExpired', 'needsManual']) {
+    assert.match(liveOps, new RegExp(`const ${name} = dispatchNeedsEaser`), `${name} starts from the stage`);
+  }
+  assert.match(liveOps, /const ownerManualNeedsAssignment = needsEaser/);
+  assert.match(liveOps, /const todayUnassigned = needsEaser\.filter/);
+  assert.match(liveOps, /dispatchNeedsEaser\.forEach\(b => \{\s*const age/, 'the stale-unassigned alert too');
+  assert.match(liveOps, /const pendingPayment = pendingRows\.filter\(b => stageOf\(b\) === BOOKING_STAGE\.PAYMENT_UNFINISHED\);/);
+  assert.match(liveOps, /const openQuotes = pendingRows\.filter\(b => stageOf\(b\) === BOOKING_STAGE\.QUOTE_OPEN\);/);
+  assert.doesNotMatch(liveOps, /b\.status === 'confirmed' && isBookingPaymentReadyForStaffing\(b\) && !b\.assembler_id/,
+    'no category re-derives "needs an Easer"');
+}
+{
+  // Dispatch health: unassigned means waiting for an Easer, by the stage.
+  assert.match(read('api/owner/_dispatch-health.js'), /\.filter\(b => bookingStage\(b\) === BOOKING_STAGE\.NEEDS_EASER\)/);
+  // Daily summary: the not-confirmed number is split by stage, each line counted.
+  const summary = notConfirmedByStage([
+    { status: 'pending', payment_status: 'pending', stripe_payment_intent_id: 'pi_1' },
+    { status: 'pending', payment_status: 'card_saved' },
+    { status: 'pending', payment_status: 'quote_pending_approval' },
+  ]);
+  assert.equal(summary.total, 3);
+  assert.deepEqual(summary.stages.map(g => [g.label, g.count]), [['Custom quote', 2], ['Payment not finished', 1]]);
+  assert.equal(summary.stages.reduce((n, g) => n + g.count, 0), summary.total, 'the lines add up to the total');
+  const dailySrc = read('api/cron/daily-summary.js');
+  assert.doesNotMatch(dailySrc, /Pending Bookings \(total\)|pendingCount > 5/, 'no single mixed number, no arbitrary "Action needed"');
+}
 
 // ── 4b. A surface that uses a stage beyond "unpaid" selects what it reads ───
 // (2026-09-22: a requirement computed from a column the query never selected
 // was "unmet" for every Easer.) Live Ops tells payment_hold from needs_easer,
 // so its query carries every payment field the staffing rule reads.
 {
+  // BOOKING_STAGE_FIELDS is complete: every booking column the stage's rules
+  // read, taken from their source, is on the list.
+  const bodyOf = (file, name) => {
+    const src = read(file);
+    const start = src.indexOf(`export function ${name}(`);
+    assert.ok(start >= 0, `${name} in ${file}`);
+    const end = src.indexOf('\n}\n', start);
+    assert.ok(end > start, `end of ${name}`);
+    return src.slice(start, end + 2).replace(/\/\/.*$/gm, '');
+  };
+  const ruleSources = [
+    bodyOf('api/booking/_booking-stage.js', 'bookingStage'),
+    bodyOf('api/_source-of-truth.js', 'describeDispatchPaymentBlock'),
+    bodyOf('api/booking/_quote-state.js', 'isQuoteAwaitingPrice'),
+    bodyOf('api/booking/_quote-state.js', 'isOpenCustomQuote'),
+    bodyOf('api/_owner-easer.js', 'isOwnerManualBooking'),
+    bodyOf('api/_owner-easer.js', 'isOwnerManualOfflineBooking'),
+  ].join('\n');
+  const read_ = new Set([...ruleSources.matchAll(/\bbooking\??\.([a-z_]+)/g)].map(m => m[1]));
+  for (const field of read_) assert.ok(BOOKING_STAGE_FIELDS.includes(field), `BOOKING_STAGE_FIELDS lists ${field}, which the stage's rules read`);
+  assert.ok(read_.size >= 15, 'the rules were found and read');
+
+  // Every query whose rows are staged beyond "unpaid" selects all of them.
   const liveOps = read('api/owner/live-ops.js');
   const projection = (liveOps.match(/const bookingProjection = '([^']+)'/) || [])[1] || '';
   const selected = new Set(projection.split(',').map(f => f.trim()));
-  for (const field of ['status', 'payment_status', 'source', 'assembler_id', 'assembler_accepted_at', 'return_visit_required',
-    'total_price', 'confirmed_by', 'stripe_payment_intent_id', 'stripe_payment_method_id', 'stripe_deposit_intent_id', 'deposit_amount',
-    'financial_reconciliation_required_at', 'cancellation_reconciliation_required_at', 'stripe_dispute_id', 'stripe_dispute_status']) {
-    assert.ok(selected.has(field), `Live Ops selects ${field}, which the stage reads`);
-  }
+  for (const field of BOOKING_STAGE_FIELDS) assert.ok(selected.has(field), `Live Ops selects ${field}, which the stage reads`);
+  const health = new Set(DISPATCH_HEALTH_BOOKING_SELECT.split(', '));
+  for (const field of BOOKING_STAGE_FIELDS) assert.ok(health.has(field), `dispatch health selects ${field}`);
+  assert.match(read('api/cron/daily-summary.js'), /select\(\['id', \.\.\.BOOKING_STAGE_FIELDS\]\.join\(', '\)\)/, 'the daily summary selects them');
   // ops-alert selects no payment fields, so it may only ask the unpaid-checkout question.
   const ops = read('api/cron/ops-alert.js');
   assert.match(ops, /bookingStage\(b\) === BOOKING_STAGE\.PAYMENT_UNFINISHED/);
@@ -164,4 +223,4 @@ assert.doesNotMatch(map, /row\.outcome === 'unpaid' \? chip/, 'the browser keeps
 assert.doesNotMatch(map, /'Payment not finished'|: 'Booked'/, 'nor the outcome words: the row chip and the map dot both draw row.tag');
 assert.match(map, /market\.outcomeGroups/, 'the area panel draws the server groups');
 
-console.log('PASS booking stage: one rule names where every booking stands, and Live Ops, the owner email, Market Demand, the customer list and the checkout follow-up all read it.');
+console.log('PASS booking stage: one rule names where every booking stands; Live Ops and its alerts, dispatch health, the daily summary, the owner emails, Market Demand, the customer list and the checkout follow-up all read it, from queries that select every column it reads.');

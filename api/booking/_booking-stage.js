@@ -58,6 +58,21 @@ export const BOOKING_STAGE_INFO = Object.freeze({
   received: Object.freeze({ label: 'Received', kind: 'info', waitingOn: 'owner' }),
 });
 
+/**
+ * Every column bookingStage reads. A query whose rows are staged selects all of
+ * them (2026-09-22: a rule read a column its query never selected, and was
+ * wrong for every row). test-booking-stage checks each such query.
+ */
+export const BOOKING_STAGE_FIELDS = Object.freeze([
+  'status', 'payment_status', 'payment_method_type', 'source',
+  'assembler_id', 'assembler_accepted_at', 'return_visit_required',
+  'total_price', 'confirmed_by', 'stripe_payment_intent_id', 'stripe_payment_method_id',
+  'stripe_deposit_intent_id', 'deposit_amount',
+  'financial_operation_key', 'financial_operation_type', 'financial_operation_started_at',
+  'financial_reconciliation_required_at', 'cancellation_reconciliation_required_at',
+  'stripe_dispute_id', 'stripe_dispute_status',
+]);
+
 /** The stage key for a booking row. */
 export function bookingStage(booking) {
   const status = String(booking?.status || '').trim().toLowerCase();

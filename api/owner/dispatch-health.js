@@ -8,13 +8,17 @@ import { SERVICE_MARKETS } from '../_source-of-truth.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
 import { EASER_READINESS_FIELDS } from '../_easer-readiness-select.js';
 import { buildDispatchHealth, marketPrefixes } from './_dispatch-health.js';
+import { BOOKING_STAGE_FIELDS } from '../booking/_booking-stage.js';
 
-export const DISPATCH_HEALTH_BOOKING_SELECT = [
+// Plus every column the shared booking stage reads, so "unassigned" is the
+// stage's verdict on complete rows (booking/_booking-stage.js).
+export const DISPATCH_HEALTH_BOOKING_SELECT = [...new Set([
   'id', 'ref', 'service', 'service_city', 'service_zip', 'status', 'date', 'time',
   'created_at', 'confirmed_at', 'assigned_at', 'assembler_accepted_at', 'assembler_id',
   'needs_manual_dispatch', 'dispatch_paused', 'cancel_reason', 'decline_reason',
   'completed_at', 'is_test_booking',
-].join(', ');
+  ...BOOKING_STAGE_FIELDS,
+])].join(', ');
 
 export const DISPATCH_HEALTH_EASER_SELECT = ['id', 'zip', 'role', ...EASER_READINESS_FIELDS].join(', ');
 

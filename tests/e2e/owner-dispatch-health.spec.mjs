@@ -12,7 +12,7 @@ import { buildDispatchHealth } from '../../api/owner/_dispatch-health.js';
 
 const NOW = Date.parse('2026-11-18T23:00:00Z');
 const iso = (minutesAgo) => new Date(NOW - minutesAgo * 60000).toISOString();
-const row = (over) => ({ is_test_booking: false, needs_manual_dispatch: false, dispatch_paused: false, cancel_reason: null, decline_reason: null, completed_at: null, assigned_at: null, assembler_accepted_at: null, assembler_id: null, ...over });
+const row = (over) => ({ is_test_booking: false, needs_manual_dispatch: false, dispatch_paused: false, payment_status: 'authorized', stripe_payment_intent_id: 'pi_test', total_price: 12000, cancel_reason: null, decline_reason: null, completed_at: null, assigned_at: null, assembler_accepted_at: null, assembler_id: null, ...over });
 const bookings = [
   row({ id: 'b1', ref: 'AAE-TESTKATY01', service: 'Wooden catio assembly and wall mounting', service_city: 'Katy', service_zip: '77449', status: 'completed', date: '2026-10-26', time: '1:00 PM - 3:00 PM', created_at: iso(34000), confirmed_at: iso(34000), assigned_at: iso(33990), assembler_accepted_at: iso(33988), assembler_id: 'e1', completed_at: iso(31000) }),
   row({ id: 'b2', ref: 'AAE-TESTSPRING2', service: 'Outdoor & Playsets', service_city: 'Spring', service_zip: '77389', status: 'completed', date: '2026-11-08', time: '8:00 AM – 10:00 AM', created_at: iso(18000), confirmed_at: iso(18000), assigned_at: iso(17000), assembler_accepted_at: iso(16942), assembler_id: 'e1', completed_at: iso(14000) }),
