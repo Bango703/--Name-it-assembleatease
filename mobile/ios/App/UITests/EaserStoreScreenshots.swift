@@ -66,7 +66,8 @@ final class EaserStoreScreenshots: XCTestCase {
         let offer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mounting & Hanging")).firstMatch
         if offer.waitForExistence(timeout: 10) {
             offer.tap()
-            sleep(3)
+            // The first map of a run needs a few seconds to draw its tiles.
+            sleep(8)
             save("02-offer")
             app.navigationBars.buttons.element(boundBy: 0).tap()
             sleep(1)
