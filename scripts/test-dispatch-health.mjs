@@ -6,15 +6,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildDispatchHealth, zipInMarket } from '../api/owner/_dispatch-health.js';
-import { createDispatchHealthHandler, DISPATCH_HEALTH_EASER_SELECT } from '../api/owner/dispatch-health.js';
+import { createDispatchHealthHandler, DISPATCH_HEALTH_EASER_SELECT, DISPATCH_HEALTH_BOOKING_SELECT } from '../api/owner/dispatch-health.js';
 import { EASER_READINESS_FIELDS } from '../api/_easer-readiness-select.js';
+import { BOOKING_STAGE_FIELDS } from '../api/booking/_booking-stage.js';
 
 let passed = 0;
 async function check(name, fn) { await fn(); passed++; console.log(`PASS  ${name}`); }
 
 const NOW = Date.parse('2026-11-18T18:00:00Z');
 const iso = (minutesAgo) => new Date(NOW - minutesAgo * 60000).toISOString();
-const base = { is_test_booking: false, needs_manual_dispatch: false, dispatch_paused: false };
+// A held card, like every confirmed booking that is waiting for an Easer.
+const base = { is_test_booking: false, needs_manual_dispatch: false, dispatch_paused: false, payment_status: 'authorized', stripe_payment_intent_id: 'pi_x', total_price: 12000 };
 
 const strained = [
   { ...base, id: 'a', ref: 'AAE-A', service: 'Mounting & Hanging', service_city: 'Katy', service_zip: '77494', status: 'completed', date: '2026-11-10', time: '10:00 AM', created_at: iso(12000), confirmed_at: iso(11990), assembler_accepted_at: iso(11984), assembler_id: 'e1', completed_at: iso(8000) },
@@ -122,6 +124,16 @@ await check('the endpoint is owner-only, reads only, and names unknowns instead 
   assert.equal(res.body.market, 'houston');
   assert.equal(res.body.summary.readyEasers, 1);
   assert.equal(res.headers['Cache-Control'], 'private, no-store');
+});
+
+await check('a confirmed job whose payment is not ready waits on the customer, not on dispatch', async () => {
+  const hold = { ...base, id: 'h', ref: 'AAE-HOLD', service: 'Furniture Assembly', service_city: 'Houston', service_zip: '77002', status: 'confirmed', date: '2026-11-19', created_at: iso(200), confirmed_at: iso(190), assembler_id: null, payment_status: 'failed' };
+  const r = buildDispatchHealth({ bookings: [...strained, hold], offers: strainedOffers, easers: [{ id: 'e1', isReady: true }], now: NOW });
+  assert.deepEqual(r.unassigned.map(x => x.ref), ['AAE-B'], 'the shared stage decides "unassigned"');
+});
+
+await check('the stage is judged from every column it reads', async () => {
+  for (const field of BOOKING_STAGE_FIELDS) assert.ok(DISPATCH_HEALTH_BOOKING_SELECT.split(', ').includes(field), field);
 });
 
 await check('readiness is judged from every readiness field', async () => {

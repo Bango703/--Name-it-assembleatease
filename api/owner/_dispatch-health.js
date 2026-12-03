@@ -7,6 +7,7 @@
 // length of a list this module also returns (CLAUDE.md, count = list), and
 // every rate names the rows it was computed from.
 import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, SERVICE_MARKETS } from '../_source-of-truth.js';
+import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
 
 export const DISPATCH_HEALTH_WINDOW_DAYS = 30;
 
@@ -126,9 +127,11 @@ export function buildDispatchHealth({ bookings = [], offers = [], easers = [], m
     firstAttempt.set(o.booking_id, cur || o.offer_status === DISPATCH_OFFER_STATUS.ACCEPTED);
   }
 
-  // Live lists (not windowed): what needs action now.
+  // Live lists (not windowed): what needs action now. A job waiting for an
+  // Easer, by the shared stage: a confirmed job whose payment is not ready is
+  // waiting on the customer, not on dispatch, and Live Ops shows it there.
   const unassigned = inMarket
-    .filter(b => b.status === BOOKING_STATUS.CONFIRMED && !b.assembler_id)
+    .filter(b => bookingStage(b) === BOOKING_STAGE.NEEDS_EASER)
     .map(b => {
       const appt = appointmentMs(b);
       const hoursToAppointment = appt == null ? null : Math.round((appt - nowMs) / 3600000);

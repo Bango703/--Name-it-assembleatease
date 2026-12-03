@@ -10,6 +10,8 @@ import * as ownerEaser from '../api/_owner-easer.js';
 import * as activeJobs from '../api/owner/_active-jobs.js';
 import * as leakage from '../api/booking/_leakage-signal.js';
 import * as arrival from '../api/booking/_arrival-follow-up.js';
+import * as bookingStageRules from '../api/booking/_booking-stage.js';
+import * as quoteState from '../api/booking/_quote-state.js';
 
 // Real route handlers and canonical helpers, with only the database/auth/clock
 // boundary substituted. Projection is honored: an unselected field stays absent.
@@ -67,7 +69,7 @@ function harness(source, booking, options = {}) {
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
   const context = vm.createContext({
     console, Date: Clock, process: { env: { VERCEL_ENV: 'production' } },
-    ...truth, ...locations, ...appointments, ...authorization, ...bookingWindow, ...ownerEaser, ...activeJobs, ...leakage, ...arrival,
+    ...truth, ...locations, ...appointments, ...authorization, ...bookingWindow, ...ownerEaser, ...activeJobs, ...leakage, ...arrival, ...bookingStageRules, ...quoteState,
     getSupabase: () => ({ from: table => new Query(table) }),
     verifyOwner: () => options.authorized !== false,
     logActivity: async (_sb, event) => { calls.activity.push(event); },

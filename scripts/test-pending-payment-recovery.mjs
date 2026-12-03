@@ -229,9 +229,11 @@ assert.match(staleBooking, /reconciliationIssues/);
 assert.match(liveOps, /LIVE_OPS_ESSENTIAL_DATA_UNAVAILABLE/);
 assert.match(liveOps, /return res\.status\(503\)/);
 assert.match(liveOps, /const pendingPayment = pendingRows\.filter/);
-assert.match(liveOps, /const quoteNeedsPricing = pendingRows\.filter/);
-assert.match(liveOps, /const quoteAwaitingApproval = pendingRows\.filter/);
-assert.match(liveOps, /const quoteAuthorizationPending = pendingRows\.filter/);
+// Quotes are the shared stage's open quotes, split by where each one stands.
+assert.match(liveOps, /const openQuotes = pendingRows\.filter/);
+assert.match(liveOps, /const quoteNeedsPricing = openQuotes\.filter/);
+assert.match(liveOps, /const quoteAwaitingApproval = openQuotes\.filter/);
+assert.match(liveOps, /const quoteAuthorizationPending = openQuotes\.filter/);
 assert.match(liveOps, /const pendingConfirm = pendingPayment/);
 assert.match(liveOps, /payment_state_mismatch/);
 assert.match(liveOps, /isBookingPaymentReadyForDispatch/);
