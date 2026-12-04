@@ -39,5 +39,8 @@ Read from the code and checked against production (read-only). The 23 closed boo
 - **AAE-MRJAEH07** (internal test booking, July): its open, unpaid Stripe payment (`requires_payment_method`, $0 held, $0 received) was cancelled and the booking set to `authorization_released`, with a financial audit row and a timeline entry. A sweep of all 26 closed bookings with a Stripe payment found none still open.
 - **Payment link already sent:** the owner's button shows when the last link was sent and whether it arrived, and reads "Resend Secure Payment Link" once one did (`_payment_link_last` from `api/booking/list.js`).
 
+## Live result
+At 12:00:31 PM Central, 31 seconds into the appointment window, the checkout job closed AAE-SWYEKDE7TW on its own: status declined ("The appointment time passed before payment was finished"), the Klarna payment canceled in Stripe, and the customer's "Booking closed ... Nothing was charged" email delivered at 12:00:32. Both job runs since were ok.
+
 ## Guard
 `scripts/test-unpaid-booking-lifecycle.mjs` (in `npm run test:launch:recent`) and `tests/e2e/owner-unpaid-booking.spec.mjs`.
