@@ -7,14 +7,18 @@ import {
 } from '../_partners.js';
 import { PARTNER_SEED_LEADS } from './_partner-leads-seed.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
+import { readAllRows } from '../_paged-read.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROW_LIMIT = 2000;
 const MIGRATION_MESSAGE = 'The partner list is not set up yet. Run migration 104 in Supabase, then refresh.';
 
 async function readPartners(sb) {
-  const { data, error } = await sb.from('partner_leads').select('*')
-    .order('rank', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false }).limit(ROW_LIMIT);
+  // Every partner, page by page: one read stops at 1,000 rows (2026-12-03,
+  // the list passed 1,000 when Houston, Dallas-Fort Worth and San Antonio were added).
+  const { data, error } = await readAllRows(() => sb.from('partner_leads').select('*')
+    .order('rank', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false }).order('id', { ascending: true }),
+  { max: ROW_LIMIT * 25 });
   if (error) return { error };
   return { rows: data || [] };
 }

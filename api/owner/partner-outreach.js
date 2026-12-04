@@ -1,6 +1,7 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { mailboxConfig } from '../_outreach-mailbox.js';
+import { readAllRows } from '../_paged-read.js';
 import { OUTREACH_STATES, dailySendCap, chicagoDayStartIso, isSendingWindow } from '../_outreach-facts.js';
 
 /**
@@ -41,7 +42,7 @@ export function createPartnerOutreachHandler({ supabase = getSupabase, authorize
     if (controlError) return res.status(200).json({ ready: false, setup: 'Run migration 136 in Supabase, then refresh.' });
 
     const [leadsRes, recentRes, todayRes] = await Promise.all([
-      sb.from('partner_leads').select('id, name, kind, city, stage, outreach_state, email, contact_name, next_touch_at, last_reply_at, outreach_error, research').limit(5000),
+      readAllRows(() => sb.from('partner_leads').select('id, name, kind, city, stage, outreach_state, email, contact_name, next_touch_at, last_reply_at, outreach_error').order('id', { ascending: true })),
       sb.from('partner_outreach_messages')
         .select('id, partner_id, direction, step, status, subject, body, classification, sent_at, received_at, send_after, created_at, error')
         .in('status', ['sent', 'received', 'failed']).order('created_at', { ascending: false }).limit(40),

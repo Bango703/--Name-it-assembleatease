@@ -99,13 +99,16 @@ export function createPartnerOutreach({
         .eq('outreach_state', 'ready').eq('stage', 'to_contact').is('opted_out_at', null)
         .order('rank', { ascending: true, nullsFirst: false }).limit(1000);
       if (readyError) throw readyError;
-      // Every partner with an intro already written (one row each; a list of a
-      // thousand ids in the query would overrun the request).
-      const { data: written, error: writtenError } = (readyPool || []).length
-        ? await sb.from('partner_outreach_messages').select('partner_id').eq('direction', 'out').eq('step', 'intro').limit(10000)
-        : { data: [], error: null };
-      if (writtenError) throw writtenError;
-      const hasIntro = new Set((written || []).map(r => r.partner_id));
+      // Which of them already have an intro written, asked in batches of 150 ids:
+      // short enough for the request URL, and complete however long the list grows.
+      const poolIds = (readyPool || []).map(p => p.id);
+      const hasIntro = new Set();
+      for (let i = 0; i < poolIds.length; i += 150) {
+        const { data: written, error: writtenError } = await sb.from('partner_outreach_messages').select('partner_id')
+          .eq('direction', 'out').eq('step', 'intro').in('partner_id', poolIds.slice(i, i + 150));
+        if (writtenError) throw writtenError;
+        for (const r of written || []) hasIntro.add(r.partner_id);
+      }
       const waiting = (readyPool || []).filter(p => !hasIntro.has(p.id) && p.email
         && !(p.outreach_error && Date.parse(p.researched_at || 0) > started - RETRY_AFTER_MS));
       const ready = pickAcrossMetros(waiting, WRITE_PER_RUN, turn);

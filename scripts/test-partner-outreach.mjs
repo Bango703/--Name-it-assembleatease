@@ -183,6 +183,7 @@ function fakeDb(tables) {
       or() { return q; },
       order() { return q; },
       limit(n) { st.limit = n; return q; },
+      range(a, b) { st.range = [a, b]; return q; },
       maybeSingle() { st.single = true; return q; },
       update(p) { st.op = 'update'; st.payload = p; return q; },
       insert(p) { st.op = 'insert'; st.payload = p; return q; },
@@ -207,6 +208,7 @@ function fakeDb(tables) {
           }
           if (st.join) rows = rows.map(r => ({ ...r, partner: (tables.partner_leads || []).find(p => p.id === r.partner_id) }));
           if (st.limit != null) rows = rows.slice(0, st.limit);
+          if (st.range) rows = rows.slice(st.range[0], st.range[1] + 1);
           if (st.head) return Promise.resolve({ count: rows.length, error: null }).then(resolve, reject);
           return Promise.resolve({ data: st.single ? (rows[0] || null) : rows, error: null }).then(resolve, reject);
         } catch (e) { return Promise.reject(e).then(resolve, reject); }
@@ -507,6 +509,33 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   const cron = read('api/cron/partner-outreach.js');
   assert.match(cron, /const fresh = pickAcrossMetros\(freshPool \|\| \[\], RESEARCH_PER_RUN, turn\);/, 'research rotates between metros');
   assert.match(cron, /const ready = pickAcrossMetros\(waiting, WRITE_PER_RUN, turn\);/, 'and so does writing');
+  ok();
+}
+
+// ── 13. Lists past 1,000 rows are read whole (2026-12-03: 1,196 partners) ───
+{
+  const { readAllRows, PAGE_SIZE } = await import('../api/_paged-read.js');
+  const all = Array.from({ length: 2500 }, (_, i) => ({ id: i }));
+  const ranges = [];
+  const pager = () => ({ range: async (a, b) => { ranges.push([a, b]); return { data: all.slice(a, b + 1), error: null }; } });
+  const whole = await readAllRows(pager);
+  assert.equal(whole.data.length, 2500, 'every row, not the first 1,000');
+  assert.deepEqual(ranges, [[0, 999], [1000, 1999], [2000, 2999]]);
+  assert.equal(PAGE_SIZE, 1000);
+  let n = 0;
+  const failing = () => ({ range: async () => (n++ ? { data: null, error: { message: 'down' } } : { data: all.slice(0, 1000), error: null }) });
+  const partial = await readAllRows(failing);
+  assert.deepEqual([partial.data.length, partial.error.message], [0, 'down'], 'a failed page fails the read, never a partial list');
+  const huge = await readAllRows(() => ({ range: async (a, b) => ({ data: Array.from({ length: b - a + 1 }, (_, i) => ({ id: a + i })), error: null }) }), { max: 3000 });
+  assert.equal(huge.data.length, 0);
+  assert.match(huge.error.message, /refusing to return a partial list/);
+  for (const [file, pattern] of [
+    ['api/owner/partners.js', /readAllRows\(\(\) => sb\.from\('partner_leads'\)/],
+    ['api/owner/partner-outreach.js', /readAllRows\(\(\) => sb\.from\('partner_leads'\)/],
+    ['api/cron/partner-inbox.js', /readAllRows\(\(\) => sb\.from\('partner_outreach_messages'\)/],
+    ['scripts/import-partner-leads.mjs', /\.range\(from, from \+ 999\)/],
+  ]) assert.match(read(file), pattern, `${file} reads the whole list`);
+  assert.match(read('api/cron/partner-outreach.js'), /\.in\('partner_id', poolIds\.slice\(i, i \+ 150\)\)/, 'intros checked in batches that fit the request');
   ok();
 }
 
