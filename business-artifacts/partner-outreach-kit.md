@@ -1,5 +1,7 @@
 # Partner Outreach Kit — Move-In / Referral Channel
 
+> **Retired templates (2026-12-03).** Partner emails are now researched, written and sent by the outreach agents (`api/_outreach-*.js`, Partners > Outreach) in the business's voice: "we", never "I", never a person's name. The email and call templates below were written as one person and are kept only as history. Do not send them.
+
 **Goal:** land the first 25 jobs through people who already stand next to customers at the exact moment they need assembly — not ads. One relationship (a property manager, a realtor, a furniture store) can send more jobs than 50 blog posts. Work **one** channel for 30 days before adding a second.
 
 **Why this channel fits us:** our Room-Ready Bundles and Move-In Pass are built for people who just bought furniture and have no tools. That is precisely the moment a mover, realtor, or apartment manager is standing in the room.

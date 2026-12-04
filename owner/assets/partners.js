@@ -3,30 +3,7 @@
 // /api/owner/partners (api/_partners.js owns the rules). This file renders them.
 (function() {
   'use strict';
-  var SIGN = 'Travis\nAssembleAtEase\n(979) 232-5139\nassembleatease.com';
-  var TEMPLATES = {
-    A: function(p) { return { subject: 'A move-in perk for your new tenants (costs you nothing)', body:
-      'Hi ' + p.name + ' team,\n\nI run AssembleAtEase, a local furniture assembly, TV mounting, and home-setup service. Move-in week is stressful. New tenants have furniture and a TV to deal with and rarely the tools or time.\n\n' +
-      "I'd like to be your simple hand-off for that. Upfront flat pricing, reviewed local pros, and the customer's card isn't charged until the job is finished right. No cost or contract for your office. I can leave a few cards at your leasing desk, or you can drop this link in your move-in packet:\n\n" + p.bookingLink +
-      '\n\nCould I stop by this week and leave a few cards?\n\n' + SIGN }; },
-    B: function(p) { return { subject: 'A closing gift your clients will actually use', body:
-      'Hi ' + p.name + ' team,\n\nCongrats on your recent closings. I run AssembleAtEase, local furniture assembly and home setup. New homeowners always have things to build and mount and no time to do it.\n\n' +
-      "A lot of agents hand our card to buyers at closing as a welcome-home gesture. Upfront flat price, reviewed pros, and the card isn't charged until it's done right. It makes you look thoughtful and costs nothing. Here is a link you can share with your buyers:\n\n" + p.bookingLink +
-      '\n\nWant me to drop off a small stack of cards for your closing folders?\n\n' + SIGN }; },
-    C: function(p) { return { subject: 'The hand-off after your trucks leave', body:
-      'Hi ' + p.name + " team,\n\nYour crews move it in. We put it together. AssembleAtEase does furniture assembly, TV mounting, and setup, so your customers aren't staring at a pile of boxes after you leave. We never touch the moving side; we're the next step.\n\n" +
-      'Here is a link your crews can share with customers:\n\n' + p.bookingLink +
-      '\n\nHappy to send referrals your way too. Can I leave cards with your dispatcher?\n\n' + SIGN }; },
-    D: function(p) { return { subject: 'For customers who ask who can put it together', body:
-      'Hi ' + p.name + " team,\n\nI run AssembleAtEase, a local furniture assembly and home-setup service. Customers often ask at checkout who can build what they just bought. We'd like to be your answer.\n\n" +
-      "Upfront flat pricing, reviewed local pros, and the customer's card isn't charged until the job is finished right. Nothing for your store to manage or pay. I'd leave a small stack of cards at your register, or you could include this link with delivery:\n\n" + p.bookingLink +
-      '\n\nCould I stop by this week?\n\n' + SIGN }; },
-  };
-  function script(p) {
-    return "Hi, I run AssembleAtEase, a local assembly and setup service. When your customers move in or buy furniture, they usually have furniture, a TV, maybe a treadmill, and no tools and no time. We handle all of it, upfront flat price, and their card isn't charged until the job's done right. I'd love to be the person you point them to. It makes you look good and costs you nothing. Can I leave a few cards at your desk?\n\nTheir booking link:\n" + p.bookingLink;
-  }
-
-  var state = { data: null, loading: false, selected: null, stage: 'all', kind: 'all', city: 'all', q: '', focus: null, pitch: 'email', limit: 80, badgeStarted: false, error: null };
+  var state = { data: null, loading: false, selected: null, stage: 'all', kind: 'all', city: 'all', q: '', focus: null, limit: 80, badgeStarted: false, error: null };
   function el(id) { return document.getElementById(id); }
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function headers(json) { var h = typeof window._ownerHeaders === 'function' ? window._ownerHeaders() : {}; return json ? Object.assign({}, h, { 'Content-Type': 'application/json' }) : h; }
@@ -141,9 +118,8 @@
   function renderDetail() {
     var box = el('partners-detail');
     var p = partners().find(function(x) { return x.id === state.selected; });
-    if (!p) { box.innerHTML = '<p class="partners-muted">Choose a partner to see their contact details, booking link and pitch.</p>'; return; }
-    var kind = kindOf(p.kind); var tpl = TEMPLATES[kind.template] || TEMPLATES.A;
-    var pitchText = state.pitch === 'email' ? (function(t) { return 'Subject: ' + t.subject + '\n\n' + t.body; })(tpl(p)) : script(p);
+    if (!p) { box.innerHTML = '<p class="partners-muted">Choose a partner to see their contact details, booking link and outreach emails.</p>'; return; }
+    var kind = kindOf(p.kind);
     var bookingsText = p.bookings === null ? 'Booking counts are unavailable right now. Refresh to try again.'
       : p.bookings ? p.bookings + (p.bookings === 1 ? ' booking' : ' bookings') + ', ' + p.completedJobs + ' completed' + (p.bookingRefs.length ? ' (' + p.bookingRefs.map(esc).join(', ') + ')' : '') : 'No bookings through this link yet';
     var html = '<div class="partners-detail-head"><div><div class="partners-eyebrow">' + esc(kind.label) + (p.rank ? ' &middot; Rank ' + esc(p.rank) : '') + (p.source === 'manual' ? ' &middot; Added by you' : '') + '</div><h3>' + esc(p.name) + '</h3></div></div>';
@@ -166,8 +142,9 @@
       '<p class="partners-muted">Contacted ' + (p.lastContactedOn ? 'last on ' + esc(fmtDate(p.lastContactedOn)) : 'not yet') + '. Logging a contact sets the next follow-up 5 days out.</p></section>';
     html += '<section class="partners-section"><h4>Notes</h4><textarea id="partners-notes" rows="4" maxlength="4000" placeholder="Who you spoke to, what they said, cards left">' + esc(p.notes || '') + '</textarea>' +
       '<div class="partners-row2"><button type="button" class="partners-button partners-primary" data-partner-save-notes>Save notes</button><span id="partners-save-status" class="partners-muted" role="status"></span></div></section>';
-    html += '<section class="partners-section"><div class="partners-row2 partners-between"><div class="partners-tabs"><button type="button" data-partner-pitch="email" aria-pressed="' + (state.pitch === 'email') + '">Email (template ' + esc(kind.template) + ')</button><button type="button" data-partner-pitch="script" aria-pressed="' + (state.pitch === 'script') + '">Walk-in or call</button></div>' +
-      '<button type="button" class="partners-button partners-primary" data-partner-copy="' + esc(pitchText) + '" data-partner-copy-what="' + (state.pitch === 'email' ? 'Email' : 'Script') + '">Copy</button></div><pre class="partners-pitch">' + esc(pitchText) + '</pre></section>';
+    // The emails the outreach agents wrote to this partner, sent and received
+    // (api/owner/partner-outreach.js). The business's own voice, never a template.
+    html += '<section class="partners-section"><h4>Outreach emails</h4><div id="partners-thread" data-partner-thread="' + esc(p.id) + '"><p class="partners-muted">Loading emails...</p></div></section>';
     if (p.history.length) {
       html += '<section class="partners-section"><h4>History</h4><ol class="partners-history">' + p.history.slice().reverse().map(function(h) {
         var when = new Date(h.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -176,6 +153,33 @@
       }).join('') + '</ol></section>';
     }
     box.innerHTML = html;
+    loadThread(p.id);
+  }
+
+  var THREAD_STEP = { intro: 'First email', follow_up_1: 'Follow-up', follow_up_2: 'Last follow-up', reply: 'Our answer', inbound: 'Their reply' };
+  var THREAD_STATUS = { draft: 'Written, not sent yet', sending: 'Sending', sent: 'Sent', failed: 'Not sent', skipped: 'Not needed', received: 'Received' };
+  async function loadThread(partnerId) {
+    var target = el('partners-thread');
+    if (!target) return;
+    try {
+      var res = await fetch('/api/owner/partner-outreach?partner=' + encodeURIComponent(partnerId), { headers: headers(false), cache: 'no-store' });
+      var body = await res.json().catch(function() { return {}; });
+      if (!res.ok) throw new Error(body.error || 'Emails could not be loaded.');
+      target = el('partners-thread');
+      if (!target || target.getAttribute('data-partner-thread') !== partnerId) return;
+      var list = body.messages || [];
+      target.innerHTML = !list.length
+        ? '<p class="partners-muted">No email written yet. The outreach agents research this partner and write to them in turn.</p>'
+        : list.map(function(m) {
+          var whenIso = m.received_at || m.sent_at || m.send_after || m.created_at;
+          var when = whenIso ? new Date(whenIso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+          var label = (THREAD_STEP[m.step] || 'Email') + ' · ' + (m.status === 'draft' && m.send_after ? 'Scheduled' : (THREAD_STATUS[m.status] || m.status)) + (when ? ' · ' + when : '');
+          return '<details class="partners-thread-item"' + (m.step === 'intro' || m.direction === 'in' ? ' open' : '') + '><summary>' + esc(label) + '</summary>'
+            + '<p class="partners-thread-subject">' + esc(m.subject || '') + '</p><pre class="partners-pitch">' + esc(m.body || '') + '</pre></details>';
+        }).join('');
+    } catch (error) {
+      if (target) target.innerHTML = '<p class="partners-muted">' + esc(error.message) + '</p>';
+    }
   }
   function money(cents) { return '$' + (Number(cents || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   // Last twelve months for the account report, newest first ("2026-11").
@@ -367,7 +371,6 @@
     }
     if (event.target.closest('[data-partner-more]')) { state.limit += 100; renderList(); return; }
     if ((t = event.target.closest('[data-partner-copy]'))) { copy(t.dataset.partnerCopy, t.dataset.partnerCopyWhat || 'Text'); return; }
-    if ((t = event.target.closest('[data-partner-pitch]'))) { state.pitch = t.dataset.partnerPitch; renderDetail(); return; }
     if ((t = event.target.closest('[data-partner-set-stage]'))) { t.disabled = true; await save({ stage: t.dataset.partnerSetStage }, 'Saved'); return; }
     if ((t = event.target.closest('[data-partner-log-contact]'))) { t.disabled = true; await save({ loggedContact: true }, 'Contact logged'); return; }
     if ((t = event.target.closest('[data-partner-account-save]'))) {

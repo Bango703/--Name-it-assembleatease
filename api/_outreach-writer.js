@@ -1,7 +1,7 @@
 import { callOutreachModel } from './_outreach-ai.js';
 import { partnerBookingLink } from './_partners.js';
 import {
-  PARTNER_ANGLES, OUTREACH_LIMITS, outreachCopyViolations, subjectViolations, outreachSignature,
+  PARTNER_ANGLES, OUTREACH_LIMITS, outreachCopyViolations, subjectViolations, outreachSignature, OUTREACH_SENDER_NAME,
 } from './_outreach-facts.js';
 
 /**
@@ -115,15 +115,33 @@ export async function writeSequence({ client, partner }) {
   return { ok: false, problems: lastProblems };
 }
 
+/**
+ * How an email reads on a phone: the greeting on its own line and the closing
+ * question as its own paragraph (2026-12-03: a draft arrived as one block, the
+ * greeting run into the first sentence). Applied when written and again when
+ * sent, so drafts written before this are tidied too. Only the written part
+ * changes; the signature is left exactly as it is.
+ */
+export function formatEmailBody(text) {
+  const body = String(text || '').replace(/\r\n/g, '\n');
+  const marker = `\n\n${OUTREACH_SENDER_NAME}`;
+  const at = body.indexOf(marker);
+  let main = at === -1 ? body : body.slice(0, at);
+  const rest = at === -1 ? '' : body.slice(at);
+  main = main.replace(/^(Hi [^,\n]{1,80},)[ \t]+(?=\S)/, '$1\n\n');
+  main = main.replace(/([.!])[ \t]+([^.!?\n]{3,240}\?)\s*$/, '$1\n\n$2');
+  return main + rest;
+}
+
 /** The three outbound rows for a written sequence (drafts; the sender schedules them). */
 export function sequenceRows(partner, draft, model) {
   const signature = outreachSignature();
   const subject = draft.subject;
   const reply = /^re:/i.test(subject) ? subject : `Re: ${subject}`;
   return [
-    { step: 'intro', subject, body: `${draft.intro}\n${signature}` },
-    { step: 'follow_up_1', subject: reply, body: `${draft.follow_up_1}\n${signature}` },
-    { step: 'follow_up_2', subject: reply, body: `${draft.follow_up_2}\n${signature}` },
+    { step: 'intro', subject, body: formatEmailBody(`${draft.intro}\n${signature}`) },
+    { step: 'follow_up_1', subject: reply, body: formatEmailBody(`${draft.follow_up_1}\n${signature}`) },
+    { step: 'follow_up_2', subject: reply, body: formatEmailBody(`${draft.follow_up_2}\n${signature}`) },
   ].map(row => ({
     partner_id: partner.id, direction: 'out', status: 'draft', to_email: partner.email, model, ...row,
   }));
