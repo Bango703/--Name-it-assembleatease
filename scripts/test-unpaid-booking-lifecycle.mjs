@@ -21,7 +21,7 @@ import { ownerCancellationPreview, ownerCancellationSummary, OWNER_FEE_REASON_WO
 import { CANCELLATION_REASONS } from '../api/booking/_cancellation-fee-summary.js';
 import { closingEmailDecision, customerWasToldAboutBooking } from '../api/booking/_customer-told.js';
 import { bookingHasPaymentActivity } from '../api/booking/_cancellation-stripe-truth.js';
-import { expiredBookingEmail, expiryDeclineReason } from '../api/booking/_pending-expiry.js';
+import { expiredBookingEmail, expiryDeclineReason, releaseLateAuthorization } from '../api/booking/_pending-expiry.js';
 import { checkoutClosesNow, createCheckoutFollowUp, needsCheckoutFollowUp } from '../api/cron/checkout-followup.js';
 import { closedPaymentPage, CLOSED_PAYMENT_PAGES } from '../api/booking/payment-recovery.js';
 import { bookingLossCause } from '../api/booking/_loss-cause.js';
@@ -223,6 +223,58 @@ assert.match(owner, /var notAJobStages = \['payment_unfinished', 'quote_open'\];
   const cancelledLoss = bookingLossCause({ status: 'cancelled',
     events: [{ event_type: 'cancelled', actor_type: 'owner', metadata: { paymentUnfinished: true }, created_at: '2026-12-04T17:00:00Z' }] });
   assert.equal(cancelledLoss.cause, 'payment_unfinished', 'not "No Easer available"');
+}
+
+// ── 10. A payment finished after the start is released, never confirmed ───────
+{
+  const audits = [];
+  const fakeSb = (row) => ({ from(table) {
+    if (table === 'financial_event_audit') return { insert: async (r) => { audits.push(r); return { error: null }; } };
+    const q = { select() { return q; }, eq() { return q; }, maybeSingle: async () => ({ data: row, error: null }) };
+    return q;
+  } });
+  const closed = [];
+  const stripeOk = { paymentIntents: { cancel: async (id, _p, opts) => ({ id, status: 'canceled', opts }) } };
+  const late = await releaseLateAuthorization(fakeSb(unpaid()), {
+    stripe: stripeOk, bookingId: 'b-unpaid', paymentIntentId: 'pi_unpaid', nowMs: AFTER,
+    expire: async (sb, booking, { expiry, actorName }) => { closed.push([booking.ref, expiry.trigger, actorName]); return { expired: true }; },
+  });
+  assert.deepEqual(late, { ok: true, released: true, reason: null });
+  assert.deepEqual(closed, [['AAE-SAMPLEUNPD', 'appointment_passed', 'stripe_webhook']], 'released first, then closed by the expiry engine');
+  assert.equal(audits[0].event_type, 'capture_release');
+  assert.equal(audits[0].idempotency_key, 'late-authorization-release-b-unpaid-pi_unpaid');
+
+  const stillHeld = await releaseLateAuthorization(fakeSb(unpaid()), {
+    stripe: { paymentIntents: { cancel: async () => { throw new Error('Stripe down'); }, retrieve: async () => ({ status: 'requires_capture' }) } },
+    bookingId: 'b-unpaid', paymentIntentId: 'pi_unpaid', nowMs: AFTER,
+    expire: async () => { throw new Error('must not close while the hold is still live'); },
+  });
+  assert.equal(stillHeld.ok, false);
+  assert.equal(stillHeld.released, false);
+  assert.match(stillHeld.reason, /stripe_release_not_confirmed: requires_capture/);
+}
+{
+  const webhook = read('api/assembler/stripe-webhook.js');
+  const handler = webhook.slice(webhook.indexOf("case 'payment_intent.amount_capturable_updated': {"), webhook.indexOf("case 'payment_intent.payment_failed': {"));
+  const lateAt = handler.indexOf("if (existing.status === 'pending' && existing.external_platform !== 'thumbtack' && appointmentHasStarted(existing)) {");
+  assert.ok(lateAt > handler.indexOf('const paymentValidation = validateBookingPaymentIntent(existing, liveAuthorization);'), 'only a verified Stripe authorization is acted on');
+  assert.ok(lateAt < handler.indexOf("status: 'confirmed',"), 'released before anything is confirmed');
+  assert.ok(lateAt < handler.indexOf('await dispatchBooking(bookingId);', lateAt), 'and before any dispatch');
+  assert.match(handler, /releaseLateAuthorization\(sb, \{ stripe, bookingId, paymentIntentId: pi\.id, eventSource: 'stripe_webhook' \}\)/);
+  assert.match(handler, /webhookError = late\.ok \? null : `Authorization arrived after the appointment started and was not fully closed: \$\{late\.reason\}`;/, 'a failure is recorded, never silent');
+}
+
+// ── 11. The owner sees the link already sent before sending another ───────────
+{
+  const listSrc = read('api/booking/list.js');
+  assert.match(listSrc, /\.eq\('notification_type', 'payment_continuation'\)/);
+  assert.match(listSrc, /if \(linkError\) \{ booking\._payment_link_last = \{ unknown: true \}; return; \}/, 'an unreadable log is said, not hidden');
+  const ownerPage = read('owner/index.html');
+  const actionsSrc = ownerPage.slice(ownerPage.indexOf('function renderActions(b)'), ownerPage.indexOf('function pushTestBookingToggle('));
+  assert.match(actionsSrc, /function paymentLinkButton\(btnClass\)/, 'inside renderActions, so its harness keeps working');
+  assert.equal((actionsSrc.match(/Email Secure Payment Link<\/button>/g) || []).length, 0, 'every payment-link button goes through the one helper');
+  assert.match(actionsSrc, />Payment link last sent ' \+ esc\(when\) \+ ': ' \+ esc\(outcome\) \+ '\.<\/div>'/);
+  assert.match(actionsSrc, /sentBefore \? 'Resend Secure Payment Link' : 'Email Secure Payment Link'/);
 }
 
 console.log('PASS unpaid booking lifecycle: the Cancel dialog shows the server\'s fee verdict, one closing button, no booking details for an unpaid checkout, it closes when its appointment starts, its link says so, the customer is told only if we wrote to them, and the loss reads "Payment not finished".');

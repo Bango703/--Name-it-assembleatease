@@ -16,7 +16,8 @@ import { releasePendingRedemption } from '../_assemblecash.js';
 import { releaseBookingGiftCard } from '../_gift-cards.js';
 import { logActivity } from './_activity.js';
 import { normalizePersonName } from '../_person-name.js';
-import { isRecoverablePaymentIntentStatus, validateBookingPaymentIntent } from './_pending-payment-recovery.js';
+import { classifyPendingExpiry, isRecoverablePaymentIntentStatus, validateBookingPaymentIntent } from './_pending-payment-recovery.js';
+import { writeFinancialAudit } from '../_financial-audit.js';
 import { releaseBookingFinancialOperation, reserveBookingFinancialOperation } from './_financial-operation.js';
 import { closingEmailDecision } from './_customer-told.js';
 
@@ -321,4 +322,53 @@ export async function expirePendingBooking(sb, b, { expiry, stripe, actorName = 
     console.error('Stale booking error for ' + b.ref + ':', err);
     return { expired: false, issue: { booking: b, reason: err?.message || 'unexpected_expiry_error' } };
   }
+}
+
+/**
+ * A payment that went through for an unpaid checkout after its appointment
+ * had started. The link refuses payment from the start time and the checkout
+ * follow-up closes the booking within ten minutes, but a customer already
+ * inside Klarna in those minutes can still finish. Confirming it would offer
+ * Easers, and email "Booking Confirmed", for a time already gone.
+ *
+ * The same rule as everywhere else: a first payment closes at the
+ * appointment start. The hold is released at Stripe first, then the booking
+ * closes through the expiry engine, which sees the payment cancelled and
+ * tells the customer nothing was charged.
+ *
+ * Returns { ok, released, reason }.
+ */
+export async function releaseLateAuthorization(sb, { stripe, bookingId, paymentIntentId, eventSource = 'stripe_webhook', expire = expirePendingBooking, nowMs = Date.now() }) {
+  const idempotencyKey = `late-authorization-release-${bookingId}-${paymentIntentId}`;
+  let released = null;
+  try {
+    released = await stripe.paymentIntents.cancel(paymentIntentId, {}, { idempotencyKey });
+  } catch (cancelError) {
+    try {
+      released = await stripe.paymentIntents.retrieve(paymentIntentId);
+    } catch {
+      return { ok: false, released: false, reason: `stripe_release_failed: ${cancelError?.message || 'reason unknown'}` };
+    }
+  }
+  if (released?.status !== 'canceled') {
+    return { ok: false, released: false, reason: `stripe_release_not_confirmed: ${released?.status || 'unknown'}` };
+  }
+  await writeFinancialAudit(sb, {
+    eventType: 'capture_release',
+    eventSource,
+    bookingId,
+    paymentIntentId,
+    idempotencyKey,
+    status: 'processed',
+    metadata: { reason: 'authorization_after_appointment_start' },
+  });
+
+  const { data: booking, error } = await sb.from('bookings').select('*').eq('id', bookingId).maybeSingle();
+  if (error || !booking) return { ok: false, released: true, reason: 'booking_reload_failed' };
+  const expiry = classifyPendingExpiry(booking, { nowMs, staleBeforeMs: nowMs - STALE_DAYS * 86400000 });
+  if (!expiry.eligible) return { ok: false, released: true, reason: `not_closable: ${expiry.reason || 'unknown'}` };
+  const outcome = await expire(sb, booking, { expiry, stripe, actorName: eventSource });
+  return outcome.expired
+    ? { ok: true, released: true, reason: null }
+    : { ok: false, released: true, reason: outcome.issue?.reason || 'not_closed' };
 }

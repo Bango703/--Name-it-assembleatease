@@ -34,10 +34,10 @@ Read from the code and checked against production (read-only). The 23 closed boo
 - Playwright `tests/e2e/owner-unpaid-booking.spec.mjs`: the dialog shows the server preview with nothing to waive, Confirm stays off with the reason when the preview fails, one closing button, no details resend, no Today job; the full e2e suite passes.
 - The new preview run read-only against the live AAE-SWYEKDE7TW row: "The customer never finished paying. Nothing is charged, and the open payment request is closed. The customer is emailed that the booking is cancelled." At 12:05 PM Central it stops being payable and is due to close.
 
-## Left open (tracked in the backlog)
-- A Klarna payment finished in the minutes between the appointment start and the next checkout run (at most 10) would still be confirmed by the Stripe webhook. Closing that gap needs a past-appointment check in `stripe-webhook.js` or dispatch, both critical modules.
-- AAE-MRJAEH07 (test booking, July) is cancelled with an open, unpaid Stripe payment (`requires_payment_method`). No hold; cleanup only.
-- Email Secure Payment Link does not show when the last link was sent and delivered, so the owner can send a second one that repeats the first.
+## Closed the same day (second change)
+- **A Klarna payment finished in the minutes after the start.** The webhook's authorization path now checks the appointment before anything is confirmed or dispatched. A pending checkout whose appointment has started has its hold released at Stripe (`releaseLateAuthorization`), then closes through the expiry engine and the customer is told nothing was charged. A release Stripe does not confirm is recorded as a failed webhook and leaves the booking for the checkout job and the owner; nothing is confirmed.
+- **AAE-MRJAEH07** (internal test booking, July): its open, unpaid Stripe payment (`requires_payment_method`, $0 held, $0 received) was cancelled and the booking set to `authorization_released`, with a financial audit row and a timeline entry. A sweep of all 26 closed bookings with a Stripe payment found none still open.
+- **Payment link already sent:** the owner's button shows when the last link was sent and whether it arrived, and reads "Resend Secure Payment Link" once one did (`_payment_link_last` from `api/booking/list.js`).
 
 ## Guard
 `scripts/test-unpaid-booking-lifecycle.mjs` (in `npm run test:launch:recent`) and `tests/e2e/owner-unpaid-booking.spec.mjs`.

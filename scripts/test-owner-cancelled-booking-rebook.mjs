@@ -91,7 +91,7 @@ assert.match(ownerUi, /selectBooking\(d\.existingBookingId\)/);
 assert.match(ownerUi, /Create and Email Payment Link/);
 assert.match(ownerUi, /Resend Payment Method Link/);
 assert.match(ownerUi, /\/api\/owner\/send-rebook-payment/);
-assert.match(ownerUi, /b\.dispatch_status === 'payment_hold'[\s\S]*Email Secure Payment Link/);
+assert.match(ownerUi, /b\.dispatch_status === 'payment_hold'[\s\S]*paymentLinkButton\(/);
 
 assert.match(createApi, /validateOwnerRebookSource\(sourceBooking\)/);
 assert.match(createApi, /code: 'REBOOK_MUST_BE_NEW_APPOINTMENT'/);
