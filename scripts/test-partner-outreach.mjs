@@ -515,7 +515,10 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   assert.equal(parsed.from.value[0].address, config.email);
   assert.equal(parsed.messageId, '<m2@outreach.example.com>');
   assert.equal(parsed.inReplyTo, '<m1@outreach.example.com>', 'follow-ups thread under the first email');
-  assert.equal(parsed.headers.get('list')?.unsubscribe?.mail, 'partners@outreach.example.com?subject=unsubscribe', 'a one-step opt-out mail clients show');
+  // One-to-one mail carries no bulk header (Gmail filed the first test under
+  // Promotions, 2026-12-03); the opt-out is in the body of every email.
+  assert.equal(parsed.headers.get('list'), undefined, 'no List-Unsubscribe: not marked as bulk mail');
+  assert.match(outreachSignature(), /Reply "no" and we will not email again\./);
   assert.equal(parsed.html, false, 'plain text: what a person writes, and what filters trust');
 
   const reply = await simpleParser('From: Dana <dana@bartonhillsapts.com>\nTo: partners@outreach.example.com\nSubject: Re: Move-in help\nMessage-ID: <r1@them.com>\nIn-Reply-To: <m2@outreach.example.com>\nReferences: <m1@outreach.example.com> <m2@outreach.example.com>\n\nYes please.\n\nOn Mon, Dec 7, 2026 at 10:00 AM AssembleAtEase Partnerships wrote:\n> Hello\n');
