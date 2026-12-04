@@ -63,7 +63,9 @@ export function createPartnerOutreachHandler({ supabase = getSupabase, authorize
     const config = mailbox();
     return res.status(200).json({
       ready: true,
-      mailbox: config ? { connected: true, address: config.email } : { connected: false },
+      // Configured is not the same as working: signed in only once the inbox
+      // job has signed in to send and read (it then records the inbox position).
+      mailbox: config ? { connected: true, signedIn: control?.imap_uid_validity != null, address: config.email } : { connected: false, signedIn: false },
       paused: Boolean(control?.paused),
       sendingWindow: isSendingWindow(now()),
       today: { sent: todayRes.count || 0, cap: dailySendCap(control?.first_sent_at, now()) },

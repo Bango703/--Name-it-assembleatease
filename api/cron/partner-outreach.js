@@ -125,7 +125,8 @@ export function createPartnerOutreach({
 
       // ── 3. Send ───────────────────────────────────────────────────────────
       const config = mailbox();
-      let sendable = config && !control?.paused && isSendingWindow(now());
+      // Only once the inbox job has proved the mailbox signs in (it records the inbox position).
+      let sendable = config && control?.imap_uid_validity != null && !control?.paused && isSendingWindow(now());
       if (sendable) {
         const since = new Date(now() - OUTREACH_BRAKE.windowDays * 86400000).toISOString();
         const [sendsRes, repliesRes] = await Promise.all([

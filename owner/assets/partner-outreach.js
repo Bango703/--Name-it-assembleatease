@@ -17,6 +17,7 @@
 
   function status(d) {
     if (!d.mailbox.connected) return pill('warn', 'Writing emails, mailbox not connected');
+    if (!d.mailbox.signedIn) return pill('warn', 'Mailbox set up, not signed in yet');
     if (d.paused) return pill('warn', 'Paused');
     return pill('ok', d.sendingWindow ? 'Sending' : 'Running, sends weekdays 9 to 4');
   }

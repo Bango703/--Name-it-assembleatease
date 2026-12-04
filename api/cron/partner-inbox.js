@@ -3,7 +3,7 @@ import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logCron } from './_cron-logger.js';
 import { outreachClient } from '../_outreach-ai.js';
 import { decideInbound, matchPartner, INBOX_ACTIONS } from '../_outreach-inbox.js';
-import { mailboxConfig, readNewMail, sendOutreachEmail, newMessageId } from '../_outreach-mailbox.js';
+import { mailboxConfig, readNewMail, sendOutreachEmail, newMessageId, verifySmtp } from '../_outreach-mailbox.js';
 import { outreachSignature } from '../_outreach-facts.js';
 
 /**
@@ -28,6 +28,7 @@ export function createPartnerInbox({
   client = () => outreachClient(),
   mailbox = () => mailboxConfig(),
   read = readNewMail,
+  verify = verifySmtp,
   send = sendOutreachEmail,
   notify = (message) => sendEmail(message),
   log = logCron,
@@ -49,7 +50,22 @@ export function createPartnerInbox({
         throw controlError;
       }
 
-      const mail = await read(config, { uidValidity: control?.imap_uid_validity ?? null, lastUid: control?.imap_last_uid ?? null });
+      // The first time the mailbox is used, prove sending works too (a sign-in,
+      // no email). The panel calls the mailbox signed in only after this run
+      // records the inbox position, so it never claims what was not checked.
+      let stage = 'reading the inbox';
+      if (control?.imap_uid_validity == null) {
+        stage = 'signing in to send';
+        await verify(config);
+        stage = 'reading the inbox';
+      }
+      let mail;
+      try {
+        mail = await read(config, { uidValidity: control?.imap_uid_validity ?? null, lastUid: control?.imap_last_uid ?? null });
+      } catch (error) {
+        error.stage = stage;
+        throw error;
+      }
       summary.read = mail.messages.length;
 
       if (mail.messages.length) {
@@ -95,7 +111,18 @@ export function createPartnerInbox({
       }).catch(() => {});
       return res.status(200).json({ ok: true, mailboxConnected: true, ...summary });
     } catch (error) {
-      await log('partner-inbox', { status: 'error', error, errorText: String(error?.message || error).slice(0, 500), duration: now() - started }).catch(() => {});
+      const reason = String(error?.response || error?.message || error).slice(0, 300);
+      await log('partner-inbox', { status: 'error', error, errorText: reason, duration: now() - started }).catch(() => {});
+      // A mailbox that cannot sign in means no replies are read and nothing can
+      // send: the owner hears, at most every six hours.
+      if (/auth|login|credential|password|535|534|ECONN|ETIMEDOUT|ENOTFOUND|certificate|TLS/i.test(`${reason} ${error?.code || ''}`)) {
+        await notify({
+          to: ownerEmail(),
+          subject: 'Partner outreach mailbox could not sign in',
+          html: `<p>The outreach mailbox (${esc(config.email)}) could not sign in while ${esc(error?.stage || 'signing in to send')}.</p><p>The mail server said: ${esc(reason)}</p><p>Check the OUTREACH_PASSWORD setting in Vercel (Settings, Environment Variables), then redeploy. Nothing was sent.</p>`,
+          meta: { notificationType: 'partner_outreach_mailbox', recipientType: 'owner', dedupeWindowMin: 360 },
+        }).catch(() => {});
+      }
       return res.status(500).json({ error: 'Partner inbox failed', ...summary });
     }
   };

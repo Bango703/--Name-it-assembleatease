@@ -226,7 +226,7 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
 {
   const partner = { ...researched, id: 'p1', stage: 'to_contact', outreach_state: 'ready', outreach_touches: 0, history: [], opted_out_at: null };
   const rows = sequenceRows(partner, good, 'test-model');
-  const db = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, first_sent_at: null }], partner_leads: [partner], partner_outreach_messages: rows.map((r, i) => ({ id: `m${i}`, ...r })), email_suppressions: [] });
+  const db = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, first_sent_at: null, imap_uid_validity: 1 }], partner_leads: [partner], partner_outreach_messages: rows.map((r, i) => ({ id: `m${i}`, ...r })), email_suppressions: [] });
   const sent = [];
   const send = async (cfg, msg) => { sent.push(msg); return { messageId: msg.messageId }; };
   const handler = createPartnerOutreach({ getSb: () => db, client: () => null, mailbox: () => config, send, log: async () => {}, now: () => mondayTen });
@@ -251,15 +251,24 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   // No mailbox, a pause, or a Saturday: nothing goes out.
   for (const [label, opts] of [['no mailbox', { mailbox: () => null }], ['paused', {}], ['weekend', { now: () => Date.parse('2026-12-12T16:00:00Z') }]]) {
     const p = { ...partner, id: 'p2', email: 'office@other.com', ref_code: 'zzz234', outreach_state: 'ready', stage: 'to_contact' };
-    const d = fakeDb({ partner_outreach_control: [{ id: 1, paused: label === 'paused' }], partner_leads: [p], partner_outreach_messages: sequenceRows(p, good, 'm').map((r, i) => ({ id: `x${i}`, ...r })), email_suppressions: [] });
+    const d = fakeDb({ partner_outreach_control: [{ id: 1, paused: label === 'paused', imap_uid_validity: 1 }], partner_leads: [p], partner_outreach_messages: sequenceRows(p, good, 'm').map((r, i) => ({ id: `x${i}`, ...r })), email_suppressions: [] });
     const out = [];
     await createPartnerOutreach({ getSb: () => d, client: () => null, mailbox: () => config, send: async (c, m) => { out.push(m); }, log: async () => {}, now: () => mondayTen, ...opts })(authed, res());
     assert.equal(out.length, 0, `${label}: nothing sent`);
   }
 
+  // A mailbox never proven to sign in sends nothing.
+  {
+    const p = { ...partner, id: 'p4', email: 'office@unproven.com', ref_code: 'uuu234', outreach_state: 'ready', stage: 'to_contact' };
+    const d = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, imap_uid_validity: null }], partner_leads: [p], partner_outreach_messages: sequenceRows(p, good, 'm').map((r, i) => ({ id: `u${i}`, ...r })), email_suppressions: [] });
+    const out = [];
+    await createPartnerOutreach({ getSb: () => d, client: () => null, mailbox: () => config, send: async (c, m) => { out.push(m); }, log: async () => {}, now: () => mondayTen })(authed, res());
+    assert.equal(out.length, 0, 'not signed in yet: nothing sent');
+  }
+
   // Someone on the opt-out list is never mailed, even with an email written.
   const p3 = { ...partner, id: 'p3', email: 'gone@away.com', ref_code: 'yyy234', outreach_state: 'ready', stage: 'to_contact' };
-  const d3 = fakeDb({ partner_outreach_control: [{ id: 1, paused: false }], partner_leads: [p3], partner_outreach_messages: sequenceRows(p3, good, 'm').map((r, i) => ({ id: `y${i}`, ...r })), email_suppressions: [{ email: 'gone@away.com' }] });
+  const d3 = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, imap_uid_validity: 1 }], partner_leads: [p3], partner_outreach_messages: sequenceRows(p3, good, 'm').map((r, i) => ({ id: `y${i}`, ...r })), email_suppressions: [{ email: 'gone@away.com' }] });
   const out3 = [];
   await createPartnerOutreach({ getSb: () => d3, client: () => null, mailbox: () => config, send: async (c, m) => { out3.push(m); }, log: async () => {}, now: () => mondayTen })(authed, res());
   assert.equal(out3.length, 0, 'an opted-out address is never mailed');
@@ -289,7 +298,7 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   const sentRows = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, partner_id: `q${i}`, direction: 'out', step: 'intro', status: 'sent', sent_at: recent, message_id: `<s${i}@x>` }));
   const bounces = [0, 1].map(i => ({ id: `b${i}`, partner_id: `q${i}`, direction: 'in', step: 'inbound', status: 'received', classification: 'bounce', received_at: recent }));
   const waiting = { ...researched, id: 'w1', stage: 'to_contact', outreach_state: 'ready', history: [] };
-  const db = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, first_sent_at: '2026-11-01T00:00:00Z' }], partner_leads: [waiting],
+  const db = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, first_sent_at: '2026-11-01T00:00:00Z', imap_uid_validity: 1 }], partner_leads: [waiting],
     partner_outreach_messages: [...sentRows, ...bounces, ...sequenceRows(waiting, good, 'm').map((r, i) => ({ id: `w${i}`, ...r }))], email_suppressions: [] });
   const out = []; const owner = [];
   await createPartnerOutreach({ getSb: () => db, client: () => null, mailbox: () => config, send: async (c, m) => out.push(m), notify: async (m) => { owner.push(m); return { ok: true }; }, log: async () => {}, now: () => mondayTen })(authed, res());
@@ -354,6 +363,28 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   assert.equal(p2.outreach_state, 'opted_out');
   assert.deepEqual(db2.tables.email_suppressions.map(r => [r.email, r.source]), [['owner@movers.com', 'partner_outreach']]);
 
+  // First use: sending is proven by a sign-in before the inbox is read; a failure tells the owner.
+  {
+    const control = [{ id: 1, paused: false, imap_uid_validity: null, imap_last_uid: null }];
+    const d = fakeDb({ partner_outreach_control: control });
+    const told = []; let verified = 0;
+    const failing = createPartnerInbox({ getSb: () => d, mailbox: () => config, verify: async () => { const e = new Error('Invalid login: 535 Authentication credentials invalid'); e.code = 'EAUTH'; throw e; },
+      read: async () => { throw new Error('must not read before sending is proven'); }, notify: async (m) => { told.push(m); return { ok: true }; }, log: async () => {} });
+    const r1 = res(); await failing(authed, r1);
+    assert.equal(r1.code, 500);
+    assert.match(told[0].subject, /could not sign in/);
+    assert.match(told[0].html, /535 Authentication credentials invalid/, "the owner hears the server's reason");
+    assert.equal(control[0].imap_uid_validity, null, 'never marked signed in');
+    const working = createPartnerInbox({ getSb: () => d, mailbox: () => config, verify: async () => { verified += 1; return true; },
+      read: async () => ({ uidValidity: 77, lastUid: 12, messages: [] }), notify: async () => ({ ok: true }), log: async () => {} });
+    const r2 = res(); await working(authed, r2);
+    assert.equal(r2.code, 200);
+    assert.equal(verified, 1);
+    assert.deepEqual([control[0].imap_uid_validity, control[0].imap_last_uid], [77, 12], 'signed in: the inbox position is recorded');
+    const r3 = res(); await working(authed, r3);
+    assert.equal(verified, 1, 'the sending sign-in is proven once, not every run');
+  }
+
   // The inbox cron with no mailbox does nothing.
   const r = res(); await createPartnerInbox({ mailbox: () => null })(authed, r);
   assert.equal(r.body.mailboxConnected, false);
@@ -368,6 +399,16 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   const handler = createPartnerOutreachHandler({ supabase: () => db, authorize: () => true, mailbox: () => null, now: () => mondayTen });
   const g = res(); await handler({ method: 'GET', query: {} }, g);
   assert.equal(g.body.mailbox.connected, false);
+  assert.equal(g.body.mailbox.signedIn, false);
+  const signed = createPartnerOutreachHandler({ supabase: () => fakeDb({ partner_outreach_control: [{ id: 1, paused: false, imap_uid_validity: 5 }], partner_leads: [], partner_outreach_messages: [] }),
+    authorize: () => true, mailbox: () => config, now: () => mondayTen });
+  const gs = res(); await signed({ method: 'GET', query: {} }, gs);
+  assert.deepEqual([gs.body.mailbox.connected, gs.body.mailbox.signedIn], [true, true]);
+  const unsigned = createPartnerOutreachHandler({ supabase: () => fakeDb({ partner_outreach_control: [{ id: 1, paused: false, imap_uid_validity: null }], partner_leads: [], partner_outreach_messages: [] }),
+    authorize: () => true, mailbox: () => config, now: () => mondayTen });
+  const gu = res(); await unsigned({ method: 'GET', query: {} }, gu);
+  assert.deepEqual([gu.body.mailbox.connected, gu.body.mailbox.signedIn], [true, false], 'configured is not the same as working');
+  assert.match(read('owner/assets/partner-outreach.js'), /if \(!d\.mailbox\.signedIn\) return pill\('warn', 'Mailbox set up, not signed in yet'\)/);
   assert.equal(g.body.counts.ready, 1);
   assert.equal(g.body.introsWaiting, 1);
   assert.deepEqual(g.body.needsYou.map(p => p.name), ['B']);

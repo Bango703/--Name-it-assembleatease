@@ -43,9 +43,8 @@ export function newMessageId(domain) {
   return `<${crypto.randomUUID()}@${domain}>`;
 }
 
-/** Send one plain-text email. Resolves { messageId } or throws. */
-export async function sendOutreachEmail(config, { to, subject, text, messageId, inReplyTo = null, references = [] }, { transport } = {}) {
-  const transporter = transport || nodemailer.createTransport({
+function smtpTransport(config) {
+  return nodemailer.createTransport({
     host: config.smtpHost,
     port: config.smtpPort,
     secure: config.smtpPort === 465,
@@ -57,6 +56,17 @@ export async function sendOutreachEmail(config, { to, subject, text, messageId, 
     greetingTimeout: 15_000,
     socketTimeout: 20_000,
   });
+}
+
+/** Sign in to the outgoing server without sending anything. Throws with the server's reason. */
+export async function verifySmtp(config, { transport } = {}) {
+  await (transport || smtpTransport(config)).verify();
+  return true;
+}
+
+/** Send one plain-text email. Resolves { messageId } or throws. */
+export async function sendOutreachEmail(config, { to, subject, text, messageId, inReplyTo = null, references = [] }, { transport } = {}) {
+  const transporter = transport || smtpTransport(config);
   const info = await transporter.sendMail({
     from: { name: OUTREACH_SENDER_NAME, address: config.email },
     to,
