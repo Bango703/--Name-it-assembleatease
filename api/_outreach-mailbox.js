@@ -74,7 +74,10 @@ export async function sendOutreachEmail(config, { to, subject, text, messageId, 
     text,
     messageId,
     ...(inReplyTo ? { inReplyTo, references: references.length ? references : [inReplyTo] } : {}),
-    headers: { 'List-Unsubscribe': `<mailto:${config.email}?subject=unsubscribe>` },
+    // No List-Unsubscribe header: it marks mail as bulk, and Gmail filed the
+    // first test under Promotions (2026-12-03). These are one-to-one emails;
+    // the opt-out is the "reply no" line and the postal address in every
+    // body (outreachSignature), which is what CAN-SPAM asks of them.
   });
   const rejected = [...(info.rejected || [])];
   if (rejected.length) throw new Error(`The mail server refused ${rejected.join(', ')}`);
