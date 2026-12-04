@@ -29,7 +29,7 @@ function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function openUnpaid(page, { preview = { preview: { lines: PREVIEW_LINES, waivable: false, chargeable: false } }, previewStatus = 200 } = {}) {
+async function openUnpaid(page, { preview = { preview: { lines: PREVIEW_LINES, waivable: false, chargeable: false } }, previewStatus = 200, booking = UNPAID } = {}) {
   const posts = [];
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.clock.install({ time: NOW });
@@ -39,7 +39,7 @@ async function openUnpaid(page, { preview = { preview: { lines: PREVIEW_LINES, w
     const url = new URL(request.url());
     const path = url.pathname;
     if (path === '/api/owner/session') return json(route, { token: 'e2e-session' });
-    if (path === '/api/booking/list') return json(route, { bookings: [UNPAID], count: 1 });
+    if (path === '/api/booking/list') return json(route, { bookings: [booking], count: 1 });
     if (path === '/api/owner/live-ops') return json(route, { businessDate: '2026-12-04', summary: {}, alerts: [] });
     if (path === '/api/booking/cancel' && request.method() === 'GET') {
       return json(route, previewStatus === 200 ? preview : { error: 'Database read timed out' }, previewStatus);
@@ -103,4 +103,19 @@ test('one closing button, no booking-details resend, and the payment link leads'
 test('an unpaid checkout is not a job on Today', async ({ page }) => {
   await openUnpaid(page);
   await expect(page.locator('#nav-today')).toBeHidden();
+});
+
+test('a payment link already delivered is shown, and the button says Resend', async ({ page }) => {
+  await openUnpaid(page, { booking: { ...UNPAID, _payment_link_last: { status: 'delivered', sentAt: '2026-12-03T21:28:51Z', deliveredAt: '2026-12-03T21:28:52Z' } } });
+  await openRecord(page);
+  const actions = page.locator('#detail-actions');
+  await expect(actions).toContainText('Payment link last sent');
+  await expect(actions).toContainText('delivered.');
+  await expect(actions.locator('.owner-next-action [data-action="send-payment"]')).toHaveText('Resend Secure Payment Link');
+});
+
+test('an unreadable send history is said, not shown as never sent', async ({ page }) => {
+  await openUnpaid(page, { booking: { ...UNPAID, _payment_link_last: { unknown: true } } });
+  await openRecord(page);
+  await expect(page.locator('#detail-actions')).toContainText('Earlier payment links could not be checked.');
 });

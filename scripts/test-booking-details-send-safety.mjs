@@ -89,7 +89,7 @@ function harness(options = {}) {
   const refused = await unpaidApi.call();
   assert.equal(refused.code, 409);
   assert.equal(refused.body.code, 'BOOKING_PAYMENT_UNFINISHED');
-  assert.match(refused.body.error, /Use Email Secure Payment Link instead/);
+  assert.match(refused.body.error, /Send the secure payment link instead/);
   assert.equal(unpaidApi.state.sent.length, 0);
   assert.equal(unpaidApi.state.updates.length, 0);
   assert.equal(unpaidApi.state.leaseAttempts, 0);

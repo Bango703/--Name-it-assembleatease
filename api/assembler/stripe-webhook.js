@@ -7,7 +7,8 @@ import { guestManageUrl } from '../_payment-security.js';
 import { logActivity } from '../booking/_activity.js';
 import { claimStripeWebhookEvent, finalizeStripeWebhookEvent, writeFinancialAudit } from '../_financial-audit.js';
 import { dispatchBooking } from '../booking/_dispatch-internal.js';
-import { validateBookingPaymentIntent } from '../booking/_pending-payment-recovery.js';
+import { validateBookingPaymentIntent, appointmentHasStarted } from '../booking/_pending-payment-recovery.js';
+import { releaseLateAuthorization } from '../booking/_pending-expiry.js';
 import { isAutomaticDispatchZip } from '../_source-of-truth.js';
 import { CANCELLATION_POLICY } from '../_source-of-truth.js';
 import { identityDocumentCheck, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
@@ -456,6 +457,17 @@ export default async function handler(req, res) {
           }
           webhookOutcome = 'ignored';
           webhookMetadata = { ...webhookMetadata, reason: 'already-authorized', bookingId, currentPaymentStatus: existing.payment_status, currentStatus: existing.status };
+          break;
+        }
+
+        // A first payment closes at the appointment start (2026-12-04,
+        // AAE-SWYEKDE7TW). A checkout finished after it is released and
+        // closed, never confirmed and dispatched for a time already gone.
+        if (existing.status === 'pending' && existing.external_platform !== 'thumbtack' && appointmentHasStarted(existing)) {
+          const late = await releaseLateAuthorization(sb, { stripe, bookingId, paymentIntentId: pi.id, eventSource: 'stripe_webhook' });
+          webhookOutcome = late.ok ? 'processed' : 'failed';
+          webhookError = late.ok ? null : `Authorization arrived after the appointment started and was not fully closed: ${late.reason}`;
+          webhookMetadata = { ...webhookMetadata, reason: 'authorization-after-appointment-start', bookingId, holdReleased: late.released };
           break;
         }
 

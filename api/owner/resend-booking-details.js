@@ -85,7 +85,7 @@ export default async function handler(req, res) {
   // coming. The payment link is the message for it.
   if (bookingStage(booking) === BOOKING_STAGE.PAYMENT_UNFINISHED) {
     return res.status(409).json({
-      error: 'Payment is not finished on this booking, so there are no booking details to send. Use Email Secure Payment Link instead.',
+      error: 'Payment is not finished on this booking, so there are no booking details to send. Send the secure payment link instead.',
       code: 'BOOKING_PAYMENT_UNFINISHED',
     });
   }

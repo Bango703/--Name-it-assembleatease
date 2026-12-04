@@ -202,6 +202,32 @@ export default async function handler(req, res) {
       booking._decline_allowed = !bookingHasPaymentActivity(booking);
     });
 
+    // The last secure payment link each unpaid booking was sent, and whether it
+    // arrived, so the owner sees it before sending another that only repeats it
+    // (Rule 16; AAE-SWYEKDE7TW already had a delivered link). Optional: an
+    // unreadable log says so rather than implying none was sent.
+    const linkIds = data
+      .filter(booking => ['pending', 'failed'].includes(String(booking.payment_status || '')) && booking.stripe_payment_intent_id)
+      .map(booking => booking.id);
+    if (linkIds.length) {
+      const { data: linkRows, error: linkError } = await sb.from('notification_log')
+        .select('booking_id, status, sent_at, provider_accepted_at, delivered_at')
+        .eq('notification_type', 'payment_continuation')
+        .eq('recipient_type', 'customer')
+        .in('booking_id', linkIds)
+        .order('sent_at', { ascending: false });
+      const lastByBooking = new Map();
+      for (const row of linkRows || []) if (!lastByBooking.has(row.booking_id)) lastByBooking.set(row.booking_id, row);
+      data.forEach(booking => {
+        if (!linkIds.includes(booking.id)) return;
+        if (linkError) { booking._payment_link_last = { unknown: true }; return; }
+        const row = lastByBooking.get(booking.id);
+        booking._payment_link_last = row
+          ? { status: row.status, sentAt: row.provider_accepted_at || row.sent_at, deliveredAt: row.delivered_at || null }
+          : null;
+      });
+    }
+
     // Arrival verification, decided HERE and rendered there. The thresholds and
     // the accuracy weighting are one rule in one module (Article 4) — the owner
     // dashboard must not grow a second opinion about what "at the address" means.
