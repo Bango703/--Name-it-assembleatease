@@ -7,7 +7,7 @@ import { writeSequence, sequenceRows } from '../_outreach-writer.js';
 import { mailboxConfig, sendOutreachEmail, newMessageId } from '../_outreach-mailbox.js';
 import {
   dailySendCap, isSendingWindow, chicagoDayStartIso, addBusinessDays, FOLLOW_UP_AFTER_BUSINESS_DAYS,
-  OUTREACH_BRAKE, brakeReason,
+  OUTREACH_BRAKE, brakeReason, pickAcrossMetros,
 } from '../_outreach-facts.js';
 
 /**
@@ -67,12 +67,16 @@ export function createPartnerOutreach({
 
       // ── 1. Research ───────────────────────────────────────────────────────
       const retryBefore = new Date(started - RETRY_AFTER_MS).toISOString();
-      const { data: fresh, error: freshError } = await sb.from('partner_leads').select('*')
+      // Each run takes its turn in the metro rotation (a run every 15 minutes),
+      // so Houston, Dallas-Fort Worth and San Antonio never wait behind Austin's list.
+      const turn = Math.floor(started / (15 * 60 * 1000));
+      const { data: freshPool, error: freshError } = await sb.from('partner_leads').select('*')
         .eq('outreach_state', 'new').eq('stage', 'to_contact')
         .or(`researched_at.is.null,researched_at.lt.${retryBefore}`)
-        .order('rank', { ascending: true, nullsFirst: false }).limit(RESEARCH_PER_RUN);
+        .order('rank', { ascending: true, nullsFirst: false }).limit(1000);
       if (freshError) throw freshError;
-      for (const partner of fresh || []) {
+      const fresh = pickAcrossMetros(freshPool || [], RESEARCH_PER_RUN, turn);
+      for (const partner of fresh) {
         if (!timeLeft()) break;
         if (!partner.website && !partner.email) {
           await sb.from('partner_leads').update({ outreach_state: 'no_email', researched_at: new Date(now()).toISOString() }).eq('id', partner.id);
@@ -91,18 +95,22 @@ export function createPartnerOutreach({
       }
 
       // ── 2. Write ──────────────────────────────────────────────────────────
-      const { data: ready, error: readyError } = await sb.from('partner_leads').select('*')
+      const { data: readyPool, error: readyError } = await sb.from('partner_leads').select('*')
         .eq('outreach_state', 'ready').eq('stage', 'to_contact').is('opted_out_at', null)
-        .order('rank', { ascending: true, nullsFirst: false }).limit(25);
+        .order('rank', { ascending: true, nullsFirst: false }).limit(1000);
       if (readyError) throw readyError;
-      const readyIds = (ready || []).map(p => p.id);
-      const { data: written, error: writtenError } = readyIds.length
-        ? await sb.from('partner_outreach_messages').select('partner_id').eq('direction', 'out').eq('step', 'intro').in('partner_id', readyIds)
+      // Every partner with an intro already written (one row each; a list of a
+      // thousand ids in the query would overrun the request).
+      const { data: written, error: writtenError } = (readyPool || []).length
+        ? await sb.from('partner_outreach_messages').select('partner_id').eq('direction', 'out').eq('step', 'intro').limit(10000)
         : { data: [], error: null };
       if (writtenError) throw writtenError;
       const hasIntro = new Set((written || []).map(r => r.partner_id));
+      const waiting = (readyPool || []).filter(p => !hasIntro.has(p.id) && p.email
+        && !(p.outreach_error && Date.parse(p.researched_at || 0) > started - RETRY_AFTER_MS));
+      const ready = pickAcrossMetros(waiting, WRITE_PER_RUN, turn);
       let writes = 0;
-      for (const partner of ready || []) {
+      for (const partner of ready) {
         if (writes >= WRITE_PER_RUN || !timeLeft()) break;
         if (hasIntro.has(partner.id) || !partner.email) continue;
         if (partner.outreach_error && Date.parse(partner.researched_at || 0) > started - RETRY_AFTER_MS) continue;

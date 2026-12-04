@@ -482,4 +482,32 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   ok();
 }
 
+// ── 12. The four major hubs, in turn (owner, 2026-12-03: "4 major hubs") ─────
+{
+  const { pickAcrossMetros, OUTREACH_METROS, OUTREACH_FACTS } = await import('../api/_outreach-facts.js');
+  assert.deepEqual([...OUTREACH_METROS], ['central_texas', 'houston', 'dallas_fort_worth', 'san_antonio']);
+  const lead = (id, zip) => ({ id, address: `1 Main St, City, TX ${zip}` });
+  const rows = [lead('a1', '78701'), lead('a2', '78704'), lead('a3', '78745'), lead('h1', '77002'), lead('h2', '77494'), lead('d1', '75201'), lead('s1', '78205')];
+  assert.deepEqual(pickAcrossMetros(rows, 4, 0).map(r => r.id), ['a1', 'h1', 'd1', 's1'], 'one from each metro before a second from any');
+  assert.deepEqual(pickAcrossMetros(rows, 2, 1).map(r => r.id), ['h1', 'd1'], 'the next run starts with the next metro');
+  assert.deepEqual(pickAcrossMetros(rows, 6, 0).map(r => r.id), ['a1', 'h1', 'd1', 's1', 'a2', 'h2']);
+  assert.deepEqual(pickAcrossMetros([lead('x1', '79401'), lead('a1', '78701')], 2, 0).map(r => r.id), ['a1', 'x1'], 'the hubs come first');
+  assert.deepEqual(pickAcrossMetros([], 2, 0), []);
+
+  // No email claims a local presence the business has not proven.
+  const codes = t => outreachCopyViolations(t, { maxWords: 90 }).map(v => v.code);
+  for (const claim of ['Our local pros can help.', 'We have pros in your area.', "We're local to Katy.", 'Serving your neighborhood every day.', 'Our team near your community is ready.']) {
+    assert.ok(codes(claim).includes('local_claim'), claim);
+  }
+  assert.deepEqual(codes('Residents near Memorial Park settle in faster.'), [], 'their own place is theirs to mention');
+  assert.ok(OUTREACH_FACTS.every(f => !/\blocal\b|\baustin\b/i.test(f)), 'the facts claim no local presence and name no city');
+  for (const file of ['api/_outreach-ai.js', 'api/_outreach-research.js', 'api/_outreach-writer.js', 'api/_outreach-inbox.js']) {
+    assert.doesNotMatch(read(file), /Austin/, `${file} works for every metro`);
+  }
+  const cron = read('api/cron/partner-outreach.js');
+  assert.match(cron, /const fresh = pickAcrossMetros\(freshPool \|\| \[\], RESEARCH_PER_RUN, turn\);/, 'research rotates between metros');
+  assert.match(cron, /const ready = pickAcrossMetros\(waiting, WRITE_PER_RUN, turn\);/, 'and so does writing');
+  ok();
+}
+
 console.log(`PASS partner outreach (${checks} groups): agents research each partner's own site, write short specific emails within the rules, send one-to-one from the outreach mailbox (never Resend) at a warm-up pace, brake on bounces and opt-outs, read and answer replies, honour "no" at once, and tell the owner only when a person is needed.`);

@@ -188,7 +188,7 @@ export async function researchPartner({ client, partner, fetchImpl = fetch, now 
     '<website_text>', site.text || '(no website text could be read)', '</website_text>',
     '',
     'Answer:',
-    `- fit: is this really ${PARTNER_ANGLES[partner.kind]?.who || 'this kind of business'} serving the Austin area and still operating? fit_reason: one short line.`,
+    `- fit: is this really ${PARTNER_ANGLES[partner.kind]?.who || 'this kind of business'}, serving customers around its city in Texas, and still operating? fit_reason: one short line.`,
     '- summary: one sentence on what they do, in plain words.',
     '- specifics: up to 3 concrete things about this business a short email could mention (a neighborhood, a community name, a service they offer, who they serve). Each with evidence: the exact words from the lead record or website text it came from.',
     '- contact_email: the best address to reach whoever handles partnerships, copied exactly from the list found, or "" if none fits.',

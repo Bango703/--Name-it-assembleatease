@@ -1,5 +1,6 @@
 import { businessPostalAddress } from './_broadcast.js';
 import { findClaimViolations } from './_social-claims.js';
+import { partnerMarket } from './_partners.js';
 
 /**
  * THE rules for autonomous partner outreach (owner, 2026-12-03: "i need this all
@@ -99,11 +100,18 @@ export const OUTREACH_SENDER_NAME = 'AssembleAtEase Partnerships';
 export const OUTREACH_PHONE = '(979) 232-5139';
 export const OUTREACH_SITE = 'assembleatease.com';
 
+// The four major hubs outreach works in (owner, 2026-10-27 and 2026-12-03:
+// "4 major hubs"), as SERVICE_MARKETS keys. Sends rotate between them so no
+// metro waits behind another's list.
+export const OUTREACH_METROS = Object.freeze(['central_texas', 'houston', 'dallas_fort_worth', 'san_antonio']);
+
+// Nothing here claims pros, an office or coverage in a partner's own area: a
+// metro is a place we take bookings, not a promise of who is nearby.
 export const OUTREACH_FACTS = Object.freeze([
-  'AssembleAtEase is a local furniture assembly, TV mounting and home setup service (smart home devices, fitness equipment, office furniture, outdoor and playsets).',
+  'AssembleAtEase is a furniture assembly, TV mounting and home setup service in Texas (smart home devices, fitness equipment, office furniture, outdoor and playsets).',
   'Prices are flat and shown upfront, before the customer books.',
   'The customer pays when the job is done.',
-  'The pros are reviewed and local.',
+  'The pros are reviewed independent professionals.',
   'If something is not right, we come back and fix it at no charge.',
   'Customers book online in a couple of minutes.',
   'Being a partner costs nothing and there is no contract.',
@@ -166,6 +174,7 @@ const OFF_BRAND = [
   { code: 'money_offer', why: 'offers the partner money or commission', re: /\b(commission|kickback|referral fee|pay you|paid per|revenue share|rev share)\b/i },
   { code: 'pressure', why: 'pressure or hype', re: /!|\b(act now|limited time|don't miss|amazing|incredible|best in)\b/i },
   { code: 'invented_offer', why: 'an offer the business has not made', re: /\b(free (?:service|assembly|installation|job)|\d+\s*%\s*off|coupon|promo code)\b/i },
+  { code: 'local_claim', why: 'claims pros, an office or coverage in their area', re: /\b(local (?:pros?|team|crews?|techs?)|(?:pros?|team|crews?) (?:in|near|around) your (?:area|neighborhood|city|community)|we(?:'re| are) (?:local|based (?:in|near))|right (?:here )?in your (?:area|neighborhood|city)|serv(?:e|ing) your (?:area|neighborhood|city))\b/i },
 ];
 
 /**
@@ -199,3 +208,31 @@ export function subjectViolations(subject) {
 }
 
 export function wordCount(text) { return words(text); }
+
+/**
+ * Up to `count` partners, taken in turn from each metro (OUTREACH_METROS first,
+ * anything else after), so a metro with a long list never crowds out the rest.
+ * `turn` rotates which metro goes first from one run to the next.
+ */
+export function pickAcrossMetros(rows = [], count = 1, turn = 0) {
+  const groups = new Map();
+  for (const row of rows) {
+    const metro = partnerMarket(row) || 'other';
+    if (!groups.has(metro)) groups.set(metro, []);
+    groups.get(metro).push(row);
+  }
+  const order = [...OUTREACH_METROS.filter(m => groups.has(m)), ...[...groups.keys()].filter(m => !OUTREACH_METROS.includes(m))];
+  if (!order.length) return [];
+  const start = ((turn % order.length) + order.length) % order.length;
+  const rotated = [...order.slice(start), ...order.slice(0, start)];
+  const picked = [];
+  for (let round = 0; picked.length < count; round += 1) {
+    let added = false;
+    for (const metro of rotated) {
+      const row = groups.get(metro)[round];
+      if (row && picked.length < count) { picked.push(row); added = true; }
+    }
+    if (!added) break;
+  }
+  return picked;
+}
