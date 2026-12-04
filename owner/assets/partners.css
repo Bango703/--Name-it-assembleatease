@@ -118,6 +118,7 @@
 .po-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .po-head h3 { margin: 0; font-size: 15px; }
 .po-head .btn { margin-left: auto; }
+.po-head .btn + .btn { margin-left: 0; }
 .po-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; margin: 10px 0; }
 .po-count { border: 1px solid var(--c-line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; }
 .po-count-n { font-weight: 700; font-size: 18px; color: var(--c-text); font-variant-numeric: tabular-nums; }

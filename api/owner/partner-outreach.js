@@ -1,26 +1,54 @@
 import { getSupabase } from '../_supabase.js';
-import { verifyOwner } from '../_email.js';
-import { mailboxConfig } from '../_outreach-mailbox.js';
+import { verifyOwner, ownerEmail } from '../_email.js';
+import { mailboxConfig, sendOutreachEmail, newMessageId } from '../_outreach-mailbox.js';
 import { readAllRows } from '../_paged-read.js';
-import { OUTREACH_STATES, dailySendCap, chicagoDayStartIso, isSendingWindow } from '../_outreach-facts.js';
+import { OUTREACH_STATES, dailySendCap, chicagoDayStartIso, isSendingWindow, outreachSignature } from '../_outreach-facts.js';
 
 /**
  * GET  /api/owner/partner-outreach          what the marketing team is doing
  * GET  /api/owner/partner-outreach?partner= one partner's emails, both ways
- * POST /api/owner/partner-outreach          { action: 'pause' | 'resume' }
+ * POST /api/owner/partner-outreach          { action: 'pause' | 'resume' | 'test' }
+ *
+ * 'test' sends one real email from the outreach mailbox to the owner, never to
+ * a partner (owner, 2026-12-03: "can we try one now ... to insure it works"):
+ * the first written intro if there is one, so the owner reads what partners
+ * will get. No partner, draft or count changes.
  *
  * Every number here is the length of a list or a count the server made; the
  * panel draws it and decides nothing.
  */
-export function createPartnerOutreachHandler({ supabase = getSupabase, authorize = verifyOwner, mailbox = () => mailboxConfig(), now = () => Date.now() } = {}) {
+const TEST_SAMPLE = 'Hi,\nThis is a test from the AssembleAtEase partner outreach mailbox. When this arrives, sending works. The first written partner email will appear here once research has found one.';
+
+export function createPartnerOutreachHandler({ supabase = getSupabase, authorize = verifyOwner, mailbox = () => mailboxConfig(), send = sendOutreachEmail, now = () => Date.now() } = {}) {
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     if (!authorize(req)) return res.status(401).json({ error: 'Unauthorized' });
     const sb = supabase();
 
+    if (req.method === 'POST' && req.body?.action === 'test') {
+      const config = mailbox();
+      if (!config) return res.status(409).json({ error: 'The outreach mailbox is not set up in Vercel yet.' });
+      const { data: drafts } = await sb.from('partner_outreach_messages').select('subject, body')
+        .eq('direction', 'out').eq('step', 'intro').eq('status', 'draft').order('created_at', { ascending: true }).limit(1);
+      const draft = drafts?.[0];
+      const to = ownerEmail();
+      try {
+        await send(config, {
+          to,
+          subject: `[Test] ${draft?.subject || 'Partner outreach mailbox'}`,
+          text: draft ? draft.body : `${TEST_SAMPLE}\n${outreachSignature()}`,
+          messageId: newMessageId(config.domain),
+        });
+      } catch (error) {
+        // The mail server's own words, so the owner knows what to fix.
+        return res.status(502).json({ error: `The mail server refused the test: ${String(error?.response || error?.message || error).slice(0, 200)}` });
+      }
+      return res.status(200).json({ ok: true, to, from: config.email, usedDraft: Boolean(draft) });
+    }
+
     if (req.method === 'POST') {
       const action = req.body?.action;
-      if (!['pause', 'resume'].includes(action)) return res.status(400).json({ error: 'Choose pause or resume.' });
+      if (!['pause', 'resume'].includes(action)) return res.status(400).json({ error: 'Choose pause, resume or test.' });
       const at = new Date(now()).toISOString();
       const { error } = await sb.from('partner_outreach_control')
         .update({ paused: action === 'pause', paused_at: action === 'pause' ? at : null, updated_at: at }).eq('id', 1);

@@ -417,6 +417,34 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   const p = res(); await handler({ method: 'POST', body: { action: 'pause' }, query: {} }, p);
   assert.equal(p.body.paused, true);
   assert.equal(db.tables.partner_outreach_control[0].paused, true);
+  // "Send me a test": one real email from the outreach mailbox to the owner only.
+  {
+    const draftRows = [{ id: 'd1', partner_id: 'a', direction: 'out', step: 'intro', status: 'draft', subject: 'Move-in help for Zilker Park residents', body: 'Hi Dana, ...\nAssembleAtEase Partnerships' }];
+    const tdb = fakeDb({ partner_outreach_control: [{ id: 1, paused: false }], partner_leads: [], partner_outreach_messages: draftRows });
+    const sent = [];
+    const testing = createPartnerOutreachHandler({ supabase: () => tdb, authorize: () => true, mailbox: () => config, send: async (c, m) => { sent.push(m); return { messageId: m.messageId }; }, now: () => mondayTen });
+    const t1 = res(); await testing({ method: 'POST', body: { action: 'test' }, query: {} }, t1);
+    assert.equal(t1.code, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, t1.body.to, 'to the owner');
+    assert.notEqual(sent[0].to, 'leasing@bartonhillsapts.com', 'never to a partner');
+    assert.equal(sent[0].subject, '[Test] Move-in help for Zilker Park residents', 'the first written email, marked as a test');
+    assert.equal(t1.body.usedDraft, true);
+    assert.equal(draftRows[0].status, 'draft', 'the draft is untouched');
+    const refused = createPartnerOutreachHandler({ supabase: () => tdb, authorize: () => true, mailbox: () => config, send: async () => { const e = new Error('Invalid login'); e.response = '535 Authentication credentials invalid'; throw e; } });
+    const t2 = res(); await refused({ method: 'POST', body: { action: 'test' }, query: {} }, t2);
+    assert.equal(t2.code, 502);
+    assert.match(t2.body.error, /535 Authentication credentials invalid/, "the mail server's own words");
+    const none = createPartnerOutreachHandler({ supabase: () => tdb, authorize: () => true, mailbox: () => null });
+    const t3 = res(); await none({ method: 'POST', body: { action: 'test' }, query: {} }, t3);
+    assert.equal(t3.code, 409);
+    const sample = fakeDb({ partner_outreach_control: [{ id: 1 }], partner_outreach_messages: [] });
+    const sentSample = [];
+    const t4 = res(); await createPartnerOutreachHandler({ supabase: () => sample, authorize: () => true, mailbox: () => config, send: async (c, m) => { sentSample.push(m); } })({ method: 'POST', body: { action: 'test' }, query: {} }, t4);
+    assert.equal(t4.body.usedDraft, false);
+    assert.ok(sentSample[0].text.includes(businessPostalAddress()), 'with nothing written yet, a sample with the real signature');
+    assert.match(read('owner/assets/partner-outreach.js'), /data-po-action="test">Send me a test</);
+  }
   const bad = res(); await handler({ method: 'POST', body: { action: 'blast' }, query: {} }, bad);
   assert.equal(bad.code, 400);
   const denied = res(); await createPartnerOutreachHandler({ supabase: () => db, authorize: () => false })({ method: 'GET', query: {} }, denied);
