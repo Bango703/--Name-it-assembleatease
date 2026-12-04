@@ -129,6 +129,9 @@ export function formatEmailBody(text) {
   let main = at === -1 ? body : body.slice(0, at);
   const rest = at === -1 ? '' : body.slice(at);
   main = main.replace(/^(Hi [^,\n]{1,80},)[ \t]+(?=\S)/, '$1\n\n');
+  // A sentence the model ran on from the greeting starts its paragraph with a
+  // capital (2026-12-04: "Hi Jesse,\n\nyour crews handle...").
+  main = main.replace(/^(Hi [^,\n]{1,80},\n\n)([a-z])/, (_, greeting, letter) => greeting + letter.toUpperCase());
   main = main.replace(/([.!])[ \t]+([^.!?\n]{3,240}\?)\s*$/, '$1\n\n$2');
   return main + rest;
 }

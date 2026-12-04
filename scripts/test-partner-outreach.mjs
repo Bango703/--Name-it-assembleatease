@@ -147,6 +147,9 @@ const good = {
     const formatted = formatEmailBody(block);
     assert.ok(formatted.startsWith('Hi Bay team,\n\nWe noticed your Tenant Portal. Residents settle in faster.\n\nWould it help to have our link?\n'), 'greeting and question on their own lines');
     assert.ok(formatted.endsWith(outreachSignature()), 'the signature is untouched');
+    // A sentence run on from the greeting starts its paragraph with a capital (2026-12-04).
+    assert.ok(formatEmailBody(`Hi Jesse, your crews handle condo moves. Want the link?\n${outreachSignature()}`).startsWith('Hi Jesse,\n\nYour crews handle condo moves.\n\nWant the link?'));
+    assert.ok(formatEmailBody(`Hi Jesse,\n\nyour crews handle condo moves.\n\nWant the link?\n${outreachSignature()}`).startsWith('Hi Jesse,\n\nYour crews'));
     const tidy = `Hi Dana,\n\nResidents settle in faster.\n\nWant the link?\n${outreachSignature()}`;
     assert.equal(formatEmailBody(tidy), tidy, 'an email already laid out is left alone');
     assert.match(read('api/cron/partner-outreach.js'), /text: formatEmailBody\(message\.body\)/, 'drafts written before this are tidied when sent');
@@ -199,6 +202,7 @@ function fakeDb(tables) {
       in(c, vs) { st.filters.push(r => vs.includes(r[c])); return q; },
       is(c, v) { st.filters.push(r => (r[c] ?? null) === v); return q; },
       not(c, op, v) { st.filters.push(r => (r[c] ?? null) !== v); return q; },
+      neq(c, v) { st.filters.push(r => r[c] !== v); return q; },
       lte(c, v) { st.filters.push(r => r[c] != null && r[c] <= v); return q; },
       gte(c, v) { st.filters.push(r => r[c] != null && r[c] >= v); return q; },
       or() { return q; },
@@ -296,6 +300,22 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   await createPartnerOutreach({ getSb: () => d3, client: () => null, mailbox: () => config, send: async (c, m) => { out3.push(m); }, log: async () => {}, now: () => mondayTen })(authed, res());
   assert.equal(out3.length, 0, 'an opted-out address is never mailed');
   assert.equal(p3.outreach_state, 'opted_out');
+
+  // One business listed twice on Google Maps shares one inbox: one first email (2026-12-04).
+  {
+    const first = { ...partner, id: 'e1', email: 'info@einstein.com', ref_code: 'ein111', outreach_state: 'active', stage: 'contacted' };
+    const second = { ...partner, id: 'e2', email: 'info@einstein.com', ref_code: 'ein222', outreach_state: 'ready', stage: 'to_contact' };
+    const msgs = [
+      { id: 'sent1', partner_id: 'e1', direction: 'out', step: 'intro', status: 'sent', to_email: 'info@einstein.com', message_id: '<x@y>' },
+      ...sequenceRows(second, good, 'm').map((r, i) => ({ id: `dup${i}`, ...r, to_email: 'info@einstein.com' })),
+    ];
+    const d = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, imap_uid_validity: 1 }], partner_leads: [first, second], partner_outreach_messages: msgs, email_suppressions: [] });
+    const out = [];
+    await createPartnerOutreach({ getSb: () => d, client: () => null, mailbox: () => config, send: async (c, m) => { out.push(m); }, log: async () => {}, now: () => mondayTen })(authed, res());
+    assert.equal(out.length, 0, 'the same address is never sent a second first email');
+    assert.deepEqual(msgs.filter(m => m.partner_id === 'e2').map(m => m.status), ['skipped', 'skipped', 'skipped'], 'and its follow-ups are dropped too');
+    assert.match(read('api/cron/partner-outreach.js'), /!usedEmails\.has\(String\(p\.email\)\.toLowerCase\(\)\)/, 'the writer does not write to an address already used');
+  }
 
   // A row claimed by an overlapping run is not sent twice.
   const claimed = { id: 'c1', step: 'intro', status: 'sending', partner: { ...partner } };
