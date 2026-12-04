@@ -109,7 +109,19 @@ export function createPartnerOutreach({
         if (writtenError) throw writtenError;
         for (const r of written || []) hasIntro.add(r.partner_id);
       }
+      // Addresses another partner's intro already uses: one business listed twice
+      // on Google Maps is one inbox, written to once (2026-12-04: two Einstein
+      // Moving listings shared one address).
+      const poolEmails = [...new Set((readyPool || []).map(p => String(p.email || '').toLowerCase()).filter(Boolean))];
+      const usedEmails = new Set();
+      for (let i = 0; i < poolEmails.length; i += 100) {
+        const { data: used, error: usedError } = await sb.from('partner_outreach_messages').select('to_email')
+          .eq('direction', 'out').eq('step', 'intro').in('to_email', poolEmails.slice(i, i + 100));
+        if (usedError) throw usedError;
+        for (const r of used || []) usedEmails.add(String(r.to_email || '').toLowerCase());
+      }
       const waiting = (readyPool || []).filter(p => !hasIntro.has(p.id) && p.email
+        && !usedEmails.has(String(p.email).toLowerCase())
         && !(p.outreach_error && Date.parse(p.researched_at || 0) > started - RETRY_AFTER_MS));
       const ready = pickAcrossMetros(waiting, WRITE_PER_RUN, turn);
       let writes = 0;
@@ -238,6 +250,22 @@ export async function sendOne({ sb, config, send, message, now = () => Date.now(
     await sb.from('partner_outreach_messages').update({ status: suppressError ? 'draft' : 'skipped', error: suppressError ? 'Opt-out list unreadable' : 'Opted out or no address' }).eq('id', message.id);
     if (suppressed) await sb.from('partner_leads').update({ outreach_state: 'opted_out', opted_out_at: new Date(now()).toISOString() }).eq('id', partner.id);
     return 'skipped';
+  }
+
+  // An address that already received a first email never gets a second one
+  // from another listing of the same business. Unknown means no email.
+  if (message.step === 'intro') {
+    const { data: same, error: sameError } = await sb.from('partner_outreach_messages').select('id')
+      .eq('direction', 'out').eq('step', 'intro').eq('to_email', to).in('status', ['sent', 'sending']).neq('id', message.id).limit(1);
+    if (sameError || same?.length) {
+      await sb.from('partner_outreach_messages').update({ status: sameError ? 'draft' : 'skipped', error: sameError ? 'Earlier emails unreadable' : 'Same address already contacted' }).eq('id', message.id);
+      if (!sameError) {
+        await sb.from('partner_outreach_messages').update({ status: 'skipped', error: 'Same address already contacted' })
+          .eq('partner_id', partner.id).eq('direction', 'out').eq('status', 'draft');
+        await sb.from('partner_leads').update({ outreach_error: 'Same email address as another listing that was already emailed.' }).eq('id', partner.id);
+      }
+      return 'skipped';
+    }
   }
 
   let threadIds = [];
