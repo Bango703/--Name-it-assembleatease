@@ -183,6 +183,7 @@ function fakeDb(tables) {
       or() { return q; },
       order() { return q; },
       limit(n) { st.limit = n; return q; },
+      range(a, b) { st.range = [a, b]; return q; },
       maybeSingle() { st.single = true; return q; },
       update(p) { st.op = 'update'; st.payload = p; return q; },
       insert(p) { st.op = 'insert'; st.payload = p; return q; },
@@ -207,6 +208,7 @@ function fakeDb(tables) {
           }
           if (st.join) rows = rows.map(r => ({ ...r, partner: (tables.partner_leads || []).find(p => p.id === r.partner_id) }));
           if (st.limit != null) rows = rows.slice(0, st.limit);
+          if (st.range) rows = rows.slice(st.range[0], st.range[1] + 1);
           if (st.head) return Promise.resolve({ count: rows.length, error: null }).then(resolve, reject);
           return Promise.resolve({ data: st.single ? (rows[0] || null) : rows, error: null }).then(resolve, reject);
         } catch (e) { return Promise.reject(e).then(resolve, reject); }
@@ -415,6 +417,34 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   const p = res(); await handler({ method: 'POST', body: { action: 'pause' }, query: {} }, p);
   assert.equal(p.body.paused, true);
   assert.equal(db.tables.partner_outreach_control[0].paused, true);
+  // "Send me a test": one real email from the outreach mailbox to the owner only.
+  {
+    const draftRows = [{ id: 'd1', partner_id: 'a', direction: 'out', step: 'intro', status: 'draft', subject: 'Move-in help for Zilker Park residents', body: 'Hi Dana, ...\nAssembleAtEase Partnerships' }];
+    const tdb = fakeDb({ partner_outreach_control: [{ id: 1, paused: false }], partner_leads: [], partner_outreach_messages: draftRows });
+    const sent = [];
+    const testing = createPartnerOutreachHandler({ supabase: () => tdb, authorize: () => true, mailbox: () => config, send: async (c, m) => { sent.push(m); return { messageId: m.messageId }; }, now: () => mondayTen });
+    const t1 = res(); await testing({ method: 'POST', body: { action: 'test' }, query: {} }, t1);
+    assert.equal(t1.code, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, t1.body.to, 'to the owner');
+    assert.notEqual(sent[0].to, 'leasing@bartonhillsapts.com', 'never to a partner');
+    assert.equal(sent[0].subject, '[Test] Move-in help for Zilker Park residents', 'the first written email, marked as a test');
+    assert.equal(t1.body.usedDraft, true);
+    assert.equal(draftRows[0].status, 'draft', 'the draft is untouched');
+    const refused = createPartnerOutreachHandler({ supabase: () => tdb, authorize: () => true, mailbox: () => config, send: async () => { const e = new Error('Invalid login'); e.response = '535 Authentication credentials invalid'; throw e; } });
+    const t2 = res(); await refused({ method: 'POST', body: { action: 'test' }, query: {} }, t2);
+    assert.equal(t2.code, 502);
+    assert.match(t2.body.error, /535 Authentication credentials invalid/, "the mail server's own words");
+    const none = createPartnerOutreachHandler({ supabase: () => tdb, authorize: () => true, mailbox: () => null });
+    const t3 = res(); await none({ method: 'POST', body: { action: 'test' }, query: {} }, t3);
+    assert.equal(t3.code, 409);
+    const sample = fakeDb({ partner_outreach_control: [{ id: 1 }], partner_outreach_messages: [] });
+    const sentSample = [];
+    const t4 = res(); await createPartnerOutreachHandler({ supabase: () => sample, authorize: () => true, mailbox: () => config, send: async (c, m) => { sentSample.push(m); } })({ method: 'POST', body: { action: 'test' }, query: {} }, t4);
+    assert.equal(t4.body.usedDraft, false);
+    assert.ok(sentSample[0].text.includes(businessPostalAddress()), 'with nothing written yet, a sample with the real signature');
+    assert.match(read('owner/assets/partner-outreach.js'), /data-po-action="test">Send me a test</);
+  }
   const bad = res(); await handler({ method: 'POST', body: { action: 'blast' }, query: {} }, bad);
   assert.equal(bad.code, 400);
   const denied = res(); await createPartnerOutreachHandler({ supabase: () => db, authorize: () => false })({ method: 'GET', query: {} }, denied);
@@ -479,6 +509,61 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   assert.ok(b.quotedIds.includes('<m2@outreach.example.com>'), 'a bounce names the email it returns');
   const ooo = summarizeParsed(await simpleParser('From: x@y.com\nAuto-Submitted: auto-replied\nSubject: Out of office\n\nAway until Monday.\n'), 9);
   assert.equal(ooo.autoReply, true);
+  ok();
+}
+
+// ── 12. The four major hubs, in turn (owner, 2026-12-03: "4 major hubs") ─────
+{
+  const { pickAcrossMetros, OUTREACH_METROS, OUTREACH_FACTS } = await import('../api/_outreach-facts.js');
+  assert.deepEqual([...OUTREACH_METROS], ['central_texas', 'houston', 'dallas_fort_worth', 'san_antonio']);
+  const lead = (id, zip) => ({ id, address: `1 Main St, City, TX ${zip}` });
+  const rows = [lead('a1', '78701'), lead('a2', '78704'), lead('a3', '78745'), lead('h1', '77002'), lead('h2', '77494'), lead('d1', '75201'), lead('s1', '78205')];
+  assert.deepEqual(pickAcrossMetros(rows, 4, 0).map(r => r.id), ['a1', 'h1', 'd1', 's1'], 'one from each metro before a second from any');
+  assert.deepEqual(pickAcrossMetros(rows, 2, 1).map(r => r.id), ['h1', 'd1'], 'the next run starts with the next metro');
+  assert.deepEqual(pickAcrossMetros(rows, 6, 0).map(r => r.id), ['a1', 'h1', 'd1', 's1', 'a2', 'h2']);
+  assert.deepEqual(pickAcrossMetros([lead('x1', '79401'), lead('a1', '78701')], 2, 0).map(r => r.id), ['a1', 'x1'], 'the hubs come first');
+  assert.deepEqual(pickAcrossMetros([], 2, 0), []);
+
+  // No email claims a local presence the business has not proven.
+  const codes = t => outreachCopyViolations(t, { maxWords: 90 }).map(v => v.code);
+  for (const claim of ['Our local pros can help.', 'We have pros in your area.', "We're local to Katy.", 'Serving your neighborhood every day.', 'Our team near your community is ready.']) {
+    assert.ok(codes(claim).includes('local_claim'), claim);
+  }
+  assert.deepEqual(codes('Residents near Memorial Park settle in faster.'), [], 'their own place is theirs to mention');
+  assert.ok(OUTREACH_FACTS.every(f => !/\blocal\b|\baustin\b/i.test(f)), 'the facts claim no local presence and name no city');
+  for (const file of ['api/_outreach-ai.js', 'api/_outreach-research.js', 'api/_outreach-writer.js', 'api/_outreach-inbox.js']) {
+    assert.doesNotMatch(read(file), /Austin/, `${file} works for every metro`);
+  }
+  const cron = read('api/cron/partner-outreach.js');
+  assert.match(cron, /const fresh = pickAcrossMetros\(freshPool \|\| \[\], RESEARCH_PER_RUN, turn\);/, 'research rotates between metros');
+  assert.match(cron, /const ready = pickAcrossMetros\(waiting, WRITE_PER_RUN, turn\);/, 'and so does writing');
+  ok();
+}
+
+// ── 13. Lists past 1,000 rows are read whole (2026-12-03: 1,196 partners) ───
+{
+  const { readAllRows, PAGE_SIZE } = await import('../api/_paged-read.js');
+  const all = Array.from({ length: 2500 }, (_, i) => ({ id: i }));
+  const ranges = [];
+  const pager = () => ({ range: async (a, b) => { ranges.push([a, b]); return { data: all.slice(a, b + 1), error: null }; } });
+  const whole = await readAllRows(pager);
+  assert.equal(whole.data.length, 2500, 'every row, not the first 1,000');
+  assert.deepEqual(ranges, [[0, 999], [1000, 1999], [2000, 2999]]);
+  assert.equal(PAGE_SIZE, 1000);
+  let n = 0;
+  const failing = () => ({ range: async () => (n++ ? { data: null, error: { message: 'down' } } : { data: all.slice(0, 1000), error: null }) });
+  const partial = await readAllRows(failing);
+  assert.deepEqual([partial.data.length, partial.error.message], [0, 'down'], 'a failed page fails the read, never a partial list');
+  const huge = await readAllRows(() => ({ range: async (a, b) => ({ data: Array.from({ length: b - a + 1 }, (_, i) => ({ id: a + i })), error: null }) }), { max: 3000 });
+  assert.equal(huge.data.length, 0);
+  assert.match(huge.error.message, /refusing to return a partial list/);
+  for (const [file, pattern] of [
+    ['api/owner/partners.js', /readAllRows\(\(\) => sb\.from\('partner_leads'\)/],
+    ['api/owner/partner-outreach.js', /readAllRows\(\(\) => sb\.from\('partner_leads'\)/],
+    ['api/cron/partner-inbox.js', /readAllRows\(\(\) => sb\.from\('partner_outreach_messages'\)/],
+    ['scripts/import-partner-leads.mjs', /\.range\(from, from \+ 999\)/],
+  ]) assert.match(read(file), pattern, `${file} reads the whole list`);
+  assert.match(read('api/cron/partner-outreach.js'), /\.in\('partner_id', poolIds\.slice\(i, i \+ 150\)\)/, 'intros checked in batches that fit the request');
   ok();
 }
 

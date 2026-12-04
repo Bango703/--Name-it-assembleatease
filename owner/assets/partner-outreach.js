@@ -28,8 +28,9 @@
     if (!box || !d) return;
     if (!d.ready) { box.innerHTML = '<p class="partners-muted">' + esc(d.setup || 'Outreach is not set up yet.') + '</p>'; return; }
     var html = '<div class="po-head"><h3>Outreach</h3>' + status(d)
-      + (d.mailbox.connected ? '<button type="button" class="btn c-sm" data-po-action="' + (d.paused ? 'resume' : 'pause') + '">' + (d.paused ? 'Resume' : 'Pause') + '</button>' : '')
-      + '</div>';
+      + (d.mailbox.connected ? '<button type="button" class="btn c-sm" data-po-action="test">Send me a test</button>'
+        + '<button type="button" class="btn c-sm" data-po-action="' + (d.paused ? 'resume' : 'pause') + '">' + (d.paused ? 'Resume' : 'Pause') + '</button>' : '')
+      + '</div><p id="po-result" class="partners-muted" role="status" hidden></p>';
     html += '<p class="partners-muted">' + (d.mailbox.connected
       ? esc('Sent today: ' + d.today.sent + ' of ' + d.today.cap + ' from ' + d.mailbox.address + '. First emails written and waiting: ' + d.introsWaiting + '.')
       : esc(d.introsWaiting + ' first emails are written and waiting. They send once the outreach mailbox is connected.')) + '</p>';
@@ -67,16 +68,26 @@
   document.addEventListener('click', async function (event) {
     var btn = event.target.closest('[data-po-action]');
     if (!btn) return;
+    var action = btn.getAttribute('data-po-action');
     btn.disabled = true;
+    if (action === 'test') btn.textContent = 'Sending...';
     try {
-      var res = await fetch('/api/owner/partner-outreach', { method: 'POST', headers: headers(true), body: JSON.stringify({ action: btn.getAttribute('data-po-action') }) });
+      var res = await fetch('/api/owner/partner-outreach', { method: 'POST', headers: headers(true), body: JSON.stringify({ action: action }) });
       var body = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(body.error || 'Outreach could not be updated.');
+      if (action === 'test') {
+        // The server's answer: who it went to and from, and whether it was a real draft.
+        await load();
+        var note = el('po-result');
+        if (note) { note.hidden = false; note.textContent = 'Test sent to ' + body.to + ' from ' + body.from + (body.usedDraft ? ', using the first written partner email.' : '.') + ' Check your inbox.'; }
+        return;
+      }
       await load();
     } catch (error) {
       btn.disabled = false;
-      var box = el('partners-outreach');
-      if (box) box.insertAdjacentHTML('beforeend', '<p class="partners-muted">' + esc(error.message) + '</p>');
+      if (action === 'test') btn.textContent = 'Send me a test';
+      var result = el('po-result');
+      if (result) { result.hidden = false; result.textContent = error.message; }
     }
   });
 

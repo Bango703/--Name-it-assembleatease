@@ -125,7 +125,7 @@ function fakeDb(results) {
       update(patch) { call.ops.push(['update', patch]); return b; },
       eq(...a) { call.ops.push(['eq', ...a]); return b; },
       ilike(...a) { call.ops.push(['ilike', ...a]); return b; },
-      order() { return b; }, limit() { return b; },
+      order() { return b; }, limit() { return b; }, range() { return b; },
       maybeSingle() { return Promise.resolve(results.next(call)); },
       then(resolve, reject) { return Promise.resolve(results.next(call)).then(resolve, reject); },
     };

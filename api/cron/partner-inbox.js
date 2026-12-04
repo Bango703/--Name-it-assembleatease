@@ -5,6 +5,7 @@ import { outreachClient } from '../_outreach-ai.js';
 import { decideInbound, matchPartner, INBOX_ACTIONS } from '../_outreach-inbox.js';
 import { mailboxConfig, readNewMail, sendOutreachEmail, newMessageId, verifySmtp } from '../_outreach-mailbox.js';
 import { outreachSignature } from '../_outreach-facts.js';
+import { readAllRows } from '../_paged-read.js';
 
 /**
  * GET /api/cron/partner-inbox — every 10 minutes.
@@ -69,8 +70,8 @@ export function createPartnerInbox({
       summary.read = mail.messages.length;
 
       if (mail.messages.length) {
-        const { data: ours, error: oursError } = await sb.from('partner_outreach_messages').select('message_id, partner_id')
-          .eq('direction', 'out').not('message_id', 'is', null);
+        const { data: ours, error: oursError } = await readAllRows(() => sb.from('partner_outreach_messages').select('message_id, partner_id')
+          .eq('direction', 'out').not('message_id', 'is', null).order('id', { ascending: true }));
         if (oursError) throw oursError;
         const byMessageId = new Map((ours || []).map(r => [r.message_id, r.partner_id]));
         const contactedIds = [...new Set((ours || []).map(r => r.partner_id))];
