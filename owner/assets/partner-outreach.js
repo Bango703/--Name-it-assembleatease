@@ -1,0 +1,93 @@
+// Partner outreach: what the marketing agents are doing (api/owner/partner-outreach.js).
+// Draws the server's numbers and lists; decides nothing.
+(function () {
+  'use strict';
+  var state = { data: null, open: null, timer: null };
+  function el(id) { return document.getElementById(id); }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function headers(json) { var h = typeof window._ownerHeaders === 'function' ? window._ownerHeaders() : {}; return json ? Object.assign({}, h, { 'Content-Type': 'application/json' }) : h; }
+  function when(iso) { if (!iso) return ''; var d = new Date(iso); return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+  function pill(tone, text) { return '<span class="c-pill c-pill--' + esc(tone) + '">' + esc(text) + '</span>'; }
+
+  var STEP = { intro: 'First email', follow_up_1: 'Follow-up', follow_up_2: 'Last follow-up', reply: 'Our answer', inbound: 'Their reply' };
+  var REPLY = { interested: ['ok', 'Interested'], question: ['info', 'Question'], not_now: ['info', 'Not now'], opt_out: ['warn', 'Opted out'],
+    wrong_person: ['info', 'Wrong person'], auto_reply: ['info', 'Auto-reply'], bounce: ['bad', 'Bounced'], other: ['warn', 'Needs a look'] };
+  var COUNTS = [['new', 'To research'], ['ready', 'Written, not sent'], ['active', 'Emailed'], ['replied', 'Replied'], ['finished', 'No answer'],
+    ['no_email', 'No email found'], ['not_a_fit', 'Not a fit'], ['opted_out', 'Opted out'], ['bounced', 'Bounced']];
+
+  function status(d) {
+    if (!d.mailbox.connected) return pill('warn', 'Writing emails, mailbox not connected');
+    if (!d.mailbox.signedIn) return pill('warn', 'Mailbox set up, not signed in yet');
+    if (d.paused) return pill('warn', 'Paused');
+    return pill('ok', d.sendingWindow ? 'Sending' : 'Running, sends weekdays 9 to 4');
+  }
+
+  function render() {
+    var box = el('partners-outreach');
+    var d = state.data;
+    if (!box || !d) return;
+    if (!d.ready) { box.innerHTML = '<p class="partners-muted">' + esc(d.setup || 'Outreach is not set up yet.') + '</p>'; return; }
+    var html = '<div class="po-head"><h3>Outreach</h3>' + status(d)
+      + (d.mailbox.connected ? '<button type="button" class="btn c-sm" data-po-action="' + (d.paused ? 'resume' : 'pause') + '">' + (d.paused ? 'Resume' : 'Pause') + '</button>' : '')
+      + '</div>';
+    html += '<p class="partners-muted">' + (d.mailbox.connected
+      ? esc('Sent today: ' + d.today.sent + ' of ' + d.today.cap + ' from ' + d.mailbox.address + '. First emails written and waiting: ' + d.introsWaiting + '.')
+      : esc(d.introsWaiting + ' first emails are written and waiting. They send once the outreach mailbox is connected.')) + '</p>';
+    html += '<div class="po-counts">' + COUNTS.map(function (c) {
+      return '<div class="po-count"><span class="po-count-n">' + esc(d.counts[c[0]] || 0) + '</span><span class="po-count-l">' + esc(c[1]) + '</span></div>';
+    }).join('') + '</div>';
+    if (d.needsYou.length) {
+      html += '<section class="po-section"><h4>Interested (' + d.needsYou.length + ')</h4><ul class="po-list">' + d.needsYou.map(function (p) {
+        return '<li>' + pill('ok', 'Interested') + ' <strong>' + esc(p.name) + '</strong> <span class="partners-muted">' + esc(p.city || '') + ' · ' + esc(when(p.lastReplyAt)) + '</span></li>';
+      }).join('') + '</ul></section>';
+    }
+    html += '<section class="po-section"><h4>Latest emails (' + d.recent.length + ')</h4>' + (d.recent.length ? '<ul class="po-list">' + d.recent.map(function (m) {
+      var tag = m.direction === 'in' ? (REPLY[m.classification] || REPLY.other) : m.status === 'failed' ? ['bad', 'Not sent'] : ['brand', STEP[m.step] || 'Sent'];
+      return '<li><details><summary>' + pill(tag[0], tag[1]) + ' <strong>' + esc(m.partnerName) + '</strong> <span class="partners-muted">'
+        + esc(m.direction === 'in' ? 'wrote ' + when(m.received_at || m.created_at) : when(m.sent_at || m.created_at)) + '</span></summary>'
+        + '<p class="po-subject">' + esc(m.subject || '') + '</p><pre class="po-body">' + esc(m.body || '') + '</pre>'
+        + (m.error ? '<p class="partners-muted">' + esc(m.error) + '</p>' : '') + '</details></li>';
+    }).join('') + '</ul>' : '<p class="partners-muted">No emails sent or received yet.</p>') + '</section>';
+    box.innerHTML = html;
+  }
+
+  async function load() {
+    try {
+      var res = await fetch('/api/owner/partner-outreach', { headers: headers(false), cache: 'no-store' });
+      var body = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(body.error || 'Outreach could not be loaded.');
+      state.data = body;
+      render();
+    } catch (error) {
+      var box = el('partners-outreach');
+      if (box) box.innerHTML = '<p class="partners-muted">' + esc(error.message) + '</p>';
+    }
+  }
+
+  document.addEventListener('click', async function (event) {
+    var btn = event.target.closest('[data-po-action]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      var res = await fetch('/api/owner/partner-outreach', { method: 'POST', headers: headers(true), body: JSON.stringify({ action: btn.getAttribute('data-po-action') }) });
+      var body = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(body.error || 'Outreach could not be updated.');
+      await load();
+    } catch (error) {
+      btn.disabled = false;
+      var box = el('partners-outreach');
+      if (box) box.insertAdjacentHTML('beforeend', '<p class="partners-muted">' + esc(error.message) + '</p>');
+    }
+  });
+
+  function visible() { var v = el('partners-view'); return v && v.style.display !== 'none'; }
+  function watch() {
+    var view = el('partners-view');
+    if (!view) return;
+    new MutationObserver(function () { if (visible()) load(); }).observe(view, { attributes: true, attributeFilter: ['style'] });
+    if (visible()) load();
+    state.timer = window.setInterval(function () { if (visible() && document.visibilityState === 'visible') load(); }, 60000);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+  window.OwnerPartnerOutreach = { _render: function (data) { state.data = data; render(); } };
+})();
