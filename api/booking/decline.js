@@ -4,7 +4,7 @@ import { updateDealStage } from '../_hubspot.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { getTransitionError } from './_workflow-engine.js';
-import { bookingCancellationPaymentIntentIds } from './_cancellation-stripe-truth.js';
+import { bookingHasPaymentActivity } from './_cancellation-stripe-truth.js';
 import { isOpenCustomQuote } from './_quote-state.js';
 import { normalizePersonName } from '../_person-name.js';
 import { releaseBookingGiftCard } from '../_gift-cards.js';
@@ -45,13 +45,7 @@ export default async function handler(req, res) {
   // Decline is only the no-money terminal path. Any linked Stripe intent or
   // recorded financial/payout evidence must go through the cancellation flow,
   // which reconciles Stripe before changing database state.
-  const hasFinancialEvidence = bookingCancellationPaymentIntentIds(booking).length > 0
-    || Number(booking.amount_charged || 0) > 0
-    || Number(booking.refund_amount || 0) > 0
-    || Number(booking.payout_amount || 0) > 0
-    || ['paid', 'transferred'].includes(String(booking.payout_status || ''))
-    || ['paid', 'transferred'].includes(String(booking.cancellation_easer_payout_status || ''))
-    || Boolean(booking.stripe_transfer_id || booking.paid_out_at);
+  const hasFinancialEvidence = bookingHasPaymentActivity(booking);
   const { data: payoutLedgerRows, error: payoutLedgerError } = hasFinancialEvidence
     ? { data: [], error: null }
     : await sb.from('payout_ledger').select('id').eq('booking_id', booking.id).limit(1);

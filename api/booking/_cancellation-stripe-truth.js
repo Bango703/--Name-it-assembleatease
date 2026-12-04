@@ -13,6 +13,23 @@ export function bookingCancellationPaymentIntentIds(booking = {}) {
   ].filter(Boolean))];
 }
 
+/**
+ * Has money, or a request for money, touched this booking? Decline is only the
+ * no-money way to close a request; with any of this it must be cancelled, so
+ * Stripe is reconciled first. Read by api/booking/decline.js, which refuses,
+ * and by the owner's booking feed (api/booking/list.js), which then never
+ * offers a Decline button the server would refuse (AAE-SWYEKDE7TW).
+ */
+export function bookingHasPaymentActivity(booking = {}) {
+  return bookingCancellationPaymentIntentIds(booking).length > 0
+    || Number(booking.amount_charged || 0) > 0
+    || Number(booking.refund_amount || 0) > 0
+    || Number(booking.payout_amount || 0) > 0
+    || ['paid', 'transferred'].includes(String(booking.payout_status || ''))
+    || ['paid', 'transferred'].includes(String(booking.cancellation_easer_payout_status || ''))
+    || Boolean(booking.stripe_transfer_id || booking.paid_out_at);
+}
+
 function intentCustomerId(intent) {
   return typeof intent?.customer === 'string' ? intent.customer : intent?.customer?.id || null;
 }

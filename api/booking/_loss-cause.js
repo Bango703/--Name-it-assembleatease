@@ -24,6 +24,7 @@ export const LOSS_EVENT_TYPES = Object.freeze([
   'assigned', 'reassigned', 'easer_accepted', 'assignment_released',
   'assignment_declined', 'easer_cancelled', 'no_show_flagged',
   'payment_failed', 'quote_date_set', 'cancelled', 'declined', 'refunded',
+  'pending_payment_expired',
 ]);
 
 export const LOSS_CAUSES = Object.freeze({
@@ -33,6 +34,9 @@ export const LOSS_CAUSES = Object.freeze({
   easer_not_accepted: Object.freeze({ label: 'Easer never accepted', easer: true }),
   no_easer: Object.freeze({ label: 'No Easer available', easer: false }),
   payment_failed: Object.freeze({ label: 'Card payment failed', easer: false }),
+  // The customer never finished checkout: nobody could have been sent. Not a
+  // supply loss (AAE-SWYEKDE7TW would otherwise read "No Easer available").
+  payment_unfinished: Object.freeze({ label: 'Payment not finished', easer: false }),
   quote_not_approved: Object.freeze({ label: 'Quote not approved', easer: false }),
   customer_cancelled: Object.freeze({ label: 'Customer cancelled', easer: false }),
   owner_reason: Object.freeze({ label: null, easer: false }),
@@ -75,6 +79,7 @@ export function bookingLossCause({ status, events = [], ownerEaserIds = [], ease
   let current = null; // the Easer the job is assigned to right now
   let anyNonOwnerAssignment = false;
   let paymentFailed = false;
+  let paymentUnfinished = false;
   let quoteSent = false;
   let customerCancelled = false;
   let ownerReason = null;
@@ -135,11 +140,15 @@ export function bookingLossCause({ status, events = [], ownerEaserIds = [], ease
       case 'payment_failed':
         paymentFailed = true;
         break;
+      case 'pending_payment_expired':
+        paymentUnfinished = true;
+        break;
       case 'quote_date_set':
         quoteSent = true;
         break;
       case 'cancelled':
         if (event.actor_type === 'guest' || event.actor_type === 'customer') customerCancelled = true;
+        if (m.paymentUnfinished === true) paymentUnfinished = true;
         break;
       case 'declined': {
         const reason = ownerDeclineReason(m.reasonCode);
@@ -155,9 +164,11 @@ export function bookingLossCause({ status, events = [], ownerEaserIds = [], ease
     .map(([id, act]) => ({ id, name: names.get(id) || 'An Easer', act, text: EASER_ACTS[act].text }))
     .sort((a, b) => EASER_ACTS[b.act].rank - EASER_ACTS[a.act].rank || a.name.localeCompare(b.name));
 
-  if (!ownerReason && storedReason) ownerReason = storedReason;
+  // An expired checkout's stored reason is the system's, not the owner's.
+  if (!ownerReason && storedReason && !paymentUnfinished) ownerReason = storedReason;
   let cause;
   if (easers.length) cause = EASER_ACTS[easers[0].act].cause;
+  else if (paymentUnfinished && !anyNonOwnerAssignment) cause = 'payment_unfinished';
   else if (ownerReason) cause = 'owner_reason';
   else if (paymentFailed && !anyNonOwnerAssignment) cause = 'payment_failed';
   else if (ownerAccountNoShow) cause = 'no_easer';
@@ -173,6 +184,7 @@ export function bookingLossCause({ status, events = [], ownerEaserIds = [], ease
     : ownerReason;
   const detail = easers.length
     ? easers.map(e => `${e.name} ${e.text}`).join('; ') + '.'
+    : cause === 'payment_unfinished' ? (storedReason || null)
     : longReason ? ownerReason
     : ownerAccountNoShow && cause === 'no_easer' ? 'The job was on your own account when its start time passed; no Easer took it.'
     : null;

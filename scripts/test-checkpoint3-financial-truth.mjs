@@ -278,8 +278,10 @@ assert.ok(
   staleBooking.indexOf("requeueQuery.select('id')") < staleBooking.indexOf('// Notify owner to reassign'),
   'auto-requeue notifications must happen only after the exact CAS succeeds',
 );
+// The expiry itself moved to the shared engine (2026-12-04); the order holds there.
+const pendingExpiryEngine = await readFile(new URL('../api/booking/_pending-expiry.js', import.meta.url), 'utf8');
 assert.ok(
-  staleBooking.indexOf(".select('id');", staleBooking.indexOf('declinedRows')) < staleBooking.indexOf('// Notify customer', staleBooking.indexOf('declinedRows')),
+  pendingExpiryEngine.indexOf(".select('id');", pendingExpiryEngine.indexOf('declinedRows')) < pendingExpiryEngine.indexOf('// Notify customer', pendingExpiryEngine.indexOf('declinedRows')),
   'stale-decline notifications must happen only after the exact CAS succeeds',
 );
 

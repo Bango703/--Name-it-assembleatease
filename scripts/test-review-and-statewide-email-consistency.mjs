@@ -77,6 +77,7 @@ const transactionalEmailFiles = [
   'api/cron/reauth-payments.js',
   'api/cron/reminders.js',
   'api/cron/stale-booking.js',
+  'api/booking/_pending-expiry.js',
   'api/cron/daily-summary.js',
   'api/cron/weekly-summary.js',
   'api/assembler/apply.js',

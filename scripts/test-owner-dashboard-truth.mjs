@@ -100,11 +100,13 @@ console.log('PASS payouts: the Easer level shown is today\'s');
       { status: 'completed', date: '2026-11-10' },
       { status: 'confirmed', date: '2026-11-11' },
       { status: 'completed', date: '2026-11-01', return_visit_date: '2026-11-10', return_visit_required: true },
+      // An unpaid checkout is listed for the day but is not a job (AAE-SWYEKDE7TW).
+      { status: 'pending', date: '2026-11-10', _stage: 'payment_unfinished' },
     ],
   };
   vm.runInNewContext(`var TODAY_EXCLUDED_STATUSES = ['cancelled', 'declined', 'refunded'];\n${fnSource('todayUsesReturnVisit')}\n${fnSource('todayScheduleJobs')}\n${fnSource('todayActiveCount')}\nthis.jobs = todayScheduleJobs('2026-11-10'); this.active = todayActiveCount(this.jobs);`, ctx);
-  assert.equal(ctx.jobs.length, 3, 'confirmed, completed and the return visit; not cancelled or declined');
-  assert.equal(ctx.active, 1);
+  assert.equal(ctx.jobs.length, 4, 'confirmed, completed, the return visit and the unpaid checkout; not cancelled or declined');
+  assert.equal(ctx.active, 1, 'an unpaid checkout is not an active job today');
   assert.match(fnSource('todayScheduleJobs'), /return realBookings\(\)\.filter/, 'test bookings never count');
   assert.match(owner, /renderList\(\);\s*paintTodayBadge\(\);\s*if \(currentView === 'today'\) renderTodayView\(\);\s*else if \(currentView === 'customers'\) renderCustomers\(false\);/);
 }

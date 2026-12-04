@@ -8,6 +8,7 @@ import { formatAppointmentDate, formatSlotShort, appointmentTimeZone } from '../
 import { operationalDate, operationalTime } from '../api/owner/_active-jobs.js';
 import { BOOKING_STATUS } from '../api/_source-of-truth.js';
 import { notificationDeliveryKey } from '../api/_notification-policy.js';
+import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_FIELDS } from '../api/booking/_booking-stage.js';
 
 const source = await readFile(new URL('../api/owner/resend-booking-details.js', import.meta.url), 'utf8');
 const runnable = source.replace(/^import [^\r\n]+;\r?$/gm, '').replace('export default async function handler', 'async function handler') + '\nglobalThis.handler = handler;';
@@ -55,6 +56,7 @@ function harness(options = {}) {
     console: { error() {} }, process: { env: { PUBLIC_SITE_URL: 'https://example.test' } }, Date: FixedDate,
     verifyOwner: req => req.owner === true, getSupabase: () => database,
     buildStatusEmail, esc, ownerEmail: () => 'owner@example.test', BOOKING_STATUS,
+    bookingStage, BOOKING_STAGE, BOOKING_STAGE_FIELDS,
     formatAppointmentDate, formatSlotShort, appointmentTimeZone, operationalDate, operationalTime, formatAddress, notificationDeliveryKey,
     deriveGuestMutationToken: () => 'deterministic',
     safeTokenHashMatch: (token, hash) => hash === 'hash-' + token,
@@ -79,6 +81,18 @@ function harness(options = {}) {
     await context.handler({ method:'POST', owner:true, query:{ bookingId:id }, body:{ bookingId:id, requestId }, ...overrides }, response);
     return response;
   } };
+}
+// An unpaid checkout has no appointment to describe; nothing is sent and no
+// link is rotated (AAE-SWYEKDE7TW).
+{
+  const unpaidApi = harness({ booking: { status: 'pending', payment_status: 'pending', stripe_payment_intent_id: 'pi_fixture' } });
+  const refused = await unpaidApi.call();
+  assert.equal(refused.code, 409);
+  assert.equal(refused.body.code, 'BOOKING_PAYMENT_UNFINISHED');
+  assert.match(refused.body.error, /Use Email Secure Payment Link instead/);
+  assert.equal(unpaidApi.state.sent.length, 0);
+  assert.equal(unpaidApi.state.updates.length, 0);
+  assert.equal(unpaidApi.state.leaseAttempts, 0);
 }
 const unauthorized = harness();
 assert.equal((await unauthorized.call({ owner:false })).code,401);

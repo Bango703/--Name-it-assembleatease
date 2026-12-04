@@ -147,20 +147,31 @@ check('the fingerprint covers everything that moves the price', () => {
 // -- 4. Cancelling an unannounced booking stays quiet ----------------------
 const cancelApi = await readFile(new URL('../api/booking/cancel.js', import.meta.url), 'utf8');
 
+// Since 2026-12-04 the rule lives in api/booking/_customer-told.js and reads
+// the notification log: a customer we already sent a payment link to is told
+// the booking closed (AAE-SWYEKDE7TW); one we never wrote to stays unbothered.
+const customerTold = await readFile(new URL('../api/booking/_customer-told.js', import.meta.url), 'utf8');
+const { closingEmailDecision } = await import('../api/booking/_customer-told.js');
+const neverWritten = { from() { const q = { select() { return q; }, eq() { return q; }, in() { return q; }, limit() { return Promise.resolve({ data: [], error: null }); } }; return q; } };
+const unannounced = { id: 'b1', status: 'pending', payment_status: 'failed', confirmed_at: null };
+const quietVerdict = await closingEmailDecision(neverWritten, unannounced);
+const moneyVerdict = await closingEmailDecision(neverWritten, unannounced, { moneyMoved: true });
+const confirmedVerdict = await closingEmailDecision(neverWritten, { ...unannounced, confirmed_at: '2026-12-01T00:00:00Z' });
+
 check('no cancellation email for a booking the customer never saw', () => {
-  assert.ok(cancelApi.includes('customerWasNeverNotified'));
+  assert.ok(cancelApi.includes('const emailDecision = await closingEmailDecision(sb, booking, { moneyMoved: refundAmount > 0 || feeCaptured > 0 });'));
   assert.ok(/if \(!suppressCancellationEmail\) try \{/.test(cancelApi), 'the send is gated');
+  assert.equal(quietVerdict.send, false);
 });
 
 check('money always overrides the silence', () => {
-  const line = cancelApi.split('\n').find(l => l.includes('const suppressCancellationEmail'));
-  assert.ok(line, 'suppression rule present');
-  assert.ok(line.includes('refundAmount === 0'), 'a refund still emails');
-  assert.ok(line.includes('feeCaptured === 0'), 'a captured fee still emails');
+  assert.ok(customerTold.includes("if (!neverConfirmed || moneyMoved) return { send: true, reason: 'customer_knows' };"), 'a refund or fee still emails');
+  assert.equal(moneyVerdict.send, true);
 });
 
 check('a confirmed booking still emails on cancellation', () => {
-  assert.ok(cancelApi.includes('!booking.confirmed_at'), 'only unconfirmed bookings go quiet');
+  assert.ok(customerTold.includes('!booking?.confirmed_at'), 'only unconfirmed bookings go quiet');
+  assert.equal(confirmedVerdict.send, true);
 });
 
 check('the skipped email is recorded on the timeline', () => {

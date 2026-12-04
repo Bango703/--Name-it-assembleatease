@@ -1,4 +1,5 @@
 import { safeTokenHashMatch } from '../_payment-security.js';
+import { appointmentTimestampMs } from './_appt-date.js';
 
 export const RECOVERABLE_PAYMENT_INTENT_STATUSES = Object.freeze([
   'requires_payment_method',
@@ -33,14 +34,52 @@ export function isUnfinishedCheckout(status, paymentStatus) {
     && STANDARD_RECOVERY_PAYMENT_STATUSES.includes(String(paymentStatus || '').trim().toLowerCase());
 }
 
-export function isStandardRecoveryBooking(booking = {}) {
+/**
+ * Has the appointment's arrival window begun? Null date or an unreadable time
+ * answers false: this rule only ever closes a booking, so it never guesses one
+ * closed (AAE-SWYEKDE7TW, 2026-12-04: an unpaid Klarna checkout could still be
+ * paid days after its date, and payment confirms and dispatches the booking).
+ */
+export function appointmentHasStarted(booking = {}, nowMs = Date.now()) {
+  if (!booking?.date) return false;
+  const startMs = appointmentTimestampMs(booking.date, booking.time);
+  return Number.isFinite(startMs) && startMs <= Number(nowMs);
+}
+
+/**
+ * A first payment is owed before any work: the checkout itself, or a confirmed
+ * booking whose hold never completed. Once the appointment has started, that
+ * payment can no longer be taken; the appointment moves first.
+ */
+export function isStandardRecoveryBooking(booking = {}, { nowMs = Date.now() } = {}) {
   const paymentStatus = String(booking.payment_status || '');
   const initialPayment = booking.status === 'pending'
     && STANDARD_RECOVERY_PAYMENT_STATUSES.includes(paymentStatus);
   const confirmedPaymentHold = booking.status === 'confirmed'
     && booking.dispatch_status === 'payment_hold'
     && STANDARD_RECOVERY_PAYMENT_STATUSES.includes(paymentStatus);
-  return (initialPayment || confirmedPaymentHold) && !!booking.stripe_payment_intent_id;
+  return (initialPayment || confirmedPaymentHold)
+    && !!booking.stripe_payment_intent_id
+    && !appointmentHasStarted(booking, nowMs);
+}
+
+/**
+ * Why a first payment can no longer be taken, or null when it still can or the
+ * booking owes nothing. Read by the secure payment page so a customer is told
+ * the fact instead of "this page is busy".
+ */
+export function paymentClosedReason(booking = {}, { nowMs = Date.now() } = {}) {
+  const status = String(booking.status || '');
+  if (['cancelled', 'declined', 'refunded'].includes(status)) return 'booking_closed';
+  if (status === 'completed') return 'booking_completed';
+  const paymentStatus = String(booking.payment_status || '');
+  const firstPaymentOwed = (status === 'pending'
+      || (status === 'confirmed' && booking.dispatch_status === 'payment_hold'))
+    && STANDARD_RECOVERY_PAYMENT_STATUSES.includes(paymentStatus);
+  if (firstPaymentOwed && appointmentHasStarted(booking, nowMs)) {
+    return status === 'pending' ? 'appointment_passed' : 'appointment_passed_confirmed';
+  }
+  return null;
 }
 
 export function isThumbtackStripeRecoveryBooking(booking = {}) {
@@ -86,8 +125,8 @@ export function isActivePaymentRecoveryBooking(booking = {}) {
  * Widening it — as the active-job rule above does — widens all three at once,
  * which is the point. Widen HERE, never at a caller.
  */
-export function canRecoverPaymentNow(booking = {}) {
-  return isStandardRecoveryBooking(booking)
+export function canRecoverPaymentNow(booking = {}, { nowMs = Date.now() } = {}) {
+  return isStandardRecoveryBooking(booking, { nowMs })
     || isActivePaymentRecoveryBooking(booking)
     || isThumbtackStripeRecoveryBooking(booking);
 }
@@ -156,8 +195,14 @@ export function classifyPendingExpiry(booking = {}, options = {}) {
   }
 
   if (STANDARD_RECOVERY_PAYMENT_STATUSES.includes(paymentStatus)) {
+    // An unfinished checkout closes when its appointment starts, not a week
+    // after it was made: by then nobody can come, and a late payment would
+    // confirm a booking for a time that has passed.
+    if (appointmentHasStarted(booking, nowMs)) {
+      return { eligible: true, kind: 'standard_payment', paymentStatus, trigger: 'appointment_passed' };
+    }
     return createdIsStale
-      ? { eligible: true, kind: 'standard_payment', paymentStatus }
+      ? { eligible: true, kind: 'standard_payment', paymentStatus, trigger: 'stale' }
       : { eligible: false, reason: 'payment_not_stale' };
   }
 
