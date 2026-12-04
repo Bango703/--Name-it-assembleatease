@@ -140,6 +140,27 @@ const good = {
   assert.ok(codes({ intro: good.intro.replace('Hi Dana,', 'Hello,') }).includes('intro:greeting'));
   assert.ok(codes({ specific_used: 'Pickleball courts', intro: `${good.intro} Pickleball courts` }).includes('intro:ungrounded'), 'the specific must be one research found');
   assert.ok(codes({ intro: good.intro.replace('We build', 'I build') }).includes('intro:founder_voice'));
+  // How it reads on a phone (2026-12-03: a draft arrived as one block).
+  {
+    const { formatEmailBody } = await import('../api/_outreach-writer.js');
+    const block = `Hi Bay team, We noticed your Tenant Portal. Residents settle in faster. Would it help to have our link?\n${outreachSignature()}`;
+    const formatted = formatEmailBody(block);
+    assert.ok(formatted.startsWith('Hi Bay team,\n\nWe noticed your Tenant Portal. Residents settle in faster.\n\nWould it help to have our link?\n'), 'greeting and question on their own lines');
+    assert.ok(formatted.endsWith(outreachSignature()), 'the signature is untouched');
+    const tidy = `Hi Dana,\n\nResidents settle in faster.\n\nWant the link?\n${outreachSignature()}`;
+    assert.equal(formatEmailBody(tidy), tidy, 'an email already laid out is left alone');
+    assert.match(read('api/cron/partner-outreach.js'), /text: formatEmailBody\(message\.body\)/, 'drafts written before this are tidied when sent');
+  }
+  // Owner, 2026-12-03: "who the fuck is writing these? not sounding business at
+  // all ... ( i )". The Partners screen showed old copy-and-paste templates
+  // written as one person and signed "Travis". Each partner now shows the
+  // agents' own emails, and no template survives anywhere on the screen.
+  {
+    const screen = read('owner/assets/partners.js');
+    assert.doesNotMatch(screen, /\bI run\b|\bI'd\b|Travis|TEMPLATES|data-partner-pitch/, 'no founder-voice template on the Partners screen');
+    assert.match(screen, /fetch\('\/api\/owner\/partner-outreach\?partner=' \+ encodeURIComponent\(partnerId\)/, "each partner shows the agents' real emails");
+    assert.match(screen, /No email written yet\. The outreach agents research this partner and write to them in turn\./);
+  }
   assert.equal(firstName('Dana Ruiz'), 'Dana');
   assert.equal(firstName('J.R. Smith'), '');
 

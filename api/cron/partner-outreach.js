@@ -3,7 +3,7 @@ import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logCron } from './_cron-logger.js';
 import { outreachClient } from '../_outreach-ai.js';
 import { researchPartner } from '../_outreach-research.js';
-import { writeSequence, sequenceRows } from '../_outreach-writer.js';
+import { writeSequence, sequenceRows, formatEmailBody } from '../_outreach-writer.js';
 import { mailboxConfig, sendOutreachEmail, newMessageId } from '../_outreach-mailbox.js';
 import {
   dailySendCap, isSendingWindow, chicagoDayStartIso, addBusinessDays, FOLLOW_UP_AFTER_BUSINESS_DAYS,
@@ -249,7 +249,7 @@ export async function sendOne({ sb, config, send, message, now = () => Date.now(
   const messageId = newMessageId(config.domain);
   try {
     await send(config, {
-      to, subject: message.subject, text: message.body, messageId,
+      to, subject: message.subject, text: formatEmailBody(message.body), messageId,
       inReplyTo: threadIds[threadIds.length - 1] || null, references: threadIds,
     });
   } catch (error) {

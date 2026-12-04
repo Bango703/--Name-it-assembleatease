@@ -2,6 +2,7 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner, ownerEmail } from '../_email.js';
 import { mailboxConfig, sendOutreachEmail, newMessageId } from '../_outreach-mailbox.js';
 import { readAllRows } from '../_paged-read.js';
+import { formatEmailBody } from '../_outreach-writer.js';
 import { OUTREACH_STATES, dailySendCap, chicagoDayStartIso, isSendingWindow, outreachSignature } from '../_outreach-facts.js';
 
 /**
@@ -36,7 +37,7 @@ export function createPartnerOutreachHandler({ supabase = getSupabase, authorize
         await send(config, {
           to,
           subject: `[Test] ${draft?.subject || 'Partner outreach mailbox'}`,
-          text: draft ? draft.body : `${TEST_SAMPLE}\n${outreachSignature()}`,
+          text: draft ? formatEmailBody(draft.body) : `${TEST_SAMPLE}\n${outreachSignature()}`,
           messageId: newMessageId(config.domain),
         });
       } catch (error) {
