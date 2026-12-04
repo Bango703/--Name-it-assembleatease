@@ -1,22 +1,13 @@
 import Stripe from 'stripe';
-import { formatAppointmentDate } from '../booking/_appt-date.js';
 import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logCron } from './_cron-logger.js';
-import { releasePendingRedemption } from '../_assemblecash.js';
-import { releaseBookingGiftCard } from '../_gift-cards.js';
 import { logActivity } from '../booking/_activity.js';
-import {
-  classifyPendingExpiry,
-  isRecoverablePaymentIntentStatus,
-  validateBookingPaymentIntent,
-} from '../booking/_pending-payment-recovery.js';
-import {
-  releaseBookingFinancialOperation,
-  reserveBookingFinancialOperation,
-} from '../booking/_financial-operation.js';
+import { classifyPendingExpiry } from '../booking/_pending-payment-recovery.js';
+import { expirePendingBooking, STALE_DAYS } from '../booking/_pending-expiry.js';
+import { chicagoTodayIso, formatAppointmentDate } from '../booking/_appt-date.js';
 
-const STALE_DAYS = 7;       // auto-decline bookings still pending after 7 days
+// STALE_DAYS (7): a pending request still waiting a week after it was made closes.
 const ACCEPT_HOURS = 24;    // auto-cancel assigned bookings not accepted within 24 hours
 
 export default async function handler(req, res) {
@@ -143,7 +134,7 @@ export default async function handler(req, res) {
   // ── 2. Expire pending requests only after their exact payment state is safe ──
   const cutoff = new Date(Date.now() - STALE_DAYS * 86400000).toISOString();
   const nowIso = new Date().toISOString();
-  const [staleCreatedRes, expiredQuoteRes] = await Promise.all([
+  const [staleCreatedRes, expiredQuoteRes, passedCheckoutRes] = await Promise.all([
     sb.from('bookings').select('*')
       .eq('status', 'pending')
       .lt('created_at', cutoff)
@@ -155,17 +146,25 @@ export default async function handler(req, res) {
       .lte('quote_expires_at', nowIso)
       .order('quote_expires_at', { ascending: true })
       .limit(50),
+    // Backstop for the checkout follow-up, which closes these within ten
+    // minutes of the appointment: an unfinished checkout dated today or earlier.
+    sb.from('bookings').select('*')
+      .eq('status', 'pending')
+      .in('payment_status', ['pending', 'failed'])
+      .lte('date', chicagoTodayIso())
+      .order('date', { ascending: true })
+      .limit(50),
   ]);
 
-  if (staleCreatedRes.error || expiredQuoteRes.error) {
-    const queryError = staleCreatedRes.error || expiredQuoteRes.error;
+  if (staleCreatedRes.error || expiredQuoteRes.error || passedCheckoutRes.error) {
+    const queryError = staleCreatedRes.error || expiredQuoteRes.error || passedCheckoutRes.error;
     console.error('Stale booking cron error:', queryError);
     await logCron('stale-booking', { status: 'error', error: queryError.message, duration: Date.now() - t });
     return res.status(500).json({ error: 'Query failed' });
   }
 
   const bookingMap = new Map();
-  [...(staleCreatedRes.data || []), ...(expiredQuoteRes.data || [])]
+  [...(staleCreatedRes.data || []), ...(expiredQuoteRes.data || []), ...(passedCheckoutRes.data || [])]
     .forEach(booking => bookingMap.set(booking.id, booking));
   const bookings = [...bookingMap.values()]
     .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
@@ -183,7 +182,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ declined: 0, autoRequeued, requeueFailures: 0, message: 'No stale bookings' });
   }
 
-  const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
   const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
   let declined = 0;
   const declinedBookings = [];
@@ -198,152 +196,12 @@ export default async function handler(req, res) {
       if (expiry.requiresReconciliation) reconciliationIssues.push({ booking: b, reason: expiry.reason });
       continue;
     }
-    const operationKey = `expire:pending:${b.id}`;
-    try {
-      try {
-        await reserveBookingFinancialOperation(sb, {
-          bookingId: b.id,
-          operationKey,
-          operationType: 'expire_payment',
-          expectedStatuses: ['pending'],
-          expectedAssemblerId: b.assembler_id ?? null,
-          expectedBooking: b,
-        });
-      } catch (reservationError) {
-        reconciliationIssues.push({ booking: b, reason: reservationError.code || 'expiry_reservation_failed' });
-        continue;
-      }
-
-      const externalState = await prepareExternalPaymentForExpiry({ booking: b, expiry, stripe });
-      if (!externalState.ok) {
-        reconciliationIssues.push({ booking: b, reason: externalState.reason, stripeStatus: externalState.stripeStatus || null });
-        if (externalState.mutationAmbiguous) {
-          await holdExpiryForReconciliation(sb, b, operationKey, externalState.reason);
-        } else {
-          try {
-            const released = await releaseBookingFinancialOperation(sb, { bookingId: b.id, operationKey });
-            if (!released) {
-              await holdExpiryForReconciliation(sb, b, operationKey, 'The pending-payment expiration lock could not be released after Stripe remained unchanged.');
-            } else {
-              await sb.from('bookings').update({
-                financial_reconciliation_required_at: null,
-                financial_reconciliation_reason: null,
-              })
-                .eq('id', b.id)
-                .is('financial_operation_key', null)
-                .is('financial_operation_type', null);
-            }
-          } catch (error) {
-            console.error(`Stale expiry lock release failed for ${b.ref}:`, error);
-            await holdExpiryForReconciliation(sb, b, operationKey, 'The pending-payment expiration lock could not be released after Stripe remained unchanged.');
-          }
-        }
-        await logActivity(sb, {
-          bookingId: b.id,
-          eventType: 'pending_expiry_reconciliation_required',
-          actorType: 'system',
-          actorName: 'stale-booking',
-          description: `Pending request was not expired because payment state needs reconciliation (${externalState.reason}).`,
-          metadata: { paymentStatus: b.payment_status, stripeStatus: externalState.stripeStatus || null },
-        });
-        continue;
-      }
-
-      const declineReason = expiry.kind === 'quote'
-        ? 'Quote expired without customer approval'
-        : expiry.kind === 'quote_request'
-          ? 'Quote request expired before pricing was completed'
-          : expiry.kind === 'standard_payment'
-            ? `Card authorization was not completed within ${STALE_DAYS} days`
-            : `Request expired after ${STALE_DAYS} days without confirmation`;
-      const nextPaymentStatus = expiry.kind === 'no_payment_request' ? b.payment_status : 'failed';
-      let declineQuery = sb.from('bookings')
-        .update({
-          status: 'declined',
-          payment_status: nextPaymentStatus,
-          declined_at: new Date().toISOString(),
-          decline_reason: declineReason,
-          quote_token_hash: null,
-          financial_operation_key: null,
-          financial_operation_type: null,
-          financial_operation_started_at: null,
-          financial_reconciliation_required_at: null,
-          financial_reconciliation_reason: null,
-        })
-        .eq('id', b.id)
-        .eq('status', 'pending')
-        .eq('payment_status', b.payment_status)
-        .eq('created_at', b.created_at)
-        .eq('financial_operation_key', operationKey)
-        .eq('financial_operation_type', 'expire_payment');
-      declineQuery = b.stripe_payment_intent_id
-        ? declineQuery.eq('stripe_payment_intent_id', b.stripe_payment_intent_id)
-        : declineQuery.is('stripe_payment_intent_id', null);
-      declineQuery = b.quote_token_hash
-        ? declineQuery.eq('quote_token_hash', b.quote_token_hash)
-        : declineQuery.is('quote_token_hash', null);
-      const { data: declinedRows, error: declineError } = await declineQuery.select('id');
-      if (declineError) {
-        reconciliationIssues.push({ booking: b, reason: 'database_expiry_failed' });
-        console.error(`Stale decline update failed for ${b.ref}:`, declineError);
-        await holdExpiryForReconciliation(sb, b, operationKey, 'Stripe was cleared, but the expired booking state could not be saved. The stale-booking job will retry this exact reservation.');
-        continue;
-      }
-      if (!declinedRows?.length) {
-        console.warn(`Stale decline skipped for ${b.ref}: booking state changed.`);
-        reconciliationIssues.push({ booking: b, reason: 'database_expiry_state_changed' });
-        await holdExpiryForReconciliation(sb, b, operationKey, 'Stripe was cleared, but booking state changed before expiration could be saved. Review the timeline before releasing this hold.');
-        continue;
-      }
-      await releasePendingRedemption(sb, {
-        bookingId: b.id,
-        bookingRef: b.ref,
-        customerEmail: b.customer_email,
-        reason: 'reverse:stale_pending_declined',
-      });
-      await releaseBookingGiftCard(sb, b, 'returned: unpaid booking expired');
-      await logActivity(sb, {
-        bookingId: b.id,
-        eventType: expiry.kind === 'quote' ? 'quote_expired' : 'pending_payment_expired',
-        actorType: 'system',
-        actorName: 'stale-booking',
-        description: declineReason,
-        metadata: { priorPaymentStatus: b.payment_status, stripeStatus: externalState.stripeStatus || null },
-      });
-
-      // Notify customer
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">
-<div style="max-width:600px;margin:0 auto;padding:24px 16px">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px 8px 0 0;border-bottom:1px solid #e4e4e7"><tr><td style="padding:20px 24px;text-align:center">
-    <img src="${LOGO}" alt="AssembleAtEase" width="44" height="44" style="border-radius:50%;display:inline-block"/>
-    <p style="margin:8px 0 0;font-size:17px;font-weight:700;color:#1a1a1a">AssembleAtEase</p>
-  </td></tr></table>
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:32px 24px 24px">
-    <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#1a1a1a">Booking Update</p>
-    <p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.6">Hi ${esc(b.customer_name)}, your ${expiry.kind === 'quote' ? 'quote' : 'booking request'} <strong>${esc(b.ref)}</strong> for <strong>${esc(b.service)}</strong> expired before it was confirmed.</p>
-    <table width="100%" cellpadding="0" cellspacing="0" style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px"><tr><td style="padding:14px 18px">
-      <p style="margin:0;font-size:13px;color:#991b1b;line-height:1.6">If you'd still like to schedule this service, please submit a new booking request and we'll get back to you promptly.</p>
-    </td></tr></table>
-    <table cellpadding="0" cellspacing="0" style="margin:20px 0 0"><tr><td style="background:#1d9e75;border-radius:8px;padding:0"><a href="https://www.assembleatease.com" style="display:inline-block;padding:12px 28px;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">Book Again</a></td></tr></table>
-  </td></tr></table>
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:16px 24px;text-align:center;font-size:11px;color:#a1a1aa">
-    AssembleAtEase &bull; Serving customers across Texas &bull; <a href="mailto:service@assembleatease.com" style="color:#71717a">service@assembleatease.com</a>
-  </td></tr></table>
-</div></body></html>`;
-
-      await sendEmail({
-        to: b.customer_email,
-        subject: 'Booking ' + b.ref + ' - request expired',
-        html,
-        replyTo: ownerEmail(),
-        meta: { bookingId: b.id, notificationType: expiry.kind === 'quote' ? 'quote_expired' : 'payment_expired', recipientType: 'customer' },
-      }).catch(error => console.error(`Stale booking customer email failed for ${b.ref}:`, error?.message || error));
-
+    const outcome = await expirePendingBooking(sb, b, { expiry, stripe, actorName: 'stale-booking' });
+    if (outcome.expired) {
       declined++;
       declinedBookings.push(b);
-    } catch (err) {
-      reconciliationIssues.push({ booking: b, reason: err?.message || 'unexpected_expiry_error' });
-      console.error('Stale booking error for ' + b.ref + ':', err);
+    } else if (outcome.issue) {
+      reconciliationIssues.push(outcome.issue);
     }
   }
 
@@ -394,101 +252,4 @@ export default async function handler(req, res) {
     });
   }
   return res.status(200).json({ declined, total: bookings.length, autoRequeued, requeueFailures: 0, reconciliationRequired: 0 });
-}
-
-async function holdExpiryForReconciliation(sb, booking, operationKey, reason) {
-  const { data, error } = await sb.from('bookings').update({
-    financial_reconciliation_required_at: new Date().toISOString(),
-    financial_reconciliation_reason: String(reason || 'Pending-payment expiration requires reconciliation.'),
-  })
-    .eq('id', booking.id)
-    .eq('financial_operation_key', operationKey)
-    .eq('financial_operation_type', 'expire_payment')
-    .select('id');
-  if (error || !data?.length) {
-    console.error(`Stale expiry reconciliation marker failed for ${booking.ref}:`, error || 'state changed');
-    return false;
-  }
-  return true;
-}
-
-async function prepareExternalPaymentForExpiry({ booking, expiry, stripe }) {
-  if (!booking.stripe_payment_intent_id) {
-    if (booking.payment_status === 'quote_authorization_pending') {
-      return { ok: false, reason: 'quote_authorization_missing_payment_intent', mutationAmbiguous: false };
-    }
-    return { ok: true, stripeStatus: null, mutationConfirmed: false };
-  }
-  if (!stripe) return { ok: false, reason: 'stripe_not_configured', mutationAmbiguous: false };
-
-  let intent;
-  try {
-    intent = await stripe.paymentIntents.retrieve(booking.stripe_payment_intent_id);
-  } catch (error) {
-    return { ok: false, reason: 'stripe_lookup_failed', detail: error?.message || String(error), mutationAmbiguous: false };
-  }
-
-  const quotePayment = expiry.kind === 'quote';
-  const validation = validateBookingPaymentIntent(booking, intent, {
-    type: quotePayment ? 'customer_quote' : 'customer_booking',
-    amountCents: quotePayment ? booking.quote_amount_cents : booking.total_price,
-  });
-  if (quotePayment && intent.metadata?.quoteTermsVersion !== booking.quote_terms_version) {
-    validation.ok = false;
-    validation.errors.push('quote_terms_version');
-  }
-  const expectedLiveMode = String(process.env.STRIPE_SECRET_KEY || '').startsWith('sk_live_')
-    ? true
-    : (String(process.env.STRIPE_SECRET_KEY || '').startsWith('sk_test_') ? false : null);
-  const intentCustomerId = typeof intent.customer === 'string' ? intent.customer : intent.customer?.id || null;
-  if (booking.stripe_customer_id && intentCustomerId !== booking.stripe_customer_id
-      && !validation.errors.includes('stripe_customer_id')) {
-    validation.ok = false;
-    validation.errors.push('stripe_customer_id');
-  }
-  if (expectedLiveMode != null && intent.livemode !== expectedLiveMode
-      && !validation.errors.includes('livemode')) {
-    validation.ok = false;
-    validation.errors.push('livemode');
-  }
-  if (!validation.ok) {
-    return { ok: false, reason: `stripe_mismatch:${validation.errors.join(',')}`, stripeStatus: intent.status, mutationAmbiguous: false };
-  }
-  if (intent.status === 'requires_capture') {
-    return { ok: false, reason: 'authorization_requires_confirmation_reconciliation', stripeStatus: intent.status, mutationAmbiguous: false };
-  }
-  if (intent.status === 'canceled') return { ok: true, stripeStatus: intent.status, mutationConfirmed: false };
-  if (!isRecoverablePaymentIntentStatus(intent.status)) {
-    return { ok: false, reason: 'stripe_state_not_expirable', stripeStatus: intent.status, mutationAmbiguous: false };
-  }
-
-  try {
-    const cancelled = await stripe.paymentIntents.cancel(intent.id);
-    if (cancelled.status !== 'canceled') {
-      return { ok: false, reason: 'stripe_cancel_not_confirmed', stripeStatus: cancelled.status, mutationAmbiguous: true };
-    }
-    return { ok: true, stripeStatus: cancelled.status, mutationConfirmed: true };
-  } catch (error) {
-    try {
-      const afterError = await stripe.paymentIntents.retrieve(intent.id);
-      if (afterError.status === 'canceled') {
-        return { ok: true, stripeStatus: afterError.status, mutationConfirmed: true, recoveredAfterError: true };
-      }
-      return {
-        ok: false,
-        reason: 'stripe_cancel_failed_but_intent_remains_open',
-        stripeStatus: afterError.status,
-        detail: error?.message || String(error),
-        mutationAmbiguous: false,
-      };
-    } catch (verificationError) {
-      return {
-        ok: false,
-        reason: 'stripe_cancel_outcome_unknown',
-        stripeStatus: intent.status,
-        detail: verificationError?.message || error?.message || String(error),
-        mutationAmbiguous: true,
-      };
-    }
-  }
 }

@@ -6,6 +6,7 @@ import { operationalDate, operationalTime } from './_active-jobs.js';
 import { logActivity } from '../booking/_activity.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { acquireNotificationLease, releaseNotificationLease, notificationDeliveryKey } from '../_notification-policy.js';
+import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_FIELDS } from '../booking/_booking-stage.js';
 
 const SITE = process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com';
 
@@ -50,7 +51,7 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: booking, error: loadError } = await sb
     .from('bookings')
-    .select('id, ref, status, service, date, time, address, service_city, service_zip, customer_name, customer_email, assembler_name, total_price, guest_mutation_token_hash, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope')
+    .select(['id, ref, service, date, time, address, service_city, service_zip, customer_name, customer_email, assembler_name, guest_mutation_token_hash, return_visit_date, return_visit_time, return_visit_remaining_scope', ...BOOKING_STAGE_FIELDS].join(', '))
     .eq('id', bookingId)
     .maybeSingle();
 
@@ -77,6 +78,15 @@ export default async function handler(req, res) {
       lastDetailsSentAt: details.find(row => accepted.has(row.status))?.provider_accepted_at
         || details.find(row => accepted.has(row.status))?.sent_at || null,
       lastDetailsDeliveredAt: details.find(row => row.status === 'delivered')?.delivered_at || null,
+    });
+  }
+  // An unpaid checkout has no appointment to describe: "here are your booking
+  // details" with a date and arrival window tells the customer someone is
+  // coming. The payment link is the message for it.
+  if (bookingStage(booking) === BOOKING_STAGE.PAYMENT_UNFINISHED) {
+    return res.status(409).json({
+      error: 'Payment is not finished on this booking, so there are no booking details to send. Use Email Secure Payment Link instead.',
+      code: 'BOOKING_PAYMENT_UNFINISHED',
     });
   }
   const requestId = String(req.body?.requestId || '');

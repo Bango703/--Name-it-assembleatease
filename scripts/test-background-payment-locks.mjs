@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 
 const load = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 const [expirySource, reauthSource, migration] = await Promise.all([
-  load('api/cron/stale-booking.js'),
+  // The expiry engine moved out of the stale-booking job on 2026-12-04 so the
+  // checkout follow-up closes passed checkouts with the same locks.
+  load('api/booking/_pending-expiry.js'),
   load('api/cron/reauth-payments.js'),
   load('api/migrations/037_owner_easer_workflow_completion.sql'),
 ]);

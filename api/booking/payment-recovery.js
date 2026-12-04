@@ -17,10 +17,36 @@ import {
   hasValidPaymentRecoveryToken,
   isActivePaymentRecoveryBooking,
   isRecoverablePaymentIntentStatus,
+  paymentClosedReason,
   validateBookingPaymentIntent,
 } from './_pending-payment-recovery.js';
 
-const BOOKING_SELECT = 'id, ref, source, service, status, payment_status, payment_method, external_platform, external_agreement_verified_at, external_payment_authorization_expires_at, dispatch_status, customer_name, customer_email, address, total_price, tax_amount, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at';
+const BOOKING_SELECT = 'id, ref, source, service, date, time, amount_charged, status, payment_status, payment_method, external_platform, external_agreement_verified_at, external_payment_authorization_expires_at, dispatch_status, customer_name, customer_email, address, total_price, tax_amount, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at';
+
+// What a customer holding a link to a booking that can no longer be paid is
+// told. Before this, a cancelled booking's link said "This page is busy for a
+// moment ... Your booking and your place are unaffected" (AAE-SWYEKDE7TW).
+export const CLOSED_PAYMENT_PAGES = Object.freeze({
+  booking_closed: Object.freeze({ title: 'This booking is closed.', error: 'This booking is closed, so it can no longer be paid.', next: 'book' }),
+  booking_completed: Object.freeze({ title: 'This booking is complete.', error: 'This booking is complete. No payment is needed here.', next: 'none' }),
+  appointment_passed: Object.freeze({ title: 'This appointment time has passed.', error: 'This appointment time has passed, so this booking can no longer be paid.', next: 'book' }),
+  appointment_passed_confirmed: Object.freeze({ title: 'This appointment time has passed.', error: 'This appointment time has passed. Contact us to choose a new time.', next: 'contact' }),
+});
+
+const CHARGED_PAYMENT_STATUSES = new Set(['captured', 'partially_refunded', 'refunded', 'cancellation_fee_captured', 'deposit_paid']);
+
+export function closedPaymentPage(reason, booking = {}) {
+  const page = CLOSED_PAYMENT_PAGES[reason];
+  if (!page) return null;
+  const nothingCharged = !(Number(booking.amount_charged || 0) > 0)
+    && !CHARGED_PAYMENT_STATUSES.has(String(booking.payment_status || ''));
+  const parts = [];
+  if (nothingCharged && reason !== 'booking_completed') parts.push('Nothing was charged.');
+  if (page.next === 'book') parts.push('<a href="https://www.assembleatease.com/book">Book a new time</a>');
+  else if (page.next === 'contact') parts.push('Contact us to choose a new time.');
+  else parts.push('No payment is needed here.');
+  return { title: page.title, body: parts.join(' ') };
+}
 
 export default async function handler(req, res) {
   setSecurityHeaders(res);
@@ -37,6 +63,10 @@ async function renderRecoveryPage(req, res) {
   }
 
   const state = await loadRecoveryState({ bookingId, token, allowAlreadyConfirmed: true });
+  if (!state.ok && state.closedReason) {
+    const page = closedPaymentPage(state.closedReason, state.booking);
+    return res.status(410).send(buildSimplePage(page.title, page.body));
+  }
   if (!state.ok) {
     const status = state.status || 410;
     // Only 410 means the link itself is finished. A 409 is something else
@@ -288,6 +318,18 @@ async function loadRecoveryState({ bookingId, token, allowAlreadyConfirmed = fal
   const activeJobAlreadyAuthorized = isActiveWorkStatus(booking.status)
     && booking.payment_status === 'authorized'
     && !!booking.stripe_payment_intent_id;
+  // A booking that is closed, or whose appointment has started before its
+  // first payment, is final: say which, rather than "busy, try again".
+  const closedReason = paymentClosedReason(booking);
+  if (closedReason && !activeJobAlreadyAuthorized) {
+    return {
+      ok: false,
+      status: 410,
+      closedReason,
+      booking,
+      publicError: CLOSED_PAYMENT_PAGES[closedReason].error,
+    };
+  }
   if (!canRecoverPaymentNow(booking) && !activeJobAlreadyAuthorized) {
     return {
       ok: false,

@@ -1,7 +1,10 @@
+import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { logCron } from './_cron-logger.js';
 import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
 import { sendPaymentContinuation } from '../owner/send-payment-continuation.js';
+import { classifyPendingExpiry, appointmentHasStarted } from '../booking/_pending-payment-recovery.js';
+import { expirePendingBooking, STALE_DAYS } from '../booking/_pending-expiry.js';
 
 /**
  * GET /api/cron/checkout-followup — every 10 minutes.
@@ -21,6 +24,13 @@ import { sendPaymentContinuation } from '../owner/send-payment-continuation.js';
  * - Thumbtack bookings are left alone: those conversations stay in Thumbtack.
  * - Older than FOLLOW_UP_WITHIN_HOURS, or an appointment already passed: the
  *   owner's stranded-booking alert covers it; a late email helps nobody.
+ *
+ * It also closes an unfinished checkout once its appointment has started
+ * (api/booking/_pending-expiry.js, the stale-booking job's own engine): the
+ * open payment is cancelled at Stripe, the booking is closed, and the customer
+ * is told only if we had written to them about it. AAE-SWYEKDE7TW,
+ * 2026-12-04: nothing closed an unpaid checkout until a week after it was
+ * made, and its link could confirm a booking for a time already gone.
  */
 export const FOLLOW_UP_AFTER_MINUTES = 15;
 export const FOLLOW_UP_WITHIN_HOURS = 48;
@@ -41,12 +51,28 @@ export function needsCheckoutFollowUp(booking, { now = Date.now(), alreadySent =
   const age = now - created;
   if (age < FOLLOW_UP_AFTER_MINUTES * 60 * 1000 || age > FOLLOW_UP_WITHIN_HOURS * 3600 * 1000) return false;
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(booking.date || '')) && booking.date < chicagoToday(now)) return false;
+  // Once the appointment has started the booking closes instead; a "finish
+  // your booking" email minutes before "your booking is closed" is noise.
+  if (appointmentHasStarted(booking, now)) return false;
   return true;
+}
+
+/** Is this unfinished checkout due to close because its appointment started? */
+export function checkoutClosesNow(booking, { now = Date.now() } = {}) {
+  if (!booking || bookingStage(booking) !== BOOKING_STAGE.PAYMENT_UNFINISHED) return false;
+  const expiry = classifyPendingExpiry(booking, { nowMs: now, staleBeforeMs: now - STALE_DAYS * 86400000 });
+  return expiry.eligible === true && expiry.trigger === 'appointment_passed' ? expiry : false;
+}
+
+function defaultExpire(sb, booking, expiry) {
+  const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
+  return expirePendingBooking(sb, booking, { expiry, stripe, actorName: 'checkout-followup' });
 }
 
 export function createCheckoutFollowUp({
   getSb = getSupabase,
   send = sendPaymentContinuation,
+  expire = defaultExpire,
   log = logCron,
   now = () => Date.now(),
 } = {}) {
@@ -62,7 +88,7 @@ export function createCheckoutFollowUp({
       const newest = new Date(startedAt - FOLLOW_UP_AFTER_MINUTES * 60 * 1000).toISOString();
       const oldest = new Date(startedAt - FOLLOW_UP_WITHIN_HOURS * 3600 * 1000).toISOString();
       const { data: bookings, error } = await sb.from('bookings')
-        .select('id, ref, status, payment_status, stripe_payment_intent_id, customer_email, external_platform, is_test_booking, date, created_at')
+        .select('id, ref, status, payment_status, stripe_payment_intent_id, customer_email, external_platform, is_test_booking, date, time, created_at')
         .eq('status', 'pending')
         .in('payment_status', ['pending', 'failed'])
         .lte('created_at', newest)
@@ -96,16 +122,37 @@ export function createCheckoutFollowUp({
         });
       }
 
+      // Close the ones whose appointment has started.
+      const closed = [];
+      const closeIssues = [];
+      const { data: passed, error: passedError } = await sb.from('bookings')
+        .select('*')
+        .eq('status', 'pending')
+        .in('payment_status', ['pending', 'failed'])
+        .lte('date', chicagoToday(startedAt))
+        .order('date', { ascending: true })
+        .limit(25);
+      if (passedError) throw passedError;
+      for (const booking of passed || []) {
+        const expiry = checkoutClosesNow(booking, { now: startedAt });
+        if (!expiry) continue;
+        const outcome = await expire(sb, booking, expiry)
+          .catch(err => ({ expired: false, issue: { booking, reason: err?.message || String(err) } }));
+        if (outcome?.expired) closed.push(booking.ref);
+        else closeIssues.push(`${booking.ref}: ${outcome?.issue?.reason || 'not closed'}`);
+      }
+
       const delivered = results.filter(r => r.emailDelivered).length;
       // A queued email resends itself from notification-retries; only a real failure is one.
       const failed = results.filter(r => !r.emailDelivered && !r.emailQueued);
+      const problems = [...failed.map(r => `${r.ref}: ${r.code || r.status}`), ...closeIssues];
       await log('checkout-followup', {
-        status: failed.length ? 'partial' : 'ok',
-        records: delivered,
-        errorText: failed.length ? failed.map(r => `${r.ref}: ${r.code || r.status}`).join('; ') : null,
+        status: problems.length ? 'partial' : 'ok',
+        records: delivered + closed.length,
+        errorText: problems.length ? problems.join('; ') : null,
         duration: now() - startedAt,
       }).catch(() => {});
-      return res.status(200).json({ ok: true, due: results.length, sent: delivered, results });
+      return res.status(200).json({ ok: true, due: results.length, sent: delivered, results, closed, closeIssues });
     } catch (err) {
       await log('checkout-followup', { status: 'error', error: err, errorText: err?.message || String(err), duration: now() - startedAt }).catch(() => {});
       return res.status(500).json({ error: 'Checkout follow-up failed', results });

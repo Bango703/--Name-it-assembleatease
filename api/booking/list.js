@@ -9,6 +9,8 @@ import {
   allocateCollectedTaxCents,
   computeBookingFinancialSummary,
 } from '../_source-of-truth.js';
+import { describeBookingStage } from './_booking-stage.js';
+import { bookingHasPaymentActivity } from './_cancellation-stripe-truth.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -185,6 +187,20 @@ export default async function handler(req, res) {
       // silently render an empty scope that looks like "no add-ons".
       data.forEach(booking => { booking._booking_items = null; booking._add_on_count = null; });
     }
+
+    // Where each booking stands, and whether Decline is possible, decided here
+    // by the rules the server acts on. The dashboard renders these; it does not
+    // work out a stage or a closing action of its own (AAE-SWYEKDE7TW: an
+    // unpaid checkout read as a job for today, and offered a Decline the
+    // server always refuses).
+    data.forEach(booking => {
+      const stage = describeBookingStage(booking);
+      booking._stage = stage.key;
+      booking._stage_label = stage.label;
+      booking._stage_kind = stage.kind;
+      booking._stage_waiting_on = stage.waitingOn;
+      booking._decline_allowed = !bookingHasPaymentActivity(booking);
+    });
 
     // Arrival verification, decided HERE and rendered there. The thresholds and
     // the accuracy weighting are one rule in one module (Article 4) — the owner

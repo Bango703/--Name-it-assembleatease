@@ -6,6 +6,7 @@ import { logActivity } from '../booking/_activity.js';
 import {
   isRecoverablePaymentIntentStatus,
   canRecoverPaymentNow,
+  paymentClosedReason,
   validateBookingPaymentIntent,
 } from '../booking/_pending-payment-recovery.js';
 
@@ -61,9 +62,14 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
     });
   }
   if (!canRecoverPaymentNow(booking)) {
+    // Say which: a booking whose time has passed is not the same refusal as
+    // one that owes nothing (Article 16).
+    const closed = paymentClosedReason(booking);
     return reply(409, {
-      error: 'Only an incomplete standard card authorization can receive a payment continuation email.',
-      code: 'PAYMENT_RECOVERY_NOT_ALLOWED',
+      error: closed === 'appointment_passed' || closed === 'appointment_passed_confirmed'
+        ? 'The appointment time has passed, so this booking can no longer be paid. Move the appointment first, or cancel it.'
+        : 'Only an incomplete standard card authorization can receive a payment continuation email.',
+      code: closed ? 'PAYMENT_CLOSED_' + closed.toUpperCase() : 'PAYMENT_RECOVERY_NOT_ALLOWED',
     });
   }
 

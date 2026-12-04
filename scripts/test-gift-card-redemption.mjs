@@ -173,7 +173,7 @@ assert.equal(splitCalls, 12, 'all twelve split call sites were checked');
   assert.ok(/hasAssembleCash: !!assemblecashToken,\n\s+giftCardCode,/.test(booking), 'a retry passes the code so it reuses the same booking');
   assert.match(read('api/booking/_cancellation-credits.js'), /await releaseBookingGiftCard\(sb, booking,/, 'every cancellation returns the credit');
   assert.match(read('api/booking/decline.js'), /await releaseBookingGiftCard\(sb, booking, 'returned: booking declined'\)/);
-  assert.match(read('api/cron/stale-booking.js'), /await releaseBookingGiftCard\(sb, b, 'returned: unpaid booking expired'\)/);
+  assert.match(read('api/booking/_pending-expiry.js'), /await releaseBookingGiftCard\(sb, b, 'returned: unpaid booking expired'\)/);
   assert.match(read('api/booking/_cancellation-policy-truth.js'), /\+ \(booking\.gift_card_applied_cents \|\| 0\)/);
   const cron = read('api/cron/gift-cards-reconcile.js');
   assert.match(cron, /A booking paid partly by gift card was refunded/, 'a refund on a gift card booking reaches the owner');

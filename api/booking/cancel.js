@@ -28,6 +28,10 @@ import {
 } from './_cancellation-operation.js';
 import { notifyCustomerApp } from '../_customer-push.js';
 import { normalizePersonName } from '../_person-name.js';
+import { closingEmailDecision } from './_customer-told.js';
+import { ownerCancellationPreview, ownerCancellationSummary } from './_owner-cancel-preview.js';
+import { customerCancellationResult } from './_cancellation-fee-summary.js';
+import { bookingStage, BOOKING_STAGE } from './_booking-stage.js';
 
 const SITE = 'https://www.assembleatease.com';
 // Services /book can preselect from a link; any other service opens the booking
@@ -166,7 +170,33 @@ export async function fullyRefundCapturedIntent(stripe, {
   };
 }
 
+/**
+ * GET /api/booking/cancel?bookingId= — what cancelling would do, from the same
+ * rules the cancellation runs. The owner's dialog renders these lines.
+ */
+async function previewHandler(req, res) {
+  const bookingId = String(req.query?.bookingId || '').trim();
+  if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
+  const sb = getSupabase();
+  const { data: booking, error } = await sb.from('bookings').select('*').eq('id', bookingId).maybeSingle();
+  if (error) return res.status(503).json({ error: `The booking could not be read: ${error.message || 'reason unknown'}` });
+  if (!booking) return res.status(404).json({ error: 'Booking not found' });
+  const transitionErr = getTransitionError(booking.status, BOOKING_STATUS.CANCELLED);
+  if (transitionErr) return res.status(409).json({ error: transitionErr });
+  const paymentStatus = String(booking.payment_status || '');
+  const policyPreview = ownerCancellationPreview(booking);
+  const emailDecision = await closingEmailDecision(sb, booking, {
+    moneyMoved: policyPreview.chargeable || ['captured', 'partially_refunded', 'deposit_paid'].includes(paymentStatus),
+  });
+  const preview = ownerCancellationPreview(booking, { emailDecision });
+  return res.status(200).json({ preview });
+}
+
 export default async function handler(req, res) {
+  if (req.method === 'GET') {
+    if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
+    return previewHandler(req, res);
+  }
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
@@ -584,18 +614,23 @@ export default async function handler(req, res) {
   //
   // Money always overrides silence: if any fee was captured or any refund
   // issued, the customer is told regardless of how the booking started.
-  const customerWasNeverNotified = !booking.confirmed_at
-    && booking.status === BOOKING_STATUS.PENDING
-    && ['pending', 'failed'].includes(String(booking.payment_status || ''));
-  const suppressCancellationEmail = customerWasNeverNotified && refundAmount === 0 && feeCaptured === 0;
+  // Silence only while the customer has never heard from us about it: once a
+  // payment link or quote went out, closing it without a word leaves them
+  // holding a link to something that no longer exists (AAE-SWYEKDE7TW).
+  const emailDecision = await closingEmailDecision(sb, booking, { moneyMoved: refundAmount > 0 || feeCaptured > 0 });
+  const suppressCancellationEmail = !emailDecision.send;
+  const paymentUnfinished = bookingStage(booking) === BOOKING_STAGE.PAYMENT_UNFINISHED;
+  let customerEmailed = suppressCancellationEmail ? false : null;
 
   if (suppressCancellationEmail) {
     await logActivity(sb, {
       bookingId: booking.id,
       eventType: 'cancellation_email_skipped',
       actorType: 'system',
-      description: 'No cancellation email sent — the booking never completed card authorization, so the customer was never notified it existed.',
-      metadata: { paymentStatus: booking.payment_status || null, priorStatus: booking.status },
+      description: emailDecision.reason === 'customer_never_told'
+        ? 'No cancellation email sent: the customer was never sent anything about this booking.'
+        : 'No cancellation email sent: the customer\'s email history could not be read.',
+      metadata: { paymentStatus: booking.payment_status || null, priorStatus: booking.status, reason: emailDecision.reason },
     }).catch(() => {});
   }
 
@@ -626,6 +661,10 @@ export default async function handler(req, res) {
     const apologyHtml = feeCaptured > 0
       ? ''
       : `<p style="margin:0 0 20px;font-size:15px;color:#52525b;line-height:1.7">We're sorry this one didn't work out.</p>`;
+    // Nothing moved: say so, from the cancellation's own result.
+    const noChargeHtml = feeCaptured === 0 && refundAmount === 0
+      ? `<p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.7">${esc(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: releasedWithoutCharge && !paymentUnfinished }))}</p>`
+      : '';
     const rebookUrl = `${SITE}/book${REBOOK_SERVICES.has(booking.service) ? `?service=${encodeURIComponent(booking.service)}` : ''}`;
     const html = buildStatusEmail({
       customerName: booking.customer_name,
@@ -637,6 +676,7 @@ export default async function handler(req, res) {
       bodyHtml: `
         <p style="margin:0 0 20px;font-size:15px;color:#52525b;line-height:1.7">Your booking for <strong>${esc(booking.service)}</strong> on <strong>${esc(formatAppointmentDate(booking.date))}</strong> has been cancelled.</p>
         ${apologyHtml}
+        ${noChargeHtml}
         ${refundHtml}
         ${feeHtml}
         ${reasonHtml}
@@ -644,22 +684,25 @@ export default async function handler(req, res) {
         <p style="margin:0;text-align:center"><a href="${rebookUrl}" style="display:inline-block;background:#00BFFF;color:#002b3a;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:700;font-size:14px">Book again</a></p>`,
     });
 
-    await sendEmail({
+    const sent = await sendEmail({
       to: booking.customer_email,
       subject: 'Booking Cancelled — ' + booking.ref,
       html,
       replyTo: ownerEmail(),
       meta: { bookingId: booking.id, notificationType: 'cancellation', recipientType: 'customer' },
     });
+    customerEmailed = sent?.ok === true;
   } catch (emailErr) {
+    customerEmailed = false;
     console.error('Cancel email error:', emailErr);
   }
 
   const overrideNote = workStarted && ownerOverride ? ' [owner override — work already started; no auto-fee]' : '';
-  const timelineResult = await logActivity(sb, { bookingId: booking.id, eventType: 'cancelled', actorType: 'owner', actorName: 'Owner', description: `Booking cancelled${reason ? ': ' + reason : ''}${overrideNote}${feeCaptured ? ' (fee charged: $' + (feeCaptured/100).toFixed(2) + ', ' + policy.feePct + '% ' + policy.tier + ')' : ''}${proTripCutCents ? ' (pro trip cut owed: $' + (proTripCutCents/100).toFixed(2) + ')' : ''}${refundAmount ? ' (refunded: $' + (refundAmount/100).toFixed(2) + ')' : ''}`, metadata: { reason, feeCaptured, refundAmount, tier: policy.tier, feePct: policy.feePct, proTripCutCents, ownerRecoveryTakeover: takeover, ownerOverrideWorkStarted: workStarted && ownerOverride } });
+  const timelineResult = await logActivity(sb, { bookingId: booking.id, eventType: 'cancelled', actorType: 'owner', actorName: 'Owner', description: `Booking cancelled${reason ? ': ' + reason : ''}${overrideNote}${feeCaptured ? ' (fee charged: $' + (feeCaptured/100).toFixed(2) + ', ' + policy.feePct + '% ' + policy.tier + ')' : ''}${proTripCutCents ? ' (pro trip cut owed: $' + (proTripCutCents/100).toFixed(2) + ')' : ''}${refundAmount ? ' (refunded: $' + (refundAmount/100).toFixed(2) + ')' : ''}`, metadata: { reason, feeCaptured, refundAmount, tier: policy.tier, feePct: policy.feePct, proTripCutCents, ownerRecoveryTakeover: takeover, ownerOverrideWorkStarted: workStarted && ownerOverride, paymentUnfinished } });
   const operationalFollowupRequired = !!dispatchCleanupError || !timelineResult.ok;
 
   // A lock-screen tracker for this booking ends.
   await notifyCustomerApp(sb, booking.id, 'cancelled');
-  return res.status(cancellationCredits.ok ? 200 : 202).json({ success: true, booking: { id: booking.id, ref: booking.ref, status: BOOKING_STATUS.CANCELLED }, refundAmount, feeCaptured, withinCancellationWindow, tier: policy.tier, feePct: policy.feePct, proTripCutCents, rewardsReconciliationRequired: !cancellationCredits.ok, operationalFollowupRequired });
+  const ownerSummary = ownerCancellationSummary({ feeCaptured, refundAmount, releasedWithoutCharge, paymentUnfinished, customerEmailed });
+  return res.status(cancellationCredits.ok ? 200 : 202).json({ success: true, booking: { id: booking.id, ref: booking.ref, status: BOOKING_STATUS.CANCELLED }, refundAmount, feeCaptured, withinCancellationWindow, tier: policy.tier, feePct: policy.feePct, proTripCutCents, rewardsReconciliationRequired: !cancellationCredits.ok, operationalFollowupRequired, ownerSummary, customerEmailed });
 }

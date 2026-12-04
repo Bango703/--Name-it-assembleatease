@@ -76,7 +76,7 @@ const nowMs = Date.parse('2026-07-13T18:00:00.000Z');
 const staleBeforeMs = Date.parse('2026-07-06T18:00:00.000Z');
 assert.deepEqual(classifyPendingExpiry({
   status: 'pending', payment_status: 'pending', created_at: '2026-07-01T00:00:00.000Z',
-}, { nowMs, staleBeforeMs }), { eligible: true, kind: 'standard_payment', paymentStatus: 'pending' });
+}, { nowMs, staleBeforeMs }), { eligible: true, kind: 'standard_payment', paymentStatus: 'pending', trigger: 'stale' });
 assert.equal(classifyPendingExpiry({
   status: 'pending', payment_status: 'pending', created_at: '2026-07-10T00:00:00.000Z',
 }, { nowMs, staleBeforeMs }).eligible, false);
@@ -96,11 +96,12 @@ assert.equal(classifyPendingExpiry({
 }, { nowMs, staleBeforeMs }).requiresReconciliation, true, 'unknown/authorized pending rows must remain unchanged');
 
 const load = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
-const [ownerSend, recoveryPage, quoteApproval, staleBooking, liveOps, bookingCreate, bookingConfirmed, ownerReconcile, stripeWebhook, scheduledAuthorization, trackVerifyCode, recoveryTokenMigration] = await Promise.all([
+const [ownerSend, recoveryPage, quoteApproval, staleBookingJob, pendingExpiry, liveOps, bookingCreate, bookingConfirmed, ownerReconcile, stripeWebhook, scheduledAuthorization, trackVerifyCode, recoveryTokenMigration] = await Promise.all([
   load('api/owner/send-payment-continuation.js'),
   load('api/booking/payment-recovery.js'),
   load('api/owner/quote-approve.js'),
   load('api/cron/stale-booking.js'),
+  load('api/booking/_pending-expiry.js'),
   load('api/owner/live-ops.js'),
   load('api/booking.js'),
   load('api/booking-confirmed.js'),
@@ -110,6 +111,9 @@ const [ownerSend, recoveryPage, quoteApproval, staleBooking, liveOps, bookingCre
   load('api/track/verify-code.js'),
   load('api/migrations/099_payment_recovery_token.sql'),
 ]);
+// The job selects and classifies; the shared engine (2026-12-04) clears Stripe.
+const staleBooking = `${staleBookingJob}\n${pendingExpiry}`;
+assert.match(staleBookingJob, /expirePendingBooking\(sb, b, \{ expiry, stripe, actorName: 'stale-booking' \}\)/);
 
 assert.match(ownerSend, /verifyOwner\(req\)/);
 assert.doesNotMatch(ownerSend, /deriveGuestMutationToken/, 'owner continuation must never recreate a deterministic historical guest credential');

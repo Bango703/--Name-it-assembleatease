@@ -5830,12 +5830,13 @@ window.intelQuick = intelQuick;
           btns.push('<button class="btn btn-teal" onclick="openQuoteModal(\'' + b.id + '\')" style="background:#f59e0b;border-color:#f59e0b;color:#fff">' + (quoteExpired(b) ? 'Reprice &amp; Resend Quote' : 'Change Amount &amp; Resend Quote') + '</button>');
         }
         btns.push('<button class="btn" data-action="edit" data-id="' + b.id + '">Edit Request</button>');
-        // Decline is the no-money terminal path and the server refuses it once a
-        // Stripe intent exists; from that point only cancellation reconciles Stripe.
-        if (b.stripe_payment_intent_id) {
-          btns.push('<button class="btn btn-amber" data-action="cancel" data-id="' + b.id + '">Cancel Quote</button>');
-        } else {
+        // Decline is the no-money terminal path; the server says whether it is
+        // still open (_decline_allowed, list.js). Otherwise only cancellation,
+        // which reconciles Stripe first.
+        if (b._decline_allowed === true) {
           btns.push('<button class="btn btn-red" data-action="decline" data-id="' + b.id + '">Decline Request</button>');
+        } else {
+          btns.push('<button class="btn btn-amber" data-action="cancel" data-id="' + b.id + '">Cancel Quote</button>');
         }
       } else {
         if (pendingRebooking && b.payment_status === 'pending') {
@@ -5855,8 +5856,14 @@ window.intelQuick = intelQuick;
           notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Payment state needs review:</strong> ' + esc(String(b.payment_status || 'unknown').replace(/_/g, ' ')) + '. Do not dispatch until reconciled.</div>');
         }
         btns.push('<button class="btn" data-action="edit" data-id="' + b.id + '">Edit</button>');
-        btns.push('<button class="btn btn-red" data-action="decline" data-id="' + b.id + '">Decline</button>');
-        btns.push('<button class="btn btn-amber" data-action="cancel" data-id="' + b.id + '">Cancel</button>');
+        // One closing button, the one the server will accept: Decline while no
+        // payment has touched the booking, Cancel once one has (AAE-SWYEKDE7TW
+        // offered both, and Decline was always refused).
+        if (b._decline_allowed === true) {
+          btns.push('<button class="btn btn-red" data-action="decline" data-id="' + b.id + '">Decline</button>');
+        } else {
+          btns.push('<button class="btn btn-amber" data-action="cancel" data-id="' + b.id + '">Cancel</button>');
+        }
       }
     }
     // Mirrors isActivePaymentRecoveryBooking in
@@ -6039,7 +6046,9 @@ window.intelQuick = intelQuick;
     // reminders, but none for the booking itself, and no tracking link anywhere
     // on this board. Offered while the booking is live — once it is cancelled
     // or declined there is nothing left to track.
-    if (!['cancelled', 'declined'].includes(b.status) && b.customer_email) {
+    // An unpaid checkout has no appointment to resend; its message is the
+    // payment link (the server refuses the resend too).
+    if (!['cancelled', 'declined'].includes(b.status) && b.customer_email && b._stage !== 'payment_unfinished') {
       btns.push('<button class="btn" data-action="resend-booking-details" data-id="' + b.id + '">Resend Details &amp; Track Link</button>');
     }
     // A customer who mistyped their address at checkout was unreachable for
@@ -6067,6 +6076,8 @@ window.intelQuick = intelQuick;
   var pendingAction = null;
 
   function prepareReasonModal() {
+    var reasonConfirmButton = document.getElementById('reason-confirm');
+    if (reasonConfirmButton) reasonConfirmButton.disabled = false;
     setPayoutFieldsVisible(false);
     setCollectionFieldsVisible(false);
     setManualPaymentFieldsVisible(false);
@@ -6713,38 +6724,36 @@ window.intelQuick = intelQuick;
       document.getElementById('waive-fee-row').style.display = 'none';
       $reasonModal.classList.add('open');
     } else if (action === 'cancel') {
+      // What cancelling does — the fee, the hold, the customer email — comes
+      // from the server, worked out by the rules the cancellation runs
+      // (api/booking/_owner-cancel-preview.js). The dialog used to run its own
+      // copy of the fee policy from the clock alone, and on AAE-SWYEKDE7TW,
+      // never paid and never staffed, it warned that 15% "may be charged".
       $reasonText.style.display = '';
       pendingAction = { path: '/cancel', id: id };
+      var cancelPreviewFor = pendingAction;
       document.getElementById('reason-modal-title').textContent = 'Cancel Booking';
-      var bObj = allBookings.find(function(bk){ return bk.id == id; });
-      var withinWindow = false;
-      if (bObj && bObj.date) {
-        try {
-          var apptDate = new Date(bObj.date + 'T12:00:00');
-          var slotStart = (bObj.time || '').split('-')[0].trim();
-          var tm = slotStart.match(/(\d+):(\d+)\s*(AM|PM)/i);
-          if (tm) {
-            var h = parseInt(tm[1]); var m = parseInt(tm[2]); var mer = tm[3].toUpperCase();
-            if (mer === 'PM' && h !== 12) h += 12;
-            if (mer === 'AM' && h === 12) h = 0;
-            apptDate.setHours(h, m, 0, 0);
-          }
-          var hoursAway = (apptDate.getTime() - Date.now()) / (1000 * 60 * 60);
-          withinWindow = hoursAway >= 0 && hoursAway < 24;
-        } catch(e) {}
-      }
-      var imminentWindow = withinWindow && (hoursAway < 2 || ['en_route','arrived','in_progress'].includes(bObj && bObj.status));
-      document.getElementById('reason-modal-desc').textContent = withinWindow
-        ? (imminentWindow
-          ? 'Inside 2 hours or after the Easer committed travel — 15% of the service subtotal may be charged. Add a reason or waive the fee below.'
-          : 'Within 24 hours — 10% of the service subtotal may be charged. Add a reason or waive the fee below.')
-        : 'Optionally explain why this booking is being cancelled.';
-      document.getElementById('reason-confirm').textContent = 'Cancel Booking';
-      document.getElementById('reason-confirm').className = 'btn btn-amber';
-      pendingAction.withinWindow = withinWindow;
+      var $cancelDesc = document.getElementById('reason-modal-desc');
+      $cancelDesc.textContent = 'Checking what cancelling this booking will do...';
+      var $cancelConfirm = document.getElementById('reason-confirm');
+      $cancelConfirm.textContent = 'Cancel Booking';
+      $cancelConfirm.className = 'btn btn-amber';
+      $cancelConfirm.disabled = true;
       $reasonText.value = '';
-      document.getElementById('waive-fee-row').style.display = withinWindow ? '' : 'none';
+      document.getElementById('waive-fee-row').style.display = 'none';
       $reasonModal.classList.add('open');
+      apiGet('/cancel?bookingId=' + encodeURIComponent(id)).then(function(data) {
+        if (pendingAction !== cancelPreviewFor) return;
+        var preview = (data && data.preview) || {};
+        var lines = Array.isArray(preview.lines) ? preview.lines : [];
+        $cancelDesc.innerHTML = lines.map(function(line) { return '<span style="display:block;margin-bottom:0.35rem">' + esc(line) + '</span>'; }).join('');
+        document.getElementById('waive-fee-row').style.display = preview.waivable ? '' : 'none';
+        $cancelConfirm.disabled = false;
+      }).catch(function(previewError) {
+        if (pendingAction !== cancelPreviewFor) return;
+        $cancelDesc.textContent = 'What cancelling would charge could not be loaded: '
+          + ((previewError && previewError.message) || 'reason unknown') + '. Close this and try again.';
+      });
     } else if (action === 'cancel-override') {
       // Emergency owner exit for a job that has already started. No automatic fee
       // is ever charged; the server releases the hold or refunds captured money and
@@ -7460,7 +7469,7 @@ window.intelQuick = intelQuick;
         if (selectedId) selectBooking(selectedId);
         return;
       }
-      var successMessage = msg || 'Booking updated';
+      var successMessage = data.ownerSummary || msg || 'Booking updated';
       if (data.notificationDelivered === false) {
         successMessage += '; customer email needs manual follow-up';
       }
@@ -8055,7 +8064,8 @@ window.intelQuick = intelQuick;
     var lane = quoteLane(b);
     if (lane) return '<span class="sb bk-quote">' + esc(QUOTE_STAGE_LABEL[lane]) + '</span>';
     if (s === 'pending') {
-      cls = 'bk-pending'; label = 'Pending';
+      // The server's stage names an unfinished checkout (list.js _stage).
+      cls = 'bk-pending'; label = b._stage === 'payment_unfinished' ? (b._stage_label || 'Payment not finished') : 'Pending';
     } else if (s === 'confirmed') {
       if (!b.assembler_id && b.dispatch_status === 'offered') {
         cls = 'bk-dispatched'; label = 'Dispatching';
@@ -8157,6 +8167,9 @@ window.intelQuick = intelQuick;
       offline_recorded: ['py-not-required', 'Owner Payment Workflow'],
       captured:     ['py-captured',     'Captured'],
       cancellation_fee_captured: ['py-captured', 'Cancellation Fee Captured'],
+      // Every payment request was closed at Stripe with nothing charged: a
+      // released hold, or a checkout that was never paid.
+      authorization_released: ['py-not-required', 'Closed, Not Charged'],
       partially_refunded: ['py-refunded', 'Partially Refunded'],
       refunded:     ['py-refunded',     'Refunded'],
       failed:       ['py-failed',       'Failed'],
@@ -8204,6 +8217,7 @@ window.intelQuick = intelQuick;
       authorized: (usesKlarna ? 'Klarna' : 'Card') + ' authorization confirmed; funds not captured yet',
       captured: 'Customer payment captured by Stripe',
       cancellation_fee_captured: 'Cancellation fee captured by Stripe',
+      authorization_released: 'Payment request closed at Stripe; nothing charged',
       partially_refunded: 'Customer payment partially refunded',
       refunded: 'Customer payment refunded',
       quote_pending_approval: 'Quote sent; waiting for customer approval',
@@ -9474,7 +9488,13 @@ window.intelQuick = intelQuick;
     });
   }
   function todayActiveCount(jobs) {
-    return jobs.filter(function(b){return b.status==='pending'||b.status==='confirmed'||PIPELINE_STATUSES.includes(b.status);}).length;
+    // A checkout nobody paid for, or a quote waiting on a price, is not a job
+    // today: the server's stage says which (list.js _stage).
+    var notAJobStages = ['payment_unfinished', 'quote_open'];
+    return jobs.filter(function(b){
+      if (notAJobStages.includes(b._stage)) return false;
+      return b.status==='pending'||b.status==='confirmed'||PIPELINE_STATUSES.includes(b.status);
+    }).length;
   }
   function paintTodayBadge() {
     var navToday = document.getElementById('nav-today');
