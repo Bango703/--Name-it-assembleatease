@@ -5,12 +5,15 @@ import { simpleParser } from 'mailparser';
 import { OUTREACH_SENDER_NAME } from './_outreach-facts.js';
 
 /**
- * The outreach mailbox: a separate address on a separate domain, never the one
- * that sends booking email. Resend, which sends every customer email, forbids
- * cold outreach outright (resend.com/legal/acceptable-use); one complaint
- * against it could stop booking confirmations. Partner outreach therefore goes
- * out through its own mailbox, read and written over plain SMTP and IMAP, so it
- * works with any provider (IONOS, Google Workspace, Microsoft 365).
+ * The outreach mailbox: a real mailbox, never the service that sends booking
+ * email. Resend, which sends every customer email, forbids cold outreach
+ * outright (resend.com/legal/acceptable-use); one complaint against it could
+ * stop booking confirmations. Partner outreach therefore goes out through a
+ * mailbox of its own (partners@, an alias of an existing mailbox, 2026-12-03),
+ * read and written over plain SMTP and IMAP, so it works with any provider
+ * (IONOS, Google Workspace, Microsoft 365). It shares the business domain, so
+ * the volume stays low and the brake in _outreach-facts.js stops sending when
+ * bounces or opt-outs climb.
  *
  * Until every setting below is present nothing is sent: the agents still
  * research and write, and the owner panel says the mailbox is not connected.
@@ -24,6 +27,9 @@ export function mailboxConfig(env = process.env) {
   const email = String(env.OUTREACH_EMAIL).trim().toLowerCase();
   return {
     email,
+    // The mailbox signed in to, when the outreach address is an alias that
+    // delivers into it (partners@ into an existing mailbox).
+    login: String(env.OUTREACH_LOGIN || env.OUTREACH_EMAIL).trim().toLowerCase(),
     password: String(env.OUTREACH_PASSWORD),
     smtpHost: String(env.OUTREACH_SMTP_HOST).trim(),
     smtpPort: Number.parseInt(env.OUTREACH_SMTP_PORT || '465', 10),
@@ -43,7 +49,7 @@ export async function sendOutreachEmail(config, { to, subject, text, messageId, 
     host: config.smtpHost,
     port: config.smtpPort,
     secure: config.smtpPort === 465,
-    auth: { user: config.email, pass: config.password },
+    auth: { user: config.login || config.email, pass: config.password },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 20_000,
@@ -105,7 +111,7 @@ export function stripQuoted(text) {
 export async function readNewMail(config, { uidValidity = null, lastUid = null, limit = 40 } = {}, { client } = {}) {
   const imap = client || new ImapFlow({
     host: config.imapHost, port: config.imapPort, secure: config.imapPort === 993,
-    auth: { user: config.email, pass: config.password }, logger: false,
+    auth: { user: config.login || config.email, pass: config.password }, logger: false,
   });
   await imap.connect();
   const messages = [];

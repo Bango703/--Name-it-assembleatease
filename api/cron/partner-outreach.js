@@ -1,4 +1,5 @@
 import { getSupabase } from '../_supabase.js';
+import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logCron } from './_cron-logger.js';
 import { outreachClient } from '../_outreach-ai.js';
 import { researchPartner } from '../_outreach-research.js';
@@ -6,6 +7,7 @@ import { writeSequence, sequenceRows } from '../_outreach-writer.js';
 import { mailboxConfig, sendOutreachEmail, newMessageId } from '../_outreach-mailbox.js';
 import {
   dailySendCap, isSendingWindow, chicagoDayStartIso, addBusinessDays, FOLLOW_UP_AFTER_BUSINESS_DAYS,
+  OUTREACH_BRAKE, brakeReason,
 } from '../_outreach-facts.js';
 
 /**
@@ -39,6 +41,8 @@ export function createPartnerOutreach({
   fetchImpl = fetch,
   mailbox = () => mailboxConfig(),
   send = sendOutreachEmail,
+  // Only ever to the owner: partners are never mailed through Resend.
+  notify = (message) => sendEmail({ ...message, to: ownerEmail() }),
   log = logCron,
   now = () => Date.now(),
 } = {}) {
@@ -121,7 +125,34 @@ export function createPartnerOutreach({
 
       // ── 3. Send ───────────────────────────────────────────────────────────
       const config = mailbox();
-      const sendable = config && !control?.paused && isSendingWindow(now());
+      let sendable = config && !control?.paused && isSendingWindow(now());
+      if (sendable) {
+        const since = new Date(now() - OUTREACH_BRAKE.windowDays * 86400000).toISOString();
+        const [sendsRes, repliesRes] = await Promise.all([
+          sb.from('partner_outreach_messages').select('id', { count: 'exact', head: true })
+            .eq('direction', 'out').in('step', ['intro', 'follow_up_1', 'follow_up_2']).eq('status', 'sent').gte('sent_at', since),
+          sb.from('partner_outreach_messages').select('classification')
+            .eq('direction', 'in').in('classification', ['bounce', 'opt_out']).gte('received_at', since),
+        ]);
+        if (sendsRes.error || repliesRes.error) throw sendsRes.error || repliesRes.error;
+        const replies = repliesRes.data || [];
+        const reason = brakeReason({
+          sends: sendsRes.count || 0,
+          bounces: replies.filter(r => r.classification === 'bounce').length,
+          optOuts: replies.filter(r => r.classification === 'opt_out').length,
+        });
+        if (reason) {
+          const at = new Date(now()).toISOString();
+          await sb.from('partner_outreach_control').update({ paused: true, paused_at: at, updated_at: at }).eq('id', 1).eq('paused', false);
+          await notify({
+            subject: 'Partner outreach paused itself',
+            html: `<p>Partner outreach stopped sending: ${esc(reason)}</p><p>Replies are still read and answered. Check the latest emails in Partners, then press Resume.</p>`,
+            meta: { notificationType: 'partner_outreach_brake', recipientType: 'owner', dedupeWindowMin: 60 },
+          }).catch(() => {});
+          summary.errors.push(`Paused: ${reason}`);
+          sendable = false;
+        }
+      }
       if (sendable) {
         const dayStart = chicagoDayStartIso(now());
         const { count: sentToday, error: countError } = await sb.from('partner_outreach_messages')

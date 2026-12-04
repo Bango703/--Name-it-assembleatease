@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   OUTREACH_STATES, REPLY_CLASSES, OUTREACH_STEPS, dailySendCap, isSendingWindow, addBusinessDays, chicagoDayStartIso,
-  outreachCopyViolations, subjectViolations, outreachSignature, OUTREACH_HARD_MAX_PER_DAY,
+  outreachCopyViolations, subjectViolations, outreachSignature, OUTREACH_HARD_MAX_PER_DAY, brakeReason,
 } from '../api/_outreach-facts.js';
 import { extractEmails, safePublicUrl, researchPartner, subpageLinks } from '../api/_outreach-research.js';
 import { sequenceViolations, writeSequence, sequenceRows, firstName } from '../api/_outreach-writer.js';
@@ -279,6 +279,27 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   ok();
 }
 
+// ── 7b. The brake: too many bounces or "no"s and sending stops itself ───────
+{
+  assert.equal(brakeReason({ sends: 10, bounces: 5 }), null, 'too few sends to judge');
+  assert.equal(brakeReason({ sends: 20, bounces: 1, optOuts: 2 }), null);
+  assert.match(brakeReason({ sends: 20, bounces: 2 }), /2 of the last 20 partner emails bounced/);
+  assert.match(brakeReason({ sends: 20, optOuts: 5 }), /5 of the last 20 businesses asked not to be emailed/);
+  const recent = new Date(mondayTen - 86400000).toISOString();
+  const sentRows = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, partner_id: `q${i}`, direction: 'out', step: 'intro', status: 'sent', sent_at: recent, message_id: `<s${i}@x>` }));
+  const bounces = [0, 1].map(i => ({ id: `b${i}`, partner_id: `q${i}`, direction: 'in', step: 'inbound', status: 'received', classification: 'bounce', received_at: recent }));
+  const waiting = { ...researched, id: 'w1', stage: 'to_contact', outreach_state: 'ready', history: [] };
+  const db = fakeDb({ partner_outreach_control: [{ id: 1, paused: false, first_sent_at: '2026-11-01T00:00:00Z' }], partner_leads: [waiting],
+    partner_outreach_messages: [...sentRows, ...bounces, ...sequenceRows(waiting, good, 'm').map((r, i) => ({ id: `w${i}`, ...r }))], email_suppressions: [] });
+  const out = []; const owner = [];
+  await createPartnerOutreach({ getSb: () => db, client: () => null, mailbox: () => config, send: async (c, m) => out.push(m), notify: async (m) => { owner.push(m); return { ok: true }; }, log: async () => {}, now: () => mondayTen })(authed, res());
+  assert.equal(out.length, 0, 'nothing more goes out');
+  assert.equal(db.tables.partner_outreach_control[0].paused, true, 'outreach pauses itself');
+  assert.match(owner[0].subject, /paused itself/);
+  assert.match(owner[0].html, /2 of the last 20 partner emails bounced/, 'and says why');
+  ok();
+}
+
 // ── 8. The inbox: match, decide, act ─────────────────────────────────────────
 {
   const byMessageId = new Map([['<a@x>', 'p1']]);
@@ -364,11 +385,17 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
 {
   const mailbox = read('api/_outreach-mailbox.js');
   assert.doesNotMatch(mailbox, /^import[^\n]*(resend|_email\.js)/im, 'outreach never goes through the booking email account');
-  assert.doesNotMatch(read('api/cron/partner-outreach.js'), /sendEmail/, 'partners are never mailed through Resend');
+  const outreachCron = read('api/cron/partner-outreach.js');
+  assert.equal((outreachCron.match(/sendEmail\(/g) || []).length, 1, 'Resend is called in one place in the outreach cron');
+  assert.match(outreachCron, /notify = \(message\) => sendEmail\(\{ \.\.\.message, to: ownerEmail\(\) \}\)/, 'and only ever to the owner: partners are never mailed through Resend');
   assert.match(read('api/cron/partner-inbox.js'), /notify\(\{\s*to: ownerEmail\(\)/, 'Resend is used only to tell the owner');
   assert.deepEqual([...MAILBOX_ENV], ['OUTREACH_EMAIL', 'OUTREACH_PASSWORD', 'OUTREACH_SMTP_HOST', 'OUTREACH_IMAP_HOST']);
   assert.equal(mailboxConfig({}), null);
   assert.equal(mailboxConfig({ OUTREACH_EMAIL: 'P@Out.com', OUTREACH_PASSWORD: 'x', OUTREACH_SMTP_HOST: 's', OUTREACH_IMAP_HOST: 'i' }).domain, 'out.com');
+  const alias = mailboxConfig({ OUTREACH_EMAIL: 'partners@assembleatease.com', OUTREACH_LOGIN: 'Founder@assembleatease.com', OUTREACH_PASSWORD: 'x', OUTREACH_SMTP_HOST: 's', OUTREACH_IMAP_HOST: 'i' });
+  assert.equal(alias.email, 'partners@assembleatease.com', 'mail goes out as the alias');
+  assert.equal(alias.login, 'founder@assembleatease.com', 'signed in as the mailbox it delivers into');
+  assert.match(read('api/_outreach-mailbox.js'), /auth: \{ user: config\.login \|\| config\.email/);
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/partner-outreach' && c.schedule === '*/15 * * * *'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/partner-inbox' && c.schedule === '*/10 * * * *'));
@@ -413,4 +440,4 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   ok();
 }
 
-console.log(`PASS partner outreach (${checks} groups): agents research each partner's own site, write short specific emails within the rules, send one-to-one from a separate mailbox at a warm-up pace, read and answer replies, honour "no" at once, and tell the owner only when a person is needed.`);
+console.log(`PASS partner outreach (${checks} groups): agents research each partner's own site, write short specific emails within the rules, send one-to-one from the outreach mailbox (never Resend) at a warm-up pace, brake on bounces and opt-outs, read and answer replies, honour "no" at once, and tell the owner only when a person is needed.`);

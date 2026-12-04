@@ -42,6 +42,17 @@ export function dailySendCap(firstSentAt, now = Date.now(), env = process.env) {
   return Math.min(max, [5, 10, 15][week] ?? max);
 }
 
+// The brake: outreach shares the business's domain, so if too many emails
+// bounce or too many businesses say no, sending stops by itself and the owner
+// is told. Bad addresses and unwanted mail are what cost a domain its trust.
+export const OUTREACH_BRAKE = Object.freeze({ windowDays: 14, minSends: 15, maxBounceRate: 0.08, maxOptOutRate: 0.2 });
+export function brakeReason({ sends = 0, bounces = 0, optOuts = 0 } = {}) {
+  if (sends < OUTREACH_BRAKE.minSends) return null;
+  if (bounces / sends > OUTREACH_BRAKE.maxBounceRate) return `${bounces} of the last ${sends} partner emails bounced.`;
+  if (optOuts / sends > OUTREACH_BRAKE.maxOptOutRate) return `${optOuts} of the last ${sends} businesses asked not to be emailed.`;
+  return null;
+}
+
 const CHICAGO = 'America/Chicago';
 function chicagoParts(now) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
