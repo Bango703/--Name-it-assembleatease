@@ -1,0 +1,134 @@
+import crypto from 'crypto';
+import nodemailer from 'nodemailer';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+import { OUTREACH_SENDER_NAME } from './_outreach-facts.js';
+
+/**
+ * The outreach mailbox: a separate address on a separate domain, never the one
+ * that sends booking email. Resend, which sends every customer email, forbids
+ * cold outreach outright (resend.com/legal/acceptable-use); one complaint
+ * against it could stop booking confirmations. Partner outreach therefore goes
+ * out through its own mailbox, read and written over plain SMTP and IMAP, so it
+ * works with any provider (IONOS, Google Workspace, Microsoft 365).
+ *
+ * Until every setting below is present nothing is sent: the agents still
+ * research and write, and the owner panel says the mailbox is not connected.
+ */
+export const MAILBOX_ENV = Object.freeze([
+  'OUTREACH_EMAIL', 'OUTREACH_PASSWORD', 'OUTREACH_SMTP_HOST', 'OUTREACH_IMAP_HOST',
+]);
+
+export function mailboxConfig(env = process.env) {
+  if (MAILBOX_ENV.some(key => !String(env[key] || '').trim())) return null;
+  const email = String(env.OUTREACH_EMAIL).trim().toLowerCase();
+  return {
+    email,
+    password: String(env.OUTREACH_PASSWORD),
+    smtpHost: String(env.OUTREACH_SMTP_HOST).trim(),
+    smtpPort: Number.parseInt(env.OUTREACH_SMTP_PORT || '465', 10),
+    imapHost: String(env.OUTREACH_IMAP_HOST).trim(),
+    imapPort: Number.parseInt(env.OUTREACH_IMAP_PORT || '993', 10),
+    domain: email.split('@')[1],
+  };
+}
+
+export function newMessageId(domain) {
+  return `<${crypto.randomUUID()}@${domain}>`;
+}
+
+/** Send one plain-text email. Resolves { messageId } or throws. */
+export async function sendOutreachEmail(config, { to, subject, text, messageId, inReplyTo = null, references = [] }, { transport } = {}) {
+  const transporter = transport || nodemailer.createTransport({
+    host: config.smtpHost,
+    port: config.smtpPort,
+    secure: config.smtpPort === 465,
+    auth: { user: config.email, pass: config.password },
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 20_000,
+  });
+  const info = await transporter.sendMail({
+    from: { name: OUTREACH_SENDER_NAME, address: config.email },
+    to,
+    subject,
+    text,
+    messageId,
+    ...(inReplyTo ? { inReplyTo, references: references.length ? references : [inReplyTo] } : {}),
+    headers: { 'List-Unsubscribe': `<mailto:${config.email}?subject=unsubscribe>` },
+  });
+  const rejected = [...(info.rejected || [])];
+  if (rejected.length) throw new Error(`The mail server refused ${rejected.join(', ')}`);
+  return { messageId: info.messageId || messageId };
+}
+
+const BOUNCE_FROM = /^(mailer-daemon|postmaster|mail-daemon)@/i;
+
+/** The facts an inbound email carries that the inbox agent needs. */
+export function summarizeParsed(parsed, uid) {
+  const from = (parsed.from?.value?.[0]?.address || '').toLowerCase();
+  const refs = [].concat(parsed.references || []).flatMap(r => String(r).split(/\s+/)).filter(Boolean);
+  const headers = parsed.headers || new Map();
+  const autoSubmitted = String(headers.get?.('auto-submitted') || '').toLowerCase();
+  const contentType = String(headers.get?.('content-type')?.value || '').toLowerCase();
+  const text = String(parsed.text || '').trim();
+  const isBounce = BOUNCE_FROM.test(from) || contentType.includes('multipart/report');
+  // A bounce quotes the message it is returning; that is how we know whose it was.
+  const quotedIds = (String(parsed.text || '') + '\n' + String(parsed.html || '')).match(/<[^<>\s@]+@[^<>\s]+>/g) || [];
+  return {
+    uid,
+    messageId: parsed.messageId || null,
+    inReplyTo: parsed.inReplyTo || null,
+    references: refs,
+    from,
+    fromName: parsed.from?.value?.[0]?.name || '',
+    subject: String(parsed.subject || '').slice(0, 300),
+    text: stripQuoted(text).slice(0, 4000),
+    date: parsed.date ? new Date(parsed.date).toISOString() : null,
+    autoReply: autoSubmitted && autoSubmitted !== 'no',
+    isBounce,
+    quotedIds: isBounce ? [...new Set(quotedIds)] : [],
+  };
+}
+
+/** The new text of a reply, without the quoted thread under it. */
+export function stripQuoted(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const cut = lines.findIndex(line => /^On .+wrote:\s*$/.test(line.trim()) || /^-{2,}\s*Original Message/i.test(line.trim()) || /^From:\s.+/.test(line.trim()) || /^>/.test(line));
+  return (cut === -1 ? lines : lines.slice(0, cut)).join('\n').trim();
+}
+
+/**
+ * Every message in INBOX after `lastUid`. Returns { uidValidity, lastUid, messages }.
+ * A changed uidValidity means the mailbox was rebuilt: start over from its newest message.
+ */
+export async function readNewMail(config, { uidValidity = null, lastUid = null, limit = 40 } = {}, { client } = {}) {
+  const imap = client || new ImapFlow({
+    host: config.imapHost, port: config.imapPort, secure: config.imapPort === 993,
+    auth: { user: config.email, pass: config.password }, logger: false,
+  });
+  await imap.connect();
+  const messages = [];
+  let highest = Number(lastUid || 0);
+  let validity = null;
+  try {
+    const box = await imap.mailboxOpen('INBOX', { readOnly: true });
+    validity = Number(box.uidValidity);
+    const reset = uidValidity == null || Number(uidValidity) !== validity;
+    if (reset) {
+      // First connection, or a rebuilt mailbox: begin at what is there now, read nothing old.
+      highest = Math.max(0, Number(box.uidNext || 1) - 1);
+      return { uidValidity: validity, lastUid: highest, messages };
+    }
+    for await (const msg of imap.fetch(`${highest + 1}:*`, { uid: true, source: true }, { uid: true })) {
+      if (Number(msg.uid) <= highest) continue;
+      const parsed = await simpleParser(msg.source);
+      messages.push(summarizeParsed(parsed, Number(msg.uid)));
+      highest = Math.max(highest, Number(msg.uid));
+      if (messages.length >= limit) break;
+    }
+  } finally {
+    await imap.logout().catch(() => {});
+  }
+  return { uidValidity: validity, lastUid: highest, messages };
+}
