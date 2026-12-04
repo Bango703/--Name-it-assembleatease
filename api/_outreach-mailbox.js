@@ -49,6 +49,9 @@ export async function sendOutreachEmail(config, { to, subject, text, messageId, 
     host: config.smtpHost,
     port: config.smtpPort,
     secure: config.smtpPort === 465,
+    // On 587 (IONOS's port) the connection must upgrade to TLS before the
+    // password is sent; a server that will not upgrade gets nothing.
+    requireTLS: config.smtpPort !== 465,
     auth: { user: config.login || config.email, pass: config.password },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,

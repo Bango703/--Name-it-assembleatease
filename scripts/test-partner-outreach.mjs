@@ -396,6 +396,7 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   assert.equal(alias.email, 'partners@assembleatease.com', 'mail goes out as the alias');
   assert.equal(alias.login, 'founder@assembleatease.com', 'signed in as the mailbox it delivers into');
   assert.match(read('api/_outreach-mailbox.js'), /auth: \{ user: config\.login \|\| config\.email/);
+  assert.match(read('api/_outreach-mailbox.js'), /requireTLS: config\.smtpPort !== 465/, 'the password never crosses an unencrypted connection');
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/partner-outreach' && c.schedule === '*/15 * * * *'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/partner-inbox' && c.schedule === '*/10 * * * *'));
