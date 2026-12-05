@@ -419,7 +419,8 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
     assert.match(told[0].html, /535 Authentication credentials invalid/, "the owner hears the server's reason");
     assert.equal(control[0].imap_uid_validity, null, 'never marked signed in');
     const working = createPartnerInbox({ getSb: () => d, mailbox: () => config, verify: async () => { verified += 1; return true; },
-      read: async () => ({ uidValidity: 77, lastUid: 12, messages: [] }), notify: async () => ({ ok: true }), log: async () => {} });
+      read: async () => ({ uidValidity: 77, lastUid: 12, messages: [] }), saveSent: async () => ({ saved: [], alreadyThere: 0, folder: 'Sent' }),
+      notify: async () => ({ ok: true }), log: async () => {} });
     const r2 = res(); await working(authed, r2);
     assert.equal(r2.code, 200);
     assert.equal(verified, 1);
@@ -608,6 +609,82 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
     ['scripts/import-partner-leads.mjs', /\.range\(from, from \+ 999\)/],
   ]) assert.match(read(file), pattern, `${file} reads the whole list`);
   assert.match(read('api/cron/partner-outreach.js'), /\.in\('partner_id', poolIds\.slice\(i, i \+ 150\)\)/, 'intros checked in batches that fit the request');
+  ok();
+}
+
+// ── 14. Every sent email is in the mailbox's Sent folder ────────────────────
+// 2026-12-04: the owner opened partners@ in IONOS and saw none of the emails
+// the agent had sent. SMTP keeps no copy; the inbox cron files one.
+{
+  const { pickSentFolder, saveSentCopies } = await import('../api/_outreach-mailbox.js');
+  const { syncSentFolder } = await import('../api/cron/partner-inbox.js');
+  const { simpleParser } = await import('mailparser');
+  assert.equal(pickSentFolder([{ path: 'INBOX', name: 'INBOX' }, { path: 'Gesendete Objekte', name: 'Gesendete Objekte', specialUse: '\\Sent' }]), 'Gesendete Objekte', 'the folder the server marks as Sent');
+  assert.equal(pickSentFolder([{ path: 'INBOX' }, { path: 'Sent Items', name: 'Sent Items' }]), 'Sent Items', 'or the usual name');
+  assert.equal(pickSentFolder([{ path: 'INBOX.Sent', name: 'Sent' }]), 'INBOX.Sent');
+  assert.equal(pickSentFolder([{ path: 'INBOX', name: 'INBOX' }]), null);
+
+  // A fake IMAP server holding one of the two emails already.
+  const appended = [];
+  let loggedOut = false;
+  const imap = {
+    connect: async () => {}, logout: async () => { loggedOut = true; },
+    list: async () => [{ path: 'INBOX', name: 'INBOX' }, { path: 'Sent Items', name: 'Sent Items', specialUse: '\\Sent' }],
+    getMailboxLock: async (path) => { assert.equal(path, 'Sent Items'); return { release() {} }; },
+    search: async (query, opts) => { assert.ok(query.since instanceof Date); assert.equal(opts.uid, true); return [41]; },
+    fetch: async function* () { yield { uid: 41, envelope: { messageId: '<m1@outreach.example.com>' } }; },
+    append: async (path, raw, flags, date) => { appended.push({ path, raw, flags, date }); },
+  };
+  const result = await saveSentCopies(config, [
+    { messageId: '<m1@outreach.example.com>', to: 'a@x.com', subject: 'One', text: 'Hi A,\n\nFirst.', sentAt: '2026-12-04T15:01:00Z' },
+    { messageId: '<m2@outreach.example.com>', to: 'dana@bartonhillsapts.com', subject: 'Re: Move-in help', text: 'Hello Dana\n-- sig', inReplyTo: '<m1@outreach.example.com>', sentAt: '2026-12-04T16:30:00Z' },
+  ], { client: imap });
+  assert.deepEqual(result, { folder: 'Sent Items', saved: ['<m2@outreach.example.com>'], alreadyThere: 1 }, 'one already there is never filed twice');
+  assert.equal(appended.length, 1);
+  assert.deepEqual(appended[0].flags, ['\\Seen'], 'filed as read, like any sent mail');
+  assert.equal(appended[0].date.toISOString(), '2026-12-04T16:30:00.000Z', 'dated when it was sent');
+  const copy = await simpleParser(appended[0].raw);
+  assert.equal(copy.from.value[0].address, config.email);
+  assert.equal(copy.from.value[0].name, 'AssembleAtEase Partnerships');
+  assert.equal(copy.to.value[0].address, 'dana@bartonhillsapts.com');
+  assert.equal(copy.subject, 'Re: Move-in help');
+  assert.equal(copy.messageId, '<m2@outreach.example.com>');
+  assert.equal(copy.inReplyTo, '<m1@outreach.example.com>');
+  assert.equal(copy.text.trim(), 'Hello Dana\n-- sig');
+  assert.equal(loggedOut, true);
+
+  // The sync rebuilds the text exactly as it was sent.
+  const db = fakeDb({ partner_outreach_messages: [
+    { id: 'i1', direction: 'out', status: 'sent', step: 'intro', to_email: 'jesse@crew.com', subject: 'Crews', body: 'Hi Jesse, your crews handle the move.', message_id: '<i1@outreach.example.com>', sent_at: new Date(mondayTen - 3600000).toISOString() },
+    { id: 'r1', direction: 'out', status: 'sent', step: 'reply', to_email: 'dana@x.com', subject: 'Re: Hi', body: 'Thanks Dana,\nsee you.', message_id: '<r1@outreach.example.com>', in_reply_to: '<t@them.com>', sent_at: new Date(mondayTen - 1800000).toISOString() },
+    { id: 'd1', direction: 'out', status: 'draft', step: 'follow_up_1', body: 'later', message_id: null },
+    { id: 'n1', direction: 'in', status: 'received', step: 'inbound', body: 'hi', message_id: '<in@them.com>', sent_at: null },
+  ] });
+  let handed = null;
+  const synced = await syncSentFolder({ sb: db, config, now: () => mondayTen, saveSent: async (cfg, messages) => { handed = messages; return { folder: 'Sent', saved: messages.map(m => m.messageId), alreadyThere: 0 }; } });
+  assert.equal(synced.saved, 2);
+  assert.deepEqual(handed.map(m => m.messageId), ['<i1@outreach.example.com>', '<r1@outreach.example.com>'], 'only sent emails, never drafts or received mail');
+  assert.equal(handed[0].text, 'Hi Jesse,\n\nYour crews handle the move.', 'an intro as the sender formatted it');
+  assert.equal(handed[1].text, 'Thanks Dana,\nsee you.', 'a reply exactly as stored');
+  assert.equal(handed[1].inReplyTo, '<t@them.com>');
+
+  // A Sent-folder failure is recorded on the run and never stops the inbox.
+  const control = [{ id: 1, paused: false, imap_uid_validity: 77, imap_last_uid: 12 }];
+  const d2 = fakeDb({ partner_outreach_control: control, partner_outreach_messages: [
+    { id: 's1', direction: 'out', status: 'sent', step: 'intro', to_email: 'a@x.com', subject: 'S', body: 'Hi A, b.', message_id: '<s1@outreach.example.com>', sent_at: new Date().toISOString() },
+  ] });
+  process.env.CRON_SECRET = process.env.CRON_SECRET || 'test-secret';
+  const inbox = createPartnerInbox({ getSb: () => d2, mailbox: () => config, verify: async () => true,
+    read: async () => ({ uidValidity: 77, lastUid: 15, messages: [] }), saveSent: async () => { throw new Error('IMAP APPEND refused'); },
+    notify: async () => ({ ok: true }), log: async () => {} });
+  const out = { status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+  await inbox({ headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } }, out);
+  assert.equal(out.code, 200, 'the inbox still ran');
+  assert.equal(control[0].imap_last_uid, 15, 'and recorded its read position');
+  assert.match(out.body.errors.join(' '), /Sent folder: IMAP APPEND refused/, 'the failure is on the run, retried next time');
+  const inboxSrc = read('api/cron/partner-inbox.js');
+  assert.ok(inboxSrc.indexOf('await syncSentFolder(') > inboxSrc.indexOf("await sb.from('partner_outreach_control').update({"), 'filed after the inbox, never instead of it');
+  assert.doesNotMatch(read('api/_outreach-mailbox.js').slice(read('api/_outreach-mailbox.js').indexOf('export async function saveSentCopies')), /sendMail|smtpTransport/, 'filing a copy never sends anything');
   ok();
 }
 

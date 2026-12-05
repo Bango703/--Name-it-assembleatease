@@ -3,7 +3,8 @@ import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logCron } from './_cron-logger.js';
 import { outreachClient } from '../_outreach-ai.js';
 import { decideInbound, matchPartner, INBOX_ACTIONS } from '../_outreach-inbox.js';
-import { mailboxConfig, readNewMail, sendOutreachEmail, newMessageId, verifySmtp } from '../_outreach-mailbox.js';
+import { mailboxConfig, readNewMail, sendOutreachEmail, newMessageId, verifySmtp, saveSentCopies } from '../_outreach-mailbox.js';
+import { formatEmailBody } from '../_outreach-writer.js';
 import { outreachSignature } from '../_outreach-facts.js';
 import { readAllRows } from '../_paged-read.js';
 
@@ -19,6 +20,35 @@ import { readAllRows } from '../_paged-read.js';
  * Mail that is not from a partner we wrote to is left untouched.
  */
 const TIME_BUDGET_MS = 240_000;
+// How far back the Sent folder is kept complete.
+export const SENT_COPY_DAYS = 30;
+
+/**
+ * Keep the mailbox's Sent folder holding every outreach email we sent, so the
+ * owner sees them in IONOS like any other sent mail (2026-12-04: none were
+ * there; SMTP saves no copy). Each email is rebuilt with the exact text that
+ * went out: intros and follow-ups through formatEmailBody, as the sender does;
+ * replies as stored. Anything already in the folder is left alone.
+ */
+export async function syncSentFolder({ sb, config, saveSent = saveSentCopies, now = () => Date.now() }) {
+  const since = new Date(now() - SENT_COPY_DAYS * 86400000).toISOString();
+  const { data, error } = await sb.from('partner_outreach_messages')
+    .select('message_id, step, to_email, subject, body, in_reply_to, sent_at')
+    .eq('direction', 'out').eq('status', 'sent').not('message_id', 'is', null).gte('sent_at', since)
+    .order('sent_at', { ascending: true }).limit(500);
+  if (error) throw error;
+  const messages = (data || []).map(row => ({
+    messageId: row.message_id,
+    to: row.to_email,
+    subject: row.subject,
+    text: row.step === 'reply' ? row.body : formatEmailBody(row.body),
+    inReplyTo: row.in_reply_to,
+    sentAt: row.sent_at,
+  }));
+  if (!messages.length) return { saved: 0, alreadyThere: 0, folder: null };
+  const result = await saveSent(config, messages);
+  return { saved: result.saved.length, alreadyThere: result.alreadyThere, folder: result.folder };
+}
 
 function missingTable(error) {
   return /partner_outreach|outreach_state|does not exist|PGRST20[45]|42P01|42703/i.test(`${error?.code || ''} ${error?.message || ''}`);
@@ -31,6 +61,7 @@ export function createPartnerInbox({
   read = readNewMail,
   verify = verifySmtp,
   send = sendOutreachEmail,
+  saveSent = saveSentCopies,
   notify = (message) => sendEmail(message),
   log = logCron,
   now = () => Date.now(),
@@ -43,7 +74,7 @@ export function createPartnerInbox({
     const config = mailbox();
     if (!config) return res.status(200).json({ ok: true, mailboxConnected: false });
     const sb = getSb();
-    const summary = { read: 0, matched: 0, replied: 0, ownerAlerts: 0, errors: [] };
+    const summary = { read: 0, matched: 0, replied: 0, ownerAlerts: 0, sentCopies: 0, errors: [] };
     try {
       const { data: control, error: controlError } = await sb.from('partner_outreach_control').select('*').eq('id', 1).maybeSingle();
       if (controlError) {
@@ -106,8 +137,20 @@ export function createPartnerInbox({
         imap_uid_validity: mail.uidValidity, imap_last_uid: mail.lastUid, updated_at: new Date(now()).toISOString(),
       }).eq('id', 1);
 
+      // A copy of every sent email in the Sent folder. A failure here is
+      // recorded on the run and retried next time; it never stops the inbox.
+      if (now() - started < TIME_BUDGET_MS) {
+        try {
+          const copies = await syncSentFolder({ sb, config, saveSent, now });
+          summary.sentCopies = copies.saved;
+        } catch (error) {
+          summary.errors.push(`Sent folder: ${String(error?.response || error?.message || error).slice(0, 200)}`);
+        }
+      }
+
       await log('partner-inbox', {
-        status: summary.errors.length ? 'partial' : 'ok', records: summary.matched,
+        // Records: replies matched plus copies filed into the Sent folder.
+        status: summary.errors.length ? 'partial' : 'ok', records: summary.matched + summary.sentCopies,
         errorText: summary.errors.length ? summary.errors.slice(0, 5).join(' | ').slice(0, 900) : null, duration: now() - started,
       }).catch(() => {});
       return res.status(200).json({ ok: true, mailboxConnected: true, ...summary });
