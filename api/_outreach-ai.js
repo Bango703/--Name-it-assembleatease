@@ -1,5 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { AI_ASSIST_MODEL, AiAssistError, aiAssistClient } from './_ai-assist.js';
+import { AI_ASSIST_MODEL, AiAssistError, aiAssistClient, aiServiceError } from './_ai-assist.js';
 import { OUTREACH_FACTS, PARTNER_ANGLES } from './_outreach-facts.js';
 
 /**
@@ -51,10 +50,7 @@ export async function callOutreachModel(client, { userText, schema, effort = 'me
       messages: [{ role: 'user', content: userText }],
     });
   } catch (error) {
-    if (error instanceof Anthropic.RateLimitError) throw new AiAssistError('The AI service is busy. It will try again.', 'AI_RATE_LIMITED');
-    if (error instanceof Anthropic.AuthenticationError) throw new AiAssistError('The AI key was rejected.', 'AI_AUTH_FAILED');
-    if (error instanceof Anthropic.APIError) throw new AiAssistError(`The AI service returned an error (${error.status || 'no status'}).`, 'AI_API_ERROR');
-    throw new AiAssistError('The AI service could not be reached.', 'AI_UNREACHABLE');
+    throw aiServiceError(error);
   }
   if (response.stop_reason === 'refusal') throw new AiAssistError('The AI declined this one.', 'AI_DECLINED');
   if (response.stop_reason === 'max_tokens') throw new AiAssistError('The AI ran out of room before finishing.', 'AI_TRUNCATED');

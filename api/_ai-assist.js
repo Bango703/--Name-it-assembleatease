@@ -244,6 +244,34 @@ export class AiAssistError extends Error {
   constructor(message, code) { super(message); this.code = code; }
 }
 
+/**
+ * Turn a failed AI call into one line that says what the AI service said.
+ *
+ * Every AI feature used to report "The AI service returned an error (400)"
+ * and drop the service's own reason. On 2026-12-05 partner outreach stopped
+ * writing for every new partner with exactly that line, and the cause could
+ * not be read anywhere (Article 16: show the server's reason, never a generic
+ * one). The reason, the HTTP status and the request id come from the
+ * service's answer; nothing is guessed.
+ */
+export function aiServiceError(error) {
+  if (error instanceof Anthropic.RateLimitError) return new AiAssistError('The AI service is busy. It will try again.', 'AI_RATE_LIMITED');
+  if (error instanceof Anthropic.AuthenticationError) return new AiAssistError('The AI key was rejected.', 'AI_AUTH_FAILED');
+  if (error instanceof Anthropic.APIError) {
+    const body = error.error && typeof error.error === 'object' ? error.error : null;
+    const reason = String(body?.error?.message || body?.message || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    const failure = new AiAssistError(
+      `The AI service returned an error (${error.status || 'no status'})${reason ? `: ${reason}` : ' with no reason given.'}`,
+      'AI_API_ERROR',
+    );
+    failure.status = error.status || null;
+    failure.reason = reason || null;
+    failure.requestId = body?.request_id || error.requestID || null;
+    return failure;
+  }
+  return new AiAssistError('The AI service could not be reached.', 'AI_UNREACHABLE');
+}
+
 export function aiAssistClient(env = process.env) {
   if (!env.ANTHROPIC_API_KEY) return null;
   return new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: 90_000, maxRetries: 1 });
@@ -270,10 +298,7 @@ async function callModel(client, { userText, schema }) {
       messages: [{ role: 'user', content: userText }],
     });
   } catch (error) {
-    if (error instanceof Anthropic.RateLimitError) throw new AiAssistError('The AI service is busy. It will try again.', 'AI_RATE_LIMITED');
-    if (error instanceof Anthropic.AuthenticationError) throw new AiAssistError('The AI key was rejected.', 'AI_AUTH_FAILED');
-    if (error instanceof Anthropic.APIError) throw new AiAssistError(`The AI service returned an error (${error.status || 'no status'}).`, 'AI_API_ERROR');
-    throw new AiAssistError('The AI service could not be reached.', 'AI_UNREACHABLE');
+    throw aiServiceError(error);
   }
   if (response.stop_reason === 'refusal') throw new AiAssistError('The AI declined to write a suggestion for this one.', 'AI_DECLINED');
   if (response.stop_reason === 'max_tokens') throw new AiAssistError('The AI ran out of room before finishing.', 'AI_TRUNCATED');

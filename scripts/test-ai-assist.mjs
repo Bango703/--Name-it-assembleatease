@@ -439,4 +439,27 @@ console.log('PASS case closing: records prove a reason AND the AI is certain; ne
 }
 console.log('PASS intake wording: our disclaimer is skipped, the caller’s words are checked, a lead is never spam');
 
+// The AI service's own reason reaches whoever reads the failure (2026-12-05:
+// partner outreach failed on every new partner with a bare "(400)").
+{
+  const Anthropic = (await import('@anthropic-ai/sdk')).default;
+  const { aiServiceError } = await import('../api/_ai-assist.js');
+  const refused = aiServiceError(Anthropic.APIError.generate(400,
+    { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }, request_id: 'req_sample' },
+    undefined, new Headers()));
+  assert.equal(refused.message, 'The AI service returned an error (400): Your credit balance is too low to access the Anthropic API.');
+  assert.equal(refused.code, 'AI_API_ERROR');
+  assert.equal(refused.requestId, 'req_sample');
+  assert.equal(aiServiceError(Anthropic.APIError.generate(500, undefined, undefined, new Headers())).message,
+    'The AI service returned an error (500) with no reason given.', 'no reason is said, never invented');
+  assert.equal(aiServiceError(Anthropic.APIError.generate(429, { error: { message: 'slow down' } }, undefined, new Headers())).code, 'AI_RATE_LIMITED');
+  assert.equal(aiServiceError(new Error('socket hang up')).code, 'AI_UNREACHABLE');
+  for (const file of ['api/_ai-assist.js', 'api/_outreach-ai.js', 'api/_ai-agent.js']) {
+    const src = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.match(src, /throw aiServiceError\(error\);/, `${file} passes the service's reason through`);
+    assert.doesNotMatch(src, /The AI service returned an error \(\$\{error\.status \|\| 'no status'\}\)\.`/, `${file} has no reason-dropping copy left`);
+  }
+  console.log('PASS AI errors: the service\'s own reason, status and request id reach the owner; none is invented');
+}
+
 console.log('\nAI assist tests passed.');

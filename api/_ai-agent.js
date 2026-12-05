@@ -9,9 +9,8 @@
 //     the lead really is old, unanswered and never booked.
 // The model can never close, send or change anything on its own say-so.
 
-import Anthropic from '@anthropic-ai/sdk';
 import {
-  AI_ASSIST_MODEL, AI_CATEGORIES, AI_CASE_CLOSE_REASONS, AiAssistError, systemPrompt,
+  AI_ASSIST_MODEL, AI_CATEGORIES, AI_CASE_CLOSE_REASONS, AiAssistError, aiServiceError, systemPrompt,
   routineDecision, hardStopsIn, callerWords,
 } from './_ai-assist.js';
 import { RESEARCH_TOOLS, RESEARCH_TOOL_NAMES, runResearchTool, newSeen, bookingMatchesCasePerson, last10 } from './_ai-research.js';
@@ -69,10 +68,7 @@ export async function researchAndDecide({ client, sb, task, decisionTool, maxTur
         messages,
       });
     } catch (error) {
-      if (error instanceof Anthropic.RateLimitError) throw new AiAssistError('The AI service is busy. It will try again.', 'AI_RATE_LIMITED');
-      if (error instanceof Anthropic.AuthenticationError) throw new AiAssistError('The AI key was rejected.', 'AI_AUTH_FAILED');
-      if (error instanceof Anthropic.APIError) throw new AiAssistError(`The AI service returned an error (${error.status || 'no status'}).`, 'AI_API_ERROR');
-      throw new AiAssistError('The AI service could not be reached.', 'AI_UNREACHABLE');
+      throw aiServiceError(error);
     }
     model = response.model || model;
     if (response.stop_reason === 'refusal') throw new AiAssistError('The AI declined to handle this one.', 'AI_DECLINED');
