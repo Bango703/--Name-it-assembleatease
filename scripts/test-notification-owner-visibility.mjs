@@ -20,6 +20,36 @@ for (const status of ['failed','uncertain','deferred','cancelled']) {
 assert.match(formatNotifDescription({ notification_type: 'reminder', channel: 'email', status: 'provider_accepted' }), /delivery not yet confirmed/);
 assert.doesNotMatch(formatNotifDescription({ notification_type: 'reminder', channel: 'email', status: 'provider_accepted' }), /Telnyx/);
 
+// The owner reads a timeline, not a schema (2026-12-04: the email that closed
+// AAE-SWYEKDE7TW read "payment_expired delivered"). Every type the code sends
+// reads as words, and an email is named by the subject the customer saw.
+{
+  const { readdir } = await import('node:fs/promises');
+  const files = [];
+  const walk = async (dir) => {
+    for (const entry of await readdir(new URL('../' + dir, import.meta.url), { withFileTypes: true })) {
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) { if (entry.name !== 'migrations') await walk(rel); }
+      else if (entry.name.endsWith('.js')) files.push(rel);
+    }
+  };
+  await walk('api');
+  const types = new Set();
+  for (const file of files) {
+    const source = await readFile(new URL('../' + file, import.meta.url), 'utf8');
+    for (const match of source.matchAll(/notificationType: ['`]([a-z0-9_]+)['`]/g)) types.add(match[1]);
+  }
+  assert.ok(types.size > 100, `found the types the code sends (${types.size})`);
+  for (const type of types) {
+    const copy = formatNotifDescription({ notification_type: type, channel: 'email', recipient_type: 'customer', recipient_email: 'customer@example.test', status: 'delivered' });
+    assert.ok(!copy.includes(type) || !type.includes('_'), `${type} reaches the owner as a code: ${copy}`);
+  }
+  assert.equal(
+    formatNotifDescription({ notification_type: 'payment_expired', channel: 'email', recipient_type: 'customer', recipient_email: 'customer@example.test', status: 'delivered', subject: 'Booking closed — AAE-SAMPLE0001' }),
+    'Unpaid booking closed email ("Booking closed — AAE-SAMPLE0001") delivered via email to customer@example.test',
+  );
+}
+
 const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 const activitySource = await read('api/booking/activity.js');
 const poisonedRows = ['deferred','uncertain','cancelled'].map((status, i) => ({

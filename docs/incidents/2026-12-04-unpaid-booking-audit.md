@@ -42,5 +42,8 @@ Read from the code and checked against production (read-only). The 23 closed boo
 ## Live result
 At 12:00:31 PM Central, 31 seconds into the appointment window, the checkout job closed AAE-SWYEKDE7TW on its own: status declined ("The appointment time passed before payment was finished"), the Klarna payment canceled in Stripe, and the customer's "Booking closed ... Nothing was charged" email delivered at 12:00:32. Both job runs since were ok.
 
+## Where the owner sees the customer's emails
+The owner looked for the closing email in IONOS. Booking emails go out from booking@assembleatease.com through the booking email service, not the IONOS mailbox, so no mailbox holds a copy. They are recorded per booking and shown on the booking's Timeline tab, but there the email read as the raw code "payment_expired delivered". About 150 types have been sent in production and only about 30 had names. Now every email on the timeline is named by the subject the customer saw ("Unpaid booking closed email ("Booking closed — AAE-SWYEKDE7TW") delivered via email to ..."), and any type without a name reads as words. Guard: `scripts/test-notification-owner-visibility.mjs` checks every type the code sends.
+
 ## Guard
 `scripts/test-unpaid-booking-lifecycle.mjs` (in `npm run test:launch:recent`) and `tests/e2e/owner-unpaid-booking.spec.mjs`.
