@@ -54,6 +54,9 @@ export function createPartnerOutreach({
     const timeLeft = () => now() - started < TIME_BUDGET_MS;
     const sb = getSb();
     const summary = { researched: 0, written: 0, sent: 0, skipped: 0, errors: [] };
+    // Set when the AI account is out of credit: no more AI calls this run, no
+    // partner is marked as failed for it, and the owner is told (below).
+    let aiOutOfCredit = null;
     try {
       const { data: control, error: controlError } = await sb.from('partner_outreach_control').select('*').eq('id', 1).maybeSingle();
       if (controlError) {
@@ -89,6 +92,7 @@ export function createPartnerOutreach({
           if (error) throw error;
           summary.researched += 1;
         } catch (error) {
+          if (error?.code === 'AI_CREDIT_EXHAUSTED') { aiOutOfCredit = error; break; }
           summary.errors.push(`${partner.name}: ${error?.message || error}`);
           await sb.from('partner_leads').update({ researched_at: new Date(now()).toISOString(), outreach_error: String(error?.message || error).slice(0, 300) }).eq('id', partner.id);
         }
@@ -126,7 +130,7 @@ export function createPartnerOutreach({
       const ready = pickAcrossMetros(waiting, WRITE_PER_RUN, turn);
       let writes = 0;
       for (const partner of ready) {
-        if (writes >= WRITE_PER_RUN || !timeLeft()) break;
+        if (aiOutOfCredit || writes >= WRITE_PER_RUN || !timeLeft()) break;
         if (hasIntro.has(partner.id) || !partner.email) continue;
         if (partner.outreach_error && Date.parse(partner.researched_at || 0) > started - RETRY_AFTER_MS) continue;
         if (!ai) { summary.errors.push('AI key not set'); break; }
@@ -142,8 +146,26 @@ export function createPartnerOutreach({
           await sb.from('partner_leads').update({ outreach_error: null }).eq('id', partner.id);
           summary.written += 1;
         } catch (error) {
+          if (error?.code === 'AI_CREDIT_EXHAUSTED') { aiOutOfCredit = error; break; }
           summary.errors.push(`${partner.name}: ${error?.message || error}`);
         }
+      }
+
+      if (aiOutOfCredit) {
+        summary.errors.push(aiOutOfCredit.message);
+        // Every AI feature stops until credit is added; the owner hears once
+        // every six hours, with what is paused and what still runs.
+        await notify({
+          subject: 'AI credit is used up',
+          html: `<p>The AI account (Anthropic) is out of credit. The AI service said: ${esc(String(aiOutOfCredit.message || '').slice(0, 300))}</p>
+            <p>Until credit is added:</p>
+            <ul><li>Partner outreach does not research or write to new partners. Emails already written still go out on schedule.</li>
+            <li>The website chat answers every question with "email or call us".</li>
+            <li>A partner reply is passed to you instead of answered, and that partner's follow-ups stop.</li>
+            <li>The other AI helpers (message suggestions, call summaries, the Monday blog draft) pause too.</li></ul>
+            <p>Add credit in the Anthropic Console under Plans &amp; Billing. Turning on auto-reload there keeps it from running out again. Nothing else is needed: everything resumes on its own.</p>`,
+          meta: { notificationType: 'ai_credit_exhausted', recipientType: 'owner', dedupeWindowMin: 360 },
+        }).catch(() => {});
       }
 
       // ── 3. Send ───────────────────────────────────────────────────────────

@@ -260,9 +260,12 @@ export function aiServiceError(error) {
   if (error instanceof Anthropic.APIError) {
     const body = error.error && typeof error.error === 'object' ? error.error : null;
     const reason = String(body?.error?.message || body?.message || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    // The account running out of credit is its own case: nothing works until
+    // the owner adds credit, so callers stop asking and tell the owner once.
+    const creditExhausted = /credit balance is too low/i.test(reason);
     const failure = new AiAssistError(
       `The AI service returned an error (${error.status || 'no status'})${reason ? `: ${reason}` : ' with no reason given.'}`,
-      'AI_API_ERROR',
+      creditExhausted ? 'AI_CREDIT_EXHAUSTED' : 'AI_API_ERROR',
     );
     failure.status = error.status || null;
     failure.reason = reason || null;

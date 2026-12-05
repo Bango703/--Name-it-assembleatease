@@ -688,4 +688,45 @@ const config = { email: 'partners@outreach.example.com', domain: 'outreach.examp
   ok();
 }
 
+// ── 15. When the AI is down or out of credit (2026-12-05) ────────────────────
+{
+  const Anthropic = (await import('@anthropic-ai/sdk')).default;
+  const creditError = () => Anthropic.APIError.generate(400,
+    { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }, undefined, new Headers());
+  let calls = 0;
+  const empty = { beta: { messages: { create: async () => { calls += 1; throw creditError(); } } } };
+
+  // A reply the AI cannot read is kept, stops the follow-ups and goes to the owner.
+  const unread = await decideInbound({ client: empty, partner: researched, thread: [], inbound: { text: 'Sounds interesting, who do I talk to?' } });
+  assert.equal(unread.classification, 'other');
+  assert.equal(unread.needsOwner, true);
+  assert.equal(unread.reply, '', 'nothing is sent back');
+  assert.match(unread.ownerNote, /could not read this reply .*credit balance is too low.*Follow-ups to this partner are stopped\./);
+  assert.equal(INBOX_ACTIONS.other.stopSequence, true);
+  assert.equal(INBOX_ACTIONS.other.alertOwner, true);
+
+  // Research stops at the first credit failure; nobody is marked as failed for it.
+  calls = 0;
+  const leads = [
+    { id: 'n1', name: 'First Movers', kind: 'mover', city: 'Austin', website: 'https://first.example.com/', email: null, stage: 'to_contact', outreach_state: 'new', researched_at: null, outreach_error: null, rank: 1, service_zip: '78701' },
+    { id: 'n2', name: 'Second Realty', kind: 'realtor', city: 'Austin', website: 'https://second.example.com/', email: null, stage: 'to_contact', outreach_state: 'new', researched_at: null, outreach_error: null, rank: 2, service_zip: '78701' },
+  ];
+  const d = fakeDb({ partner_outreach_control: [{ id: 1, paused: false }], partner_leads: leads });
+  const told = [];
+  const siteFetch = async (url) => ({ ok: true, url, headers: { get: () => 'text/html' }, text: async () => '<html><body><p>We move homes across Austin.</p></body></html>' });
+  const out = res();
+  await createPartnerOutreach({ getSb: () => d, client: () => empty, fetchImpl: siteFetch, mailbox: () => null, notify: async (m) => { told.push(m); return { ok: true }; },
+    log: async () => {}, now: () => mondayTen })(authed, out);
+  assert.equal(calls, 1, 'one failed call, then no more this run');
+  assert.ok(leads.every(l => l.researched_at === null && l.outreach_error === null), 'no partner is marked as failed for an empty account');
+  assert.equal(told.length, 1);
+  assert.equal(told[0].subject, 'AI credit is used up');
+  assert.equal(told[0].meta.dedupeWindowMin, 360, 'once every six hours, not every run');
+  assert.match(told[0].html, /credit balance is too low/);
+  assert.match(told[0].html, /Emails already written still go out on schedule\./);
+  assert.match(told[0].html, /Plans &amp; Billing/);
+  assert.equal(out.body.errors.filter(e => /credit balance/.test(e)).length, 1, 'one line on the run, not one per partner');
+  ok();
+}
+
 console.log(`PASS partner outreach (${checks} groups): agents research each partner's own site, write short specific emails within the rules, send one-to-one from the outreach mailbox (never Resend) at a warm-up pace, brake on bounces and opt-outs, read and answer replies, honour "no" at once, and tell the owner only when a person is needed.`);
