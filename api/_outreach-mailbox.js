@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
+import MailComposer from 'nodemailer/lib/mail-composer';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { OUTREACH_SENDER_NAME } from './_outreach-facts.js';
@@ -64,21 +65,30 @@ export async function verifySmtp(config, { transport } = {}) {
   return true;
 }
 
-/** Send one plain-text email. Resolves { messageId } or throws. */
-export async function sendOutreachEmail(config, { to, subject, text, messageId, inReplyTo = null, references = [] }, { transport } = {}) {
-  const transporter = transport || smtpTransport(config);
-  const info = await transporter.sendMail({
+/**
+ * The headers and body of one outreach email: what is sent, and what the
+ * mailbox's Sent folder keeps. One builder so the two cannot differ.
+ */
+export function outreachMailOptions(config, { to, subject, text, messageId, inReplyTo = null, references = [], date = null }) {
+  return {
     from: { name: OUTREACH_SENDER_NAME, address: config.email },
     to,
     subject,
     text,
     messageId,
     ...(inReplyTo ? { inReplyTo, references: references.length ? references : [inReplyTo] } : {}),
+    ...(date ? { date } : {}),
     // No List-Unsubscribe header: it marks mail as bulk, and Gmail filed the
     // first test under Promotions (2026-12-03). These are one-to-one emails;
     // the opt-out is the "reply no" line and the postal address in every
     // body (outreachSignature), which is what CAN-SPAM asks of them.
-  });
+  };
+}
+
+/** Send one plain-text email. Resolves { messageId } or throws. */
+export async function sendOutreachEmail(config, { to, subject, text, messageId, inReplyTo = null, references = [] }, { transport } = {}) {
+  const transporter = transport || smtpTransport(config);
+  const info = await transporter.sendMail(outreachMailOptions(config, { to, subject, text, messageId, inReplyTo, references }));
   const rejected = [...(info.rejected || [])];
   if (rejected.length) throw new Error(`The mail server refused ${rejected.join(', ')}`);
   return { messageId: info.messageId || messageId };
@@ -153,4 +163,75 @@ export async function readNewMail(config, { uidValidity = null, lastUid = null, 
     await imap.logout().catch(() => {});
   }
   return { uidValidity: validity, lastUid: highest, messages };
+}
+
+/**
+ * The mailbox's Sent folder: the one the server marks as Sent (IMAP
+ * special-use), or the usual names when it marks none. Null if there is none.
+ */
+export function pickSentFolder(boxes = []) {
+  const marked = boxes.find(box => box?.specialUse === '\\Sent');
+  if (marked) return marked.path;
+  const named = boxes.find(box => /^(sent|sent items|sent messages|sent mail|gesendete objekte|gesendet)$/i.test(String(box?.name || ''))
+    || /^inbox[./]sent$/i.test(String(box?.path || '')));
+  return named ? named.path : null;
+}
+
+/**
+ * Put a copy of each sent outreach email into the mailbox's Sent folder.
+ *
+ * Sending over SMTP does not save a copy anywhere: the owner opened the
+ * partners@ mailbox in IONOS on 2026-12-04 and saw none of the emails the
+ * agent had sent. The partner-inbox cron calls this every ten minutes with
+ * the recent sent emails; one already there (same Message-ID) is skipped, so
+ * a run that fails part-way is finished by the next one and nothing is filed
+ * twice. It never sends anything.
+ *
+ * messages: [{ messageId, to, subject, text, inReplyTo, sentAt }]
+ * Returns { folder, saved: [messageId], alreadyThere }.
+ */
+export async function saveSentCopies(config, messages = [], { client, maxAppends = 25 } = {}) {
+  const wanted = messages.filter(m => m?.messageId && m?.sentAt && m?.to);
+  if (!wanted.length) return { folder: null, saved: [], alreadyThere: 0 };
+  const imap = client || new ImapFlow({
+    host: config.imapHost, port: config.imapPort, secure: config.imapPort === 993,
+    auth: { user: config.login || config.email, pass: config.password }, logger: false,
+  });
+  await imap.connect();
+  const saved = [];
+  let alreadyThere = 0;
+  let folder = null;
+  try {
+    folder = pickSentFolder(await imap.list());
+    if (!folder) throw new Error('The mailbox has no Sent folder');
+    const lock = await imap.getMailboxLock(folder);
+    try {
+      const earliest = Math.min(...wanted.map(m => Date.parse(m.sentAt)));
+      const since = new Date(earliest - 2 * 86400000);
+      const present = new Set();
+      const uids = await imap.search({ since }, { uid: true });
+      if (Array.isArray(uids) && uids.length) {
+        for await (const msg of imap.fetch(uids, { envelope: true }, { uid: true })) {
+          const id = String(msg.envelope?.messageId || '').trim();
+          if (id) present.add(id);
+        }
+      }
+      for (const m of wanted) {
+        if (present.has(m.messageId)) { alreadyThere += 1; continue; }
+        if (saved.length >= maxAppends) break;
+        const sentAt = new Date(m.sentAt);
+        const raw = await new MailComposer(outreachMailOptions(config, {
+          to: m.to, subject: m.subject || '', text: m.text || '', messageId: m.messageId,
+          inReplyTo: m.inReplyTo || null, date: sentAt,
+        })).compile().build();
+        await imap.append(folder, raw, ['\\Seen'], sentAt);
+        saved.push(m.messageId);
+      }
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await imap.logout().catch(() => {});
+  }
+  return { folder, saved, alreadyThere };
 }
