@@ -448,7 +448,8 @@ console.log('PASS intake wording: our disclaimer is skipped, the caller’s word
     { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }, request_id: 'req_sample' },
     undefined, new Headers()));
   assert.equal(refused.message, 'The AI service returned an error (400): Your credit balance is too low to access the Anthropic API.');
-  assert.equal(refused.code, 'AI_API_ERROR');
+  assert.equal(refused.code, 'AI_CREDIT_EXHAUSTED', 'an empty account is its own case');
+  assert.equal(aiServiceError(Anthropic.APIError.generate(400, { error: { message: 'messages: field required' } }, undefined, new Headers())).code, 'AI_API_ERROR');
   assert.equal(refused.requestId, 'req_sample');
   assert.equal(aiServiceError(Anthropic.APIError.generate(500, undefined, undefined, new Headers())).message,
     'The AI service returned an error (500) with no reason given.', 'no reason is said, never invented');

@@ -82,7 +82,19 @@ export async function decideInbound({ client, partner, thread, inbound }) {
     `reply: for interested, question or wrong_person, a short answer (${OUTREACH_LIMITS.replyMaxWords} words at most) in the business's voice. For interested, give their booking link exactly: ${link} and say it is theirs to share. Answer only from the facts. No sign-off. For other kinds, "".`,
     'needs_owner: true if they ask about money, contracts, insurance, pricing for their own property, a meeting, or anything the facts do not answer. owner_note: one line for the owner, or "".',
   ].join('\n');
-  const { output, model } = await callOutreachModel(client, { userText, schema: INBOX_SCHEMA, effort: 'medium', maxTokens: 1500 });
+  let answer;
+  try {
+    answer = await callOutreachModel(client, { userText, schema: INBOX_SCHEMA, effort: 'medium', maxTokens: 1500 });
+  } catch (error) {
+    // A reply the AI cannot read is never dropped: it is recorded, the
+    // follow-ups stop (a person wrote back), and the owner gets it to answer.
+    // Before 2026-12-05 the failure skipped the reply for good.
+    return {
+      classification: 'other', reply: '', needsOwner: true, problems: [], model: null,
+      ownerNote: `The AI could not read this reply (${String(error?.message || error).slice(0, 160)}). Follow-ups to this partner are stopped.`,
+    };
+  }
+  const { output, model } = answer;
   const classification = REPLY_CLASSES.includes(output.classification) ? output.classification : 'other';
   let reply = String(output.reply || '').trim();
   let needsOwner = output.needs_owner === true;
