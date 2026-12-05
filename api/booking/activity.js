@@ -117,13 +117,28 @@ export function formatNotifDescription(n) {
     damage_claim_reported:    'Damage report alert to owner',
     cron_alert:               'System alert',
     transactional:            'Email notification',
+    // The unpaid-booking path (2026-12-04): the owner opened AAE-SWYEKDE7TW,
+    // looked for the email the customer was sent, and found "payment_expired".
+    payment_continuation:     'Secure payment link',
+    payment_expired:          'Unpaid booking closed email',
+    quote_expired:            'Quote expired email',
+    booking_declined:         'Request declined email',
+    booking_details_resend:   'Booking details email',
+    secure_track_link:        'Tracking link',
+    payment_failed_customer:  'Payment failed notice',
+    unassigned_customer_notice: 'Still finding a pro notice',
+    customer_message:         'Message to customer',
+    owner_booking_update_customer: 'Booking update email',
   };
   const recipientLabels = {
     customer: 'customer',
     easer:    'Easer',
     owner:    'owner',
   };
-  const label = typeLabels[n.notification_type] || n.notification_type;
+  // An email is named by the subject the customer saw; a type with no name of
+  // its own reads as words, never as a code (seat 15).
+  const typeName = typeLabels[n.notification_type] || humanizeNotificationType(n.notification_type);
+  const label = n.subject ? `${typeName} ("${n.subject}")` : typeName;
   const to    = recipientLabels[n.recipient_type] || n.recipient_type || '';
   const via   = channelLabel(n.channel);
 
@@ -142,6 +157,11 @@ export function formatNotifDescription(n) {
   if (n.status === 'provider_accepted') return `${label} accepted by the ${via} provider for ${recipient}; delivery not yet confirmed`;
   if (n.status === 'sent') return `${label} sent via ${via} to ${recipient}`;
   return `${label} ${String(n.status || 'recorded').replaceAll('_', ' ')} via ${via} to ${recipient}`;
+}
+
+export function humanizeNotificationType(type) {
+  const words = String(type || 'notification').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function channelLabel(channel) {
