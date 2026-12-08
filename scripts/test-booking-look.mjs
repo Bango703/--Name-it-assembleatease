@@ -128,6 +128,7 @@ assert.match(html, /var barH=\(bar&&getComputedStyle\(bar\)\.position==='sticky'
   assert.match(picker, /\.book-page \.step-panel,\s*#item-list-wrap \.subcat-group \{ scroll-margin-top: 2\.75rem; \}/, 'a screen opens below the sticky step bar');
   assert.match(html, /wrap\.style\.display = '';\n  syncSectionSwitcher\(wrap\);/, 'every service renders the row through the one function that keeps it in view');
   assert.match(html, /function syncSectionSwitcher\(wrap\) \{[\s\S]{0,900}wrap\.classList\.toggle\('more-right', room - wrap\.scrollLeft > 4\);/);
+  assert.match(html, /if \(document\.fonts && document\.fonts\.ready\) document\.fonts\.ready\.then\(mark\);/, 'the fade is measured again when the web font arrives');
 }
 
 console.log(`PASS booking look: ${hexes.size} colours (was 82), ${tints.length} near-white tints (was 44), no pale gradients (was 22); sky fill with ${contrast(onSky, sky).toFixed(1)}:1 text; sentence-case labels; six real job photos; the step heading clears the sticky bar; one phone layout for the item picker.`);

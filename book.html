@@ -5538,6 +5538,11 @@ function syncSectionSwitcher(wrap) {
   if (!wrap._aaeMoreBound) {
     wrap.addEventListener('scroll', mark, { passive: true });
     window.addEventListener('resize', mark);
+    // The pills change width when the web font arrives, after the first
+    // measure: without this the fade could stay on a row that fits, or stay
+    // off a row that does not (seen in CI, 2026-12-08).
+    window.addEventListener('load', mark);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(mark);
     wrap._aaeMoreBound = true;
   }
   mark();

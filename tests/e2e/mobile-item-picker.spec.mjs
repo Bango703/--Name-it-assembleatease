@@ -22,7 +22,9 @@ async function open(page, viewport, service) {
   await page.route('**/api/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
   await page.goto('/book?service=' + encodeURIComponent(service));
   await page.waitForFunction((name) => window.BOOK && BOOK.currentSvc === name && BOOK.itemStage === 'items', service);
-  // The screen scrolls itself into place, and the row is measured a frame later.
+  // The screen scrolls itself into place, and the row is measured again once
+  // the web font has arrived (the pills change width with it).
+  await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(700);
 }
 
