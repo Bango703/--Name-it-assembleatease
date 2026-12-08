@@ -50,14 +50,14 @@ function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function openFinancials(page) {
+async function openFinancials(page, finance = FINANCE) {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.clock.install({ time: new Date('2026-11-13T15:00:00Z') });
   await page.route(/^(?!http:\/\/127\.0\.0\.1)/, route => route.abort());
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/owner/session') return json(route, { token: 'e2e-session' });
-    if (path === '/api/owner/financial-dashboard') return json(route, FINANCE);
+    if (path === '/api/owner/financial-dashboard') return json(route, finance);
     if (path === '/api/booking/list') return json(route, { bookings: [], count: 0 });
     return json(route, {});
   });
@@ -93,6 +93,58 @@ test('the overview shows the server totals, the chart, the breakdown and the tab
   await expect(page.locator('#fin-recent tbody tr').nth(1)).toContainText('Cancellation fee');
   await expect(page.locator('#an-completed-jobs')).toHaveText('8');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials.png`, fullPage: true });
+});
+
+// Owner, 2026-12-08, looking at a chart that read May, Jul, Aug, Sep, Oct, Nov:
+// "we are in december now." The server now sends every month from the first
+// payment through the current one, months at zero included; the chart draws them.
+const ZERO_MONTH = { customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, platformGross: 0, completedJobs: 0 };
+const paidMonth = (month, cents, jobs) => ({ month, customerRevenue: cents, salesTax: Math.round(cents * 0.076), processingFees: Math.round(cents * 0.03), easerEarnings: Math.round(cents * 0.65), platformGross: Math.round(cents * 0.244), completedJobs: jobs });
+
+test('the chart shows every month through the current one, months at zero included', async ({ page }) => {
+  const monthly = [
+    paidMonth('2026-05', 15300, 1), { month: '2026-06', ...ZERO_MONTH }, paidMonth('2026-07', 48400, 2), paidMonth('2026-08', 64842, 1),
+    paidMonth('2026-09', 56074, 2), paidMonth('2026-10', 162700, 2), paidMonth('2026-11', 75266, 1), { month: '2026-12', ...ZERO_MONTH },
+  ];
+  await openFinancials(page, { ...FINANCE, monthly });
+  const labels = page.locator('#fin-chart svg text.fin-axis[text-anchor="middle"]');
+  await expect(labels).toHaveText(['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  // A month at zero keeps its place: a point on the line and a slot on the axis.
+  await expect(page.locator('#fin-chart .fin-dot')).toHaveCount(8);
+  await expect(page.locator('#fin-chart .fin-bar-a')).toHaveCount(8);
+  await expect(page.locator('#fin-chart')).not.toContainText('Showing the newest');
+  // No bar or label runs outside the chart at eight months.
+  const box = await page.locator('#fin-chart svg').boundingBox();
+  for (const bar of await page.locator('#fin-chart .fin-bar-b').all()) {
+    const b = await bar.boundingBox();
+    expect(b.x).toBeGreaterThanOrEqual(box.x);
+    expect(b.x + b.width).toBeLessThanOrEqual(box.x + box.width);
+  }
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials-months.png`, fullPage: true });
+  await page.click('[data-fin-chart="jobs"]');
+  await expect(labels).toHaveText(['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  // Jobs are whole numbers: with two as the busiest month the axis read 0, 1, 1, 2, 2.
+  await expect(page.locator('#fin-chart svg text.fin-axis[text-anchor="end"]')).toHaveText(['0', '1', '2', '3', '4']);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials-months-jobs.png`, fullPage: true });
+});
+
+test('past twelve months the chart draws the newest twelve and says so', async ({ page }) => {
+  const keys = ['2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'];
+  const monthly = keys.map((month, i) => (i % 5 === 1 ? { month, ...ZERO_MONTH } : paidMonth(month, 20000 + i * 9000, 1 + (i % 3))));
+  await openFinancials(page, { ...FINANCE, monthly });
+  const labels = page.locator('#fin-chart svg text.fin-axis[text-anchor="middle"]');
+  await expect(labels).toHaveText(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  await expect(page.locator('#fin-chart .fin-card-note')).toHaveText('Showing the newest 12 of 14 months.');
+  // Twelve months still fit: the two bars of a month never overlap the next month's.
+  const bars = await page.locator('#fin-chart .fin-bar-a').all();
+  expect(bars.length).toBe(12);
+  let lastRight = -Infinity;
+  for (const bar of bars) {
+    const b = await bar.boundingBox();
+    expect(b.x).toBeGreaterThan(lastRight);
+    lastRight = b.x + b.width;
+  }
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials-twelve.png`, fullPage: true });
 });
 
 test('each section tab shows its own sections, with one period control', async ({ page }) => {

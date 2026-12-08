@@ -10287,7 +10287,13 @@ window.intelQuick = intelQuick;
   function renderFinanceChart(d) {
     var el = document.getElementById('fin-chart');
     if (!el) return;
-    var months = (d.monthly || []).filter(function(m) { return m.month; }).slice(-8);
+    // The server lists every month from the first payment through the current
+    // month, months at zero included (owner, 2026-12-08: the chart skipped June
+    // and stopped at November in December). The chart draws the newest twelve,
+    // so a calendar year always fits, and says so when older months are left off.
+    var FIN_CHART_MONTHS = 12;
+    var dated = (d.monthly || []).filter(function(m) { return m.month; });
+    var months = dated.slice(-FIN_CHART_MONTHS);
     var undated = (d.monthly || []).filter(function(m) { return !m.month; })[0];
     if (!months.length) { el.innerHTML = '<div class="fin-empty">No payments in this period.</div>'; return; }
     var W = 520, H = 210, padL = 52, padB = 26, padT = 10, plotW = W - padL - 10, plotH = H - padB - padT;
@@ -10300,6 +10306,9 @@ window.intelQuick = intelQuick;
     var max = Math.max.apply(null, values);
     var min = Math.min.apply(null, values.concat([0]));
     if (max <= min) max = min + 1;
+    // Jobs are whole numbers and the axis has four steps, so its top is a
+    // multiple of four: with a top of 2 the labels read 0, 1, 1, 2, 2.
+    if (jobs) max = Math.ceil(max / 4) * 4;
     var y = function(v) { return padT + plotH - ((v - min) / (max - min)) * plotH; };
     var step = plotW / months.length, barW = Math.min(26, step * 0.32);
     var ticks = '';
@@ -10325,6 +10334,7 @@ window.intelQuick = intelQuick;
     el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + (jobs ? 'Completed jobs by month' : 'Payments, Easer earnings and platform gross by month') + '">' + ticks + bars + line + '</svg>'
       + '<div class="fin-legend">' + (jobs ? '<span><i class="fin-key-a"></i>Completed jobs</span>'
         : '<span><i class="fin-key-a"></i>Customer payments</span><span><i class="fin-key-b"></i>Easer earnings</span><span><i class="fin-key-line"></i>Platform gross</span>') + '</div>'
+      + (dated.length > months.length ? '<div class="fin-card-note">Showing the newest ' + months.length + ' of ' + dated.length + ' months.</div>' : '')
       + (undated && !jobs ? '<div class="fin-card-note">Undated rows: ' + fmt$(undated.customerRevenue) + ' in payments, not on the chart.</div>' : '');
   }
   function renderFinanceBreakdown(d) {

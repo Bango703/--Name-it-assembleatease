@@ -39,6 +39,42 @@ assert.equal(sum(monthly, m => m.processingFees), totals.processingFees);
 assert.equal(sum(monthly, m => m.easerEarnings), totals.easerPayouts);
 assert.equal(sum(monthly, m => m.platformGross), totals.platformGrossProfit);
 
+// A month with no payment is a month at zero, not a missing month. Owner,
+// 2026-12-08, looking at a chart that read May, Jul, Aug, Sep, Oct, Nov: "we
+// are in december now." The series runs from the first month with a row
+// through the current month, and the months it adds change no total.
+const gapRows = [
+  { status: 'completed', date: '2026-05-14', netCharged: 15300, taxCollected: 1166, stripeFee: 474, paidOut: true, payoutAmount: 9894 },
+  { status: 'completed', date: '2026-07-02', netCharged: 48400, taxCollected: 3689, stripeFee: 1434, paidOut: false, owed: 31663 },
+  { status: 'completed', date: '2026-11-20', netCharged: 75266, taxCollected: 5736, stripeFee: 2213, paidOut: false, owed: 48671 },
+];
+const filled = buildMonthlySeries(gapRows, { throughMonth: '2026-12' });
+assert.deepEqual(
+  filled.map(m => m.month),
+  ['2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'],
+  'every month from the first payment through the current month, none left out',
+);
+for (const key of ['2026-06', '2026-08', '2026-09', '2026-10', '2026-12']) {
+  assert.deepEqual(
+    filled.find(m => m.month === key),
+    { month: key, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, platformGross: 0, completedJobs: 0 },
+    `${key} had no payment, so it is a month at zero`,
+  );
+}
+assert.equal(sum(filled, m => m.customerRevenue), sum(gapRows, r => r.netCharged), 'the added months change no total');
+assert.equal(sum(filled, m => m.easerEarnings), sum(gapRows, easer));
+assert.equal(sum(filled, m => m.completedJobs), 3);
+assert.deepEqual(
+  buildMonthlySeries([{ status: 'completed', date: '2026-11-03', netCharged: 100 }], { throughMonth: '2027-02' }).map(m => m.month),
+  ['2026-11', '2026-12', '2027-01', '2027-02'],
+  'the months carry on across a year end',
+);
+assert.equal(buildMonthlySeries(gapRows, { throughMonth: '2026-06' }).at(-1).month, '2026-11', 'an earlier end never drops a month that has a payment');
+assert.deepEqual(buildMonthlySeries(gapRows).map(m => m.month), ['2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'], 'gaps are filled without an end month too');
+assert.deepEqual(buildMonthlySeries([], { throughMonth: '2026-12' }), [], 'no payments at all: no month is invented');
+assert.deepEqual(buildMonthlySeries([{ netCharged: 500 }], { throughMonth: '2026-12' }).map(m => m.month), [null], 'undated rows alone invent no month');
+assert.deepEqual(buildMonthlySeries(gapRows, { throughMonth: 'December' }).at(-1).month, '2026-11', 'a malformed end month is ignored');
+
 // Breakdown: four parts that add up to customer payments.
 const breakdown = buildRevenueBreakdown(totals);
 assert.equal(breakdown.totalCents, totals.customerRevenue);
@@ -61,6 +97,16 @@ const page = read('owner/index.html');
 const overview = page.slice(page.indexOf('function renderFinanceOverview(d)'), page.indexOf('// end renderFinanceOverview'));
 assert.ok(overview.length > 200, 'one overview renderer');
 assert.doesNotMatch(overview, /\.reduce\(/, 'the overview never adds money up itself');
+// The endpoint ends the series at the current Central-time month, and the chart
+// draws what it is sent: up to twelve months, and it says when older ones are
+// left off. It never drops a month for having no money in it.
+assert.match(api, /buildMonthlySeries\(financeRows, \{\s*throughMonth: chicagoTodayIso\(range\.to \? new Date\(range\.to\) : new Date\(\)\)\.slice\(0, 7\),\s*\}\)/);
+const chart = page.slice(page.indexOf('function renderFinanceChart(d)'), page.indexOf('function renderFinanceBreakdown(d)'));
+assert.ok(chart.length > 500, 'one chart renderer');
+assert.match(chart, /var FIN_CHART_MONTHS = 12;/);
+assert.match(chart, /var months = dated\.slice\(-FIN_CHART_MONTHS\);/);
+assert.match(chart, /dated\.length > months\.length \? '<div class="fin-card-note">Showing the newest '/);
+assert.doesNotMatch(chart, /filter\(function\(m\) \{ return m\.(customerRevenue|completedJobs|platformGross)/, 'the chart never hides a month by its amount');
 
 // One place for per-service jobs and revenue (owner, 2026-11-27: "are these all just
 // duplicates?"). Service Profitability has Jobs and Revenue from the server; the

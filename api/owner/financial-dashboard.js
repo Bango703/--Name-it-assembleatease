@@ -144,7 +144,11 @@ export default async function handler(req, res) {
   // Owner console (2026-11-13): the chart, the revenue breakdown and the Easer
   // table come from the same rows as the totals above, so the months add up to
   // the totals and the Easers add up to Easer earnings.
-  const monthly = buildMonthlySeries(financeRows);
+  // The series ends at the month the period ends in, which is the current month
+  // for every period this endpoint serves.
+  const monthly = buildMonthlySeries(financeRows, {
+    throughMonth: chicagoTodayIso(range.to ? new Date(range.to) : new Date()).slice(0, 7),
+  });
   const breakdown = buildRevenueBreakdown({ customerRevenue, salesTaxCollected, processingFees, easerPayouts, platformGrossProfit });
   const easerEarnings = buildEaserEarnings(financeRows);
   const expansionRows = period === 'all' ? financeRows : await loadExpansionRows(sb);
@@ -1130,12 +1134,40 @@ function financeRowMonth(row) {
   return at.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }).slice(0, 7);
 }
 
-/** Totals per month, in cents, from the same per-row values as the summary. */
-export function buildMonthlySeries(financeRows = []) {
+const emptyFinanceMonth = month => ({ month, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, platformGross: 0, completedJobs: 0 });
+
+/** Every 'YYYY-MM' from first to last, both included. */
+function monthKeysBetween(first, last) {
+  const keys = [];
+  let year = Number(first.slice(0, 4));
+  let month = Number(first.slice(5, 7));
+  // 600 months is a guard against a malformed key, not a business limit.
+  for (let i = 0; i < 600; i += 1) {
+    const key = `${year}-${String(month).padStart(2, '0')}`;
+    if (key > last) break;
+    keys.push(key);
+    month += 1;
+    if (month > 12) { month = 1; year += 1; }
+  }
+  return keys;
+}
+
+/**
+ * Totals per month, in cents, from the same per-row values as the summary.
+ *
+ * The months run without a gap from the first month that has a row through
+ * `throughMonth` (the current Central-time month), so a month with no payment
+ * is a month at zero, not a missing month. Owner, 2026-12-08, looking at a
+ * chart that read May, Jul, Aug, Sep, Oct, Nov: "we are in december now."
+ * Only months with rows were listed, so June was skipped and December was
+ * absent, and the chart read as a month behind. The added months hold zeros,
+ * so every total still adds up to the summary.
+ */
+export function buildMonthlySeries(financeRows = [], { throughMonth = null } = {}) {
   const months = new Map();
   for (const row of financeRows) {
     const key = financeRowMonth(row) || 'undated';
-    const m = months.get(key) || { month: key === 'undated' ? null : key, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, platformGross: 0, completedJobs: 0 };
+    const m = months.get(key) || emptyFinanceMonth(key === 'undated' ? null : key);
     const revenue = Number(row.netCharged || 0);
     const tax = Number(row.taxCollected || 0);
     const fee = Number(row.stripeFee || 0);
@@ -1147,6 +1179,14 @@ export function buildMonthlySeries(financeRows = []) {
     m.platformGross += revenue - tax - fee - easer;
     if (row.status === 'completed') m.completedJobs += 1;
     months.set(key, m);
+  }
+  const dated = [...months.keys()].filter(key => key !== 'undated').sort();
+  if (dated.length) {
+    const lastWithRows = dated[dated.length - 1];
+    const through = /^\d{4}-\d{2}$/.test(String(throughMonth || '')) && throughMonth > lastWithRows ? throughMonth : lastWithRows;
+    for (const key of monthKeysBetween(dated[0], through)) {
+      if (!months.has(key)) months.set(key, emptyFinanceMonth(key));
+    }
   }
   return [...months.values()].sort((a, b) => (a.month === null) - (b.month === null) || String(a.month).localeCompare(String(b.month)));
 }
