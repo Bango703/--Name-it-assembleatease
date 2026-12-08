@@ -50,6 +50,32 @@ Rules of the look:
 - First screen: about 26% photo and colour (was 1.2%).
 - Checked in a browser on desktop, tablet and phone: all four steps, the item list, a selected item, validation errors, the custom-quote row and the payment review.
 
+## The item picker on a phone (2026-12-08)
+Owner, with five phone screenshots of the item screen: the category pills wrapped into several rows, the section name repeated, and the search box moved from service to service.
+
+Measured, both widths, all six services (with "Back to services" in view):
+
+| | Before | After |
+|---|---|---|
+| Rows of pills | 1 to 5, by service and width | 1, always |
+| Height of the pill row | 53px to 264px | 54px |
+| Search box, from the top | 226px to 437px | 204px on every service |
+| First bookable item | 391px to 602px | 316px on every service |
+| Section name printed | 3 times | 2 (its pill, its list) |
+
+**Cause.** Two rules styled the one pill row and disagreed. `.item-section-switcher` (2026-08-22) said one swipeable row. An older `#item-section-switcher` rule (2026-07-01) set `flex-wrap: wrap`, and an id selector always wins, so the August fix never reached a phone.
+
+**Which pattern, and why** (owner: "which you think is the best way, do research"):
+- Past two rows of chips, use one scrolling row; several rows are harder to scan ([Material chips](https://m2.material.io/components/chips)).
+- A scrolling row's weakness is that options off-screen can be missed, and its cue must be visible; keep the scrolling area short so it does not catch vertical scrolls ([Baymard, horizontal tabs](https://baymard.com/research-articles/avoid-horizontal-tabs); [Baymard touch guideline](https://baymard.com/guidelines/1096-tall-horizontal-scroll-areas-on-mobile); [NN/g, horizontal scrolling](https://www.nngroup.com/articles/horizontal-scrolling/)).
+- Sticky bars cost screen on a phone ([Smashing Magazine](https://www.smashingmagazine.com/2023/05/sticky-menus-ux-guidelines/)); this screen already has a sticky step bar and a sticky action bar.
+
+Chosen: one row of pills that scrolls sideways, 44px tall, with the edge fading while more sections sit beyond it and the chosen pill kept in view (`syncSectionSwitcher`). Not sticky. A dropdown was rejected because it hides every option behind a tap; a full accordion because the other sections end up below a long open list.
+
+The layout is one block ("Item picker on a phone" in `book.html`), and every service renders through `renderSectionSwitcher`, so there is nothing per service. A screen that scrolls itself into view now stops below the sticky step bar (`scroll-margin-top`).
+
+Guards: `tests/e2e/mobile-item-picker.spec.mjs` (all six services at 390px and 360px) and section 7 of `scripts/test-booking-look.mjs`.
+
 ## Guard
 `scripts/test-booking-look.mjs` (in `npm run test:launch:recent`): the palette size, no pale gradients, contrast of every text pair, sentence-case labels, six real photos that exist, and the scroll fix.
 
