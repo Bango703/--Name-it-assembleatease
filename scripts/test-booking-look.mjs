@@ -107,4 +107,28 @@ assert.match(theme, /#svc-screen \.svc-row\.quote-row::before \{ display: none; 
 assert.match(html, /var barH=\(bar&&getComputedStyle\(bar\)\.position==='sticky'\)\?bar\.offsetHeight:0;var y=panel\.getBoundingClientRect\(\)\.top\+window\.pageYOffset-12-barH;/,
   'the step scroll clears the sticky step bar');
 
-console.log(`PASS booking look: ${hexes.size} colours (was 82), ${tints.length} near-white tints (was 44), no pale gradients (was 22); sky fill with ${contrast(onSky, sky).toFixed(1)}:1 text; sentence-case labels; six real job photos; the step heading clears the sticky bar.`);
+// ── 7. The item picker has ONE phone layout ──────────────────────────────────
+// Two rules for the pill row disagreed for five months: one said "one swipeable
+// row", an older id selector set it back to wrapping and always won. On a 360px
+// phone TV Mounting showed five rows of pills and no bookable item.
+{
+  const rawCss = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+  const rowRules = [...rawCss.matchAll(/(?:^|[},\s])((?:#item-section-switcher|\.item-section-switcher)(?![\w-])[^{},]*)\{([^}]*)\}/g)]
+    .filter((m) => /flex-wrap/.test(m[2]));
+  const wraps = rowRules.filter((m) => /flex-wrap:\s*wrap/.test(m[2])).map((m) => m[1].trim());
+  assert.deepEqual(wraps, ['.item-section-switcher'], 'only the desktop base rule wraps the pills');
+  const phoneRules = rowRules.filter((m) => /flex-wrap:\s*nowrap/.test(m[2])).map((m) => m[1].trim());
+  assert.deepEqual(phoneRules, ['#item-section-switcher'], 'one rule makes the phone row, and it is the strongest selector');
+  const picker = css.slice(css.indexOf('#item-screen { --picker-gap'));
+  assert.ok(picker.length > 100, 'the phone picker layout is present');
+  assert.match(picker, /#item-section-switcher \{[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/, 'the row scrolls sideways and nothing else');
+  assert.match(picker, /#item-section-switcher \.item-section-btn \{[^}]*min-height: 44px;/, 'a pill is a full touch target');
+  assert.match(picker, /#item-stage-browser-pane \.item-pane-copy \{ display: none; \}/, 'the section name is not printed again above its own pill');
+  assert.match(picker, /#item-section-switcher\.more-right \{[^}]*mask-image: linear-gradient\(to right, #000 calc\(100% - 48px\), transparent\);/, 'an edge fades while more sections sit beyond it');
+  assert.match(picker, /\.book-page \.step-panel,\s*#item-list-wrap \.subcat-group \{ scroll-margin-top: 2\.75rem; \}/, 'a screen opens below the sticky step bar');
+  assert.match(html, /wrap\.style\.display = '';\n  syncSectionSwitcher\(wrap\);/, 'every service renders the row through the one function that keeps it in view');
+  assert.match(html, /function syncSectionSwitcher\(wrap\) \{[\s\S]{0,900}wrap\.classList\.toggle\('more-right', room - wrap\.scrollLeft > 4\);/);
+  assert.match(html, /if \(document\.fonts && document\.fonts\.ready\) document\.fonts\.ready\.then\(mark\);/, 'the fade is measured again when the web font arrives');
+}
+
+console.log(`PASS booking look: ${hexes.size} colours (was 82), ${tints.length} near-white tints (was 44), no pale gradients (was 22); sky fill with ${contrast(onSky, sky).toFixed(1)}:1 text; sentence-case labels; six real job photos; the step heading clears the sticky bar; one phone layout for the item picker.`);

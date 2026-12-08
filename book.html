@@ -2321,16 +2321,8 @@
 
       .item-stage-rail { display: none; }
 
-      /* Category pills as ONE horizontal, swipeable row — never wrap into
-         several rows that push the actual items below the fold. */
-      .item-section-switcher {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-        padding-bottom: 0.2rem;
-        margin-bottom: 0.7rem;
-      }
-      .item-section-btn { flex: 0 0 auto; white-space: nowrap; }
+      /* The category pills' phone layout lives in one place: "Item picker on a
+         phone", in the booking look at the end of this block. */
 
       .item-stage-status {
         align-items: flex-start;
@@ -2405,18 +2397,6 @@
 
       #item-stage-browser-pane .item-pane-title {
         font-size: 1rem;
-      }
-
-      #item-section-switcher {
-        flex-wrap: wrap;
-        overflow: visible;
-        margin-bottom: 0.55rem;
-        padding-bottom: 0.2rem;
-      }
-
-      #item-section-switcher .item-section-btn {
-        flex: 0 0 auto;
-        white-space: nowrap;
       }
 
       #item-stage-browser-pane,
@@ -3003,6 +2983,77 @@
 
     @media (prefers-reduced-motion: reduce) {
       .book-page .btn-next, .book-page .svc-row, .book-page .dt-day, .book-page .dt-time-btn { transition: none; }
+    }
+    /* ── Item picker on a phone: one layout for every service ──────────────
+       Owner, 2026-12-08, with five phone screenshots: the category pills
+       wrapped into two to five rows depending on the service, the section's
+       name was printed three times, and the search box sat at a different
+       height on every service. Measured at 360px: TV Mounting showed five
+       rows of pills and not one bookable item on the first screen.
+
+       The cause was two rules for this one row that disagreed (see the note
+       where they used to be). This is the only one. Every service renders
+       through renderSectionSwitcher, so every service gets it.
+
+       Order, top to bottom, the same everywhere:
+         back link, service name, one row of pills, search, the list.
+       The pills never wrap: the row scrolls sideways and fades at an edge
+       while more sits beyond it (the classes come from syncSectionSwitcher).
+       Guard: tests/e2e/mobile-item-picker.spec.mjs. */
+    @media (max-width: 768px) {
+      #item-screen { --picker-gap: 0.6rem; }
+      #item-screen .item-screen-nav { margin-bottom: 0.1rem; }
+      #item-screen .item-back-btn { min-height: 44px; font-size: 0.9rem; }
+      #item-screen .item-screen-heading { font-size: 1.35rem; line-height: 1.15; margin-bottom: var(--picker-gap); }
+      #item-screen .item-screen-from:empty { display: none; }
+      #item-screen .item-screen-from { margin: 0 0 var(--picker-gap); }
+      /* The section's name is on its pill and on the list below it. */
+      #item-stage-browser-pane .item-pane-copy { display: none; }
+      #item-section-switcher {
+        display: flex;
+        flex-wrap: nowrap;
+        gap: 0.45rem;
+        overflow-x: auto;
+        overflow-y: hidden;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        /* Bleeds to the screen edges so pills slide under them; the padding
+           keeps the first pill on the page's left line and leaves room for
+           the selected-count badge above a pill. */
+        margin: 0 -1rem var(--picker-gap);
+        padding: 8px 1rem 2px;
+      }
+      #item-section-switcher .item-section-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        min-height: 44px;
+        padding: 0 0.95rem;
+        font-size: 0.9rem;
+        font-weight: 600;
+      }
+      #item-section-switcher.more-right {
+        -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+        mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+      }
+      #item-section-switcher.more-left {
+        -webkit-mask-image: linear-gradient(to right, transparent, #000 48px);
+        mask-image: linear-gradient(to right, transparent, #000 48px);
+      }
+      #item-section-switcher.more-left.more-right {
+        -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+        mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+      }
+      #item-screen #item-search-wrap { margin: 0 0 var(--picker-gap); }
+      /* One line per group on a phone: its name and how many items it holds. */
+      #item-list-wrap .subcat-group-head { padding: 0.7rem 0.9rem; }
+      #item-list-wrap .subcat-group-note { display: none; }
+    }
+    /* Where the step bar is sticky, a screen that scrolls itself into view
+       stops below the bar: "Back to services" used to open underneath it. */
+    @media (max-width: 640px) {
+      .book-page .step-panel,
+      #item-list-wrap .subcat-group { scroll-margin-top: 2.75rem; }
     }
     /* ══ end booking look ═════════════════════════════════════════════════ */
 
@@ -5462,6 +5513,39 @@ function renderSectionSwitcher(svc, stage) {
       + '</button>';
   }).join('');
   wrap.style.display = '';
+  syncSectionSwitcher(wrap);
+  // Sizes are only known once the item screen is on screen.
+  if (window.requestAnimationFrame) requestAnimationFrame(function() { syncSectionSwitcher(wrap); });
+}
+// The category row scrolls sideways on a phone. Keep the chosen section in
+// view, and mark the row while more sections sit beyond an edge (the CSS fades
+// that edge). Display only: it reads sizes and sets a scroll position.
+function syncSectionSwitcher(wrap) {
+  if (!wrap) return;
+  var active = wrap.querySelector('.item-section-btn.is-active');
+  if (active && wrap.scrollWidth > wrap.clientWidth + 1) {
+    var box = wrap.getBoundingClientRect();
+    var chip = active.getBoundingClientRect();
+    var lead = 16;
+    if (chip.left < box.left + lead) wrap.scrollLeft += chip.left - box.left - lead;
+    else if (chip.right > box.right - lead) wrap.scrollLeft += chip.right - box.right + lead;
+  }
+  var mark = function() {
+    var room = wrap.scrollWidth - wrap.clientWidth;
+    wrap.classList.toggle('more-left', wrap.scrollLeft > 4);
+    wrap.classList.toggle('more-right', room - wrap.scrollLeft > 4);
+  };
+  if (!wrap._aaeMoreBound) {
+    wrap.addEventListener('scroll', mark, { passive: true });
+    window.addEventListener('resize', mark);
+    // The pills change width when the web font arrives, after the first
+    // measure: without this the fade could stay on a row that fits, or stay
+    // off a row that does not (seen in CI, 2026-12-08).
+    window.addEventListener('load', mark);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(mark);
+    wrap._aaeMoreBound = true;
+  }
+  mark();
 }
 
 function buildStaticGroupHtml(svc, group, badgeText) {
