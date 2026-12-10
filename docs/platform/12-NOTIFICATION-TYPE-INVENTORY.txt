@@ -55,6 +55,7 @@ easer_deactivated
 easer_declined_assignment
 easer_identity_verified
 easer_job_cancelled
+easer_job_removed
 easer_job_issue
 easer_membership_active
 easer_onboarding_link_reissued
