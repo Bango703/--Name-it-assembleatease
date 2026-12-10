@@ -90,6 +90,7 @@ job_dropped
 market_demand
 market_demand_confirmation
 no_show_alert
+offer_pay_raised
 ops_alert
 owner_booking_confirmation
 owner_booking_created_notice

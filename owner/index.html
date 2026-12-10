@@ -538,6 +538,8 @@
               <div id="assign-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
                 <div class="detail-section-title">Easer Assignment</div>
                 <div id="assign-status" style="font-size:0.85rem;color:var(--soft);margin-bottom:0.75rem"></div>
+                <!-- Easer pay and the bonus, where the job is staffed (renderAssignPay). -->
+                <div id="assign-pay" style="display:none;margin-bottom:0.75rem"></div>
                 <div id="assign-controls" style="display:flex;gap:0.5rem;align-items:center">
                   <select id="assign-select" style="flex:1;padding:0.5rem 0.75rem;background:var(--elevated);border:1px solid var(--border-md);border-radius:8px;color:var(--text);font-family:inherit;font-size:0.85rem;outline:none;cursor:pointer">
                     <option value="">Select an Easer...</option>
@@ -3891,7 +3893,7 @@ window.intelQuick = intelQuick;
             : '<span style="color:var(--muted)">None</span>')
           + (['paid','transferred'].indexOf(String(b.payout_status || '').toLowerCase()) === -1
             ? ' <button type="button" class="btn" style="font-size:0.68rem;padding:2px 8px;margin-left:6px" onclick="window.setEaserBonus(&quot;' + jsAttr(String(b.id)) + '&quot;)">'
-              + (Number(b.easer_bonus_cents || 0) > 0 ? 'Change' : 'Add bonus') + '</button>'
+              + (Number(b.easer_bonus_cents || 0) > 0 ? 'Change' : 'Add bonus') + '</button><div id="bonus-grid-editor"></div>'
             : '<div style="font-size:0.7rem;color:var(--muted);margin-top:2px">Payout already sent &mdash; fixed</div>'))),
       // Owner-approved expense reimbursement (a hotel night, for example). Paid
       // with the job, not counted as Easer earnings or on the 1099. The server
@@ -4382,41 +4384,139 @@ window.intelQuick = intelQuick;
 
   // Promote (or withdraw) the Customer-Facing Final Photo. The server decides
   // what is eligible and reports its own reason; this only relays the click.
-  // Add, change, or clear an owner-funded bonus. The server owns every rule:
-  // range, reason, completed-only, and refusing once the payout has gone out.
-  window.setEaserBonus = async function(bookingId) {
+  // Easer pay and the bonus (job boost). Owner, 2026-12-10: "i dont see where i
+  // can add bonus pay". It is set where the job is staffed, BEFORE anyone
+  // accepts: it shows on the offer and in the Easer app, and is paid with the
+  // job. Every figure is the server's (GET /api/owner/easer-bonus): base pay,
+  // the most the job can carry, and whether a bonus can be set at all. The page
+  // only adds the typed amount to the server's base for the preview; the save
+  // is decided by the server and its reason is shown as given.
+  var bonusQuoteSeq = 0;
+  async function fetchBonusQuote(bookingId) {
+    var r = await fetch('/api/owner/easer-bonus?bookingId=' + encodeURIComponent(bookingId), { headers: headers() });
+    var d = await r.json().catch(function(){ return {}; });
+    if (!r.ok) throw new Error(d.error || 'Easer pay could not be loaded, and the server did not say why.');
+    return d;
+  }
+
+  function renderAssignPay(b) {
+    var host = document.getElementById('assign-pay');
+    if (!host) return;
+    // Owner-created offline jobs pay the owner-Easer; a bonus there pays nobody.
+    if (!b || b.source === 'owner_manual') { host.style.display = 'none'; host.innerHTML = ''; return; }
+    host.style.display = '';
+    host.dataset.bookingId = String(b.id);
+    host.innerHTML = '<div style="font-size:0.8rem;color:var(--muted)">Loading Easer pay...</div>';
+    var seq = ++bonusQuoteSeq;
+    fetchBonusQuote(b.id).then(function(q) {
+      if (seq !== bonusQuoteSeq || host.dataset.bookingId !== String(b.id)) return;
+      var label = b.assembler_id ? 'Easer pay' : 'Easer pay on the offer';
+      var amount = Number(q.bonusCents || 0) > 0
+        ? '<strong>' + fmt$(q.totalDueCents) + '</strong> <span style="color:var(--muted);font-size:0.8rem">' + fmt$(q.baseDueCents) + ' + ' + fmt$(q.bonusCents) + ' bonus</span>'
+        : '<strong>' + fmt$(q.baseDueCents) + '</strong>';
+      var reason = Number(q.bonusCents || 0) > 0 && q.reason
+        ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:2px">' + esc(q.reason) + '</div>' : '';
+      var action = q.canSet
+        ? '<button type="button" class="btn" style="font-size:0.78rem;padding:4px 12px;white-space:nowrap" onclick="openBonusEditor(&quot;' + jsAttr(String(b.id)) + '&quot;,&quot;assign-pay-editor&quot;)">'
+          + (Number(q.bonusCents || 0) > 0 ? 'Change bonus' : 'Add bonus') + '</button>'
+        : '<span style="font-size:0.75rem;color:var(--muted)">' + esc(q.blockedReason || '') + '</span>';
+      host.innerHTML = '<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;padding:0.6rem 0.75rem;background:var(--elevated);border:1px solid var(--border);border-radius:8px">'
+        + '<div><div style="font-size:0.72rem;color:var(--muted)">' + label + '</div><div style="font-size:0.95rem">' + amount + '</div>' + reason + '</div>'
+        + action + '</div><div id="assign-pay-editor"></div>';
+    }).catch(function(err) {
+      if (seq !== bonusQuoteSeq) return;
+      host.innerHTML = '<div style="font-size:0.8rem;color:var(--danger)">' + esc(err.message) + '</div>';
+    });
+  }
+
+  window.openBonusEditor = async function(bookingId, hostId) {
+    var host = document.getElementById(hostId);
+    if (!host) return;
+    host.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);margin-top:0.5rem">Loading...</div>';
+    var q;
+    try { q = await fetchBonusQuote(bookingId); }
+    catch (err) { host.innerHTML = '<div style="font-size:0.8rem;color:var(--danger);margin-top:0.5rem">' + esc(err.message) + '</div>'; return; }
+    if (!q.canSet) { host.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);margin-top:0.5rem">' + esc(q.blockedReason || '') + '</div>'; return; }
     var b = allBookings.find(function(x){ return x.id === bookingId; }) || {};
-    var current = Number(b.easer_bonus_cents || 0);
-    var who = b.assembler_name || 'whoever takes this job';
-    var raw = prompt('Bonus in dollars for ' + who + '. It shows on the job offer and is paid with the job. Enter 0 to remove it.', current ? (current / 100).toFixed(2) : '');
-    if (raw === null) return;
-    var dollars = Number(String(raw).replace(/[^0-9.]/g, ''));
-    if (!isFinite(dollars) || dollars < 0) { toast('Enter a dollar amount', 'error'); return; }
-    var cents = Math.round(dollars * 100);
-    var reason = '';
-    if (cents > 0) {
-      reason = prompt('Why is this bonus being paid? This is recorded and shown to the Easer.', b.easer_bonus_reason || '') || '';
-      if (reason.trim().length < 3) { toast('A reason is required', 'error'); return; }
+    var who = b.assembler_name ? esc(b.assembler_name) : 'The Easer who takes it';
+    var field = 'padding:0.45rem 0.6rem;background:var(--elevated);border:1px solid var(--border-md);border-radius:8px;color:var(--text);font-family:inherit;font-size:0.85rem';
+    host.innerHTML = '<div style="margin-top:0.6rem;padding:0.75rem;border:1px solid var(--border-md);border-radius:8px">'
+      + '<div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:flex-end">'
+      + '<label style="font-size:0.75rem;color:var(--muted)">Bonus ($)<br><input id="bonus-amount" type="text" inputmode="decimal" autocomplete="off" value="' + (Number(q.bonusCents || 0) > 0 ? (q.bonusCents / 100).toFixed(2) : '') + '" placeholder="0.00" style="width:7rem;' + field + '"></label>'
+      + '<label style="font-size:0.75rem;color:var(--muted);flex:1;min-width:12rem">Reason, shown to the Easer<br><input id="bonus-reason" type="text" maxlength="500" autocomplete="off" value="' + esc(q.reason || '') + '" placeholder="Large machine, long drive" style="width:100%;box-sizing:border-box;' + field + '"></label>'
+      + '</div>'
+      + '<div id="bonus-preview" style="font-size:0.8rem;margin-top:0.55rem;line-height:1.5"></div>'
+      + '<div style="display:flex;gap:0.5rem;margin-top:0.6rem"><button type="button" class="btn btn-teal" id="bonus-save">Save bonus</button><button type="button" class="btn" id="bonus-cancel">Cancel</button></div>'
+      + '</div>';
+    var amountEl = document.getElementById('bonus-amount');
+    var reasonEl = document.getElementById('bonus-reason');
+    var preview = document.getElementById('bonus-preview');
+    var save = document.getElementById('bonus-save');
+    function typedCents() {
+      var raw = String(amountEl.value || '').replace(/[$,\s]/g, '');
+      if (raw === '') return 0;
+      var v = Number(raw);
+      return isFinite(v) && v >= 0 ? Math.round(v * 100) : NaN;
     }
-    try {
-      var r = await fetch('/api/owner/easer-bonus', {
-        method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
-        body: JSON.stringify({ bookingId: bookingId, amountCents: cents, reason: reason })
-      });
-      var d = await r.json().catch(function(){ return {}; });
-      if (!r.ok) { toast(d.error || 'The bonus could not be saved, and the server did not say why.', 'error'); return; }
-      var leftover = d.platformNetAfterCents != null ? ' Platform keeps about $' + (d.platformNetAfterCents / 100).toFixed(2) + ' after fees.' : '';
-      toast(cents > 0
-        ? (d.hasEaser
-          ? 'Bonus set' + (d.easerNotified ? ' and the Easer was emailed.' : ' (the Easer email did not send).')
-          : 'Bonus set. It shows on the offer to whoever takes the job.') + leftover
-        : 'Bonus removed', 'success');
-      await loadBookings();
-    } catch (err) {
-      toast('Network error — nothing changed.', 'error');
+    function update() {
+      var c = typedCents();
+      if (isNaN(c)) { preview.innerHTML = '<span style="color:var(--danger)">Enter a dollar amount.</span>'; save.disabled = true; return; }
+      if (c > Number(q.maxBonusCents || 0)) {
+        preview.innerHTML = '<span style="color:var(--danger)">The most this job can carry is ' + fmt$(q.maxBonusCents) + '.</span>';
+        save.disabled = true; return;
+      }
+      save.disabled = false;
+      // Same arithmetic the server reports back: its net after the current bonus, moved by the change.
+      var keeps = Math.max(0, Number(q.platformNetAfterCents || 0) + Number(q.bonusCents || 0) - c);
+      preview.innerHTML = who + ' sees <strong>' + fmt$(Number(q.baseDueCents || 0) + c) + '</strong>'
+        + (c > 0 ? ' (' + fmt$(q.baseDueCents) + ' + ' + fmt$(c) + ' bonus)' : '') + '.'
+        + '<div style="color:var(--muted)">Platform keeps about ' + fmt$(keeps) + ' after fees. Most this job can carry: ' + fmt$(q.maxBonusCents) + '. The customer price does not change.</div>';
     }
+    amountEl.addEventListener('input', update);
+    document.getElementById('bonus-cancel').onclick = function() { host.innerHTML = ''; };
+    save.onclick = async function() {
+      var c = typedCents();
+      var reason = reasonEl.value.trim();
+      if (isNaN(c)) { update(); return; }
+      if (c > 0 && reason.length < 3) {
+        preview.innerHTML = '<span style="color:var(--danger)">Add a reason. The Easer sees it.</span>';
+        reasonEl.focus(); return;
+      }
+      save.disabled = true; save.textContent = 'Saving...';
+      try {
+        var r = await fetch('/api/owner/easer-bonus', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+          body: JSON.stringify({ bookingId: bookingId, amountCents: c, reason: reason })
+        });
+        var d = await r.json().catch(function(){ return {}; });
+        if (!r.ok) {
+          preview.innerHTML = '<span style="color:var(--danger)">' + esc(d.error || 'The bonus could not be saved, and the server did not say why.') + '</span>';
+          save.disabled = false; save.textContent = 'Save bonus'; return;
+        }
+        var leftover = d.platformNetAfterCents != null ? ' Platform keeps about ' + fmt$(d.platformNetAfterCents) + ' after fees.' : '';
+        var told = Number(d.offerHoldersNotified || 0);
+        toast(c > 0
+          ? (d.hasEaser
+            ? 'Bonus set' + (d.easerNotified ? ' and the Easer was emailed.' : '. The email to the Easer did not send.')
+            : 'Bonus set. It shows on the offer to whoever takes the job.'
+              + (told > 0 ? ' ' + told + (told === 1 ? ' Easer holding the offer was' : ' Easers holding the offer were') + ' sent the new pay.' : ''))
+            + leftover
+          : 'Bonus removed', 'success');
+        host.innerHTML = '';
+        await loadBookings(true);
+        if (window.selectedId === bookingId) await selectBooking(bookingId);
+      } catch (err) {
+        save.disabled = false; save.textContent = 'Save bonus';
+        preview.innerHTML = '<span style="color:var(--danger)">Network error. Reload to see whether the bonus saved.</span>';
+      }
+    };
+    update();
+    amountEl.focus();
   };
+
+  // The money section's Bonus Pay button opens the same editor in place.
+  window.setEaserBonus = function(bookingId) { window.openBonusEditor(bookingId, 'bonus-grid-editor'); };
 
   // Add, change, or clear an approved expense reimbursement. The server owns
   // every rule: range, reason, which jobs, and refusing once the payout is out.
@@ -8467,6 +8567,7 @@ window.intelQuick = intelQuick;
     var activeReassignable = ['en_route', 'arrived', 'in_progress'].includes(b.status) && !!b.assembler_id && !ownerEaserOnly;
     if (b.status !== 'confirmed' && !allowOwnerManualCompleted && !activeReassignable) { section.style.display = 'none'; return; }
     section.style.display = '';
+    renderAssignPay(b);
     if (b.assembler_id) {
       var a = eligibleAssemblers.find(function(x) { return x.id === b.assembler_id; })
         || (ownerEaserProfile && ownerEaserProfile.id === b.assembler_id ? ownerEaserProfile : null);
