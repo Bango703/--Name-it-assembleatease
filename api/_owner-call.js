@@ -150,6 +150,81 @@ export function firstLegStateWithPeer(encoded, peerCallControlId) {
   return Buffer.from(JSON.stringify({ ...base, peer: String(peerCallControlId || '') || null })).toString('base64');
 }
 
+/**
+ * Ringing while the other phone rings. A second leg is bridged only when it is
+ * answered, so until then the person already on the line heard nothing: on
+ * 2026-12-10 the owner heard "Connecting your call", then twenty seconds of
+ * silence, took it for a dead call and pressed Call again, which the business
+ * line refused because the first call was still up. Customers calling the
+ * business line sat in the same silence while their Easer's phone rang.
+ *
+ * Started on the first leg before the second leg is dialled, so the second leg
+ * can never be answered first; stopped when the second leg answers.
+ * The file is made by scripts/make-ringback-tone.mjs.
+ */
+export const RINGBACK_AUDIO_PATH = '/assets/audio/ringback-us.wav';
+export const RINGBACK_AUDIO_URL = 'https://www.assembleatease.com' + RINGBACK_AUDIO_PATH;
+
+export function ringbackStartRequest() {
+  return { audio_url: RINGBACK_AUDIO_URL, audio_type: 'wav', loop: 'infinity', target_legs: 'self' };
+}
+
+export function ringbackStopRequest() {
+  return { stop: 'all' };
+}
+
+/** Which of our call legs a webhook event belongs to, from its client_state. */
+export function callLegState(encoded) {
+  try {
+    const parsed = JSON.parse(Buffer.from(String(encoded || ''), 'base64').toString('utf8'));
+    if (!parsed || parsed.v !== 1 || !PEER_STAGES.includes(parsed.stage)) return null;
+    return {
+      stage: parsed.stage,
+      ref: parsed.ref || null,
+      bookingId: parsed.bookingId || null,
+      peer: String(parsed.peer || '').trim() || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The second leg of a two-leg call: the person being called. */
+export function isSecondLeg(stage) {
+  return stage === 'customer_leg' || stage === 'booking_bridge';
+}
+
+/**
+ * How a leg ended, from a call.hangup payload, for the record: the cause, which
+ * side hung up, the SIP code and how long the leg was up. No phone numbers.
+ */
+export function callLegOutcome(payload = {}) {
+  const start = Date.parse(payload.start_time || '');
+  const end = Date.parse(payload.end_time || payload.occurred_at || '');
+  const seconds = Number.isFinite(start) && Number.isFinite(end) && end >= start ? Math.round((end - start) / 1000) : null;
+  return {
+    hangupCause: String(payload.hangup_cause || 'unknown'),
+    hangupSource: String(payload.hangup_source || 'unknown'),
+    sipCode: payload.sip_hangup_cause == null ? null : String(payload.sip_hangup_cause),
+    seconds,
+  };
+}
+
+/**
+ * Telnyx refuses a new call while the business line's outbound calls are all in
+ * use ("OB profile channel limit exceeded"). One owner call uses two, so this
+ * means a call is still up.
+ */
+export function isLineBusyError(error) {
+  return /channel limit|concurrent calls/i.test(String(error || ''));
+}
+
+/** The owner-facing sentence for a call Telnyx would not place. */
+export function ownerCallFailureMessage(error) {
+  if (isLineBusyError(error)) return 'The business line is on another call. Hang up that call, then press Call again.';
+  return 'The call could not be placed: ' + String(error || 'no reason given');
+}
+
 /** POST a call to Telnyx. Never throws; the caller decides what a failure means. */
 export async function placeCall(config, body, fetchImpl = fetch) {
   try {

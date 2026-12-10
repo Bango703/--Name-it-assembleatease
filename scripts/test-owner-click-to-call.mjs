@@ -140,7 +140,71 @@ assert.match(webhook, /verifyVoiceSignature/, 'The webhook must verify the Telny
 assert.match(webhook, /stage: 'booking_bridge'/);
 assert.equal((webhook.match(/bridge_on_answer: true/g) || []).length, 1, 'the forwarded call sets bridge_on_answer');
 assert.match(webhook, /eventType === 'call\.hangup'[\s\S]{0,300}peerToHangUp\(payload\.client_state\)/, 'a finished second leg hangs up the first');
-assert.match(webhook, /'Connecting your call\.'/, 'the owner hears that the customer is being called');
+// 2026-12-10: the owner heard "Connecting your call", then twenty seconds of
+// silence while the customer's phone rang, took it for a dead call and pressed
+// Call again. The first leg now hears ringing, started before the second leg is
+// dialled and stopped when it answers; inbound callers get the same.
+{
+  const ownerAnswer = webhook.slice(webhook.indexOf('const result = await placeCall(') - 400, webhook.indexOf('const result = await placeCall('));
+  assert.match(ownerAnswer, /playback_start`, ringbackStartRequest\(\)\)/, 'the owner hears ringing, started before the customer is dialled');
+  const inbound = webhook.slice(webhook.indexOf('async function routeInboundBookingCall'));
+  assert.ok(inbound.indexOf('playback_start') > -1 && inbound.indexOf('playback_start') < inbound.indexOf("'https://api.telnyx.com/v2/calls', {"),
+    'an inbound caller hears ringing before the other phone is dialled');
+  assert.match(webhook, /isSecondLeg\(answeredLeg\.stage\)[\s\S]{0,300}answeredLeg\.peer[\s\S]{0,200}playback_stop`, ringbackStopRequest\(\)\)/,
+    'the ringing stops on the first leg when the called person answers');
+  assert.equal((webhook.match(/playback_stop`, ringbackStopRequest\(\)\)/g) || []).length, 3,
+    'ringing stops on answer, and before each spoken failure message');
+  assert.doesNotMatch(webhook, /'Connecting your call\.'/, 'the spoken line before the silence is gone');
+  assert.match(webhook, /eventType === 'call\.hangup'\) \{\s*await recordLegEnded\(payload\)/, 'every leg records how it ended');
+
+  const {
+    ringbackStartRequest, ringbackStopRequest, RINGBACK_AUDIO_PATH, RINGBACK_AUDIO_URL,
+    callLegState, isSecondLeg, callLegOutcome, isLineBusyError, ownerCallFailureMessage,
+  } = await import('../api/_owner-call.js');
+  const start = ringbackStartRequest();
+  assert.equal(start.loop, 'infinity', 'the ringing repeats until it is stopped');
+  assert.equal(start.audio_type, 'wav');
+  assert.equal(start.target_legs, 'self', 'only the person waiting hears it');
+  assert.equal(start.audio_url, RINGBACK_AUDIO_URL);
+  assert.match(RINGBACK_AUDIO_URL, /^https:\/\/www\.assembleatease\.com\/assets\/audio\/ringback-us\.wav$/);
+  assert.deepEqual(ringbackStopRequest(), { stop: 'all' });
+
+  // The file Telnyx fetches exists, is the telephone format, and is exactly what
+  // the generator writes (scripts/make-ringback-tone.mjs).
+  const wav = await readFile(new URL(`..${RINGBACK_AUDIO_PATH}`, import.meta.url));
+  assert.equal(wav.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(wav.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(wav.readUInt16LE(20), 1, 'PCM');
+  assert.equal(wav.readUInt16LE(22), 1, 'mono');
+  assert.equal(wav.readUInt32LE(24), 8000, '8 kHz, the telephone rate');
+  assert.equal(wav.readUInt16LE(34), 16, '16-bit');
+  assert.equal(wav.readUInt32LE(40) / 16000, 6, 'one ring cycle: two seconds on, four off');
+  const { ringbackSamples, wavBytes } = await import('./make-ringback-tone.mjs');
+  assert.ok(wav.equals(wavBytes(ringbackSamples())), 'the committed file matches the generator');
+
+  const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64');
+  assert.equal(isSecondLeg(callLegState(second.client_state).stage), true, 'the customer leg is the second leg');
+  assert.equal(callLegState(second.client_state).peer, 'ccid-123', 'it knows the owner leg to stop ringing');
+  assert.equal(isSecondLeg(callLegState(leg.body.client_state).stage), false, 'the owner leg is not');
+  assert.equal(isSecondLeg(callLegState(encode({ v: 1, stage: 'booking_bridge', peer: 'in-1' })).stage), true);
+  assert.equal(callLegState('garbage'), null);
+  assert.equal(callLegState(encode({ v: 1, stage: 'something_else' })), null);
+
+  // The real leg from 2026-12-10, as Telnyx reported it.
+  assert.deepEqual(callLegOutcome({
+    hangup_cause: 'normal_clearing', hangup_source: 'callee', sip_hangup_cause: '200',
+    start_time: '2026-12-10T16:05:31.909758Z', end_time: '2026-12-10T16:07:43.309732Z',
+  }), { hangupCause: 'normal_clearing', hangupSource: 'callee', sipCode: '200', seconds: 131 });
+  assert.equal(callLegOutcome({}).seconds, null, 'no times, no invented duration');
+
+  const busy = 'OB profile channel limit exceeded D2. The number of concurrent calls for the OB profile is over the limit, limit can be adjusted by customer';
+  assert.equal(isLineBusyError(busy), true);
+  assert.doesNotMatch(ownerCallFailureMessage(busy), /OB profile|channel|limit/i, 'the owner never reads Telnyx channel wording');
+  assert.match(ownerCallFailureMessage(busy), /on another call/);
+  assert.match(ownerCallFailureMessage('Invalid destination'), /Invalid destination/, 'any other reason is passed through, not replaced');
+  assert.match(endpoint, /ownerCallFailureMessage\(result\.error\)/, 'the endpoint uses the plain message');
+  assert.match(endpoint, /LINE_BUSY/);
+}
 assert.match(webhook, /call\.answered/, 'Only an answered owner leg starts the second call');
 assert.match(webhook, /parseClientState/, 'The number dialled must come from our own state');
 assert.doesNotMatch(webhook, /payload\.to\b/, 'Never dial a number taken from the event body');

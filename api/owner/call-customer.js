@@ -1,6 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
-import { ownerCallConfig, buildOwnerLegRequest, placeCall } from '../_owner-call.js';
+import { ownerCallConfig, buildOwnerLegRequest, placeCall, isLineBusyError, ownerCallFailureMessage } from '../_owner-call.js';
 import { recordOperationalEvents } from '../_observability.js';
 import { parseCallTarget, resolveCallTarget } from '../_owner-call-targets.js';
 import { appendOperationCaseEvent } from '../_operation-cases.js';
@@ -73,7 +73,11 @@ export default async function handler(req, res) {
         payload: { ref: booking.ref },
       });
     } catch { /* logging is never worth failing the request for */ }
-    return res.status(502).json({ error: 'The call could not be placed: ' + result.error });
+    // Article 16: the owner reads what to do, not Telnyx's channel wording.
+    return res.status(isLineBusyError(result.error) ? 409 : 502).json({
+      error: ownerCallFailureMessage(result.error),
+      code: isLineBusyError(result.error) ? 'LINE_BUSY' : 'CALL_NOT_PLACED',
+    });
   }
 
   try {
