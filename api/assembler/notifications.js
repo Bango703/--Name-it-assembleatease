@@ -25,6 +25,7 @@ export const NOTIFICATION_COPY = Object.freeze({
   quote_price_approved: notice('Price approved', 'Your price was sent to the customer. When they approve, the job is offered to you first.', 'price_requests', 'Open price requests', JOBS),
   assignment_confirmation: notice('New job', 'AssembleAtEase sent you a job. Review it and accept it.', 'job', 'Review job', JOBS),
   dispatch_offer: notice('New job offer', 'Review the offer and accept it before it expires.', 'job', 'Review offer', JOBS),
+  offer_pay_raised: notice('Pay raised on an offer', 'A job offer you have now pays more. Review it before it expires.', 'job', 'Review offer', JOBS),
   easer_work_available: notice('Work available', 'New jobs are available in your area. Go online to get offers.', 'today', 'Open Today', JOBS),
   easer_go_online_request: notice('A job is waiting for you', 'AssembleAtEase has a job for you. Go online so it can be sent to you.', 'today', 'Open Today', JOBS),
   crew_added: notice('Added to a crew', 'AssembleAtEase added you as a helper on this job.', 'job', 'View job', JOBS),

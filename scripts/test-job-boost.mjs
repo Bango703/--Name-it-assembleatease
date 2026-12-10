@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {
-  EASER_BONUS_POLICY, computeBookingSplitFromSnapshot, easerBonusCents, easerPayoutDueCents, maxEaserBonusCents,
+  EASER_BONUS_POLICY, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, easerBonusCents, easerPayoutDueCents, maxEaserBonusCents,
 } from '../api/_source-of-truth.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -42,14 +42,27 @@ async function loadHandler(deps) {
     .replace('export default async function handler', 'async function handler');
   return vm.runInNewContext(`${source}\nhandler`, { ...deps, console: { error() {} } }, { filename: 'easer-bonus.js' });
 }
-async function call(booking, body) {
+async function call(booking, body, { method = 'POST', query = {}, offers = [] } = {}) {
   const updates = [];
   const emails = [];
   const audits = [];
+  const pushes = [];
+  const offerFilters = [];
   const sb = {
     from(table) {
       if (table === 'profiles') {
-        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { email: 'phil@example.com', full_name: 'Phil Hawkins' }, error: null }) }) }) };
+        return { select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: { email: 'phil@example.com', full_name: 'Phil Hawkins' }, error: null }) }),
+          in: async (_col, ids) => ({ data: ids.map(id => ({ id, email: `${id}@example.com`, full_name: `Easer ${id}` })), error: null }),
+        }) };
+      }
+      if (table === 'dispatch_offers') {
+        const q = {
+          select() { return q; },
+          eq(col, val) { offerFilters.push([col, val]); return q; },
+          gt: async (col) => { offerFilters.push([col, 'gt']); return { data: offers, error: null }; },
+        };
+        return q;
       }
       assert.equal(table, 'bookings');
       const q = {
@@ -68,11 +81,12 @@ async function call(booking, body) {
     esc: (v) => String(v ?? ''),
     logActivity: async () => {},
     writeFinancialAudit: async (_sb, args) => { audits.push(args); },
-    EASER_BONUS_POLICY, computeBookingSplitFromSnapshot, maxEaserBonusCents,
+    sendPushToUser: async (userId, payload, meta) => { pushes.push({ userId, payload, meta }); return { ok: true }; },
+    EASER_BONUS_POLICY, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents,
   });
   const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
-  await handler({ method: 'POST', headers: {}, body }, res);
-  return { res, updates, emails, audits };
+  await handler({ method, headers: {}, body, query }, res);
+  return { res, updates, emails, audits, pushes, offerFilters };
 }
 
 await check('a bonus can be set on a confirmed job nobody has accepted, and no Easer is emailed', async () => {
@@ -113,6 +127,51 @@ await check('an assigned Easer is told; a paid payout, an unpaid booking or a ca
   assert.equal(r.res.body.code, 'BONUS_REASON_REQUIRED');
 });
 
+await check('the dashboard can read the numbers before saving anything', async () => {
+  let r = await call({ ...houston, easer_bonus_cents: 2000, easer_bonus_reason: 'Long drive' }, null, { method: 'GET', query: { bookingId: 'b1' } });
+  assert.equal(r.res.statusCode, 200);
+  assert.equal(r.res.body.canSet, true);
+  assert.equal(r.res.body.baseDueCents, 24780);
+  assert.equal(r.res.body.bonusCents, 2000);
+  assert.equal(r.res.body.totalDueCents, 26780);
+  assert.equal(r.res.body.maxBonusCents, 9479, 'the same cap the save enforces');
+  assert.equal(r.res.body.platformNetAfterCents, 7479);
+  assert.equal(r.res.body.reason, 'Long drive');
+  assert.equal(r.updates.length, 0, 'a read writes nothing');
+  assert.equal(r.pushes.length + r.emails.length + r.audits.length, 0, 'a read tells nobody');
+  r = await call({ ...houston, status: 'cancelled' }, null, { method: 'GET', query: { bookingId: 'b1' } });
+  assert.equal(r.res.body.canSet, false);
+  assert.match(r.res.body.blockedReason, /not on one that is cancelled/);
+  assert.equal(r.res.body.maxBonusCents, null);
+  r = await call(houston, null, { method: 'GET', query: {} });
+  assert.equal(r.res.statusCode, 400);
+});
+await check('a raise reaches every Easer holding an open offer, with the new pay', async () => {
+  const offers = [{ easer_id: 'e7', expires_at: '2099-01-01' }, { easer_id: 'e8', expires_at: '2099-01-01' }, { easer_id: 'e7', expires_at: '2099-01-01' }];
+  const r = await call({ ...houston, date: '2026-12-11', time: '8:00 AM', service_city: 'Crawford' }, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill job' }, { offers });
+  assert.equal(r.res.statusCode, 200);
+  assert.equal(r.res.body.offerHoldersNotified, 2, 'one notice per Easer, not per offer row');
+  assert.deepEqual(r.pushes.map(p => p.userId), ['e7', 'e8']);
+  assert.match(r.pushes[0].payload.body, /now \$287\.80 estimated earnings/);
+  assert.equal(r.pushes[0].payload.url, 'https://www.assembleatease.com/assembler/my-assignments?offer=b1');
+  assert.equal(r.pushes[0].meta.notificationType, 'offer_pay_raised');
+  assert.equal(r.emails.length, 2);
+  assert.equal(r.emails[0].subject, 'Pay raised to $287.80: Outdoor & Playsets (AAE-WEIDRMMJRZ)');
+  assert.equal(r.emails[0].meta.notificationType, 'offer_pay_raised');
+  assert.ok(r.offerFilters.some(([c, v]) => c === 'offer_status' && v === DISPATCH_OFFER_STATUS.SENT), 'only offers still open');
+  assert.ok(r.offerFilters.some(([c, v]) => c === 'expires_at' && v === 'gt'), 'only offers not yet expired');
+});
+await check('a lower bonus, or a job someone already holds, sends no offer notice', async () => {
+  const offers = [{ easer_id: 'e7', expires_at: '2099-01-01' }];
+  let r = await call({ ...houston, easer_bonus_cents: 5000 }, { bookingId: 'b1', amountCents: 3000, reason: 'Trimmed' }, { offers });
+  assert.equal(r.res.body.offerHoldersNotified, 0);
+  assert.equal(r.pushes.length, 0);
+  r = await call({ ...houston, assembler_id: 'e1', assembler_name: 'Phil Hawkins', assembler_due: 24780 }, { bookingId: 'b1', amountCents: 3000, reason: 'Thanks' }, { offers });
+  assert.equal(r.res.body.offerHoldersNotified, 0);
+  assert.equal(r.pushes.length, 0);
+  assert.equal(r.emails.length, 1, 'only the assigned Easer');
+});
+
 // ── Every place an Easer sees pay shows it ──────────────────────────────────
 await check('offers (push, text, email), the Easer app and the assignment email include the bonus', () => {
   const dispatch = read('api/booking/_dispatch-internal.js');
@@ -129,9 +188,20 @@ await check('the owner can set it on any confirmed job, and the customer price i
   const owner = read('owner/index.html');
   assert.match(owner, /field\('Bonus Pay', \['confirmed','en_route','arrived','in_progress','completed'\]\.indexOf\(b\.status\) === -1/);
   assert.match(owner, /It shows on the offer to whoever takes the job\./);
+  // Owner, 2026-12-10: "i dont see where i can add bonus pay". It lives where the
+  // job is staffed, reads the server's numbers before saving, and never uses a
+  // browser prompt.
+  assert.match(owner, /<div id="assign-pay"/, 'Easer pay sits in the Assign section');
+  const assignFn = owner.slice(owner.indexOf('function renderAssignSection(b)'), owner.indexOf('function renderAssignSection(b)') + 4000);
+  assert.match(assignFn, /section\.style\.display = '';\n\s*renderAssignPay\(b\);/, 'rendered whenever the Assign section is shown');
+  assert.match(owner, /fetch\('\/api\/owner\/easer-bonus\?bookingId=' \+ encodeURIComponent\(bookingId\)/, 'the preview uses the server quote');
+  const editor = owner.slice(owner.indexOf('var bonusQuoteSeq = 0;'), owner.indexOf('window.setEaserBonus = function'));
+  assert.ok(editor.length > 1000, 'the bonus editor block exists');
+  assert.doesNotMatch(editor, /prompt\(/, 'no browser prompt for money');
   const api = read('api/owner/easer-bonus.js');
   assert.doesNotMatch(api, /total_price:\s/, 'the bonus never writes the customer price');
   assert.doesNotMatch(api, /assembler_due:\s/, 'the split stays a pure function of what the customer paid');
+  assert.match(api, /if \(req\.method === 'GET'\) return quote\(req, res\);/);
 });
 
 console.log(`job boost: ${passed} checks passed`);

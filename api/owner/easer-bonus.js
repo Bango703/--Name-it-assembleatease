@@ -2,13 +2,22 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from '../booking/_activity.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
-import { EASER_BONUS_POLICY, computeBookingSplitFromSnapshot, maxEaserBonusCents } from '../_source-of-truth.js';
+import { sendPushToUser } from '../_push.js';
+import { EASER_BONUS_POLICY, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents } from '../_source-of-truth.js';
 
 /**
  * POST /api/owner/easer-bonus — the owner pays an Easer more than the split.
  *
  * Body: { bookingId, amountCents, reason }
  *   amountCents 0 clears a bonus that has not been paid out yet.
+ *
+ * GET /api/owner/easer-bonus?bookingId= — read-only: the Easer's pay now, the
+ * most the job can carry, and whether a bonus can be set (with the reason when
+ * not), so the dashboard shows the result before the owner saves anything.
+ *
+ * Raising the bonus on a job nobody has taken also tells every Easer holding an
+ * open offer on it the new pay (push and email). The offer they were sent named
+ * the old figure; a raise they never hear about does not fill the job.
  *
  * JOB BOOST (owner, 2026-11-21). Allowed on any confirmed, active or completed
  * job (EASER_BONUS_POLICY.statuses), with or without an Easer, so it can be set
@@ -35,8 +44,129 @@ import { EASER_BONUS_POLICY, computeBookingSplitFromSnapshot, maxEaserBonusCents
  */
 
 const MAX_BONUS_CENTS = EASER_BONUS_POLICY.maxCents;
+const SITE = 'https://www.assembleatease.com';
+const BOOKING_COLUMNS = 'id, ref, service, date, time, service_city, status, assembler_id, assembler_name, assembler_accepted_at, assembler_due, payout_status, payout_amount, easer_bonus_cents, easer_bonus_reason, total_price, amount_charged, tax_amount, refund_amount, stripe_fee, easer_fee_pct_snapshot, assemblecash_redeemed_cents, review_reward_discount_cents, gift_card_applied_cents, easer_reimbursement_cents';
+const money = c => `$${(c / 100).toFixed(2)}`;
+
+/** Why this job cannot take a bonus right now, or null when it can. */
+function bonusBlock(booking) {
+  if (!EASER_BONUS_POLICY.statuses.includes(booking.status)) {
+    return {
+      error: 'A bonus can be set on a confirmed, active or completed job, not on one that is ' + (booking.status || 'unknown') + '.',
+      code: 'NOT_ELIGIBLE',
+    };
+  }
+  // A finished job pays someone; before then the bonus waits on the job for
+  // whoever takes it.
+  if (booking.status === 'completed' && !booking.assembler_id) {
+    return { error: 'This job has no Easer to pay a bonus to.', code: 'NO_EASER' };
+  }
+  // After the money has moved, changing the figure would make the books
+  // disagree with the bank. Pay a second bonus on a future job instead.
+  if (['paid', 'transferred'].includes(String(booking.payout_status || '').toLowerCase())) {
+    return { error: 'This payout has already gone out, so its bonus can no longer be changed.', code: 'PAYOUT_ALREADY_SENT' };
+  }
+  return null;
+}
+
+/** The Easer's pay before any bonus. Before assignment the job has no recorded split yet; this is the one it pays. */
+function baseDueCents(booking) {
+  return Number(booking.assembler_due || 0) > 0
+    ? Number(booking.assembler_due)
+    : computeBookingSplitFromSnapshot({
+      amountChargedCents: booking.amount_charged ?? null,
+      totalPriceCents: booking.total_price ?? null,
+      taxCents: booking.tax_amount || 0,
+      feePct: booking.easer_fee_pct_snapshot ?? null,
+      assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
+      reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
+      giftCardAppliedCents: booking.gift_card_applied_cents || 0,
+    }).assemblerDueCents;
+}
+
+async function quote(req, res) {
+  if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
+  const bookingId = String(req.query?.bookingId || '').trim();
+  if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
+  const { data: booking, error } = await getSupabase()
+    .from('bookings').select(BOOKING_COLUMNS).eq('id', bookingId).maybeSingle();
+  if (error || !booking) return res.status(404).json({ error: 'Booking not found' });
+  const block = bonusBlock(booking);
+  const bonus = Number(booking.easer_bonus_cents || 0);
+  const base = baseDueCents(booking);
+  const maxCents = block ? null : maxEaserBonusCents(booking);
+  return res.status(200).json({
+    ok: true,
+    canSet: !block,
+    blockedReason: block ? block.error : null,
+    baseDueCents: base,
+    bonusCents: bonus,
+    totalDueCents: base + bonus,
+    reason: booking.easer_bonus_reason || null,
+    maxBonusCents: maxCents,
+    platformNetAfterCents: maxCents == null ? null : Math.max(0, maxCents - bonus) + EASER_BONUS_POLICY.minPlatformNetCents,
+    hasEaser: Boolean(booking.assembler_id),
+    accepted: Boolean(booking.assembler_accepted_at),
+  });
+}
+
+/** Tell each Easer holding an open offer on this job its new pay. Returns how many were reached. */
+async function tellOpenOffers(sb, booking, totalCents) {
+  const { data: offers, error } = await sb
+    .from('dispatch_offers')
+    .select('easer_id, expires_at')
+    .eq('booking_id', booking.id)
+    .eq('offer_status', DISPATCH_OFFER_STATUS.SENT)
+    .gt('expires_at', new Date().toISOString());
+  if (error) {
+    console.error('[easer-bonus] open offers read failed:', error.message);
+    return 0;
+  }
+  const ids = [...new Set((offers || []).map(o => o.easer_id).filter(Boolean))];
+  if (!ids.length) return 0;
+  const { data: easers } = await sb.from('profiles').select('id, email, full_name').in('id', ids);
+  const url = `${SITE}/assembler/my-assignments?offer=${booking.id}`;
+  const service = booking.service || 'Job';
+  const when = [booking.date, booking.time].filter(Boolean).join(' at ');
+  let told = 0;
+  for (const id of ids) {
+    const easer = (easers || []).find(e => e.id === id) || {};
+    const push = await sendPushToUser(id, {
+      title: 'Pay raised on a job offer',
+      body: `${service} · now ${money(totalCents)} estimated earnings${when ? ' · ' + when : ''} · Tap to review`,
+      url,
+      jobId: booking.id,
+      urgent: true,
+    }, { bookingId: booking.id, notificationType: 'offer_pay_raised', recipientType: 'easer' }).catch(() => ({ ok: false }));
+    let mail = { ok: false };
+    if (easer.email) {
+      const first = esc(String(easer.full_name || 'there').split(' ')[0]);
+      mail = await sendEmail({
+        to: easer.email,
+        subject: `Pay raised to ${money(totalCents)}: ${service} (${booking.ref})`,
+        html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:2rem;color:#1a1a1a">
+          <h2 style="color:#00BFFF;margin:0 0 10px;font-size:22px">Pay went up on this offer, ${first}.</h2>
+          <p style="font-size:15px;color:#52525b;line-height:1.7">${esc(service)}${booking.service_city ? ' in ' + esc(booking.service_city) : ''}${when ? ', ' + esc(when) : ''} (${esc(booking.ref)}) now pays <strong>${esc(money(totalCents))}</strong>.</p>
+          <p style="margin:22px 0"><a href="${url}" style="display:inline-block;background:#00BFFF;color:#0b1f33;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px">Review the offer</a></p>
+          <p style="font-size:13px;color:#71717a;margin-top:20px">AssembleAtEase</p>
+        </div>`,
+        replyTo: ownerEmail(),
+        meta: {
+          bookingId: booking.id,
+          notificationType: 'offer_pay_raised',
+          recipientType: 'easer',
+          recipientUserId: id,
+          notificationKey: `offer-pay-raised:${booking.id}:${id}:${totalCents}`,
+        },
+      }).catch(() => ({ ok: false }));
+    }
+    if (push?.ok || mail?.ok) told += 1;
+  }
+  return told;
+}
 
 export default async function handler(req, res) {
+  if (req.method === 'GET') return quote(req, res);
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
@@ -60,36 +190,19 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: booking, error: bookingErr } = await sb
     .from('bookings')
-    .select('id, ref, service, status, assembler_id, assembler_name, assembler_accepted_at, assembler_due, payout_status, payout_amount, easer_bonus_cents, easer_bonus_reason, total_price, amount_charged, tax_amount, refund_amount, stripe_fee, easer_fee_pct_snapshot, assemblecash_redeemed_cents, review_reward_discount_cents, gift_card_applied_cents, easer_reimbursement_cents')
+    .select(BOOKING_COLUMNS)
     .eq('id', bookingId)
     .maybeSingle();
   if (bookingErr || !booking) return res.status(404).json({ error: 'Booking not found' });
 
-  if (!EASER_BONUS_POLICY.statuses.includes(booking.status)) {
-    return res.status(409).json({
-      error: 'A bonus can be set on a confirmed, active or completed job, not on one that is ' + (booking.status || 'unknown') + '.',
-      code: 'NOT_ELIGIBLE',
-    });
-  }
-  // A finished job pays someone; before then the bonus waits on the job for
-  // whoever takes it.
-  if (booking.status === 'completed' && !booking.assembler_id) {
-    return res.status(409).json({ error: 'This job has no Easer to pay a bonus to.', code: 'NO_EASER' });
-  }
+  const block = bonusBlock(booking);
+  if (block) return res.status(409).json(block);
   const maxCents = maxEaserBonusCents(booking);
   if (amount > maxCents) {
     return res.status(409).json({
       error: `The most this job can carry is $${(maxCents / 100).toFixed(2)}. More would lose money on it.`,
       code: 'BONUS_ABOVE_MARGIN',
       maxBonusCents: maxCents,
-    });
-  }
-  // After the money has moved, changing the figure would make the books
-  // disagree with the bank. Pay a second bonus on a future job instead.
-  if (['paid', 'transferred'].includes(String(booking.payout_status || '').toLowerCase())) {
-    return res.status(409).json({
-      error: 'This payout has already gone out, so its bonus can no longer be changed.',
-      code: 'PAYOUT_ALREADY_SENT',
     });
   }
 
@@ -116,22 +229,9 @@ export default async function handler(req, res) {
     });
   }
 
-  // Before assignment the job has no recorded split yet; show the one it pays.
-  const baseDue = Number(booking.assembler_due || 0) > 0
-    ? Number(booking.assembler_due)
-    : computeBookingSplitFromSnapshot({
-      amountChargedCents: booking.amount_charged ?? null,
-      totalPriceCents: booking.total_price ?? null,
-      taxCents: booking.tax_amount || 0,
-      feePct: booking.easer_fee_pct_snapshot ?? null,
-      assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
-      reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
-      giftCardAppliedCents: booking.gift_card_applied_cents || 0,
-    }).assemblerDueCents;
+  const baseDue = baseDueCents(booking);
   const stage = booking.status === 'completed' ? 'after_job'
     : booking.assembler_accepted_at ? 'accepted' : 'before_acceptance';
-  const money = c => `$${(c / 100).toFixed(2)}`;
-
   // Every movement of money leaves a trail, including the ones that are gifts.
   await writeFinancialAudit(sb, {
     eventType: 'easer_bonus_set',
@@ -198,6 +298,14 @@ export default async function handler(req, res) {
     }
   }
 
+  // Easers holding an open offer were sent the old pay. Only a raise is
+  // announced; a lower or removed bonus is not news anyone acts on.
+  let offerHoldersNotified = 0;
+  if (amount > previous && !booking.assembler_id) {
+    offerHoldersNotified = await tellOpenOffers(sb, booking, baseDue + amount)
+      .catch(err => { console.error('[easer-bonus] offer notice failed:', err?.message || err); return 0; });
+  }
+
   return res.status(200).json({
     ok: true,
     bonusCents: amount,
@@ -208,6 +316,7 @@ export default async function handler(req, res) {
     maxBonusCents: maxCents,
     platformNetAfterCents: maxCents - amount + EASER_BONUS_POLICY.minPlatformNetCents,
     easerNotified: notified,
+    offerHoldersNotified,
     hasEaser: Boolean(booking.assembler_id),
   });
 }
