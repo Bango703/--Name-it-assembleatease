@@ -470,14 +470,16 @@ window.AAE_BOOKING_SOURCE = {
         { name: 'Power rack / squat rack', price: 279 },
         { name: 'Punching bag stand', price: 149 },
         { name: 'Dumbbell / weight set assembly', price: 159 },
-        { name: 'Home gym / cable machine', price: 399 },
+        { name: 'Home gym, single weight stack', price: 399 },
+        { name: 'Functional trainer / dual-stack cable machine', price: 599 },
+        { name: 'Smith machine / all-in-one trainer', price: 749 },
         { name: 'Multi-station gym', price: 0, customQuote: true }
       ]},
       { group: 'Add-ons', items: [
         { name: 'Disassembly before move or storage', price: 89, addon: true },
         { name: 'Equipment move within home (same floor)', price: 79, addon: true },
         { name: 'Floor leveling / placement support', price: 59, addon: true, tags: ['safety'], recoLabel: 'Level and place it', recoWhy: 'Better stability before first use' },
-        { name: 'Safety anchoring / wall securing', price: 69, addon: true, tags: ['safety'], appliesTo: ['rack','squat','home gym','cable machine','multi-station'], recoLabel: 'Safety anchoring', recoWhy: 'Secures heavy equipment safely' }
+        { name: 'Safety anchoring / wall securing', price: 69, addon: true, tags: ['safety'], appliesTo: ['rack','squat','home gym','cable machine','functional trainer','smith machine','all-in-one trainer','multi-station'], recoLabel: 'Safety anchoring', recoWhy: 'Secures heavy equipment safely' }
       ]}
     ],
     'Other': [
