@@ -51,9 +51,20 @@ for (const name of ['Home gym, single weight stack', 'Functional trainer / dual-
     `Safety anchoring must be suggested for "${name}".`);
 }
 
+// An incline trainer (NordicTrack X-series: about 445 lb boxed, two people to
+// assemble) is its own line. Josh Bhatia's X16 request on 2026-12-10 had no
+// honest catalog price; the plain treadmill line is for standard treadmills.
+const treadmill = priceOf('Treadmill assembly');
+const inclineTrainer = priceOf('Incline trainer treadmill (NordicTrack X-series)');
+assert.ok(inclineTrainer > treadmill,
+  `An incline trainer must cost more than a standard treadmill: $${inclineTrainer} vs $${treadmill}.`);
+assert.ok(inclineTrainer < singleStack,
+  `An incline trainer must cost less than a weight-stack machine: $${inclineTrainer} vs $${singleStack}.`);
+
 // 3. Every page that quotes these machines quotes the catalog.
 const pricingPage = read('pricing.html');
 for (const [name, price] of [
+  ['Incline trainer treadmill (NordicTrack X-series)', inclineTrainer],
   ['Home gym, single weight stack', singleStack],
   ['Functional trainer / dual-stack cable machine', dualStack],
   ['Smith machine / all-in-one trainer', allInOne],
@@ -63,11 +74,11 @@ for (const [name, price] of [
 }
 
 const pageClaims = [
-  ['fitness-equipment-assembly-austin-tx.html', [['single-stack home gym is $', singleStack], ['dual-stack cable machine $', dualStack], ['all-in-one trainer $', allInOne]]],
+  ['fitness-equipment-assembly-austin-tx.html', [['incline trainer such as a NordicTrack X-series $', inclineTrainer], ['single-stack home gym is $', singleStack], ['dual-stack cable machine $', dualStack], ['all-in-one trainer $', allInOne]]],
   ['fitness-equipment-assembly-dallas-tx.html', [['dual-stack cable machine is $', dualStack], ['all-in-one trainer $', allInOne]]],
-  ['fitness-equipment-assembly-houston-tx.html', [['single-stack home gym is $', singleStack], ['dual-stack cable machine $', dualStack], ['home gyms from $', singleStack]]],
-  ['fitness-equipment-assembly-san-antonio-tx.html', [['single-stack home gym is $', singleStack], ['all-in-one trainer $', allInOne]]],
-  ['scripts/build-flagship-service-pages.mjs', [['single-stack home gym is $', singleStack], ['dual-stack cable machine is $', dualStack], ['all-in-one trainer $', allInOne], ['home gyms from $', singleStack]]],
+  ['fitness-equipment-assembly-houston-tx.html', [['incline trainer such as a NordicTrack X-series $', inclineTrainer], ['single-stack home gym is $', singleStack], ['dual-stack cable machine $', dualStack], ['home gyms from $', singleStack]]],
+  ['fitness-equipment-assembly-san-antonio-tx.html', [['incline trainer such as a NordicTrack X-series $', inclineTrainer], ['single-stack home gym is $', singleStack], ['all-in-one trainer $', allInOne]]],
+  ['scripts/build-flagship-service-pages.mjs', [['incline trainer such as a NordicTrack X-series $', inclineTrainer], ['single-stack home gym is $', singleStack], ['dual-stack cable machine is $', dualStack], ['all-in-one trainer $', allInOne], ['home gyms from $', singleStack]]],
 ];
 for (const [file, claims] of pageClaims) {
   const text = read(file);

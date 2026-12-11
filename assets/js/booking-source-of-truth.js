@@ -459,6 +459,7 @@ window.AAE_BOOKING_SOURCE = {
     'Fitness Equipment': [
       { group: 'Cardio Equipment', items: [
         { name: 'Treadmill assembly', price: 219, popular: true },
+        { name: 'Incline trainer treadmill (NordicTrack X-series)', price: 299 },
         { name: 'Exercise bike / Peloton-style bike', price: 179 },
         { name: 'Elliptical machine', price: 239 },
         { name: 'Rowing machine', price: 189 },
