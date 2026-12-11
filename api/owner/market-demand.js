@@ -6,6 +6,7 @@ import { TERMINAL_BOOKING_STATUSES, zipLocation, easerTravelRadiusMiles } from '
 import { loadTravelRadii } from '../_easer-work-preferences.js';
 import { loadLossCauses } from '../booking/_loss-cause.js';
 import { isUnfinishedCheckout } from '../booking/_pending-payment-recovery.js';
+import { QUOTE_LEAD_SOURCE } from '../booking/quote-lead.js';
 import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
@@ -77,7 +78,7 @@ export function createMarketDemandHandler(dependencies = {}) {
   // Conversion still has to see a test booking as "converted", or a request
   // that became one would be counted as demand nobody served.
   const bookedIds = new Set(allBookings.map(booking => booking.id));
-  const unbookedRequests = requests.filter(request => !request.converted_booking_id || !bookedIds.has(request.converted_booking_id));
+  const { open: unbookedRequests, booked: bookedRequests } = splitMarketRequests(requests, allBookings, bookedIds);
   // Collapse only pending unpaid retries with the same complete job coordinates.
   // Separate times/addresses and confirmed jobs are real demand, not duplicates.
   const bookingSignalsRaw = bookings.map(formatBookingSignal);
@@ -190,7 +191,8 @@ export function createMarketDemandHandler(dependencies = {}) {
       manualDispatchDemand,
       ownerActionRequired: manualDispatchDemand + newRequestCount,
       excludedTestBookings,
-      marketConversionRate: requests.length ? (requests.length - unbookedRequests.length) / requests.length : 0,
+      marketConversionRate: bookedRequests.length + unbookedRequests.length
+        ? bookedRequests.length / (bookedRequests.length + unbookedRequests.length) : 0,
       totalEasers: profileCount('all'),
       easerSupplyByMarket: profileCount('approved'),
       readyEasers: profileCount('ready'),
@@ -266,6 +268,42 @@ export async function loadSupplyRows(sb, table, fields) {
   } catch (error) {
     return { data: [], error: { message: error.message || 'Supply read failed' } };
   }
+}
+
+/** A name typed by a bot: one long run of letters with random capitals. */
+function isRandomLettersName(name) {
+  const text = String(name || '').trim();
+  return /^[A-Za-z]{14,}$/.test(text) && (text.match(/[a-z][A-Z]/g) || []).length >= 4;
+}
+
+/**
+ * Which market requests are demand of their own.
+ *
+ * On 2026-12-11 all 11 were counted as "Not booked" and none was an open
+ * request: 8 had become bookings, 1 was the owner's own test, 2 were spam.
+ *
+ *  booked    it became a booking, which is already counted. A started quote is
+ *            marked converted when its person sends it, without the booking's
+ *            id (api/booking/quote-lead.js), so its status is the evidence.
+ *  excluded  an owner test (every booking on that email is marked as a test;
+ *            an email with one real booking is kept), or spam the owner closed.
+ *  open      everything else: a person who asked and has no booking.
+ */
+export function splitMarketRequests(requests = [], bookings = [], bookedIds = new Set(bookings.map(booking => booking.id))) {
+  const emailOf = row => String(row?.customer_email || '').trim().toLowerCase();
+  const testEmails = new Set(bookings.filter(booking => booking.is_test_booking === true).map(emailOf).filter(Boolean));
+  for (const booking of bookings) if (booking.is_test_booking !== true) testEmails.delete(emailOf(booking));
+  const open = [];
+  const booked = [];
+  const excluded = [];
+  for (const request of requests) {
+    if (testEmails.has(emailOf(request))) excluded.push(request);
+    else if (request.status === 'closed' && isRandomLettersName(request.customer_name)) excluded.push(request);
+    else if (request.converted_booking_id && bookedIds.has(request.converted_booking_id)) booked.push(request);
+    else if (request.source === QUOTE_LEAD_SOURCE && request.status === 'converted') booked.push(request);
+    else open.push(request);
+  }
+  return { open, booked, excluded };
 }
 
 async function loadMarketRequests(sb) {
