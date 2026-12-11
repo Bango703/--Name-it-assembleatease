@@ -3,6 +3,7 @@ import { formatAppointmentDate } from './_appt-date.js';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner, sendEmail, buildStatusEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from './_activity.js';
+import { tellEaserOffJob } from './_easer-off-job.js';
 import { writeFinancialAudit, writeFinancialAuditRequired } from '../_financial-audit.js';
 import { adjustActiveJobs } from './_active-jobs.js';
 import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, computeBookingSplitAtFeePct } from '../_source-of-truth.js';
@@ -701,8 +702,14 @@ export default async function handler(req, res) {
   const timelineResult = await logActivity(sb, { bookingId: booking.id, eventType: 'cancelled', actorType: 'owner', actorName: 'Owner', description: `Booking cancelled${reason ? ': ' + reason : ''}${overrideNote}${feeCaptured ? ' (fee charged: $' + (feeCaptured/100).toFixed(2) + ', ' + policy.feePct + '% ' + policy.tier + ')' : ''}${proTripCutCents ? ' (pro trip cut owed: $' + (proTripCutCents/100).toFixed(2) + ')' : ''}${refundAmount ? ' (refunded: $' + (refundAmount/100).toFixed(2) + ')' : ''}`, metadata: { reason, feeCaptured, refundAmount, tier: policy.tier, feePct: policy.feePct, proTripCutCents, ownerRecoveryTakeover: takeover, ownerOverrideWorkStarted: workStarted && ownerOverride, paymentUnfinished } });
   const operationalFollowupRequired = !!dispatchCleanupError || !timelineResult.ok;
 
+  // The Easer on the job hears it from us, not from an empty schedule
+  // (api/booking/_easer-off-job.js). A failed notice never undoes the cancel.
+  const easerTold = booking.assembler_id
+    ? await tellEaserOffJob(booking, booking.assembler_id, 'cancelled', { sb, tripPayCents: proTripCutCents }).catch(() => ({ told: false }))
+    : null;
+
   // A lock-screen tracker for this booking ends.
   await notifyCustomerApp(sb, booking.id, 'cancelled');
   const ownerSummary = ownerCancellationSummary({ feeCaptured, refundAmount, releasedWithoutCharge, paymentUnfinished, customerEmailed });
-  return res.status(cancellationCredits.ok ? 200 : 202).json({ success: true, booking: { id: booking.id, ref: booking.ref, status: BOOKING_STATUS.CANCELLED }, refundAmount, feeCaptured, withinCancellationWindow, tier: policy.tier, feePct: policy.feePct, proTripCutCents, rewardsReconciliationRequired: !cancellationCredits.ok, operationalFollowupRequired, ownerSummary, customerEmailed });
+  return res.status(cancellationCredits.ok ? 200 : 202).json({ success: true, easerNotified: easerTold ? easerTold.told : null, booking: { id: booking.id, ref: booking.ref, status: BOOKING_STATUS.CANCELLED }, refundAmount, feeCaptured, withinCancellationWindow, tier: policy.tier, feePct: policy.feePct, proTripCutCents, rewardsReconciliationRequired: !cancellationCredits.ok, operationalFollowupRequired, ownerSummary, customerEmailed });
 }

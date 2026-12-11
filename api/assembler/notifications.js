@@ -30,6 +30,7 @@ export const NOTIFICATION_COPY = Object.freeze({
   easer_go_online_request: notice('A job is waiting for you', 'AssembleAtEase has a job for you. Go online so it can be sent to you.', 'today', 'Open Today', JOBS),
   crew_added: notice('Added to a crew', 'AssembleAtEase added you as a helper on this job.', 'job', 'View job', JOBS),
   easer_job_cancelled: notice('Job cancelled', 'The customer cancelled this job. It is off your schedule.', 'job', 'View job', JOBS),
+  easer_job_removed: notice('Job off your schedule', 'This job is off your schedule. You do not need to do anything.', 'none', null, JOBS),
   reschedule_easer_reconfirmation: notice('Schedule changed', 'The customer moved this job. Review the new time and accept the job.', 'job', 'Review new time', JOBS),
   owner_edit_easer_reconfirmation: notice('Job details changed', 'AssembleAtEase updated this job. Review the changes and confirm you can still do it.', 'job', 'Review changes', JOBS),
   owner_edit_easer_details: notice('Job details updated', 'Review the latest job instructions in your Easer dashboard before starting.', 'job', 'View job', JOBS),

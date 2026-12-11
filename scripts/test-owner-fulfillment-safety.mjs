@@ -32,7 +32,7 @@ const fixture = changes => ({
 
 function harness(source, booking, options = {}) {
   const rows = { bookings: [structuredClone(booking)] };
-  const calls = { writes: [], activity: [] };
+  const calls = { writes: [], activity: [], offJob: [] };
   const now = Date.parse(options.now || '2026-10-07T15:00:00Z');
   class Query {
     constructor(table) { this.table = table; this.filters = []; this.columns = '*'; }
@@ -73,6 +73,7 @@ function harness(source, booking, options = {}) {
     getSupabase: () => ({ from: table => new Query(table) }),
     verifyOwner: () => options.authorized !== false,
     logActivity: async (_sb, event) => { calls.activity.push(event); },
+    tellEaserOffJob: async (_booking, easerId, why) => { calls.offJob.push({ easerId, why }); return { told: true }; },
     notificationOwnerAction: () => null,
     hasEffectiveEaserMembership: () => false,
     loadDemoEaserIds: async () => new Set(),
@@ -116,6 +117,9 @@ for (const zip of ['78701', '78201', '77001']) {
     assert.equal(h.booking.payment_status, 'authorized');
     assert.equal(h.booking.total_price, 20000);
     assert.equal(h.calls.activity.length, 1);
+    // The released Easer was told the job was theirs, so they are told it is not.
+    assert.equal(h.calls.offJob.length, 1);
+    assert.equal(h.calls.offJob[0].why, 'released');
   });
 }
 await test('release reads trailing ZIP from legacy address', async () => {

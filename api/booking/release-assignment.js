@@ -1,6 +1,7 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { logActivity } from './_activity.js';
+import { tellEaserOffJob } from './_easer-off-job.js';
 import { BOOKING_STATUS, isAutomaticDispatchZip } from '../_source-of-truth.js';
 import { parseServiceLocation } from '../_booking-location.js';
 
@@ -125,18 +126,18 @@ export default async function handler(req, res) {
       + (reason ? ` — ${String(reason).slice(0, 300)}` : ''),
   }).catch(() => {});
 
-  // NO notification is sent. Release only ever applies to an Easer who has NOT
-  // accepted, so there is no commitment to withdraw and nothing to apologise for
-  // — telling someone a job they never took is 'no longer theirs' is noise about
-  // a thing that never happened. This also matches how the platform already
-  // behaves: an unaccepted dispatch offer that expires notifies nobody either.
-  // The job simply leaves their queue. An Easer who HAS accepted cannot be
-  // released at all (guarded above) — that path is Reassign, which does notify.
+  // The released Easer is told. Release only applies before acceptance, but an
+  // owner assignment already told them the job was theirs ("You've got a new
+  // job"), and a bonus email may have promised its pay; silence left them
+  // expecting it (AAE-JMVJPSQXFJ, 2026-12-10). An unaccepted dispatch OFFER
+  // that expires still notifies nobody: an offer never said the job was theirs.
+  const previousEaserTold = await tellEaserOffJob(booking, previousEaserId, 'released', { sb }).catch(() => ({ told: false }));
 
   return res.status(200).json({
     ok: true,
     released: true,
     previousEaserName,
+    previousEaserNotified: previousEaserTold.told,
     needsManualDispatch,
     message: `Released from ${previousEaserName}. The booking is unassigned and ${needsManualDispatch ? 'needs owner assignment for this service area' : 'ready to dispatch or assign'}.`,
   });

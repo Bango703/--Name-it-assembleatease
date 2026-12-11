@@ -5,6 +5,7 @@ import { sendPushToUser } from '../_push.js';
 import { sendSms } from '../_sms.js';
 import { adjustActiveJobs } from './_active-jobs.js';
 import { logActivity } from './_activity.js';
+import { tellEaserOffJob } from './_easer-off-job.js';
 import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, describeStaffingPaymentBlock, computeBookingSplitFromSnapshot, easerBonusCents } from '../_source-of-truth.js';
 import { getEaserReadiness, readinessError } from '../_easer-readiness.js';
 import { describeAssignmentGuardFailure } from './_assignment-guard-reasons.js';
@@ -498,6 +499,11 @@ export default async function handler(req, res) {
     .catch(e => ({ ok: false, error: e?.message || String(e) }));
 
   const didReassign = Boolean(reassign && prevEaserId && prevEaserId !== assemblerId);
+  // The Easer who loses the job was told it was theirs; tell them it is not
+  // (api/booking/_easer-off-job.js). Never blocks the reassignment.
+  const previousEaserTold = didReassign
+    ? await tellEaserOffJob(booking, prevEaserId, 'reassigned', { sb }).catch(() => ({ told: false }))
+    : null;
   await logActivity(sb, {
     bookingId: booking.id,
     eventType: didReassign ? 'reassigned' : 'assigned',
@@ -550,6 +556,7 @@ export default async function handler(req, res) {
   return res.status(200).json({
     ok: true,
     assignedTo: assembler.full_name,
+    previousEaserNotified: previousEaserTold ? previousEaserTold.told : null,
     notification: {
       delivered: notificationDelivered,
       email: emailResult,
