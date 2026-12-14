@@ -9,7 +9,8 @@ import { BOOKING_STATUS, ACTIVE_BOOKING_STATUSES, DISPATCH_OFFER_STATUS, compute
 import { getEaserReadiness } from '../_easer-readiness.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { logActivity } from './_activity.js';
-import { DISPATCH_HISTORY_EXCLUSION_STATUSES } from './_dispatch-safety.js';
+import { DISPATCH_HISTORY_EXCLUSION_STATUSES, notifyOwnerManualDispatch } from './_dispatch-safety.js';
+import { automaticRoundRefusal, loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { loadEaserStrikes } from '../_easer-reliability.js';
 import { loadDemoEaserIds, withoutDemoEasers } from '../_demo-accounts.js';
 import { loadWorkPreferences, easerTakesBooking, loadTravelRadii } from '../_easer-work-preferences.js';
@@ -88,7 +89,7 @@ async function sendSoftJobNudges(sb, offeredEaserIds, bookingZip) {
  *
  * Returns { dispatched, message, offeredTo, dryRun? }
  */
-export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserId = null } = {}) {
+export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserId = null, ownerRequested = false } = {}) {
   const sb = getSupabase();
 
   const { data: booking, error: bErr } = await sb
@@ -114,6 +115,30 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
   }
   if (booking.dispatch_paused) return { dispatched: 0, message: 'Dispatch paused by owner' };
   if (booking.needs_manual_dispatch) return { dispatched: 0, message: 'Flagged for manual dispatch' };
+  // The owner's area switch (api/_dispatch-areas.js, owner 2026-12-14). Off
+  // means no automatic round in that area, including for a job booked while it
+  // was on: the job comes to the owner. Only the owner's own Dispatch, Retry and
+  // Preview buttons pass ownerRequested and dispatch regardless.
+  if (!ownerRequested) {
+    const jobZip = parseServiceLocation({ zip: booking.service_zip, address: booking.address }).zip;
+    const refusal = automaticRoundRefusal(jobZip, await loadAutomaticDispatchMarkets(sb));
+    if (refusal) {
+      const { message, code } = refusal;
+      if (!dryRun) {
+        const { data: flagged } = await sb.from('bookings')
+          .update({ needs_manual_dispatch: true })
+          .eq('id', booking.id)
+          .is('assembler_id', null)
+          .not('needs_manual_dispatch', 'is', true)
+          .select('id');
+        if ((flagged || []).length) {
+          await notifyOwnerManualDispatch(sb, { booking, reason: message, source: 'dispatch-area-switch' })
+            .catch(error => console.error('[dispatch] area-off owner alert failed:', error?.message || error));
+        }
+      }
+      return { dispatched: 0, message, code };
+    }
+  }
   if ((booking.dispatch_attempt || 0) >= MAX_ATTEMPTS) {
     return { dispatched: 0, message: `Max dispatch attempts (${MAX_ATTEMPTS}) reached` };
   }

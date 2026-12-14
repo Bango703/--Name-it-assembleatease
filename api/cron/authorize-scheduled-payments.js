@@ -4,6 +4,7 @@ import { completeReviewReward } from '../_review-rewards.js';
 import { esc, ownerEmail, sendEmail } from '../_email.js';
 import { randomToken, sha256 } from '../_payment-security.js';
 import { isAutomaticDispatchZip } from '../_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { dispatchBooking } from '../booking/_dispatch-internal.js';
 import { addIsoDays, SCHEDULED_AUTHORIZATION_LEAD_DAYS } from '../booking/_booking-window.js';
 import { fetchCaptureDeadline } from '../booking/_authorization-window.js';
@@ -230,7 +231,7 @@ export async function authorizeScheduledBooking({ sb, stripe, booking, expectedL
       return { ok: false, reason: 'authorized_payment_validation_failed', actionRequired: true };
     }
 
-    const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || booking.address);
+    const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || booking.address, await loadAutomaticDispatchMarkets(sb));
     const captureDeadline = await fetchCaptureDeadline(stripe, intent.id);
     const { data: rows, error: updateError } = await sb.from('bookings').update({
       stripe_payment_intent_id: intent.id,
@@ -488,7 +489,7 @@ export async function finishUnconfirmedHold({ sb, stripe, booking, expectedLivem
   const finalValidation = validateScheduledIntent(intent, { booking, amount, customerId, paymentMethodId, expectedLivemode, requireAuthorized: true });
   if (!finalValidation.ok) return { authorized: false, reason: `authorized_payment_validation_failed:${finalValidation.errors.join(',')}` };
 
-  const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || booking.address);
+  const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || booking.address, await loadAutomaticDispatchMarkets(sb));
   const recoveredDeadline = await fetchCaptureDeadline(stripe, intent.id);
   const { data: rows, error: updateError } = await sb.from('bookings').update({
     payment_status: 'authorized',

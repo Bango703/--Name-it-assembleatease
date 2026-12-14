@@ -5,6 +5,7 @@ import { completeReviewReward } from './_review-rewards.js';
 import { sendEmail, ownerEmail, esc, formatAddress } from './_email.js';
 import { sendSms } from './_sms.js';
 import { CANCELLATION_POLICY, isAutomaticDispatchZip } from './_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from './_dispatch-areas.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
 import { rateLimit } from './_ratelimit.js';
 import { dispatchBooking } from './booking/_dispatch-internal.js';
@@ -170,7 +171,7 @@ export default async function handler(req, res) {
   if (!activeRecovery && booking.dispatch_status === 'payment_hold') {
     // One rule decides automatic vs owner assignment: isAutomaticDispatchZip,
     // the same check api/booking.js applied when the booking was created.
-    const requiresOwnerAssignment = !isAutomaticDispatchZip(booking.service_zip || '');
+    const requiresOwnerAssignment = !isAutomaticDispatchZip(booking.service_zip || '', await loadAutomaticDispatchMarkets(sb));
     updatePayload.dispatch_status = null;
     updatePayload.dispatch_paused = false;
     updatePayload.needs_manual_dispatch = requiresOwnerAssignment;

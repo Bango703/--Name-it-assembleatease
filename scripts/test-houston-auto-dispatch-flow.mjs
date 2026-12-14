@@ -32,7 +32,7 @@ const CART = { services: ['Mounting & Hanging'], itemsByService: { 'Mounting & H
 
 await check('booking creation: every Greater Houston booking is saved for automatic dispatch in the Greater Houston zone', async () => {
   const bookingApi = read('api/booking.js');
-  assert.match(bookingApi, /const requiresOwnerAssignment = !isAutomaticDispatchZip\(zip\);/);
+  assert.match(bookingApi, /const requiresOwnerAssignment = !isAutomaticDispatchZip\(zip, await loadAutomaticDispatchMarkets\(sb\)\);/);
   assert.match(bookingApi, /needs_manual_dispatch: requiresOwnerAssignment,/);
   assert.match(bookingApi, /call_zone: pricingWithPromo\.callZone,/);
   for (const [place, zip] of Object.entries(GREATER_HOUSTON)) {
@@ -55,14 +55,14 @@ await check('booking creation: a Houston price is exactly what it was under the 
 // ── 2. Payment-hold recovery and scheduled authorization ───────────────────
 await check('payment-hold recovery decides by the same rule as booking creation', async () => {
   const confirmed = read('api/booking-confirmed.js');
-  assert.match(confirmed, /const requiresOwnerAssignment = !isAutomaticDispatchZip\(booking\.service_zip \|\| ''\);/);
+  assert.match(confirmed, /const requiresOwnerAssignment = !isAutomaticDispatchZip\(booking\.service_zip \|\| '', await loadAutomaticDispatchMarkets\(sb\)\);/);
   assert.match(confirmed, /call_zone, service_zip,/);
   assert.equal(!isAutomaticDispatchZip('77494'), false, 'Katy: back to automatic dispatch after the hold clears');
   assert.equal(!isAutomaticDispatchZip('75201'), true, 'Dallas: stays with the owner');
   assert.equal(!isAutomaticDispatchZip(''), true, 'no ZIP: stays with the owner');
   const webhook = read('api/assembler/stripe-webhook.js');
-  assert.match(webhook, /existing\.call_zone === 'texas_statewide'\s*\|\| !isAutomaticDispatchZip\(existing\.service_zip \|\| ''\)/,
-    'webhook repair: a new Houston booking carries houston_metro, so only the ZIP rule applies');
+  assert.match(webhook, /const requiresOwnerAssignment = !isAutomaticDispatchZip\(existing\.service_zip \|\| '', await loadAutomaticDispatchMarkets\(sb\)\);/,
+    'webhook repair: the owner\'s area switch alone decides, the same rule as booking creation');
 });
 
 function fakeBookingsDb(initial) {
@@ -196,11 +196,11 @@ await check('owner surfaces: a Houston booking is never called "outside the auto
   const houstonUnassigned = { status: 'confirmed', assembler_id: null, needs_manual_dispatch: !isAutomaticDispatchZip('77494'), dispatch_paused: false, service_zip: '77494', created_at: new Date(Date.now() - 3600000).toISOString() };
   assert.doesNotMatch(String(strandedReason(houstonUnassigned)), /outside the automatic dispatch area/);
   const releaseSrc = read('api/booking/release-assignment.js');
-  assert.match(releaseSrc, /const needsManualDispatch = !isAutomaticDispatchZip\(serviceZip\);/, 'a released Houston job returns to automatic dispatch');
+  assert.match(releaseSrc, /const needsManualDispatch = !isAutomaticDispatchZip\(serviceZip, await loadAutomaticDispatchMarkets\(sb\)\);/, 'a released Houston job returns to automatic dispatch');
   const createSrc = read('api/owner/create-booking.js');
-  assert.match(createSrc, /insertPayload\.needs_manual_dispatch = !isAutomaticDispatchZip\(serviceLocation\.zip\);/, 'owner-created Houston jobs dispatch automatically');
+  assert.match(createSrc, /insertPayload\.needs_manual_dispatch = !isAutomaticDispatchZip\(serviceLocation\.zip, await loadAutomaticDispatchMarkets\(sb\)\);/, 'owner-created Houston jobs dispatch automatically');
   const rebookSrc = read('api/booking/rebook-payment.js');
-  assert.match(rebookSrc, /const automaticDispatch = isAutomaticDispatchZip\(booking\.service_zip \|\| ''\);/);
+  assert.match(rebookSrc, /const automaticDispatch = isAutomaticDispatchZip\(booking\.service_zip \|\| '', await loadAutomaticDispatchMarkets\(sb\)\);/);
 });
 
 // ── 5. Austin and San Antonio zones and prices unchanged ────────────────────

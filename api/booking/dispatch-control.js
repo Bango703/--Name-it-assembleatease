@@ -151,7 +151,7 @@ export default async function handler(req, res) {
   // ── DRY RUN ───────────────────────────────────────────────────────────────
   if (action === 'dry_run') {
     if (!isBookingPaymentReadyForStaffing(booking)) return paymentHoldResponse(booking);
-    const result = await dispatchBooking(bookingId, { dryRun: true });
+    const result = await dispatchBooking(bookingId, { dryRun: true, ownerRequested: true });
     if (result.code === 'DISPATCH_PAYMENT_NOT_VERIFIED') return paymentHoldResponse(booking);
     return res.status(200).json({ ok: true, action: 'dry_run', ...result });
   }
@@ -202,8 +202,9 @@ export default async function handler(req, res) {
       .eq('offer_status', DISPATCH_OFFER_STATUS.SENT);
     if (retryOfferError) return res.status(503).json({ error: 'Existing offers could not be safely reset. No new offers were sent.' });
 
-    // Trigger immediate dispatch
-    const result = await dispatchBooking(bookingId);
+    // Trigger immediate dispatch. The owner pressed Retry, so the area's
+    // automatic-dispatch switch does not apply (api/_dispatch-areas.js).
+    const result = await dispatchBooking(bookingId, { ownerRequested: true });
     if (result.code === 'DISPATCH_PAYMENT_NOT_VERIFIED') return paymentHoldResponse(booking);
     console.log(`dispatch-control: retry for ${booking.ref}`, result);
 

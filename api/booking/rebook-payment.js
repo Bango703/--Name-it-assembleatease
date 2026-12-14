@@ -5,6 +5,7 @@ import { esc, ownerEmail, sendEmail } from '../_email.js';
 import { rateLimit } from '../_ratelimit.js';
 import { safeTokenHashMatch } from '../_payment-security.js';
 import { isAutomaticDispatchZip } from '../_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { needsScheduledAuthorization, validateBookingWindowDate } from './_booking-window.js';
 import { logActivity } from './_activity.js';
 import { isRecoverablePaymentIntentStatus, validateBookingPaymentIntent } from './_pending-payment-recovery.js';
@@ -283,7 +284,7 @@ async function finalizeFutureCard(req, res, state) {
     && setupIntent.livemode === expectedLivemode;
   if (!valid) return res.status(409).json({ error: 'Card setup does not match this appointment. Contact AssembleAtEase.' });
 
-  const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || '');
+  const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || '', await loadAutomaticDispatchMarkets(sb));
   const now = new Date().toISOString();
   const { data: rows, error: updateError } = await sb.from('bookings').update({
     status: 'confirmed',

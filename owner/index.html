@@ -11549,6 +11549,28 @@ window.intelQuick = intelQuick;
     if (window.OwnerMarketDemand) window.OwnerMarketDemand.showLoading();
   }
 
+  // Automatic dispatch switch per area (owner, 2026-12-14: "i should have a
+  // button or something to enable auto dispatch"). The Market Demand panel
+  // (owner/assets/market-demand-map.js) draws the switch from the snapshot; this
+  // saves it through /api/owner/dispatch-areas and reloads the snapshot, so the
+  // panel shows what the server saved rather than what was clicked.
+  window.ownerSaveDispatchSwitch = async function(market, automatic) {
+    var r, d;
+    try {
+      r = await fetch('/api/owner/dispatch-areas', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ market: market, automatic: automatic === true }),
+      });
+      d = await r.json().catch(function() { return {}; });
+    } catch (e) {
+      return { ok: false, error: 'The connection failed before the server answered, so the switch may not have saved. Refresh to check.' };
+    }
+    if (!r.ok || !d.ok) return { ok: false, error: d.error || 'The switch was not saved. The server gave no reason; refresh to check.' };
+    await loadMarketDemand();
+    return { ok: true, area: d.area || null };
+  };
+
   // Greater Houston dispatch health (owner, 2026-11-18). Every number is
   // computed on the server (api/owner/_dispatch-health.js) and each count sits
   // beside the rows it counts. Triggers start recruitment; they never limit ads.

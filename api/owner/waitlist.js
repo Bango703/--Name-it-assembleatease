@@ -4,6 +4,7 @@ import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { validateWaitlistInput, saveWaitlistRecord, WAITLIST_SOURCE } from '../_waitlist-core.js';
 import { buildWaitlistEmail, WAITLIST_EMAIL_VARIANT } from '../_waitlist-email.js';
 import { isAutomaticDispatchZip } from '../_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -17,6 +18,8 @@ export default async function handler(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
   const sb = getSupabase();
+  // The owner's area switches (api/_dispatch-areas.js), read once per request.
+  const dispatchMarkets = await loadAutomaticDispatchMarkets(sb);
 
   // ── GET: list waitlist ──
   if (req.method === 'GET') {
@@ -80,7 +83,7 @@ export default async function handler(req, res) {
     // (Article 4). The page renders inDispatchArea; it does not own the ZIP list.
     const tableEntries = (data || []).map(w => ({
       ...w,
-      inDispatchArea: w.zip ? isAutomaticDispatchZip(w.zip) : null,
+      inDispatchArea: w.zip ? isAutomaticDispatchZip(w.zip, dispatchMarkets) : null,
       isApplicant: false,
     }));
 
@@ -113,7 +116,7 @@ export default async function handler(req, res) {
       status: 'applied',
       source: 'applicant',
       created_at: p.created_at,
-      inDispatchArea: p.zip ? isAutomaticDispatchZip(p.zip) : null,
+      inDispatchArea: p.zip ? isAutomaticDispatchZip(p.zip, dispatchMarkets) : null,
       identityVerified: p.identity_verified === true,
       isApplicant: true,
     }));
@@ -200,12 +203,12 @@ export default async function handler(req, res) {
         confirmationSent,
         // The one thing the owner actually wants to know about a new name: can we
         // send them work today? The server decides it — the page never guesses.
-        inDispatchArea: saved.degraded ? null : (zip ? isAutomaticDispatchZip(zip) : null),
+        inDispatchArea: saved.degraded ? null : (zip ? isAutomaticDispatchZip(zip, dispatchMarkets) : null),
         coverageNote: saved.degraded
           ? 'Added — but the ZIP and source were not saved because migration 082 has not run yet.'
           : !zip
           ? 'No ZIP on file, so dispatch coverage is unknown.'
-          : isAutomaticDispatchZip(zip)
+          : isAutomaticDispatchZip(zip, dispatchMarkets)
             ? `${city}, ${state} ${zip} is inside the auto-dispatch area.`
             : `${city}, ${state} ${zip} is outside the auto-dispatch area, so jobs there need manual assignment.`,
       });

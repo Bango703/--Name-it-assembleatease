@@ -74,6 +74,8 @@ function harness(source, booking, options = {}) {
     verifyOwner: () => options.authorized !== false,
     logActivity: async (_sb, event) => { calls.activity.push(event); },
     tellEaserOffJob: async (_booking, easerId, why) => { calls.offJob.push({ easerId, why }); return { told: true }; },
+    // The owner's area switches (api/_dispatch-areas.js): none saved, so the defaults.
+    loadAutomaticDispatchMarkets: async () => truth.DEFAULT_AUTOMATIC_DISPATCH_MARKETS,
     notificationOwnerAction: () => null,
     hasEffectiveEaserMembership: () => false,
     loadDemoEaserIds: async () => new Set(),

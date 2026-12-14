@@ -3,6 +3,7 @@ import { verifyOwner } from '../_email.js';
 import { logActivity } from './_activity.js';
 import { tellEaserOffJob } from './_easer-off-job.js';
 import { BOOKING_STATUS, isAutomaticDispatchZip } from '../_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { parseServiceLocation } from '../_booking-location.js';
 
 /**
@@ -66,7 +67,7 @@ export default async function handler(req, res) {
   const previousEaserId = booking.assembler_id;
   const previousEaserName = booking.assembler_name || 'the assigned Easer';
   const serviceZip = parseServiceLocation({ zip: booking.service_zip, address: booking.address }).zip;
-  const needsManualDispatch = !isAutomaticDispatchZip(serviceZip);
+  const needsManualDispatch = !isAutomaticDispatchZip(serviceZip, await loadAutomaticDispatchMarkets(sb));
 
   // Compare-and-set against the exact assignment we just read. If the Easer
   // accepts in this window the guard fails and nothing is released.

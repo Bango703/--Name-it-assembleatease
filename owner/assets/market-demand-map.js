@@ -45,6 +45,9 @@
     map: null,
     layers: null,
     dispatchCache: null,
+    switchAsk: null,      // area whose switch is waiting for Confirm
+    switchBusy: null,     // area whose switch is being saved
+    switchMessage: null,  // { key, text, bad } after a save
   };
 
   function el(id) { return document.getElementById(id); }
@@ -175,6 +178,7 @@
     var bits = [plural(market.requestCount || 0, 'request', 'requests')];
     if (market.bookedCount) bits.push(plural(market.bookedCount, 'booking', 'bookings'));
     bits.push(src.supply && market.readyEasers != null ? plural(market.readyEasers, 'ready Easer', 'ready Easers') : 'Easers unknown');
+    if (market.automaticDispatch) bits.push(market.automaticDispatch.automatic ? 'Automatic dispatch' : 'You assign');
     var offMap = market.point ? '' : '<span class="md-area-off">Not on map</span>';
     return '<li><button type="button" class="md-area" data-md-city="' + esc(market.marketKey) + '">'
       + '<span class="md-area-dot md-tone-' + esc(st[0]) + '" aria-hidden="true"></span>'
@@ -208,7 +212,9 @@
       : '<p class="md-empty">No requests or ready Easers yet.</p>';
     if (quiet.length) {
       html += '<details class="md-quiet"><summary>' + esc(plural(quiet.length, 'area', 'areas')) + ' with no requests or ready Easers yet</summary><p>'
-        + esc(quiet.map(function (m) { return m.marketLabel || m.city; }).join(', ')) + '</p></details>';
+        + quiet.map(function (m) {
+          return '<button type="button" class="md-link" data-md-city="' + esc(m.marketKey) + '">' + esc(m.marketLabel || m.city) + '</button>';
+        }).join(', ') + '</p></details>';
     }
     var records = [['reviewRecords', 'Locations to check']];
     html += '<div class="md-records-line">' + records.map(function (r) {
@@ -241,6 +247,7 @@
       + ((market.topServices || []).length ? fact('Top services', market.topServices.map(function (t) { return t.service + ' (' + t.count + ')'; }).join(', ')) : '')
       + ((market.requestedZips || []).length ? fact('ZIPs', market.requestedZips.join(', ')) : '')
       + '</dl>';
+    html += switchHtml(market, data);
     if (market.marketKey === HOUSTON_KEY) {
       html += '<section class="v2-section"><h4>Dispatch</h4><p id="dh-status" class="md-status" role="status">Loading dispatch health...</p><div id="dh-body"></div></section>';
     }
@@ -256,6 +263,71 @@
     html += '<section class="v2-section"><h4>Ready Easers (' + (src.supply ? readyRows.length : unknown) + ')</h4>'
       + (src.supply ? listHtml(readyRows, 'people', 'No ready Easers in this area.') : '<p class="md-empty">Easer records could not be read. This is not a count of zero.</p>') + '</section>';
     return html;
+  }
+
+  // ── Automatic dispatch switch (owner, 2026-12-14) ────────────────────────
+  // Drawn from the server's market.automaticDispatch (api/_dispatch-areas.js)
+  // and saved by window.ownerSaveDispatchSwitch in owner/index.html, which
+  // reloads this snapshot. The panel never shows a setting the server has not
+  // returned: after a save it waits for the reloaded snapshot.
+  function switchConsequence(market, on) {
+    var ready = market.supplyRows && market.supplyRows.ready ? market.supplyRows.ready.length : null;
+    if (on) {
+      return 'New jobs here will wait for you to assign an Easer. A job still looking for an Easer here comes to you at its next round. Offers already sent stay open.';
+    }
+    var text = 'New jobs here will be offered to Easers within their travel distance.';
+    if (ready === 0) text += ' No Easer here is ready yet, so jobs keep coming to you until one is.';
+    else if (ready != null) text += ' ' + plural(ready, 'Easer is', 'Easers are') + ' ready here.';
+    return text + ' Jobs already waiting for you stay with you.';
+  }
+
+  function switchHtml(market, data) {
+    var sw = market.automaticDispatch;
+    if (!sw) return '';
+    var on = sw.automatic === true;
+    var key = market.marketKey;
+    var busy = state.switchBusy === key;
+    var asking = state.switchAsk === key || busy;
+    var setUp = !(data.dispatchSwitches && data.dispatchSwitches.setUp === false);
+    var who = sw.setBy === 'owner' && sw.changedAt ? 'Set by you ' + dateText(sw.changedAt) : 'Default setting';
+    var html = '<section class="v2-section md-switch" data-md-switch="' + esc(key) + '"><h4>Automatic dispatch</h4>'
+      + '<div class="md-switch-row">' + chip(on ? 'ok' : 'info', on ? 'On' : 'Off')
+      + '<span class="md-switch-detail">' + esc((on ? sw.coverage : 'You assign every job here') + '. ' + who + '.') + '</span>';
+    if (!setUp) {
+      html += '</div><p class="md-muted">The switch can be changed once the dispatch switch database update (migration 137) is applied.</p>';
+    } else if (!asking) {
+      html += '<button type="button" class="btn c-sm" data-md-switch-ask>' + (on ? 'Turn off' : 'Turn on') + '</button></div>';
+    } else {
+      html += '</div><div class="md-switch-confirm"><p>' + esc(switchConsequence(market, on)) + '</p>'
+        + '<button type="button" class="btn btn-teal c-sm" data-md-switch-confirm data-md-switch-to="' + (on ? 'off' : 'on') + '"' + (busy ? ' disabled' : '') + '>'
+        + (busy ? 'Saving...' : (on ? 'Turn off' : 'Turn on')) + '</button> '
+        + '<button type="button" class="btn c-sm" data-md-switch-cancel' + (busy ? ' disabled' : '') + '>Cancel</button></div>';
+    }
+    var msg = state.switchMessage;
+    if (msg && msg.key === key) html += '<p class="md-muted' + (msg.bad ? ' md-bad-text' : '') + '" role="status">' + esc(msg.text) + '</p>';
+    return html + '</section>';
+  }
+
+  function saveSwitch(key, automatic) {
+    if (typeof window.ownerSaveDispatchSwitch !== 'function') {
+      state.switchMessage = { key: key, text: 'The switch could not be saved from this page. Reload the dashboard and try again.', bad: true };
+      renderPanel();
+      return;
+    }
+    state.switchBusy = key;
+    state.switchMessage = null;
+    renderPanel();
+    Promise.resolve(window.ownerSaveDispatchSwitch(key, automatic)).then(function (result) {
+      state.switchBusy = null;
+      state.switchAsk = null;
+      if (result && result.ok) {
+        var area = result.area || {};
+        state.switchMessage = { key: key, text: 'Saved. Automatic dispatch is ' + (area.automatic ? 'on' : 'off') + ' here.', bad: false };
+      } else {
+        state.switchMessage = { key: key, text: (result && result.error) || 'The switch may not have saved. Refresh to check.', bad: true };
+      }
+      renderPanel();
+    });
   }
 
   function totalListHtml(name, data) {
@@ -440,7 +512,15 @@
         if (city) { select(city.getAttribute('data-md-city')); return; }
         var list = target.closest('[data-md-list]');
         if (list) { openList(list.getAttribute('data-md-list')); return; }
-        if (target.closest('[data-md-back]')) back();
+        if (target.closest('[data-md-back]')) { back(); return; }
+        var sw = target.closest('[data-md-switch]');
+        if (sw) {
+          var key = sw.getAttribute('data-md-switch');
+          if (target.closest('[data-md-switch-ask]')) { state.switchAsk = key; state.switchMessage = null; renderPanel(); return; }
+          if (target.closest('[data-md-switch-cancel]')) { state.switchAsk = null; renderPanel(); return; }
+          var confirm = target.closest('[data-md-switch-confirm]');
+          if (confirm && state.switchBusy !== key) saveSwitch(key, confirm.getAttribute('data-md-switch-to') === 'on');
+        }
       });
     }
     var toggle = el('md-reach-toggle');
@@ -479,6 +559,7 @@
     // For tests: the pure HTML builders and the current panel state.
     _overviewHtml: overviewHtml,
     _cityHtml: cityHtml,
+    _switchHtml: switchHtml,
     _state: state,
   };
 })();

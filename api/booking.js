@@ -7,6 +7,7 @@ import { markQuoteLeadConverted } from './booking/quote-lead.js';
 import { sendEmail, ownerEmail, esc, formatAddress } from './_email.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
 import { calculateBookingPricing, TX_TAX_RATE } from './_pricing.js';
+import { loadAutomaticDispatchMarkets } from './_dispatch-areas.js';
 import { getMinimumPretaxBookingCents, isActiveInstantBookingZip, isAutomaticDispatchZip, sameDayFeeForAppointment, SAME_DAY_EASER_BONUS_CENTS, SAME_DAY_MIN_LEAD_MINUTES, estimatedPlatformRevenueCents } from './_source-of-truth.js';
 import {
   applyPromotionToPricing,
@@ -551,7 +552,7 @@ export default async function handler(req, res) {
 
   const isDeposit = false;
   const depositAmountCents = null;
-  const requiresOwnerAssignment = !isAutomaticDispatchZip(zip);
+  const requiresOwnerAssignment = !isAutomaticDispatchZip(zip, await loadAutomaticDispatchMarkets(sb));
 
   const bookingInsertPayload = {
     ref,
