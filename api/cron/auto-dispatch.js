@@ -3,6 +3,7 @@ import { dispatchBooking } from '../booking/_dispatch-internal.js';
 import { sendEmail, ownerEmail } from '../_email.js';
 import { logCron } from './_cron-logger.js';
 import { STAFFING_PAYMENT_STATUSES, isBookingPaymentReadyForStaffing } from '../_source-of-truth.js';
+import { AREA_AUTOMATIC_DISPATCH_OFF } from '../_dispatch-areas.js';
 
 /**
  * GET /api/cron/auto-dispatch
@@ -85,7 +86,9 @@ export default async function handler(req, res) {
     try {
       const result = await dispatchBooking(booking.id);
       results.push({ ref: booking.ref, ...result });
-      if (result.dispatched === 0 && result.code !== 'DISPATCH_PAYMENT_NOT_VERIFIED') failed.push(booking);
+      // A job in an area the owner switched off is not a failure; the engine
+      // already flagged it and told the owner.
+      if (result.dispatched === 0 && !['DISPATCH_PAYMENT_NOT_VERIFIED', AREA_AUTOMATIC_DISPATCH_OFF].includes(result.code)) failed.push(booking);
     } catch (e) {
       console.error('auto-dispatch error for', booking.ref, e.message);
       failed.push(booking);

@@ -273,7 +273,7 @@
   function switchConsequence(market, on) {
     var ready = market.supplyRows && market.supplyRows.ready ? market.supplyRows.ready.length : null;
     if (on) {
-      return 'New jobs here will wait for you to assign an Easer. A job still looking for an Easer here comes to you at its next round. Offers already sent stay open.';
+      return 'New jobs here will wait for you to assign an Easer. A job already offered to Easers keeps going until one accepts it or it comes back to you.';
     }
     var text = 'New jobs here will be offered to Easers within their travel distance.';
     if (ready === 0) text += ' No Easer here is ready yet, so jobs keep coming to you until one is.';

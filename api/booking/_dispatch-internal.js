@@ -10,7 +10,7 @@ import { getEaserReadiness } from '../_easer-readiness.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { logActivity } from './_activity.js';
 import { DISPATCH_HISTORY_EXCLUSION_STATUSES, notifyOwnerManualDispatch } from './_dispatch-safety.js';
-import { automaticRoundRefusal, loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
+import { automaticRoundRefusal, loadDispatchAreaSwitches } from '../_dispatch-areas.js';
 import { loadEaserStrikes } from '../_easer-reliability.js';
 import { loadDemoEaserIds, withoutDemoEasers } from '../_demo-accounts.js';
 import { loadWorkPreferences, easerTakesBooking, loadTravelRadii } from '../_easer-work-preferences.js';
@@ -115,13 +115,15 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
   }
   if (booking.dispatch_paused) return { dispatched: 0, message: 'Dispatch paused by owner' };
   if (booking.needs_manual_dispatch) return { dispatched: 0, message: 'Flagged for manual dispatch' };
-  // The owner's area switch (api/_dispatch-areas.js, owner 2026-12-14). Off
-  // means no automatic round in that area, including for a job booked while it
-  // was on: the job comes to the owner. Only the owner's own Dispatch, Retry and
-  // Preview buttons pass ownerRequested and dispatch regardless.
-  if (!ownerRequested) {
+  // The owner's area switch (api/_dispatch-areas.js, owner 2026-12-14). A job
+  // not offered to anyone yet does not go out automatically in an area the owner
+  // switched off, even if it was booked while the area was on: it comes to the
+  // owner. A job already offered finishes its rounds. The owner's own Dispatch,
+  // Retry and Preview buttons pass ownerRequested and dispatch regardless.
+  if (!ownerRequested && !booking.dispatch_offered_at) {
     const jobZip = parseServiceLocation({ zip: booking.service_zip, address: booking.address }).zip;
-    const refusal = automaticRoundRefusal(jobZip, await loadAutomaticDispatchMarkets(sb));
+    const { rows } = await loadDispatchAreaSwitches(sb);
+    const refusal = automaticRoundRefusal({ zip: jobZip, offeredAt: booking.dispatch_offered_at, rows });
     if (refusal) {
       const { message, code } = refusal;
       if (!dryRun) {
@@ -132,6 +134,16 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
           .not('needs_manual_dispatch', 'is', true)
           .select('id');
         if ((flagged || []).length) {
+          // dispatch_status stays as it was: 'manual_required' means dispatch ran
+          // and gave up (strandedReason, ops-alert), and here it never ran.
+          await logActivity(sb, {
+            bookingId: booking.id,
+            eventType: 'dispatch_area_off',
+            actorType: 'system',
+            actorName: 'dispatch',
+            description: `${booking.ref || booking.id} was not offered automatically. ${message}`,
+            metadata: { code, zip: jobZip },
+          });
           await notifyOwnerManualDispatch(sb, { booking, reason: message, source: 'dispatch-area-switch' })
             .catch(error => console.error('[dispatch] area-off owner alert failed:', error?.message || error));
         }

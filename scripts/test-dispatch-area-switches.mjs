@@ -13,8 +13,9 @@
 //      only known areas and booleans, and are read back before "saved".
 //   4. Every server reader passes the loaded switches; none falls back to the
 //      defaults by forgetting them.
-//   5. The dispatch engine refuses an automatic round in a switched-off area
-//      and flags the job for the owner; only the owner's buttons override it.
+//   5. The real dispatch engine holds a job not offered yet in an area the OWNER
+//      switched off and hands it to the owner once. Everything else dispatches as
+//      before: areas off by default, jobs already offered, the owner's buttons.
 //   6. The owner endpoint and the Market Demand panel draw the server's switch.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -201,22 +202,115 @@ await check('readers: every server call of isAutomaticDispatchZip passes the loa
   assert.doesNotMatch(webhook, /call_zone === 'texas_statewide'\s*\|\|/, 'the fee zone no longer forces owner assignment');
 });
 
-// ── 5. The dispatch engine and the owner override ───────────────────────────
-await check('engine: an automatic round in a switched-off area is refused and the job goes to the owner', () => {
-  const noHouston = DEFAULT_AUTOMATIC_DISPATCH_MARKETS.filter(m => m !== 'houston');
-  const refusal = automaticRoundRefusal('77002', noHouston);
-  assert.equal(refusal.code, AREA_AUTOMATIC_DISPATCH_OFF);
-  assert.match(refusal.message, /Automatic dispatch is off for the Houston area\. Assign an Easer, or turn it on in Market Demand\./);
-  assert.equal(automaticRoundRefusal('77002', DEFAULT_AUTOMATIC_DISPATCH_MARKETS), null);
-  assert.match(automaticRoundRefusal('', DEFAULT_AUTOMATIC_DISPATCH_MARKETS).message, /outside every service area/);
+// ── 5. The dispatch engine ──────────────────────────────────────────────────
+// Runs the real dispatchBooking against a small PostgREST stand-in. No Easers
+// exist in it, so a round that is allowed to run stops at "No eligible Easers in
+// system": reaching that message proves the area switch let it through.
+process.env.SUPABASE_URL = 'https://db.test';
+process.env.SUPABASE_SERVICE_KEY = 'test-service-key';
+delete process.env.RESEND_API_KEY;
+const { dispatchBooking } = await import('../api/booking/_dispatch-internal.js');
 
-  const engine = read('api/booking/_dispatch-internal.js');
-  const entry = engine.slice(engine.indexOf('export async function dispatchBooking'), engine.indexOf('// Deduplication via dispatch_offers'));
-  assert.match(entry, /ownerRequested = false/);
-  assert.match(entry, /if \(!ownerRequested\) \{[\s\S]*automaticRoundRefusal\(jobZip, await loadAutomaticDispatchMarkets\(sb\)\)/);
-  assert.match(entry, /\.update\(\{ needs_manual_dispatch: true \}\)[\s\S]*\.is\('assembler_id', null\)[\s\S]*\.not\('needs_manual_dispatch', 'is', true\)/, 'flag only an unassigned, unflagged job (one owner alert)');
-  assert.match(entry, /notifyOwnerManualDispatch\(sb, \{ booking, reason: message, source: 'dispatch-area-switch' \}\)/);
-  assert.ok(entry.indexOf('automaticRoundRefusal') < entry.length, 'checked before any offer is written');
+const JOB = {
+  id: '33333333-3333-4333-8333-333333333333', ref: 'AAE-SWITCH1', service: 'Furniture Assembly', status: 'confirmed',
+  payment_status: 'authorized', total_price: 21650, stripe_payment_intent_id: 'pi_test', address: '1 Test St, Houston, TX 77018', service_zip: '77018',
+  date: '2027-01-12', time: '9:00 AM - 11:00 AM', assembler_id: null, dispatch_paused: false, needs_manual_dispatch: false,
+  dispatch_attempt: 0, dispatch_offered_at: null, dispatch_status: null,
+};
+async function runEngine(job, { switches = [], switchError = null } = {}, options) {
+  const booking = { ...JOB, ...job };
+  const seen = { activity: [], tables: [], bookingWrites: [] };
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const original = { fetch: globalThis.fetch, log: console.log, warn: console.warn, error: console.error };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (url.host !== 'db.test') throw new Error(`unexpected request to ${url.host}`);
+    const table = url.pathname.split('/').pop();
+    const method = String(init.method || 'GET').toUpperCase();
+    seen.tables.push(`${method} ${table}`);
+    if (table === 'dispatch_area_switches') return switchError ? json(switchError, 404) : json(switches);
+    if (table === 'bookings' && method === 'GET') {
+      const single = String(new Headers(init.headers).get('accept') || '').includes('vnd.pgrst.object');
+      return json(single ? booking : [booking]);
+    }
+    if (table === 'bookings' && method === 'PATCH') {
+      const patch = JSON.parse(init.body);
+      if (url.searchParams.get('needs_manual_dispatch') === 'not.is.true' && booking.needs_manual_dispatch === true) return json([]);
+      Object.assign(booking, patch); seen.bookingWrites.push(patch);
+      return json([{ id: booking.id }]);
+    }
+    if (table === 'activity_logs' && method === 'POST') { seen.activity.push(JSON.parse(init.body)); return json([], 201); }
+    return json([]);
+  };
+  console.log = console.warn = console.error = () => {};
+  try { return { result: await dispatchBooking(booking.id, options), booking, seen }; }
+  finally { globalThis.fetch = original.fetch; console.log = original.log; console.warn = original.warn; console.error = original.error; }
+}
+const ALLOWED = /No eligible Easers in system/;
+const HOUSTON_OFF = [{ market: 'houston', automatic_dispatch: false }];
+const DALLAS = { service_zip: '75201', address: '1 Test St, Dallas, TX 75201' };
+
+await check('engine: a job not offered yet in an area the owner switched off is held and handed over once', async () => {
+  const first = await runEngine({}, { switches: HOUSTON_OFF });
+  assert.equal(first.result.dispatched, 0);
+  assert.equal(first.result.code, AREA_AUTOMATIC_DISPATCH_OFF);
+  assert.equal(first.result.message, "You turned automatic dispatch off in this job's area (Houston area). Assign an Easer, or press Retry Dispatch on the booking to offer it anyway.");
+  assert.deepEqual(first.seen.bookingWrites, [{ needs_manual_dispatch: true }], 'flagged for the owner and nothing else changed');
+  assert.notEqual(first.booking.dispatch_status, 'manual_required', 'dispatch never ran, so nothing may say it gave up');
+  assert.equal(first.seen.activity.filter(a => a.event_type === 'dispatch_area_off').length, 1, 'the timeline says why');
+  assert.equal(first.seen.tables.includes('GET profiles'), false, 'no Easer is looked up');
+
+  const again = await runEngine({ needs_manual_dispatch: true }, { switches: HOUSTON_OFF });
+  assert.match(again.result.message, /Flagged for manual dispatch/);
+  assert.deepEqual(again.seen.bookingWrites, []);
+  assert.deepEqual(again.seen.activity, [], 'no second entry or alert for the same job');
+});
+
+await check('engine: later rounds of a job already offered always run, in every area and every switch state', async () => {
+  const offered = { dispatch_offered_at: '2026-12-15T16:00:00Z', dispatch_attempt: 1, dispatch_status: 'offered' };
+  // The regression this holds shut (2026-12-15, caught before merge): the owner
+  // presses Dispatch on a Dallas job; expire-offers and decline-dispatch then run
+  // rounds 2 and 3 without an owner flag, and those must not be refused.
+  for (const [label, job, config] of [
+    ['Dallas, off by default, no switch saved', { ...DALLAS, ...offered }, {}],
+    ['Dallas, switched off by the owner', { ...DALLAS, ...offered }, { switches: [{ market: 'dallas_fort_worth', automatic_dispatch: false }] }],
+    ['Houston, switched off after the first offers', offered, { switches: HOUSTON_OFF }],
+    ['switch table not created yet', { ...DALLAS, ...offered }, { switchError: { code: 'PGRST205', message: "Could not find the table 'public.dispatch_area_switches'" } }],
+  ]) {
+    const round = await runEngine(job, config);
+    assert.match(round.result.message, ALLOWED, label);
+    assert.deepEqual(round.seen.bookingWrites, [], `${label}: not handed back`);
+  }
+});
+
+await check('engine: with no switch saved it refuses nothing it did not refuse before', async () => {
+  const missing = { switchError: { code: 'PGRST205', message: "Could not find the table 'public.dispatch_area_switches'" } };
+  for (const job of [{}, DALLAS, { service_zip: '78040', address: 'Laredo, TX 78040' }, { service_zip: '76701', address: 'Waco, TX 76701' }, { service_zip: null, address: 'no zip' }]) {
+    for (const config of [{}, missing]) {
+      const round = await runEngine(job, config);
+      assert.match(round.result.message, ALLOWED, `${job.service_zip}: allowed`);
+      assert.deepEqual(round.seen.bookingWrites, []);
+    }
+  }
+  const otherArea = await runEngine({}, { switches: [{ market: 'dallas_fort_worth', automatic_dispatch: false }] });
+  assert.match(otherArea.result.message, ALLOWED, 'another area being off does not touch Houston');
+  const on = await runEngine(DALLAS, { switches: [{ market: 'dallas_fort_worth', automatic_dispatch: true }] });
+  assert.match(on.result.message, ALLOWED);
+});
+
+await check('engine: the owner\'s own buttons dispatch in a switched-off area; a dry run never writes', async () => {
+  const owner = await runEngine({}, { switches: HOUSTON_OFF }, { ownerRequested: true });
+  assert.match(owner.result.message, ALLOWED);
+  const dry = await runEngine({}, { switches: HOUSTON_OFF }, { dryRun: true });
+  assert.equal(dry.result.code, AREA_AUTOMATIC_DISPATCH_OFF);
+  assert.deepEqual(dry.seen.bookingWrites, []);
+  assert.deepEqual(dry.seen.activity, []);
+
+  // An Easer dropping the job clears dispatch_offered_at, so in a switched-off
+  // area it comes back to the owner instead of going out again.
+  assert.match(read('api/booking/drop-job.js'), /dispatch_offered_at:\s+null/);
+  assert.equal(automaticRoundRefusal({ zip: '77018', offeredAt: null, rows: HOUSTON_OFF }).code, AREA_AUTOMATIC_DISPATCH_OFF);
+  assert.equal(automaticRoundRefusal({ zip: '77018', offeredAt: '2026-12-15T16:00:00Z', rows: HOUSTON_OFF }), null);
 
   assert.match(read('api/booking/dispatch.js'), /dispatchBooking\(bookingId, \{ ownerRequested: true \}\)/, 'owner Dispatch overrides');
   const control = read('api/booking/dispatch-control.js');
@@ -227,6 +321,16 @@ await check('engine: an automatic round in a switched-off area is refused and th
     if (/ownerRequested: true/.test(readFileSync(file, 'utf8'))) ownerRequestedCallers.push(file.replace(/\\/g, '/').replace(/^.*\/api\//, 'api/'));
   }
   assert.deepEqual(ownerRequestedCallers.sort(), ['api/booking/dispatch-control.js', 'api/booking/dispatch.js'], 'no automatic path claims to be the owner');
+});
+
+await check('wording: no owner surface says a waiting job is outside the dispatch ZIPs, which the switch made false', () => {
+  for (const file of ['api/_stranded-bookings-core.js', 'api/cron/ops-alert.js', 'api/owner/dispatch-all.js', 'api/owner/waitlist.js', 'api/booking-confirmed.js', 'owner/index.html', 'owner/assets/market-demand-map.js']) {
+    const text = read(file).replace(/^\s*\/\/.*$/gm, '');
+    const stale = text.match(/outside the auto(matic)?[- ]dispatch (area|ZIPs)|auto-dispatch ZIP list|statewide booking requires owner/i);
+    assert.equal(stale?.[0], undefined, file);
+  }
+  assert.match(read('owner/assets/market-demand-map.js'), /A job already offered to Easers keeps going until one accepts it or it comes back to you\./);
+  assert.match(read('api/cron/auto-dispatch.js'), /AREA_AUTOMATIC_DISPATCH_OFF\]\.includes\(result\.code\)/, 'a switched-off area is not reported as "no Easers available"');
 });
 
 // ── 6. Owner endpoint and panel ─────────────────────────────────────────────

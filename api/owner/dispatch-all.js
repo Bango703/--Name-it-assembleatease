@@ -2,6 +2,7 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { dispatchBooking } from '../booking/_dispatch-internal.js';
 import { STAFFING_PAYMENT_STATUSES, isBookingPaymentReadyForStaffing } from '../_source-of-truth.js';
+import { AREA_AUTOMATIC_DISPATCH_OFF } from '../_dispatch-areas.js';
 
 /**
  * POST /api/owner/dispatch-all
@@ -54,7 +55,7 @@ export default async function handler(req, res) {
   function explain(extra) {
     const parts = [];
     if (skipped.needsManualAssignment) {
-      parts.push(`${skipped.needsManualAssignment} outside the automatic-dispatch ZIPs — assign an Easer directly on the booking (Smart Dispatch cannot send offers for these)`);
+      parts.push(`${skipped.needsManualAssignment} waiting for you to assign — automatic dispatch is not sending offers for these`);
     }
     if (skipped.dispatchPaused) parts.push(`${skipped.dispatchPaused} with dispatch paused`);
     if (skipped.paymentNotReady) parts.push(`${skipped.paymentNotReady} without a confirmed card authorization`);
@@ -109,6 +110,7 @@ export default async function handler(req, res) {
     }
   }
 
+  const areaOff = results.filter(r => r.code === AREA_AUTOMATIC_DISPATCH_OFF).length;
   return res.status(200).json({
     ok: true,
     processed: toDispatch.length,
@@ -118,8 +120,11 @@ export default async function handler(req, res) {
     skipped,
     message: dispatched
       ? `Dispatched ${dispatched} of ${toDispatch.length}.`
-        + (skipped.needsManualAssignment ? ` ${skipped.needsManualAssignment} still need direct assignment (outside the automatic-dispatch ZIPs).` : '')
-      : explain(`${toDispatch.length} attempted but no Easer was eligible — check Job Readiness on the Easers tab`),
+        + (skipped.needsManualAssignment ? ` ${skipped.needsManualAssignment} still waiting for you to assign.` : '')
+      : explain([
+          areaOff ? `${areaOff} in an area where you turned automatic dispatch off — assign an Easer directly on the booking` : '',
+          toDispatch.length > areaOff ? `${toDispatch.length - areaOff} attempted but no Easer was eligible — check Job Readiness on the Easers tab` : '',
+        ].filter(Boolean).join('; ')),
     results,
   });
 }

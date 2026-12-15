@@ -192,9 +192,9 @@ await check('customer confirmation: Houston bookings get the automatic message, 
   // needs_manual_dispatch is false for every Greater Houston ZIP (checks 1 and 2), so the second line is sent.
 });
 
-await check('owner surfaces: a Houston booking is never called "outside the automatic dispatch area"', async () => {
+await check('owner surfaces: a Houston booking is never called waiting for the owner while its switch is on', async () => {
   const houstonUnassigned = { status: 'confirmed', assembler_id: null, needs_manual_dispatch: !isAutomaticDispatchZip('77494'), dispatch_paused: false, service_zip: '77494', created_at: new Date(Date.now() - 3600000).toISOString() };
-  assert.doesNotMatch(String(strandedReason(houstonUnassigned)), /outside the automatic dispatch area/);
+  assert.doesNotMatch(String(strandedReason(houstonUnassigned)), /waiting for you to assign/);
   const releaseSrc = read('api/booking/release-assignment.js');
   assert.match(releaseSrc, /const needsManualDispatch = !isAutomaticDispatchZip\(serviceZip, await loadAutomaticDispatchMarkets\(sb\)\);/, 'a released Houston job returns to automatic dispatch');
   const createSrc = read('api/owner/create-booking.js');

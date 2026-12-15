@@ -89,7 +89,7 @@ test('turning an area off asks once in the panel, saves, and redraws from the se
 
   // One ask, in the panel, stating what happens. Nothing is sent yet.
   await box.locator('[data-md-switch-ask]').click();
-  await expect(box.locator('.md-switch-confirm p')).toHaveText('New jobs here will wait for you to assign an Easer. A job still looking for an Easer here comes to you at its next round. Offers already sent stay open.');
+  await expect(box.locator('.md-switch-confirm p')).toHaveText('New jobs here will wait for you to assign an Easer. A job already offered to Easers keeps going until one accepts it or it comes back to you.');
   expect(posts).toHaveLength(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-dispatch-switch-confirm.png` });
 

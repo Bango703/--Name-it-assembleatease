@@ -4192,7 +4192,7 @@ window.intelQuick = intelQuick;
       // step. Anything unmapped falls through to the server's own wording below —
       // the UI must never invent a cause it did not receive.
       var reasonHelp = {
-        'Flagged for manual dispatch': 'This address is outside the automatic-dispatch ZIPs, so Smart Dispatch will never send offers for it. Use Easer Assignment on the booking to assign someone directly — any ready Easer can take it, whatever city they are in.',
+        'Flagged for manual dispatch': 'This job is waiting for you, so no offers go out on their own. Assign an Easer directly with Easer Assignment, or press Retry Dispatch to offer it to ready Easers within their travel distance.',
         'Dispatch paused by owner': 'Dispatch is paused on this booking. Use Resume Auto-Dispatch on the booking, or assign an Easer directly. (A pause is also set automatically while a job is assigned or awaiting card authorization.)',
         'Already assigned': 'This booking already has an Easer. Use Reassign instead.',
         'Booking assigned while dispatching — offers cancelled': 'An Easer accepted while this was dispatching, so the remaining offers were withdrawn. The booking is assigned — no action needed.',
@@ -6028,11 +6028,12 @@ window.intelQuick = intelQuick;
       } else if (!b.assembler_id && b.needs_manual_dispatch) {
         // Auto-dispatch refuses this booking outright — _dispatch-internal.js
         // returns "Flagged for manual dispatch" before it even looks at an Easer,
-        // because the address is outside the automatic-dispatch ZIPs. Offering a
+        // because automatic dispatch is not on for the address, or the job was
+        // handed to the owner. Offering a
         // Smart Dispatch button here means offering an action that can never
         // succeed, with no explanation of why nothing happened. Say so instead,
         // and point at the control that does work.
-        notices.push('<div style="flex-basis:100%;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:0.65rem 0.8rem;color:#92400e;font-size:0.78rem;line-height:1.5"><strong>Outside the automatic-dispatch area:</strong> this address is not in the auto-dispatch ZIP list, so Smart Dispatch will not send offers for it. Assign an Easer directly using <strong>Easer Assignment</strong> below — every ready Easer is selectable regardless of their city.</div>');
+        notices.push('<div style="flex-basis:100%;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:0.65rem 0.8rem;color:#92400e;font-size:0.78rem;line-height:1.5"><strong>Waiting for you to assign:</strong> automatic dispatch is not sending offers for this job. Assign an Easer directly using <strong>Easer Assignment</strong> below (every ready Easer is selectable regardless of their city), or open the <strong>Dispatch</strong> tab and press <strong>Retry Dispatch</strong> to offer it to ready Easers within their travel distance.</div>');
       } else if (!b.assembler_id) {
         btns.push('<button class="btn btn-teal" data-action="dispatch" data-id="' + b.id + '">Smart Dispatch</button>');
       }

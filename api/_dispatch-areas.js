@@ -16,7 +16,6 @@ import {
   DEFAULT_AUTOMATIC_DISPATCH_MARKETS,
   SERVICE_MARKETS,
   automaticDispatchCoverage,
-  isAutomaticDispatchZip,
   marketForZip,
 } from './_source-of-truth.js';
 import { marketLabel } from './_market-area.js';
@@ -72,18 +71,27 @@ export async function loadAutomaticDispatchMarkets(sb, options) {
 export const AREA_AUTOMATIC_DISPATCH_OFF = 'AREA_AUTOMATIC_DISPATCH_OFF';
 
 /**
- * Why an automatic dispatch round may not run for a job at this ZIP, or null
- * when it may. The dispatch engine asks this before every round it was not
- * sent by the owner's own Dispatch, Retry or Preview button.
+ * Why a job's FIRST automatic round may not go out, or null when it may. The
+ * dispatch engine asks this before a round the owner did not send.
+ *
+ * Only an area the OWNER switched off refuses. An area that is off by default
+ * is already held at booking time (needs_manual_dispatch), so a job from there
+ * reaches the engine only after the owner pressed Dispatch or Retry. Its later
+ * rounds carry no owner flag, so refusing it here would end the offers the owner
+ * asked for after one round.
+ *
+ * A job already offered finishes its rounds (dispatch_offered_at: written only
+ * by a real round, cleared when an Easer drops the job).
  */
-export function automaticRoundRefusal(zip, markets) {
-  if (isAutomaticDispatchZip(zip, markets)) return null;
+export function automaticRoundRefusal({ zip, offeredAt = null, rows = [] } = {}) {
+  if (offeredAt) return null;
   const area = marketForZip(zip);
+  if (!area) return null;
+  const row = (rows || []).find(r => r?.market === area);
+  if (row?.automatic_dispatch !== false) return null;
   return {
     code: AREA_AUTOMATIC_DISPATCH_OFF,
-    message: area
-      ? `Automatic dispatch is off for the ${marketLabel(area)}. Assign an Easer, or turn it on in Market Demand.`
-      : 'The job ZIP is outside every service area, so it was not sent automatically. Assign an Easer.',
+    message: `You turned automatic dispatch off in this job's area (${marketLabel(area)}). Assign an Easer, or press Retry Dispatch on the booking to offer it anyway.`,
   };
 }
 

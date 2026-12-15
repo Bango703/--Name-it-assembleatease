@@ -209,8 +209,8 @@ export default async function handler(req, res) {
           : !zip
           ? 'No ZIP on file, so dispatch coverage is unknown.'
           : isAutomaticDispatchZip(zip, dispatchMarkets)
-            ? `${city}, ${state} ${zip} is inside the auto-dispatch area.`
-            : `${city}, ${state} ${zip} is outside the auto-dispatch area, so jobs there need manual assignment.`,
+            ? `Automatic dispatch is on for ${city}, ${state} ${zip}.`
+            : `Automatic dispatch is not on for ${city}, ${state} ${zip}, so you assign jobs there.`,
       });
     }
 

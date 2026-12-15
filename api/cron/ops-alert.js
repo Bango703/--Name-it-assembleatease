@@ -63,7 +63,7 @@ export function classifyOpsIssue(b, { now = Date.now(), todayStr = chicagoTodayI
       sev: 'HIGH',
       label: b.dispatch_status === 'manual_required'
         ? 'Needs manual assignment (auto-dispatch gave up)'
-        : 'Needs manual assignment (outside the automatic dispatch area)',
+        : 'Needs manual assignment (automatic dispatch is not sending offers for it)',
     };
   } else if (isOwnerManualOfflineBooking(b) && !b.assembler_id && b.status === 'confirmed') {
     issue = { sev: 'HIGH', label: 'Owner-created offline booking needs the configured owner-Easer assignment or owner completion plan' };

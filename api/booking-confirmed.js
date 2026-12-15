@@ -289,7 +289,7 @@ export default async function handler(req, res) {
     ? `Our team is reviewing local Easer availability for your requested appointment. We&rsquo;ll email you as soon as an Easer accepts the job; the appointment is not assigned until then.`
     : `We&rsquo;re matching you with a verified Easer and will email you again once they accept the job.`;
   const ownerActionLine = booking.needs_manual_dispatch
-    ? `This statewide booking requires owner assignment. Secure an eligible Easer near the service address, then confirm the appointment with <strong>${esc(name)}</strong>.`
+    ? `Automatic dispatch is not on for this address, so this booking waits for you to assign. Secure an eligible Easer near the service address, then confirm the appointment with <strong>${esc(name)}</strong>.`
     : `Monitor Easer acceptance and contact <strong>${esc(name)}</strong> if appointment details need clarification.`;
 
   const customerHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">
