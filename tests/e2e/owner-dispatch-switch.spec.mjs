@@ -120,6 +120,8 @@ test('a quiet area opens, and a refused save shows the server reason and keeps t
   await panel.locator('.md-quiet summary').click();
   await panel.locator('.md-quiet [data-md-city="dallas_fort_worth"]').click();
   await expect(panel.locator('h3')).toHaveText('Dallas-Fort Worth area');
+  // Nothing recorded here, so there are no records the map could fail to place.
+  await expect(panel).not.toContainText('no Texas ZIP the map can place');
   const box = panel.locator('[data-md-switch="dallas_fort_worth"]');
   await expect(box.locator('.c-pill')).toHaveText('Off');
   await box.locator('[data-md-switch-ask]').click();
@@ -127,6 +129,14 @@ test('a quiet area opens, and a refused save shows the server reason and keeps t
   await box.locator('[data-md-switch-confirm]').click();
   await expect(box.locator('[role="status"]')).toHaveText('Switches cannot be saved until the dispatch switch database update (migration 137) is applied.');
   await expect(box.locator('.c-pill')).toHaveText('Off');
+});
+
+test('an area whose records cannot be placed on the map still says so', async ({ page }) => {
+  const data = snapshot();
+  Object.assign(data.markets[1], { requestCount: 1, unbookedCount: 1 });
+  const panel = await openConsole(page, { '/api/owner/market-demand': route => json(route, data) });
+  await panel.locator('[data-md-city="dallas_fort_worth"]').click();
+  await expect(panel).toContainText('These records have no Texas ZIP the map can place.');
 });
 
 test('before the database update, the switch says so instead of offering a button', async ({ page }) => {
