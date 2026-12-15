@@ -235,11 +235,14 @@
     var supply = market.supplyRows || {};
     var readyRows = supply.ready || [];
     var unknown = 'Unknown';
+    // An area with nothing in it has no map position either; only records that
+    // exist can be unplaceable.
+    var hasRecords = (market.requestCount || 0) > 0 || (supply.all || []).length > 0 || (supply.waitlist || []).length > 0;
     var html = '<button type="button" class="md-back" data-md-back>All areas</button>'
       + '<div class="md-city-head"><h3>' + esc(market.marketLabel || market.city) + '</h3>' + chip(st[0], st[1]) + '</div>'
       + (st[2] ? '<p class="md-muted">' + esc(st[2]) + '</p>' : '')
       + (market.locationIssue ? '<p class="md-muted md-bad-text">' + esc(market.locationIssue) + '</p>' : '')
-      + (market.point ? '' : '<p class="md-muted">These records have no Texas ZIP the map can place.</p>')
+      + (market.point || !hasRecords ? '' : '<p class="md-muted">These records have no Texas ZIP the map can place.</p>')
       + '<dl class="v2-facts md-facts">'
       + fact('Requests', market.requestCount || 0)
       + fact('Ready Easers', src.supply ? readyRows.length : unknown)
