@@ -10,6 +10,7 @@ import { dispatchBooking } from '../booking/_dispatch-internal.js';
 import { validateBookingPaymentIntent, appointmentHasStarted } from '../booking/_pending-payment-recovery.js';
 import { releaseLateAuthorization } from '../booking/_pending-expiry.js';
 import { isAutomaticDispatchZip } from '../_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { CANCELLATION_POLICY } from '../_source-of-truth.js';
 import { identityDocumentCheck, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
 import {
@@ -504,8 +505,10 @@ export default async function handler(req, res) {
         const authorizedAt = new Date().toISOString();
         // Repair either half of the confirmed/authorized state pair. Stripe is
         // validated first, and the linked PaymentIntent participates in the CAS.
-        const requiresOwnerAssignment = existing.call_zone === 'texas_statewide'
-          || !isAutomaticDispatchZip(existing.service_zip || '');
+        // The owner's area switch alone decides it (api/_dispatch-areas.js), the
+        // same answer api/booking.js gave when the booking was created. The fee
+        // zone (call_zone) is a price label and says nothing about dispatch.
+        const requiresOwnerAssignment = !isAutomaticDispatchZip(existing.service_zip || '', await loadAutomaticDispatchMarkets(sb));
         const authorizationUpdate = existing.external_platform === 'thumbtack' ? {
           payment_status: 'authorized',
           authorization_capture_before: captureBeforeFromIntent(liveAuthorization),

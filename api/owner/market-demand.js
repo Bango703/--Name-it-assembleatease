@@ -10,6 +10,7 @@ import { QUOTE_LEAD_SOURCE } from '../booking/quote-lead.js';
 import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
+import { describeDispatchAreas, loadDispatchAreaSwitches } from '../_dispatch-areas.js';
 import { EASER_READINESS_FIELDS } from '../_easer-readiness-select.js';
 
 const ACTIVE_MARKETS = [{
@@ -49,6 +50,7 @@ export function createMarketDemandHandler(dependencies = {}) {
   const ownerAuthorized = dependencies.verifyOwner || verifyOwner;
   const readinessFor = dependencies.getEaserReadiness || getEaserReadiness;
   const lossCausesFor = dependencies.loadLossCauses || loadLossCauses;
+  const loadSwitches = dependencies.loadDispatchAreaSwitches || loadDispatchAreaSwitches;
   const now = dependencies.now || (() => new Date());
   return async function handler(req, res) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -56,11 +58,12 @@ export function createMarketDemandHandler(dependencies = {}) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
   const sb = supabase();
-  const [requestsResult, bookingsResult, easersResult, waitlistResult] = await Promise.all([
+  const [requestsResult, bookingsResult, easersResult, waitlistResult, dispatchSwitches] = await Promise.all([
     loadMarketRequests(sb),
     loadBookingDemand(sb),
     loadSupplyRows(sb, 'profiles', EASER_SUPPLY_SELECT),
     loadSupplyRows(sb, 'assembler_waitlist', 'id, name, city, state, zip, status, created_at'),
+    loadSwitches(sb),
   ]);
 
   if (bookingsResult.error) {
@@ -145,6 +148,10 @@ export function createMarketDemandHandler(dependencies = {}) {
 
   const marketSupply = buildSupplyByMarket(easers, waitlist);
   const marketRows = buildMarketRows(demandSignals, marketSupply, { supplyAvailable, waitlistAvailable });
+  // Each area's automatic-dispatch switch (owner, 2026-12-14), drawn beside
+  // its ready Easers. The switch itself is saved by /api/owner/dispatch-areas.
+  const switchByMarket = new Map(describeDispatchAreas(dispatchSwitches).map(area => [area.market, area]));
+  for (const market of marketRows) market.automaticDispatch = switchByMarket.get(market.marketKey) || null;
   const allSupplyRows = kind => Array.from(marketSupply.values()).flatMap(market => market.rows[kind]);
   const profileCount = kind => supplyAvailable ? allSupplyRows(kind).length : null;
   const reviewRecords = [...allSupplyRows('all'), ...allSupplyRows('waitlist')].filter(row => row.locationIssue);
@@ -208,6 +215,10 @@ export function createMarketDemandHandler(dependencies = {}) {
     topMarkets,
     topAcquisitionSources,
     markets: marketRows,
+    dispatchSwitches: {
+      saved: dispatchSwitches.saved === true,
+      setUp: dispatchSwitches.tableMissing !== true,
+    },
     requests: demandSignals,
     supply: Array.from(marketSupply.values()).map(market => ({
       ...market, supplyAvailable, waitlistAvailable,

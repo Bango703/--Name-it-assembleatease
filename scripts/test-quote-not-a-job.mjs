@@ -46,8 +46,8 @@ const quoteSent = { ...tyler, payment_status: 'quote_pending_approval', quote_am
   assert.equal(isStranded({ ...tyler, payment_status: 'pending', needs_manual_dispatch: false }, { now: NOW }), true,
     'a fixed-price booking whose card never completed is still caught');
   assert.equal(isStranded({ ...tyler, payment_status: 'failed' }, { now: NOW }), true);
-  assert.match(strandedReason({ needs_manual_dispatch: true }), /outside the automatic dispatch area/,
-    'a booking outside the dispatch area was never given up on by dispatch');
+  assert.match(strandedReason({ needs_manual_dispatch: true }), /waiting for you to assign an Easer; automatic dispatch is not sending offers/,
+    'a booking where automatic dispatch is off was never given up on by dispatch');
   assert.doesNotMatch(strandedReason({ needs_manual_dispatch: true }), /gave up/);
   assert.match(strandedReason({ needs_manual_dispatch: true, dispatch_status: 'manual_required' }), /gave up/,
     'dispatch that really ran and stopped still says so');
@@ -80,7 +80,7 @@ const quoteSent = { ...tyler, payment_status: 'quote_pending_approval', quote_am
   assert.equal(classifyOpsIssue({ status: 'confirmed', needs_manual_dispatch: true, dispatch_status: 'manual_required', date: '2026-11-02' }, { now: at8 }).label,
     'Needs manual assignment (auto-dispatch gave up)');
   assert.equal(classifyOpsIssue({ status: 'confirmed', needs_manual_dispatch: true, dispatch_status: null, date: '2026-11-02' }, { now: at8 }).label,
-    'Needs manual assignment (outside the automatic dispatch area)');
+    'Needs manual assignment (automatic dispatch is not sending offers for it)');
   console.log('PASS ops-alert: quotes get their own reminders; fixed-price alerts unchanged');
 }
 

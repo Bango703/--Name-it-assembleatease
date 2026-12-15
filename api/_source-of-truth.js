@@ -854,6 +854,11 @@ export const AUTOMATIC_DISPATCH_ZIPS = Object.freeze([
 // that market, SERVICE_MARKETS covers its prefixes, and someone is accountable
 // for jobs that go unaccepted there. Opening a market with no local supply just
 // moves a stranded booking from `manual_required` to an offer nobody answers.
+//
+// Since 2026-12-14 opening or closing a whole area is the owner's switch on the
+// Market Demand map (see DEFAULT_AUTOMATIC_DISPATCH_MARKETS below), not a code
+// change. The panel shows the area's ready Easers beside the switch, and a job
+// that finds no Easer in range still returns to the owner.
 export const ACTIVE_INSTANT_BOOKING_ZIP_PREFIXES = Object.freeze([
   ...TEXAS_ZIP_PREFIXES,
   ...Array.from({ length: 50 }, (_, index) => String(750 + index)),
@@ -864,11 +869,53 @@ export function isActiveInstantBookingZip(zip) {
   return isTexasZip(zip);
 }
 
-export function isAutomaticDispatchZip(zip) {
-  const normalized = String(zip || '').trim();
-  if (!/^\d{5}$/.test(normalized)) return false;
+// ── Automatic dispatch switches ──────────────────────────────────────────────
+// Owner, 2026-12-14: "i should have a button or something to enable auto
+// dispatch rather than waiting on you". Whether an area dispatches on its own is
+// the owner's switch, one per SERVICE_MARKETS area, saved in
+// dispatch_area_switches (migration 137) and read by api/_dispatch-areas.js.
+// Every reader loads the switches once and passes them in; with no switch saved
+// an area keeps the setting below, which is the behaviour before the switch.
+export const DEFAULT_AUTOMATIC_DISPATCH_MARKETS = Object.freeze(['central_texas', 'san_antonio', 'houston']);
+
+// Two areas dispatch automatically across PART of their market when switched
+// on, for the reason given above: Central Texas covers Austin (787) and the
+// listed suburbs, San Antonio covers 782 and the listed towns, never Laredo.
+// Every other area covers all of its ZIPs. In every area an offer still goes
+// only to Easers within their travel distance of the job (serviceAreaCheck).
+const PARTIAL_AUTOMATIC_DISPATCH_AREAS = Object.freeze({
+  central_texas: Object.freeze({ prefixes: Object.freeze(['787']), label: 'Austin and the listed suburbs' }),
+  san_antonio: Object.freeze({ prefixes: Object.freeze(['782']), label: 'San Antonio and the listed nearby towns' }),
+});
+
+function isListedAutomaticDispatchZip(normalized) {
   return AUTOMATIC_DISPATCH_ZIP_PREFIXES.includes(normalized.slice(0, 3))
     || AUTOMATIC_DISPATCH_ZIPS.includes(normalized);
+}
+
+/**
+ * The part of a market its switch turns on: { whole, label }. `whole` is false
+ * only for the two partial areas above.
+ */
+export function automaticDispatchCoverage(market) {
+  const partial = PARTIAL_AUTOMATIC_DISPATCH_AREAS[market];
+  if (partial) return { whole: false, label: partial.label };
+  return { whole: true, label: 'Every ZIP in this area' };
+}
+
+/**
+ * Does a job at this ZIP go to Easers automatically? `markets` is the list of
+ * switched-on areas from loadAutomaticDispatchMarkets (api/_dispatch-areas.js).
+ * Server code must pass it; the default is only the pre-switch setting.
+ */
+export function isAutomaticDispatchZip(zip, markets = DEFAULT_AUTOMATIC_DISPATCH_MARKETS) {
+  const normalized = String(zip || '').trim();
+  if (!/^\d{5}$/.test(normalized)) return false;
+  const market = marketForZip(normalized);
+  if (!market || !Array.isArray(markets) || !markets.includes(market)) return false;
+  const partial = PARTIAL_AUTOMATIC_DISPATCH_AREAS[market];
+  if (!partial) return true;
+  return partial.prefixes.includes(normalized.slice(0, 3)) || AUTOMATIC_DISPATCH_ZIPS.includes(normalized);
 }
 
 // ── Service markets ────────────────────────────────────────────────────────
@@ -1068,7 +1115,9 @@ export function getServiceCallZone(zip) {
   const prefix = String(zip || '').trim().slice(0, 3);
   if (prefix === '787') return 'austin_core';
   if (HOUSTON_MARKET_ZIP_PREFIXES.includes(prefix)) return 'houston_metro';
-  if (isAutomaticDispatchZip(zip)) return 'near_suburb';
+  // The fee zone is a fixed list, not the owner's dispatch switch: turning an
+  // area's automatic dispatch on or off never changes what a customer pays.
+  if (isListedAutomaticDispatchZip(String(zip || '').trim())) return 'near_suburb';
   return 'texas_statewide';
 }
 

@@ -92,8 +92,9 @@ export default async function handler(req, res) {
     if (cancelOfferError) return res.status(503).json({ error: 'Existing offers could not be safely reset. No new offers were sent.' });
   }
 
-  // Delegate to the shared engine
-  const result = await dispatchBooking(bookingId);
+  // Delegate to the shared engine. The owner pressed Dispatch, so the area's
+  // automatic-dispatch switch does not apply (api/_dispatch-areas.js).
+  const result = await dispatchBooking(bookingId, { ownerRequested: true });
   if (result.code === 'DISPATCH_PAYMENT_NOT_VERIFIED') {
     return res.status(409).json({ error: result.message, code: result.code });
   }

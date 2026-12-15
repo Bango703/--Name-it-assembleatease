@@ -5,6 +5,7 @@ import { completeReviewReward } from './_review-rewards.js';
 import { sendEmail, ownerEmail, esc, formatAddress } from './_email.js';
 import { sendSms } from './_sms.js';
 import { CANCELLATION_POLICY, isAutomaticDispatchZip } from './_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from './_dispatch-areas.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
 import { rateLimit } from './_ratelimit.js';
 import { dispatchBooking } from './booking/_dispatch-internal.js';
@@ -170,7 +171,7 @@ export default async function handler(req, res) {
   if (!activeRecovery && booking.dispatch_status === 'payment_hold') {
     // One rule decides automatic vs owner assignment: isAutomaticDispatchZip,
     // the same check api/booking.js applied when the booking was created.
-    const requiresOwnerAssignment = !isAutomaticDispatchZip(booking.service_zip || '');
+    const requiresOwnerAssignment = !isAutomaticDispatchZip(booking.service_zip || '', await loadAutomaticDispatchMarkets(sb));
     updatePayload.dispatch_status = null;
     updatePayload.dispatch_paused = false;
     updatePayload.needs_manual_dispatch = requiresOwnerAssignment;
@@ -288,7 +289,7 @@ export default async function handler(req, res) {
     ? `Our team is reviewing local Easer availability for your requested appointment. We&rsquo;ll email you as soon as an Easer accepts the job; the appointment is not assigned until then.`
     : `We&rsquo;re matching you with a verified Easer and will email you again once they accept the job.`;
   const ownerActionLine = booking.needs_manual_dispatch
-    ? `This statewide booking requires owner assignment. Secure an eligible Easer near the service address, then confirm the appointment with <strong>${esc(name)}</strong>.`
+    ? `Automatic dispatch is not on for this address, so this booking waits for you to assign. Secure an eligible Easer near the service address, then confirm the appointment with <strong>${esc(name)}</strong>.`
     : `Monitor Easer acceptance and contact <strong>${esc(name)}</strong> if appointment details need clarification.`;
 
   const customerHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">

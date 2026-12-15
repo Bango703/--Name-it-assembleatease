@@ -8,6 +8,7 @@ import { normalizeOwnerOfflinePaymentMethod, offlineMethodFeeCents } from './_of
 import { isMissingServiceLocationColumn, parseServiceLocation } from '../_booking-location.js';
 import { buildCustomerConsentRecord, validateCustomerLegalConsent } from '../_legal-consent.js';
 import { chicagoDateIso, getServiceCallZone, isAutomaticDispatchZip } from '../_source-of-truth.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { appointmentTimestampMs, formatAppointmentDate } from '../booking/_appt-date.js';
 import { validateBookingWindowDate } from '../booking/_booking-window.js';
 import { sendRebookPaymentEmail } from '../booking/_rebook-payment-email.js';
@@ -294,7 +295,7 @@ export default async function handler(req, res) {
     insertPayload.call_zone = rebookCallZone;
     insertPayload.dispatch_paused = true;
     insertPayload.dispatch_status = 'payment_hold';
-    insertPayload.needs_manual_dispatch = !isAutomaticDispatchZip(serviceLocation.zip);
+    insertPayload.needs_manual_dispatch = !isAutomaticDispatchZip(serviceLocation.zip, await loadAutomaticDispatchMarkets(sb));
   }
 
   let { data: saved, error: insertErr } = await sb

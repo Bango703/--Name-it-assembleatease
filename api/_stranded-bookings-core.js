@@ -115,10 +115,11 @@ export function strandedReason(booking) {
   if (dispatch === 'manual_required') {
     return 'Automatic dispatch gave up and flagged this for manual assignment. It is still unassigned.';
   }
-  // Set when the booking is created outside the automatic-dispatch area;
-  // dispatch never ran, so it did not give up.
+  // Automatic dispatch is not on for the address (off by default, or switched
+  // off by the owner: api/_dispatch-areas.js), or the owner took the job over.
+  // Dispatch did not give up.
   if (booking?.needs_manual_dispatch) {
-    return 'It is outside the automatic dispatch area, so it needs assigning by hand. It is still unassigned.';
+    return 'It is waiting for you to assign an Easer; automatic dispatch is not sending offers for it. It is still unassigned.';
   }
   if (booking?.dispatch_paused) {
     return 'Dispatch is paused on this booking and no Easer has been assigned.';
