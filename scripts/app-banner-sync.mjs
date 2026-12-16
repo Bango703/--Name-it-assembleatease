@@ -11,7 +11,7 @@
 // are not valid UTF-8 come back unchanged apart from the tag.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_STORE } from '../api/_app-store.js';
+import { smartAppBannerTag as bannerTag } from '../api/_app-store.js';
 import { classifyPage, listHtmlPages } from './lib/page-governance.mjs';
 import { ROOT } from './lib/site-governance.mjs';
 
@@ -29,10 +29,6 @@ export function bannerAppFor(pagePath) {
   if (CUSTOMER_TYPES.has(type)) return 'customer';
   if (EASER_TYPES.has(type)) return 'easer';
   return null;
-}
-
-export function bannerTag(app) {
-  return `<meta name="apple-itunes-app" content="app-id=${APP_STORE[app].id}">`;
 }
 
 const EXISTING = /[ \t]*<meta name="apple-itunes-app"[^>]*>\r?\n?/i;

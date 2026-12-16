@@ -1,6 +1,7 @@
 // One renderer for every blog article: the hand-written posts in
 // scripts/cleanup-blog-pages.mjs and the engine's posts (api/_blog-engine.js).
 // Same governed header, footer, consent banner, structured data and layout.
+import { smartAppBannerTag } from '../../api/_app-store.js';
 import { buildPublicCookieConsentBlock } from './public-consent.mjs';
 import { buildPublicFooterBlock } from './public-footer.mjs';
 import { buildPublicNavBlock } from './public-nav.mjs';
@@ -77,6 +78,7 @@ export function renderBlogArticle(post, content, { related = [], defaultModified
 <meta charset="UTF-8"/>
 <title>${esc(fitTitle(post.title))}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
+${smartAppBannerTag('customer')}
 <meta name="description" content="${esc(metaDescription)}"/>
 <meta name="robots" content="index,follow,max-image-preview:large"/>
 <link rel="stylesheet" href="/assets/css/marketing.css"/>
@@ -111,7 +113,7 @@ ${nav()}<main id="main-content">
     <div class="blog-hero-copy">
       <a href="/blog" class="page-back">Back to Blogs</a>
       <span class="guide-meta">${esc(post.tag)}</span>
-      <h1 class="page-title">${esc(post.title)}</h1>
+      <h1 class="page-title">${esc(post.heading || post.title)}</h1>
       <p class="page-desc">${esc(post.description)}</p>
       <p class="blog-byline">By AssembleAtEase Editorial Team <span aria-hidden="true">&middot;</span> Updated <time datetime="${modifiedDate}">${modifiedLabel}</time> <span aria-hidden="true">&middot;</span> ${readTime} min read</p>
     </div>
@@ -207,10 +209,21 @@ export function esc(value) {
     .replace(/"/g, '&quot;');
 }
 
+/**
+ * The light version of a site photo for an index card: every photo an article can
+ * use has a 640px WebP beside it (scripts/test-blog-index-layout.mjs). Photos that
+ * are already small, and uploaded job photos, are used as they are.
+ */
+export function cardPhoto(image) {
+  const site = String(image || '').match(/^\/images\/(.+?)(?:-(\d{3,4})\.webp|\.(?:jpe?g|png))$/);
+  if (!site || (site[2] && Number(site[2]) <= 640)) return image;
+  return `/images/${site[1]}-640.webp`;
+}
+
 /** The blog index card for one article (blog/index.html). */
 export function guideCard(post) {
   return `      <a href="/blog/${post.slug}" class="guide-card">
-        <span class="guide-thumb"><img src="${post.image}" alt="${esc(post.alt)}" loading="lazy" width="300" height="300"></span>
-        <span><span class="guide-meta">${esc(post.tag)}</span><span class="guide-title">${esc(post.title)}</span><span class="guide-copy">${esc(post.description)}</span><span class="guide-link">Read blog</span></span>
+        <span class="guide-thumb"><img src="${post.cardImage || cardPhoto(post.image)}" alt="${esc(post.alt)}" loading="lazy" width="640" height="427"></span>
+        <span><span class="guide-title">${esc(post.title)}</span><span class="guide-copy">${esc(post.description)}</span><span class="guide-link">Read blog</span></span>
       </a>`;
 }
