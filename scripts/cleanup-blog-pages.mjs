@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'node:url';
+import { smartAppBannerTag } from '../api/_app-store.js';
 import { renderBlogArticle, guideCard, headingId, wordCount, formatDate, nav, footer, cookieBanner, promoScript, esc } from './lib/blog-article-page.mjs';
 import { fitTitle } from './lib/seo-title.mjs';
 
@@ -107,8 +108,8 @@ const posts = [
     slug: 'wayfair-furniture-assembly-austin',
     title: 'Wayfair Furniture Assembly in Austin',
     tag: 'Furniture assembly',
-    image: '/images/real-furniture-dresser-white.png',
-    alt: 'White dresser assembled with aligned drawers and hardware',
+    image: '/images/real-outdoor-patio-gray.jpg',
+    alt: 'Gray wicker patio set with a loveseat, two chairs and a glass table, assembled on a patio',
     serviceUrl: '/book?service=Furniture+Assembly',
     cta: 'Book Wayfair Assembly',
     description: 'How Wayfair assembly compares with a local Austin setup visit.',
@@ -123,6 +124,7 @@ const posts = [
     title: 'Bed Frame Assembly in Austin TX',
     tag: 'Furniture assembly',
     image: '/images/real-furniture-bed-paneled.png',
+    cardImage: '/images/real-furniture-bed-paneled-400.webp',
     alt: 'Paneled bed frame assembled and ready for a mattress',
     serviceUrl: '/book?service=Furniture+Assembly',
     cta: 'Book Bed Assembly',
@@ -165,7 +167,8 @@ const posts = [
   },
   {
     slug: 'smart-home-installation-austin',
-    title: 'Smart Home Installation in Austin',
+    title: 'Austin Smart Home Setup Checklist',
+    heading: 'Austin Smart Home Setup: What to Check Before You Book',
     tag: 'Smart home',
     image: '/images/real-smarthome-doorbell-vivint.png',
     alt: 'Installed smart video doorbell beside a front door',
@@ -575,16 +578,23 @@ const contentBySlug = {
 // Articles written by the blog engine (api/_blog-engine.js) live as data in
 // blog/data/<slug>.json, so a full regeneration keeps them and the index lists them.
 const engineDataDir = join(blogDir, 'data');
+const enginePosts = [];
 if (existsSync(engineDataDir)) {
   for (const file of readdirSync(engineDataDir).filter((name) => name.endsWith('.json')).sort()) {
     const data = JSON.parse(readFileSync(join(engineDataDir, file), 'utf8'));
     if (!data?.post?.slug || !data?.content) throw new Error(`Invalid blog engine data: ${file}`);
     posts.push(data.post);
+    enginePosts.push(data.post);
     contentBySlug[data.post.slug] = data.content;
   }
 }
 
 const bySlug = new Map(posts.map((post) => [post.slug, post]));
+
+// The order cards appear in: engine articles newest first, as the engine adds
+// them, then the hand-written ones.
+enginePosts.sort((a, b) => contentBySlug[b.slug].published.localeCompare(contentBySlug[a.slug].published) || a.slug.localeCompare(b.slug));
+export const indexOrder = [...enginePosts, ...posts.filter((post) => !enginePosts.includes(post))];
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const selected = process.argv.slice(2).filter((arg) => arg.startsWith('--post=')).map((arg) => arg.slice(7));
@@ -594,7 +604,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     const html = process.argv.includes('--content-only') ? refreshPostContent(readFileSync(path, 'utf8'), post.slug) : renderPost(post);
     writeFileSync(path, html, 'utf8');
   }
-  if (!selected.length) writeFileSync(join(blogDir, 'index.html'), renderIndex(posts), 'utf8');
+  if (!selected.length) writeFileSync(join(blogDir, 'index.html'), renderIndex(posts, indexOrder), 'utf8');
 }
 
 // Keep approved nav/footer/scripts when refreshing an existing article.
@@ -616,12 +626,12 @@ function renderPost(post) {
   return renderBlogArticle(post, contentBySlug[post.slug], { related: relatedLinksFor(post), defaultModified: MODIFIED_DATE });
 }
 
-function renderIndex(allPosts) {
+function renderIndex(allPosts, cardPosts) {
   const card = guideCard;
   const groups = [
-    { id: 'furniture-guides', eyebrow: 'Furniture assembly', title: 'Furniture and storage', description: 'Compare scope, preparation, pricing factors, and safe setup for common furniture projects.', posts: allPosts.filter((post) => post.tag === 'Furniture assembly') },
-    { id: 'tv-guides', eyebrow: 'TV mounting', title: 'TV mounting and media setup', description: 'Plan the wall, mount, viewing position, cords, rental rules, and outdoor conditions before drilling.', posts: allPosts.filter((post) => post.tag === 'TV mounting' || post.tag === 'Outdoor installs') },
-    { id: 'home-guides', eyebrow: 'Home setup', title: 'Move-in, smart home, and custom projects', description: 'Organize the full job, understand availability, and share the details needed for a useful quote.', posts: allPosts.filter((post) => !['Furniture assembly', 'TV mounting', 'Outdoor installs'].includes(post.tag)) },
+    { id: 'furniture-guides', eyebrow: 'Furniture assembly', title: 'Furniture and storage', description: 'Compare scope, preparation, pricing factors, and safe setup for common furniture projects.', posts: cardPosts.filter((post) => post.tag === 'Furniture assembly') },
+    { id: 'tv-guides', eyebrow: 'TV mounting', title: 'TV mounting and media setup', description: 'Plan the wall, mount, viewing position, cords, rental rules, and outdoor conditions before drilling.', posts: cardPosts.filter((post) => post.tag === 'TV mounting' || post.tag === 'Outdoor installs') },
+    { id: 'home-guides', eyebrow: 'Home setup', title: 'Move-in, smart home, and custom projects', description: 'Organize the full job, understand availability, and share the details needed for a useful quote.', posts: cardPosts.filter((post) => !['Furniture assembly', 'TV mounting', 'Outdoor installs'].includes(post.tag)) },
   ];
   const groupHtml = groups.map((group) => `
       <section class="guide-group" id="${group.id}" aria-labelledby="${group.id}-title">
@@ -651,6 +661,7 @@ ${group.posts.map(card).join('\n')}
 <meta charset="UTF-8"/>
 <title>Home Setup Guides: Assembly, Mounting and More</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
+${smartAppBannerTag('customer')}
 <meta name="description" content="Practical guides for furniture assembly, TV mounting, smart-home setup, move-ins, and custom projects, with pricing and preparation advice."/>
 <meta name="robots" content="index,follow,max-image-preview:large"/>
 <link rel="stylesheet" href="/assets/css/marketing.css"/>
@@ -694,17 +705,19 @@ ${nav('/blog')}<main id="main-content">
           <h2 class="guides-heading">Understand the job before you book.</h2>
           <p class="guides-intro">These guides are organized around real customer decisions: scope, preparation, price factors, property rules, and what to share before a visit.</p>
         </div>
-        <a href="/book" class="guides-head-link">Book a service</a>
       </div>
-      <div class="guides-category-row" aria-label="Guide categories">
-        <a href="#furniture-guides" class="guide-filter">Furniture assembly</a>
-        <a href="#tv-guides" class="guide-filter">TV mounting</a>
-        <a href="#home-guides" class="guide-filter">Home setup</a>
-        <a href="/locations" class="guide-filter">Texas service areas</a>
+      <div class="guides-toolbar">
+        <div class="guides-category-row" aria-label="Guide categories">
+          <a href="#furniture-guides" class="guide-filter">Furniture assembly</a>
+          <a href="#tv-guides" class="guide-filter">TV mounting</a>
+          <a href="#home-guides" class="guide-filter">Home setup</a>
+          <a href="/locations" class="guide-filter">Texas service areas</a>
+        </div>
+        <a href="/book" class="guides-head-link">Book a service</a>
       </div>
       <section class="guide-featured" aria-labelledby="statewide-guide-title">
       <a href="/blog/texas-furniture-assembly-home-setup-guide" class="guide-card guide-card-featured">
-        <span class="guide-thumb"><img src="/images/service-furniture-assembly.jpg" alt="Professional furniture assembly and home setup in Texas" loading="lazy" width="300" height="300"></span>
+        <span class="guide-thumb"><img src="/images/service-furniture-assembly.jpg" alt="Professional furniture assembly and home setup in Texas" width="1200" height="800"></span>
         <span><span class="guide-meta">Current service area</span><span class="guide-title" id="statewide-guide-title">Texas Furniture Assembly and Home Setup Guide</span><span class="guide-copy">Plan assembly, TV mounting, fitness equipment, outdoor setup, and move-in projects across Texas, with availability confirmed by address.</span><span class="guide-link">Read statewide guide</span></span>
       </a>
       </section>

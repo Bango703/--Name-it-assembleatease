@@ -210,7 +210,7 @@ export function validateArticleData(raw, { allowedPrices = [] } = {}) {
 }
 
 // Real and service photos per catalog service, most authentic first.
-const STATIC_PHOTOS = {
+export const STATIC_PHOTOS = {
   'Furniture Assembly': ['/images/real-furniture-dresser-wood.jpg', '/images/real-furniture-dresser-white-1200.webp', '/images/real-furniture-bed-paneled-400.webp', '/images/service-furniture-assembly.jpg'],
   'Mounting & Hanging': ['/images/real-tv-mount-console.jpg', '/images/real-tv-dawg-days.jpg', '/images/real-tv-setup-console.jpg', '/images/work-tv-mounting.jpg', '/images/service-tv-mounting.jpg'],
   'Smart Home': ['/images/real-smarthome-doorbell-adt.jpg', '/images/real-smarthome-doorbell-vivint-1024.webp', '/images/work-smart-home.jpg', '/images/service-smart-home.jpg'],

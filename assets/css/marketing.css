@@ -175,7 +175,7 @@ body.nav-open #cookie-banner{display:none}
 @media (hover: hover) and (pointer: fine){.guide-card:hover{border-color:var(--cyan-mid);box-shadow:0 8px 22px rgba(2,32,43,0.07);transform:translateY(-1px)}}
 .guide-card > span:last-child{display:block;min-width:0}
 .guide-thumb{width:82px;height:82px;border-radius:7px;overflow:hidden;background:#e5eef2}
-.guide-thumb img{width:100%;height:100%;display:block;object-fit:contain;object-position:center center;background:#eef8fb}
+.guide-thumb img{width:100%;height:100%;display:block;object-fit:cover;object-position:center center}
 .guide-meta{display:block;font-size:0.68rem;font-weight:800;text-transform:uppercase;letter-spacing:0.08em;color:var(--cyan-dark);margin-bottom:0.25rem}
 .guide-title{display:block;font-size:0.98rem;font-weight:800;line-height:1.32;color:var(--ink);margin:0 0 0.22rem;overflow-wrap:break-word}
 .guide-copy{display:block;font-size:0.82rem;line-height:1.55;color:var(--muted);margin:0;overflow-wrap:break-word}
@@ -240,11 +240,43 @@ body.nav-open #cookie-banner{display:none}
 .article-short p{font-size:1rem;line-height:1.78}
 .article-short .article-cta{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-radius:8px;background:#eefcff;border:1px solid var(--cyan-mid);padding:1rem;margin-top:1.7rem;text-align:left}
 .article-short .article-cta strong{font-size:0.96rem;color:var(--ink);line-height:1.4}
-.guide-featured{margin:0 0 2.5rem}
-.guide-card.guide-card-featured{max-width:760px;grid-template-columns:140px minmax(0,1fr);padding:1rem;background:linear-gradient(135deg,#f2fcff 0%,#fff 70%);border-color:var(--cyan-mid)}
-.guide-card-featured .guide-thumb{width:140px;height:110px}
-.guide-card-featured .guide-title{font-size:1.12rem}
+.guides-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem 1rem;margin:0 0 1.2rem}
+.guides-toolbar .guides-category-row{margin:0}
+.guide-featured{margin:0 0 2.75rem}
+.guide-card.guide-card-featured{grid-template-columns:minmax(0,1fr);gap:0;padding:0;overflow:hidden;border-radius:12px;background:linear-gradient(135deg,#f2fcff 0%,#fff 70%);border-color:var(--cyan-mid)}
+.guide-card-featured .guide-title{font-family:var(--font-display);font-weight:400;font-size:clamp(1.35rem,2.4vw,1.9rem);line-height:1.18;margin-bottom:0.5rem}
+.guide-card-featured .guide-copy{font-size:0.92rem;max-width:52ch}
+.guide-card-featured > span:last-child{padding:1.15rem 1.1rem 1.25rem}
 .guide-group{margin:0 0 3.2rem;scroll-margin-top:88px}
+/* Blogs page cards: the photo fills the top of the card. */
+.guide-group .guide-card{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);align-items:stretch;gap:0;min-height:0;padding:0;overflow:hidden;border-radius:12px}
+.guide-group .guide-thumb,.guide-card-featured .guide-thumb{position:relative;width:100%;height:auto;aspect-ratio:3/2;border-radius:0}
+.guide-group .guide-thumb img,.guide-card-featured .guide-thumb img{position:absolute;inset:0}
+.guide-group .guide-card > span:last-child{display:flex;flex-direction:column;align-items:flex-start;padding:0.9rem 0.95rem 1rem}
+.guide-group .guide-title{text-wrap:balance}
+.guide-group .guide-link{margin-top:auto;padding-top:0.6rem}
+/* Every row ends full for any number of articles: the weekly writer adds them one
+   at a time. Leftover cards make the first row: one full width, two halves or three
+   thirds, then rows of four. A wide card is photo beside text, never a mixed row. */
+@media(min-width:681px){
+  .guide-group .guides-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;overflow:visible;padding:0}
+  .guide-card.guide-card-featured{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}
+  .guide-card-featured .guide-thumb{aspect-ratio:auto;min-height:250px;height:100%}
+  .guide-card-featured > span:last-child{padding:1.75rem 2rem}
+}
+@media(min-width:681px) and (max-width:999px){
+  .guide-group .guide-card:first-child:nth-last-child(odd){grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
+}
+@media(min-width:1000px){
+  .guide-group .guides-grid{grid-template-columns:repeat(12,minmax(0,1fr))}
+  .guide-group .guide-card{grid-column:span 3}
+  .guide-group .guide-card:first-child:nth-last-child(4n+3),
+  .guide-group .guide-card:nth-child(2):nth-last-child(4n+2),
+  .guide-group .guide-card:nth-child(3):nth-last-child(4n+1){grid-column:span 4}
+  .guide-group .guide-card:first-child:nth-last-child(4n+2),
+  .guide-group .guide-card:nth-child(2):nth-last-child(4n+1){grid-column:span 6;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
+  .guide-group .guide-card:first-child:nth-last-child(4n+1){grid-column:1/-1;grid-template-columns:minmax(0,5fr) minmax(0,6fr);grid-template-rows:minmax(0,1fr)}
+}
 .guide-group-head{display:flex;align-items:end;justify-content:space-between;gap:1rem;margin:0 0 1rem;padding-bottom:0.85rem;border-bottom:1px solid var(--border)}
 .guide-group-head h2{margin:0.15rem 0 0.25rem;font-family:var(--font-display);font-size:clamp(1.45rem,3vw,2rem);line-height:1.2;color:var(--ink)}
 .guide-group-head p{max-width:650px;margin:0;color:var(--muted);font-size:0.88rem;line-height:1.6}
@@ -285,8 +317,8 @@ body.nav-open #cookie-banner{display:none}
   .article p{max-width:100%}
   .article-modern .article-cta{display:block}
   .article-modern .article-cta .btn{width:100%;margin-top:0.9rem}
-  .guide-card-featured{grid-template-columns:1fr;max-width:none}
-  .guide-card-featured .guide-thumb{width:100%;height:160px}
+  .guide-group .guides-grid{padding-left:1rem;padding-right:1rem;scroll-padding-left:1rem;scroll-padding-right:1rem}
+  .guide-group .guide-card{scroll-snap-align:start}
   .guide-group{margin-bottom:2.35rem}
   .article-short .article-cta{display:block}
   .article-short .article-cta .btn{width:100%;margin-top:0.8rem}

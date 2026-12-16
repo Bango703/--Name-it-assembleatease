@@ -19,6 +19,11 @@ export const APP_STORE = Object.freeze({
   }),
 });
 
+/** Apple's Smart App Banner tag for a page's <head>, right after the viewport tag. */
+export function smartAppBannerTag(app) {
+  return `<meta name="apple-itunes-app" content="app-id=${APP_STORE[app].id}">`;
+}
+
 export const APP_STORE_BADGE_SVG = '/images/badges/download-on-the-app-store.svg';
 // Email clients do not show SVG.
 export const APP_STORE_BADGE_PNG = 'https://www.assembleatease.com/images/badges/download-on-the-app-store.png';
