@@ -1,4 +1,4 @@
-import { loadPostjobSuppressions, canSendPostjobMessage } from './_postjob-notifications.js';
+import { POSTJOB_GATE_FIELDS, loadPostjobSuppressions, canSendPostjobMessage } from './_postjob-notifications.js';
 import { bookingsWithOpenCase } from './_review-email.js';
 import { ruleFor } from './_announcements.js';
 import { ASSEMBLECASH } from './_assemblecash.js';
@@ -82,7 +82,7 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
       const bookingId = row.booking_id || meta.bookingId || booking?.id;
       if (!bookingId) return { ok: false, reason: 'postjob_booking_missing' };
       const { data: current, error } = await sb.from('bookings')
-        .select('id,status,customer_email,completed_at,return_visit_required,is_test_booking,review_request_count')
+        .select('id,status,customer_email,completed_at,return_visit_required,is_test_booking,review_request_count,' + POSTJOB_GATE_FIELDS)
         .eq('id', bookingId).maybeSingle();
       if (error) throw error;
       if (!current) return { ok: false, reason: 'postjob_booking_missing' };

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 import { toEaserEarningDto } from '../api/assembler/_earnings.js';
+import { PAYOUT_PAUSE_CATEGORIES } from '../api/_payout-pause.js';
 import { toPublicEaserReadiness } from '../api/assembler/readiness.js';
 import { publicReadinessError } from '../api/_easer-readiness.js';
 
@@ -36,7 +37,15 @@ const allowedPublicCodes = new Set([
 ]);
 const internalLanguage = /owner|admin|internal|dispatch|finance|operations|payment verification|payment collection|manual review|stripe|reconcil|reported job issue|release this earning/i;
 
-for (const holdCode of holdCodes) {
+// Each ground an owner pause can name (api/_payout-pause.js), plus a pause
+// with no ground recorded. The Easer is shown the ground, never the owner's
+// note, and never internal words.
+const pauseFixtures = [...PAYOUT_PAUSE_CATEGORIES.map(c => c.key), null].map(category => ({
+  holdCode: 'owner_payout_paused',
+  category,
+}));
+const OWNER_NOTE = 'Owner note: Luis said the frame was fine; check the call recording before deciding.';
+for (const { holdCode, category } of [...holdCodes.map(holdCode => ({ holdCode, category: null })), ...pauseFixtures]) {
   const earning = toEaserEarningDto({
     bookingId: '11111111-1111-4111-8111-111111111111',
     ref: 'AAE-PUBLIC01',
@@ -47,8 +56,11 @@ for (const holdCode of holdCodes) {
     payoutMode: 'manual',
     payoutDisposition: 'on_hold',
     payoutHoldCodes: [holdCode],
+    payoutPauseCategory: category,
+    payoutHoldReasons: [OWNER_NOTE],
   });
   assert.ok(allowedPublicCodes.has(earning.payout.status_code), `${holdCode} must map to a public status code`);
+  assert.ok(!JSON.stringify(earning).includes('Luis'), `${holdCode} must never carry the owner's note to the Easer`);
   assert.doesNotMatch(earning.payout.status_label, internalLanguage, `${holdCode} leaked through its label`);
   assert.doesNotMatch(earning.payout.status_message, internalLanguage, `${holdCode} leaked through its message`);
 }
@@ -139,6 +151,8 @@ const [
 
 assert.match(rules, /## External-Facing Copy Boundary/);
 assert.match(rules, /Detailed internal reasons[\s\S]*belong in owner APIs, owner dashboards, audit logs/);
+// The one exception (Contractor Agreement 3.10) is written down where the rule is.
+assert.match(rules, /Contractor Agreement 3\.10[\s\S]*never shows the owner's private note/);
 
 for (const [name, source] of [
   ['Easer Jobs', jobsPage],

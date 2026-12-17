@@ -27,8 +27,9 @@ export function callerWords(description) {
 //   - a text only when the number belongs to a customer or Easer on record;
 //   - only a ROUTINE category the records fully answer (an Easer: job details,
 //     using the app, thanks);
-//   - never when the message touches money, cancelling, damage, safety or a
-//     complaint (HARD_STOP), whatever the model decided;
+//   - never when the message or the reply touches money, an Easer's pay or a
+//     hold on it, cancelling, damage, safety, a complaint, or work done wrong
+//     (HARD_STOP), whatever the model decided;
 //   - never when the reply carries a price, a link, a phone number, an email,
 //     internal words, or a justification (draftProblems);
 //   - automatic sending is on unless AI_AUTO_REPLY_ENABLED=false. Everything
@@ -79,9 +80,12 @@ export const AI_CASE_PRIORITIES = Object.freeze(['low', 'normal', 'high', 'urgen
 /** Added to every reply that sends without the owner. */
 export const AUTO_REPLY_NOTE = 'Automated reply. Reply here to reach our team.';
 
-// Words in the customer's own message that keep a reply with the owner, even
-// if the model called it routine.
-const HARD_STOP = /\b(refund\w*|charg(?:e|ed|es|ing)|money|pay(?:ment|ing|s)?|paid|payouts?|price\w*|cost\w*|fees?|discount\w*|coupon\w*|credit|cancel\w*|damag\w*|broke|broken|scratch\w*|dent\w*|leak\w*|injur\w*|hurt|unsafe|danger\w*|police|lawyer|attorney|sue|lawsuit|complain\w*|scam\w*|fraud\w*|rude|angry|upset|terrible|awful|worst|cash|venmo|zelle|paypal|cash ?app|bbb|chargeback|dispute\w*)\b/i;
+// Words in the customer's own message, or in the drafted reply, that keep it
+// with the owner, even if the model called it routine. The quality words were
+// added after AAE-JMVJPSQXFJ (2026-12-17): "not assembled correctly ... take it
+// apart and re do it" matched none of the others. The hold words keep the AI
+// from answering an Easer about a held payout.
+const HARD_STOP = /\b(refund\w*|charg(?:e|ed|es|ing)|money|pay(?:ment|ing|s)?|paid|payouts?|earn(?:ed|ing|ings)?|hold|held|paus\w*|price\w*|cost\w*|fees?|discount\w*|coupon\w*|credit|cancel\w*|damag\w*|broke|broken|scratch\w*|dent\w*|leak\w*|injur\w*|hurt|unsafe|danger\w*|police|lawyer|attorney|sue|lawsuit|complain\w*|scam\w*|fraud\w*|rude|angry|upset|unhappy|disappoint\w*|terrible|awful|worst|wrong|incorrect\w*|correctly|re[- ]?do(?:ne|ing)?|apart|loose|wobbl\w*|crooked|uneven|unstable|missing|fix(?:ed|ing)?|warrant\w*|guarantee\w*|cash|venmo|zelle|paypal|cash ?app|bbb|chargeback|dispute\w*)\b/i;
 
 export function hardStopIn(text) {
   const match = String(text || '').match(HARD_STOP);
@@ -128,6 +132,8 @@ export function routineDecision({ kind, audience, category, answerableFromRecord
   if (!answerableFromRecord) reasons.push('The records do not fully answer it.');
   const stop = hardStopIn(inbound);
   if (stop) reasons.push(`The message mentions "${stop}".`);
+  const replyStop = hardStopIn(reply);
+  if (replyStop) reasons.push(`The reply mentions "${replyStop}".`);
   reasons.push(...draftProblems(reply, { customerFacing: audience === 'customer' }));
   return { routine: reasons.length === 0, reasons };
 }

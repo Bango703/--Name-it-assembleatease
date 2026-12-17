@@ -62,7 +62,7 @@ export default async function handler(req, res) {
     // to lose supply, and supply is the platform's only real constraint.
     const { data: owedRows } = await sb
       .from('bookings')
-      .select('ref, status, assembler_name, assembler_due, easer_bonus_cents, easer_reimbursement_cents, completed_at').eq('is_test_booking', false)
+      .select('ref, status, assembler_name, assembler_due, easer_bonus_cents, easer_reimbursement_cents, completed_at, payout_paused_at').eq('is_test_booking', false)
       .eq('status', 'completed')
       .eq('payout_status', 'pending')
       .not('assembler_id', 'is', null);
@@ -70,6 +70,8 @@ export default async function handler(req, res) {
       ref: r.ref,
       who: r.assembler_name || 'Easer',
       cents: easerPayoutDueCents(r),
+      // Owed, but held by the owner's own pause (api/_payout-pause.js).
+      paused: Boolean(r.payout_paused_at),
       daysWaiting: r.completed_at
         ? Math.floor((Date.now() - new Date(r.completed_at).getTime()) / 86400000)
         : null,
@@ -189,7 +191,7 @@ function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCo
       <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#9a3412">You owe ${owed.length} Easer payout${owed.length === 1 ? '' : 's'} &mdash; $${(owedTotalCents / 100).toFixed(2)}</p>
       <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#7c2d12">
         ${owed.slice(0, 8).map(r => `<tr>
-          <td style="padding:3px 0">${esc(r.who)} &bull; ${esc(r.ref)}</td>
+          <td style="padding:3px 0">${esc(r.who)} &bull; ${esc(r.ref)}${r.paused ? ' &bull; <strong>Paused by you</strong>' : ''}</td>
           <td style="padding:3px 0;text-align:right;font-weight:600">$${(r.cents / 100).toFixed(2)}${r.daysWaiting != null ? ` <span style="font-weight:400">(${r.daysWaiting}d)</span>` : ''}</td>
         </tr>`).join('')}
       </table>

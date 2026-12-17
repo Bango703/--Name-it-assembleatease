@@ -77,6 +77,14 @@ console.log('PASS flags: drafts need a key; automatic replies are on unless AI_A
   assert.equal(routineDecision({ ...easerOk, inbound: 'When do I get my payout?' }).routine, false, 'pay questions wait');
   assert.equal(hardStopIn('please call the police'), 'police');
   assert.equal(hardStopIn('What time is my appointment?'), null);
+  // AAE-JMVJPSQXFJ, 2026-12-17: a quality complaint with none of the money words.
+  assert.ok(hardStopIn('Our technician spent almost 2 days putting our equipment together and it is not assembled correctly. My husband will need to take it apart and re do it.'),
+    'a report that the work was done wrong waits for the owner');
+  assert.equal(routineDecision({ ...easerOk, category: 'app_help', inbound: 'When are my earnings sent?' }).routine, false, 'an Easer asking about earnings waits');
+  assert.equal(routineDecision({ ...easerOk, category: 'app_help', inbound: 'Where do I see this job?', reply: 'Your payout for this job is on hold.' }).routine, false,
+    'a reply that talks about a hold waits for the owner');
+  assert.equal(hardStopIn('I live in an apartment on the third floor'), null, 'apart matches the word, not apartment');
+  assert.equal(hardStopIn('Can you install a light fixture?'), null, 'fix matches fix, fixed and fixing, not fixture');
   assert.deepEqual(draftProblems('Thanks, see you tomorrow.'), []);
   assert.deepEqual(findCustomerLanguageViolations(AUTO_REPLY_NOTE), [], 'the automated-reply line is customer language');
   for (const key of Object.keys(AI_ROUTINE_CATEGORIES)) assert.ok(AI_CATEGORIES[key]);

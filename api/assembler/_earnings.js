@@ -1,3 +1,10 @@
+import { easerPauseMessage } from '../_payout-pause.js';
+
+// Contractor Agreement 3.10 (version 2026-10-18): "The Company will show the
+// reason for a hold in the Easer dashboard." The holds 3.10 names (a customer
+// report, a damage claim, a refund, a card dispute) state their ground in
+// plain words. The rest are our own bookkeeping and stay generic: the Easer
+// cannot act on them and we clear them ourselves.
 const HOLD_COPY = {
   offline_payment_not_verified: {
     code: 'on_hold',
@@ -22,27 +29,29 @@ const HOLD_COPY = {
   refund_review_incomplete: {
     code: 'on_hold',
     label: 'On Hold',
-    message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
+    message: 'The customer received a refund on this job. Your payout is on hold while we review it.',
   },
   damage_review_open: {
     code: 'on_hold',
     label: 'On Hold',
-    message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
+    message: 'A damage report on this job is being reviewed. Your payout is on hold until the review is finished.',
   },
   damage_review_incomplete: {
     code: 'on_hold',
     label: 'On Hold',
-    message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
+    message: 'A damage report on this job is being reviewed. Your payout is on hold until the review is finished.',
   },
   customer_dispute_open: {
     code: 'on_hold',
     label: 'On Hold',
-    message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
+    message: 'The customer disputed the card payment for this job. Your payout is on hold until the dispute is closed.',
   },
+  // The message comes from the ground the pause was placed for; see
+  // holdMessage below and api/_payout-pause.js.
   owner_payout_paused: {
     code: 'on_hold',
     label: 'On Hold',
-    message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
+    message: null,
   },
   financial_reconciliation_open: {
     code: 'on_hold',
@@ -104,6 +113,11 @@ function primaryHoldCode(codes = []) {
   return HOLD_PRIORITY.find(code => codes.includes(code)) || codes[0] || 'payment_review';
 }
 
+function holdMessage(code, row) {
+  if (code === 'owner_payout_paused') return easerPauseMessage(row.payoutPauseCategory);
+  return HOLD_COPY[code]?.message || null;
+}
+
 export function toEaserEarningDto(row = {}) {
   const rawPayoutStatus = String(row.payoutStatus || '').trim().toLowerCase();
   const holdCodes = Array.isArray(row.payoutHoldCodes) ? row.payoutHoldCodes.filter(Boolean) : [];
@@ -157,7 +171,17 @@ export function toEaserEarningDto(row = {}) {
     if (copy) {
       statusCode = copy.code;
       statusLabel = copy.label;
-      statusMessage = copy.message;
+      statusMessage = holdMessage(internalHoldCode, row) || statusMessage;
+    }
+    // A step only the Easer can take is never hidden behind another hold:
+    // the reason stays, and the step is added after it.
+    const steps = holdCodes
+      .filter(code => code !== internalHoldCode && HOLD_COPY[code]?.code === 'action_required')
+      .map(code => HOLD_COPY[code].message);
+    if (steps.length) {
+      statusCode = 'action_required';
+      statusLabel = 'Action Required';
+      statusMessage = [statusMessage, ...new Set(steps)].join(' ');
     }
   }
 
