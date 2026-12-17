@@ -11,6 +11,7 @@ import {
   reserveBookingFinancialOperation,
 } from '../booking/_financial-operation.js';
 import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
+import { isPayoutPaused } from '../_payout-pause.js';
 
 /**
  * GET /api/cron/release-payouts  — hourly.
@@ -41,6 +42,7 @@ const CONNECT_PAYOUT_RECHECK_FIELDS = [
   'damage_review_status', 'damage_claim_opened_at', 'damage_reviewed_at',
   'damage_reviewed_by', 'damage_review_notes', 'financial_operation_key',
   'financial_operation_type', 'financial_operation_started_at',
+  'payout_paused_at',
 ].join(', ');
 
 const ACTIVE_FINANCIAL_LOCK_MINUTES = 15;
@@ -62,11 +64,13 @@ export default async function handler(req, res) {
 
   const { data: pendingRows, error } = await sb
     .from('bookings')
-    .select('id, ref, status, assembler_id, assembler_name, assembler_due, cancellation_easer_due_cents, cancellation_easer_payout_status, easer_bonus_cents, easer_reimbursement_cents, completed_at, cancelled_at, payment_status, payout_status, payout_amount, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, stripe_dispute_id, stripe_dispute_status, paid_out_at, total_price, tax_amount, service_call_fee, amount_charged, refund_amount, is_deposit, deposit_amount, cancellation_fee, stripe_customer_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_transfer_id, assemblecash_redeemed_cents, gift_card_applied_cents, reschedule_count, rescheduled_at, easer_fee_snapshot_easer_id, easer_fee_pct_snapshot, easer_estimated_due_snapshot, evidence_requested_at, job_started_at, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at')
+    .select('id, ref, status, assembler_id, assembler_name, assembler_due, cancellation_easer_due_cents, cancellation_easer_payout_status, easer_bonus_cents, easer_reimbursement_cents, completed_at, cancelled_at, payment_status, payout_status, payout_amount, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, stripe_dispute_id, stripe_dispute_status, paid_out_at, total_price, tax_amount, service_call_fee, amount_charged, refund_amount, is_deposit, deposit_amount, cancellation_fee, stripe_customer_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_transfer_id, assemblecash_redeemed_cents, gift_card_applied_cents, reschedule_count, rescheduled_at, easer_fee_snapshot_easer_id, easer_fee_pct_snapshot, easer_estimated_due_snapshot, evidence_requested_at, job_started_at, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, payout_paused_at')
     .in('status', ['completed', 'cancelled'])
     .eq('payout_status', 'pending')
     .eq('payout_mode_snapshot', 'stripe_connect')
     .is('financial_reconciliation_required_at', null)
+    // An owner pause (api/_payout-pause.js) holds this Easer's money only.
+    .is('payout_paused_at', null)
     .order('completed_at', { ascending: true, nullsFirst: true })
     .limit(100);
 
@@ -91,6 +95,7 @@ export default async function handler(req, res) {
       );
     return dueCents > 0
       && paymentReady
+      && !isPayoutPaused(booking)
       && !(booking.stripe_dispute_id && !['won', 'warning_closed', 'prevented'].includes(String(booking.stripe_dispute_status || '').toLowerCase()))
       && booking.damage_review_status !== 'review_required'
       && eventAt
@@ -455,6 +460,9 @@ export async function verifyConnectPayoutReleaseState(sb, expected, operationKey
       || current.stripe_transfer_id
       || current.paid_out_at) {
     return { ok: false, reason: 'payout_already_changed' };
+  }
+  if (isPayoutPaused(current)) {
+    return { ok: false, reason: 'owner_payout_paused' };
   }
   if (!['not_required', 'resolved'].includes(current.damage_review_status)) {
     return { ok: false, reason: 'damage_review_hold' };
