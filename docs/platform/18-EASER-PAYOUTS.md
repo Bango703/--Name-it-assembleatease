@@ -33,3 +33,4 @@ Rules:
 - Stripe transfer is not the same as bank payout.
 - Payout retries require idempotency and provider reconciliation.
 - Manual adjustments require permission, reason, before/after values, and audit.
+- Owner pause (migration 138, `api/_payout-pause.js`): the owner can hold one booking's Easer payout with a written reason while a complaint is looked into. It stops the hourly Connect release and a manual payout record, and leaves the customer's payment, tax and platform fee unchanged. It can only be set before the money is sent; resuming returns the payout to the normal release schedule.

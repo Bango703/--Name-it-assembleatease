@@ -39,6 +39,11 @@ const HOLD_COPY = {
     label: 'On Hold',
     message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
   },
+  owner_payout_paused: {
+    code: 'on_hold',
+    label: 'On Hold',
+    message: "Your payout is temporarily on hold. We'll notify you when its status changes.",
+  },
   financial_reconciliation_open: {
     code: 'on_hold',
     label: 'On Hold',
@@ -78,6 +83,7 @@ const HOLD_COPY = {
 
 const HOLD_PRIORITY = [
   'customer_dispute_open',
+  'owner_payout_paused',
   'financial_reconciliation_open',
   'return_visit_open',
   'damage_review_open',

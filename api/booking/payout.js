@@ -2,6 +2,7 @@
 import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS, computeBookingFinancialSummary, easerPayoutDueCents } from '../_source-of-truth.js';
+import { payoutPauseBlock } from '../_payout-pause.js';
 import {
   deriveManualPayoutReadiness,
   hasVerifiedOfflineOwnerPayment,
@@ -61,6 +62,8 @@ export default async function handler(req, res) {
   if (booking.stripe_transfer_id) {
     return res.status(409).json({ error: 'A Stripe transfer already exists for this booking. Reconcile Stripe instead of recording a manual payout.' });
   }
+  const pauseBlock = payoutPauseBlock(booking);
+  if (pauseBlock) return res.status(409).json(pauseBlock);
   const disputeStatus = String(booking.stripe_dispute_status || '').toLowerCase();
   if (booking.stripe_dispute_id && !['won', 'warning_closed', 'prevented'].includes(disputeStatus)) {
     return res.status(409).json({

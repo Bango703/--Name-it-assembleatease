@@ -560,6 +560,12 @@
                 <div class="detail-section-title">Easer Accountability</div>
                 <div id="easer-issue-body" style="font-size:0.82rem;color:var(--soft)"></div>
               </div>
+              <!-- Pause one Easer payout (api/owner/payout-pause.js). Shown while
+                   pay is owed and not yet sent, or while it is paused. -->
+              <div id="payout-pause-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
+                <div class="detail-section-title">Easer Payout</div>
+                <div id="payout-pause-body" style="font-size:0.82rem;color:var(--soft)"></div>
+              </div>
               <div class="detail-actions" id="detail-actions"></div>
               </div>
 
@@ -3950,6 +3956,7 @@ window.intelQuick = intelQuick;
     renderActions(b);
     renderAssignSection(b);
     renderEaserIssueSection(b);
+    renderPayoutPauseSection(b);
     var dispatchTabButton = document.getElementById('detail-dispatch-tab');
     if (dispatchTabButton) {
       dispatchTabButton.style.display = quoteStage || (b.source === 'owner_manual' && b.status === 'completed') ? 'none' : '';
@@ -12931,6 +12938,77 @@ window.intelQuick = intelQuick;
     }
   }
   window.confirmEaserNoShow = confirmEaserNoShow;
+
+  // Pause one Easer payout while a problem is looked into (owner, 2026-12-17).
+  // The server decides (api/_payout-pause.js); this only shows the control where
+  // the server would accept it and renders the server's answer.
+  function payoutSent(b) {
+    var status = String((b.status === 'cancelled' ? (b.cancellation_easer_payout_status || b.payout_status) : b.payout_status) || '').toLowerCase();
+    return status === 'paid' || status === 'transferred' || !!b.stripe_transfer_id || !!b.paid_out_at;
+  }
+  function renderPayoutPauseSection(b) {
+    var section = document.getElementById('payout-pause-section');
+    var body = document.getElementById('payout-pause-body');
+    if (!section || !body) return;
+    var paused = !!b.payout_paused_at;
+    var owed = b.assembler_id && !payoutSent(b)
+      && (['arrived', 'in_progress', 'completed'].indexOf(b.status) !== -1
+        || (b.status === 'cancelled' && Number(b.cancellation_easer_due_cents || 0) > 0));
+    if (!paused && !owed) { section.style.display = 'none'; body.innerHTML = ''; return; }
+    section.style.display = '';
+    var who = esc(b.assembler_name || 'The Easer');
+    if (paused) {
+      body.innerHTML = '<div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;line-height:1.5;margin-bottom:0.6rem">'
+        + '<strong>Paused</strong> by you on ' + esc(formatDateTime(b.payout_paused_at)) + '. ' + who + ' is not paid until you resume it.'
+        + (b.payout_pause_reason ? '<div style="margin-top:0.35rem;color:#7c2d12">' + esc(b.payout_pause_reason) + '</div>' : '')
+        + '</div>'
+        + '<div id="payout-pause-form"><button class="btn" onclick="showPayoutPauseForm(\'' + esc(b.id) + '\',\'resume\')">Resume payout</button></div>';
+    } else {
+      body.innerHTML = '<div style="margin-bottom:0.5rem">Hold ' + who + '\'s pay on this job while you look into a problem. The customer\'s payment, tax and our fee do not change.</div>'
+        + '<div id="payout-pause-form"><button class="btn btn-amber" onclick="showPayoutPauseForm(\'' + esc(b.id) + '\',\'pause\')">Pause payout</button></div>';
+    }
+  }
+  function showPayoutPauseForm(bookingId, action) {
+    var box = document.getElementById('payout-pause-form');
+    if (!box) return;
+    var pause = action === 'pause';
+    box.innerHTML = '<label for="payout-pause-text" style="display:block;font-weight:600;color:var(--ink);margin-bottom:0.3rem">'
+      + (pause ? 'What happened? Only you see this.' : 'Note (optional). Only you see this.') + '</label>'
+      + '<textarea id="payout-pause-text" rows="3" maxlength="1000" style="width:100%;box-sizing:border-box;font:inherit;padding:0.5rem;border:1px solid var(--border);border-radius:8px"></textarea>'
+      + '<div id="payout-pause-error" role="alert" style="display:none;color:#b91c1c;margin-top:0.35rem"></div>'
+      + '<div style="display:flex;gap:0.5rem;margin-top:0.5rem">'
+      + '<button class="btn ' + (pause ? 'btn-amber' : 'btn-teal') + '" id="payout-pause-confirm">' + (pause ? 'Pause payout' : 'Resume payout') + '</button>'
+      + '<button class="btn" id="payout-pause-cancel">Cancel</button></div>';
+    var text = document.getElementById('payout-pause-text');
+    if (text) text.focus();
+    document.getElementById('payout-pause-cancel').onclick = function() {
+      var b = allBookings.find(function(x) { return x.id === bookingId; });
+      if (b) renderPayoutPauseSection(b);
+    };
+    document.getElementById('payout-pause-confirm').onclick = function() { submitPayoutPause(bookingId, action, this); };
+  }
+  async function submitPayoutPause(bookingId, action, button) {
+    var text = (document.getElementById('payout-pause-text') || {}).value || '';
+    var errEl = document.getElementById('payout-pause-error');
+    var label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Saving...';
+    try {
+      var payload = { bookingId: bookingId, action: action };
+      if (action === 'pause') payload.reason = text; else payload.note = text;
+      var r = await fetch('/api/owner/payout-pause', { method: 'POST', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(payload) });
+      var data = await r.json().catch(function() { return {}; });
+      if (!r.ok) throw new Error(data.error || 'The server did not say why. Nothing was changed.');
+      toast(data.message || 'Saved.', 'success');
+      await loadBookings(true);
+      if (selectedId) selectBooking(selectedId);
+    } catch (err) {
+      if (errEl) { errEl.textContent = err.message; errEl.style.display = ''; }
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }
+  window.showPayoutPauseForm = showPayoutPauseForm;
 
   // Owner-confirmed problems on a job: late arrival, workmanship, property damage.
   // The server checks the job state, counts the strikes and pauses at the limit
