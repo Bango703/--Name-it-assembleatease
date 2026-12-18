@@ -77,6 +77,11 @@ export default async function handler(req, res) {
       let outcome;
       if (row.channel === 'email' && payload.kind === 'email') {
         outcome = await sendEmail({ ...payload.original, meta: payload.meta });
+        // sendEmail refused before claiming the row (owner block list or the
+        // unsubscribe list): nothing will ever send it, so take it off the queue
+        // instead of re-picking it every run until it expires.
+        if (outcome?.ok && outcome.suppressed && outcome.reason === 'blocked') { await stop(row, 'Recipient is on the block list.'); continue; }
+        if (outcome?.ok && outcome.suppressed && outcome.reason === 'unsubscribed') { await stop(row, 'Recipient unsubscribed.'); continue; }
       } else if (row.channel === 'sms' && payload.kind === 'sms') {
         const sms = smsEligibility(recipient || {});
         if (!sms.ok || sms.phone !== payload.body.to) {

@@ -9,6 +9,7 @@ import {
   dailySendCap, isSendingWindow, chicagoDayStartIso, addBusinessDays, FOLLOW_UP_AFTER_BUSINESS_DAYS,
   OUTREACH_BRAKE, brakeReason, pickAcrossMetros,
 } from '../_outreach-facts.js';
+import { checkContactBlock, recordBlockedAttempt } from '../_contact-blocks.js';
 
 /**
  * GET /api/cron/partner-outreach — every 15 minutes.
@@ -258,7 +259,8 @@ export function createPartnerOutreach({
  * Send one drafted step. Claims the row first so two overlapping runs can
  * never send it twice; checks the opt-out list at the moment of sending.
  */
-export async function sendOne({ sb, config, send, message, now = () => Date.now() }) {
+export async function sendOne({ sb, config, send, message, now = () => Date.now(),
+  checkBlock = (client, email) => checkContactBlock(client, email, { ownerAddress: ownerEmail() }) }) {
   const partner = message.partner;
   const { data: claimed, error: claimError } = await sb.from('partner_outreach_messages')
     .update({ status: 'sending' }).eq('id', message.id).eq('status', 'draft').select('id');
@@ -271,6 +273,18 @@ export async function sendOne({ sb, config, send, message, now = () => Date.now(
     // Unknown opt-out status means no email: mailing someone who opted out cannot be undone.
     await sb.from('partner_outreach_messages').update({ status: suppressError ? 'draft' : 'skipped', error: suppressError ? 'Opt-out list unreadable' : 'Opted out or no address' }).eq('id', message.id);
     if (suppressed) await sb.from('partner_leads').update({ outreach_state: 'opted_out', opted_out_at: new Date(now()).toISOString() }).eq('id', partner.id);
+    return 'skipped';
+  }
+
+  // The owner's block list (api/_contact-blocks.js): no email, and the rest of
+  // this partner's sequence stops. Fails open, so a missing list never halts outreach.
+  const block = await checkBlock(sb, to);
+  if (block?.blocked) {
+    await sb.from('partner_outreach_messages').update({ status: 'skipped', error: 'Blocked sender' }).eq('id', message.id);
+    await sb.from('partner_outreach_messages').update({ status: 'skipped', error: 'Stopped: blocked sender' })
+      .eq('partner_id', partner.id).eq('direction', 'out').eq('status', 'draft');
+    await sb.from('partner_leads').update({ outreach_state: 'not_a_fit', next_touch_at: null, outreach_error: 'Blocked sender: on the owner block list.' }).eq('id', partner.id);
+    await recordBlockedAttempt(sb, { match: block.match, channel: 'outbound', path: 'partner_outreach' });
     return 'skipped';
   }
 

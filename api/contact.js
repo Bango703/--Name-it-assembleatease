@@ -2,6 +2,7 @@ import { getSupabase } from './_supabase.js';
 import { upsertContact, addNote } from './_hubspot.js';
 import { rateLimit } from './_ratelimit.js';
 import { sendEmail, ownerEmail, esc } from './_email.js';
+import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 import {
   OPERATION_CASE_SOURCES,
   OPERATION_CASE_TYPES,
@@ -13,6 +14,7 @@ import {
 } from './_operation-cases.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const RECEIVED_MESSAGE = 'Your message was saved. We will follow up using the contact information you provided.';
 const SITE = 'https://www.assembleatease.com';
 const LOGO = `${SITE}/images/logo.jpg`;
 
@@ -36,6 +38,15 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   let caseRef = buildOperationCaseRef('CS');
   let operationCase;
+
+  // A sender on the owner's block list (api/_contact-blocks.js) opens no case,
+  // gets no email, alerts nobody and reaches no CRM. The answer looks like any
+  // other success so the block is not revealed. The reference was never saved.
+  const block = await checkContactBlock(sb, payload.email, { ownerAddress: ownerEmail() });
+  if (block.blocked) {
+    await recordBlockedAttempt(sb, { match: block.match, channel: 'inbound', path: '/api/contact' });
+    return res.status(200).json(receivedResponse(caseRef, 'open'));
+  }
 
   // Durability comes first. Do not promise that a request was received until
   // its operational record and initial audit event exist in the database.
@@ -117,14 +128,18 @@ export default async function handler(req, res) {
     console.error('HubSpot contact error:', error?.message || error);
   });
 
-  const publicStatus = operationCasePublicStatus(operationCase.status, 'customer');
-  return res.status(200).json({
+  return res.status(200).json(receivedResponse(caseRef, operationCase.status));
+}
+
+function receivedResponse(ref, status) {
+  const publicStatus = operationCasePublicStatus(status, 'customer');
+  return {
     success: true,
-    ref: caseRef,
+    ref,
     status: publicStatus.code,
     statusLabel: publicStatus.label,
-    message: 'Your message was saved. We will follow up using the contact information you provided.',
-  });
+    message: RECEIVED_MESSAGE,
+  };
 }
 
 export function normalizeContactRequest(body = {}) {

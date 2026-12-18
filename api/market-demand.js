@@ -4,6 +4,7 @@ import { upsertContact, addNote } from './_hubspot.js';
 import { rateLimit } from './_ratelimit.js';
 import { sendEmail, ownerEmail, esc } from './_email.js';
 import { formatUsPhone, normalizeUsPhone } from './_phone.js';
+import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const ZIP_RE = /^\d{5}$/;
@@ -52,6 +53,14 @@ export default async function handler(req, res) {
   const payload = normalizeRequest(req.body || {});
   const validationError = validateRequest(payload);
   if (validationError) return res.status(400).json({ error: validationError });
+
+  // A sender on the owner's block list (api/_contact-blocks.js) gets the same
+  // silent success as a bot: nothing stored, emailed, or sent to the CRM.
+  const block = await checkContactBlock(getSupabase, payload.email, { ownerAddress: ownerEmail() });
+  if (block.blocked) {
+    await recordBlockedAttempt(getSupabase, { match: block.match, channel: 'inbound', path: '/api/market-demand' });
+    return botDropResponse(res);
+  }
 
   const sb = getSupabase();
   const requestRef = 'MR-' + Date.now().toString(36).toUpperCase() + '-' + randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();

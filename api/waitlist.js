@@ -4,6 +4,7 @@ import { getSupabase } from './_supabase.js';
 
 import { sendEmail, ownerEmail, esc } from './_email.js';
 import { formatUsPhone } from './_phone.js';
+import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 import { validateWaitlistInput, saveWaitlistRecord, WAITLIST_SOURCE } from './_waitlist-core.js';
 // One welcome email, two honest variants — see api/_waitlist-email.js.
 import { buildWaitlistEmail, WAITLIST_EMAIL_VARIANT } from './_waitlist-email.js';
@@ -20,6 +21,14 @@ export default async function handler(req, res) {
   const check = validateWaitlistInput(body);
   if (!check.ok) return res.status(400).json({ error: check.error });
   const { name, email, phone, city, state } = check.value;
+
+  // A sender on the owner's block list (api/_contact-blocks.js) is not saved,
+  // emailed, or sent to the CRM. The answer looks like any other success.
+  const block = await checkContactBlock(getSupabase, email, { ownerAddress: TO });
+  if (block.blocked) {
+    await recordBlockedAttempt(getSupabase, { match: block.match, channel: 'inbound', path: '/api/waitlist' });
+    return res.status(200).json({ success: true, status: 'pending', confirmationSent: true });
+  }
 
   const sName = esc(name);
   const sEmail = esc(email);

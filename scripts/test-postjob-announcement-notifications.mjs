@@ -6,6 +6,7 @@ import { isReminderDue } from '../api/_announcements.js';
 import { governedSend, describeGovernedRun } from '../api/_send-governor.js';
 import { normalizeEmail } from '../api/_broadcast.js';
 import { cleanAcquisitionAttribution } from '../api/_attribution.js';
+import { matchContactBlock } from '../api/_contact-blocks.js';
 
 // Execute the real cron/handler bodies with isolated in-memory persistence and
 // provider doubles. No environment file, network, live DB, or message is used.
@@ -287,6 +288,7 @@ for (const failedChannel of ['email', 'push']) {
   let ownerSuppressed = false;
   const { handler } = await loadHandler('api/business-inquiry.js', {
     createHash, ownerEmail: () => 'owner@example.com', escapeHtml: esc,
+    checkContactBlock: async () => ({ blocked: false, match: null, checked: true }), recordBlockedAttempt: async () => ({ ok: true }),
     rateLimit: async () => true, normalizeUsPhone: value => value, formatUsPhone: value => value,
     upsertContact: async () => null, addNote: async () => {},
     cleanAcquisitionAttribution, getSupabase: () => ({ from(table) {
@@ -409,6 +411,7 @@ for (const failedChannel of ['email', 'push']) {
   const messages = [];
   const { handler } = await loadHandler('api/owner/broadcast.js', {
     ...dependencies(sb), createHash, normalizeEmail, verifyOwner: () => true, governedSend, describeGovernedRun,
+    loadContactBlocks: async () => ({ blocks: [], checked: true, tableMissing: false }), matchContactBlock,
     sendEmail: async message => { messages.push(message); return outcome; },
   });
   const req = { method: 'POST', body: { audience: 'past_customers', subject: 'Assembly services', bodyHtml: '<p>Services</p>', testEmail: 'casey@example.com' } };

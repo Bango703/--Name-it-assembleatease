@@ -442,6 +442,7 @@
               </select>
             </label>
             <button type="button" class="btn c-sm" onclick="window.OwnerCases&amp;&amp;window.OwnerCases.findTestCases()">Find test cases</button>
+            <button type="button" class="btn c-sm" onclick="window.OwnerCases&amp;&amp;window.OwnerCases.toggleBlockedSenders()">Blocked senders</button>
           </div>
         </div>
 
@@ -450,6 +451,13 @@
              — have nothing to inherit from, so they need finding by hand. -->
         <div class="cases-sweep-row">
           <div id="cases-test-sweep"></div>
+        </div>
+
+        <!-- The owner's block list (api/_contact-blocks.js): addresses and
+             domains that open no cases and receive no email. Loaded only when
+             opened from the toolbar. -->
+        <div class="cases-blocks-row">
+          <div id="cases-blocked-senders"></div>
         </div>
 
         <div class="cases-grid">
@@ -5096,7 +5104,9 @@ window.intelQuick = intelQuick;
       });
       var d = await r.json();
       if (!r.ok || d.error) { errEl.textContent = d.error || 'The quote was not sent.'; errEl.style.display = ''; return; }
-      var warn = (d.warnings || []).indexOf('quote_approval_email_failed') !== -1 ? ' The quote was saved, but the email failed. Check the booking notifications before retrying.' : '';
+      var warn = (d.warnings || []).indexOf('quote_approval_email_blocked') !== -1
+        ? ' The quote was saved, but no email was sent: this address is blocked. Unblock it under Blocked senders to email them.'
+        : (d.warnings || []).indexOf('quote_approval_email_failed') !== -1 ? ' The quote was saved, but the email failed. Check the booking notifications before retrying.' : '';
       var told = d.easerNotice
         ? (d.easerNotice.reached ? ' The Easer was told by ' + d.easerNotice.channels.join(', ') + '.' : ' The Easer could not be told (no text, push or email went through).')
         : '';
