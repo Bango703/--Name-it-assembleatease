@@ -7,6 +7,7 @@ import { mailboxConfig, readNewMail, sendOutreachEmail, newMessageId, verifySmtp
 import { formatEmailBody } from '../_outreach-writer.js';
 import { outreachSignature } from '../_outreach-facts.js';
 import { readAllRows } from '../_paged-read.js';
+import { checkContactBlock, recordBlockedAttempt } from '../_contact-blocks.js';
 
 /**
  * GET /api/cron/partner-inbox — every 10 minutes.
@@ -65,6 +66,7 @@ export function createPartnerInbox({
   notify = (message) => sendEmail(message),
   log = logCron,
   now = () => Date.now(),
+  checkBlock = defaultCheckBlock,
 } = {}) {
   return async function handler(req, res) {
     if (!process.env.CRON_SECRET || req.headers?.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -123,7 +125,7 @@ export function createPartnerInbox({
             if (seen) continue;
           }
           try {
-            const outcome = await handleInbound({ sb, ai, config, send, notify, control, partner: partners.get(partnerId), inbound, now });
+            const outcome = await handleInbound({ sb, ai, config, send, notify, control, partner: partners.get(partnerId), inbound, now, checkBlock });
             if (outcome.replied) summary.replied += 1;
             if (outcome.alerted) summary.ownerAlerts += 1;
           } catch (error) {
@@ -172,7 +174,38 @@ export function createPartnerInbox({
   };
 }
 
-export async function handleInbound({ sb, ai, config, send, notify, control, partner, inbound, now = () => Date.now() }) {
+function defaultCheckBlock(sb, email) {
+  return checkContactBlock(sb, email, { ownerAddress: ownerEmail() });
+}
+
+/**
+ * Mail from a sender on the owner's block list (api/_contact-blocks.js): kept
+ * only as a marker so the same message is not read twice, never shown to the
+ * AI, never answered, never sent to the owner, and the partner's sequence ends.
+ */
+async function handleBlockedInbound({ sb, partner, inbound, match, now }) {
+  const at = new Date(now()).toISOString();
+  const { error: logError } = await sb.from('partner_outreach_messages').insert({
+    partner_id: partner.id, direction: 'in', step: 'inbound', status: 'received', from_email: inbound.from,
+    subject: '(blocked sender)', body: '(not stored: blocked sender)', message_id: inbound.messageId, in_reply_to: inbound.inReplyTo,
+    classification: null, received_at: inbound.date || at, error: 'Blocked sender',
+  });
+  if (logError && logError.code !== '23505') throw logError;
+  await sb.from('partner_outreach_messages').update({ status: 'skipped', error: 'Stopped: blocked sender' })
+    .eq('partner_id', partner.id).eq('direction', 'out').eq('status', 'draft');
+  const history = [...(Array.isArray(partner.history) ? partner.history : []), { at, event: 'outreach_blocked_sender' }].slice(-50);
+  await sb.from('partner_leads').update({ next_touch_at: null, outreach_state: 'finished', outreach_error: 'Blocked sender: on the owner block list.', history }).eq('id', partner.id);
+  await recordBlockedAttempt(sb, { match, channel: 'inbound', path: 'partner_inbox' });
+  return { replied: false, alerted: false, classification: null, blocked: true };
+}
+
+export async function handleInbound({ sb, ai, config, send, notify, control, partner, inbound, now = () => Date.now(), checkBlock = defaultCheckBlock }) {
+  // Before the AI sees a word: the sender, and the partner's own address.
+  for (const address of [inbound.from, partner.email]) {
+    if (!address) continue;
+    const block = await checkBlock(sb, address);
+    if (block?.blocked) return handleBlockedInbound({ sb, partner, inbound, match: block.match, now });
+  }
   const { data: thread } = await sb.from('partner_outreach_messages').select('direction, body, message_id, step, sent_at, received_at')
     .eq('partner_id', partner.id).order('created_at', { ascending: true });
   const decision = await decideInbound({ client: ai, partner, thread: thread || [], inbound });

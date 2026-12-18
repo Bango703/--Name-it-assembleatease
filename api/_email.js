@@ -3,6 +3,7 @@ import { getSupabase } from './_supabase.js';
 import { prepareNotification, settleNotification } from './_notification-policy.js';
 import { unsubscribeUrl, broadcastFooter, normalizeEmail as normalizeSuppressionEmail } from './_broadcast.js';
 import { createHmac, randomBytes } from 'crypto';
+import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -188,6 +189,19 @@ export async function sendEmail({ to, subject, html, replyTo, meta = {} }) {
     dedupeWindowMin: meta.dedupeWindowMin ?? DEDUPE_WINDOWS_MIN[priority] };
   const isMarketing = MARKETING_NOTIFICATION_TYPES.has(notificationType) && recipientType !== 'owner';
   const sb = getSupabase();
+
+  // The owner's block list (api/_contact-blocks.js) is honoured HERE, for every
+  // caller and every kind of email, before anything is built, claimed or sent.
+  // A blocked recipient gets nothing and leaves no notification_log row; the
+  // attempt is one operational_events row. Owner mail is never checked, and the
+  // check fails open, so a broken list never stops real mail.
+  if (recipientType !== 'owner') {
+    const block = await checkContactBlock(sb, recipientEmail, { ownerAddress: ownerEmail() });
+    if (block.blocked) {
+      await recordBlockedAttempt(sb, { match: block.match, channel: 'outbound', path: `email:${notificationType}` });
+      return { ok: true, suppressed: true, reason: 'blocked', notificationType };
+    }
+  }
 
   // Opt-out is honoured HERE, for every caller. Checked before anything is
   // built or claimed, so an unsubscribed address costs nothing and leaves no

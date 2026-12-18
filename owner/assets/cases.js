@@ -10,6 +10,9 @@
     hiddenTestCases: 0,
     findingTestCases: false,
     view: 'active',
+    blockTarget: null,
+    blockNotice: null,
+    blocks: { open: false, loading: false, error: null, rows: null, attemptsKnown: true, unblockId: null, busyId: null, notice: null, adding: null },
   };
 
   var TYPE_LABELS = {
@@ -367,6 +370,7 @@
           metaItem('Source', sourceLabel(item.source)) +
         '</div>' +
       '</div>' +
+      blockSectionHtml(item, customer) +
       (item.resolutionSummary ? '<div class="cases-detail-section"><div class="cases-section-label">Resolution</div><div class="cases-resolution">' + esc(item.resolutionSummary) + '</div></div>' : '') +
       '</div>' +
       '<div class="cases-col">' +
@@ -699,7 +703,332 @@
     return esc(value);
   }
 
+  // ── Blocked senders (owner, 2026-12-17) ─────────────────────────────────────
+  // "i need to block this email from sending any case or recieving any
+  // information". The rule and every choice offered here come from the server
+  // (api/_contact-blocks.js via /api/owner/contact-blocks): this file keeps no
+  // list of providers and decides nothing about who can be blocked. Inline
+  // confirms only; a list that failed to load says so and is never shown empty.
+  var BLOCKS_URL = '/api/owner/contact-blocks';
+
+  // The server's reason as one sentence: never a doubled full stop.
+  function reasonText(message) {
+    var text = String(message || 'unknown reason').trim().replace(/[.\s]+$/, '');
+    return text + '.';
+  }
+
+  function ownerToast(message, type) {
+    if (typeof window._ownerToast === 'function') window._ownerToast(message, type);
+  }
+
+  function blockIdleHtml() {
+    return '<div class="cases-block-row">'
+      + '<button type="button" class="btn c-sm" data-block-sender-open>Block sender</button>'
+      + '<span class="cases-block-hint">Stops new cases from this address and every email to it.</span>'
+      + '</div>';
+  }
+
+  function blockSectionHtml(item, customer) {
+    if (!customer.email) return '';
+    var notice = state.blockNotice && state.blockNotice.caseId === item.id ? state.blockNotice.text : '';
+    return '<div class="cases-detail-section cases-block" id="cases-block-sender" data-case-id="' + attr(item.id) + '" data-email="' + attr(customer.email) + '">'
+      + '<div class="cases-section-label">Block sender</div>'
+      + '<div id="cases-block-body">' + blockIdleHtml() + '</div>'
+      + '<div class="cases-block-status" id="cases-block-status" role="status">' + esc(notice) + '</div>'
+      + '</div>';
+  }
+
+  function blockSentence(kind, value) {
+    return kind === 'domain'
+      ? 'No new cases or email from anyone at ' + value + '. Their open contact-form cases close.'
+      : 'No new cases or email from ' + value + '. Their open contact-form cases close.';
+  }
+
+  // What else the block stops (bookings, Easer accounts), measured by the
+  // server before the owner confirms. Empty when the server found nothing.
+  function blockImpactText(kind) {
+    var impact = state.blockTarget && state.blockTarget.impact;
+    if (!impact) return 'Bookings and Easer accounts for this address were not checked.';
+    return (impact[kind] || []).join(' ');
+  }
+
+  function setBlockStatus(text, isError) {
+    var status = document.getElementById('cases-block-status');
+    if (!status) return;
+    status.textContent = text || '';
+    status.setAttribute('role', isError ? 'alert' : 'status');
+    status.classList.toggle('is-bad', Boolean(isError));
+  }
+
+  async function openBlockSender() {
+    var section = document.getElementById('cases-block-sender');
+    var body = document.getElementById('cases-block-body');
+    if (!section || !body) return;
+    var email = section.getAttribute('data-email');
+    var caseId = section.getAttribute('data-case-id');
+    setBlockStatus('');
+    body.innerHTML = '<div class="cases-block-hint">Checking this address...</div>';
+    var data;
+    try {
+      data = await request(BLOCKS_URL + '?target=' + encodeURIComponent(email));
+    } catch (error) {
+      body.innerHTML = blockIdleHtml();
+      setBlockStatus('Could not check this address: ' + reasonText(error.message), true);
+      return;
+    }
+    if (!document.getElementById('cases-block-body') || state.selectedId !== caseId) return;
+    var target = data.target || {};
+    var options = target.options || {};
+    state.blockTarget = { caseId: caseId, email: target.email || email, options: options, impact: target.impact || null };
+    if (target.blockedBy) {
+      body.innerHTML = '<p class="cases-block-text">Already blocked by the ' + esc(target.blockedBy.kind) + ' block <strong>'
+        + esc(target.blockedBy.value) + '</strong>. Unblock it under Blocked senders.</p>'
+        + '<div class="cases-form-actions"><button type="button" class="btn c-sm" data-block-cancel>Close</button></div>';
+      return;
+    }
+    if (!options.email) {
+      body.innerHTML = '<p class="cases-block-text">' + esc(options.refusal || 'This address cannot be blocked.') + '</p>'
+        + '<div class="cases-form-actions"><button type="button" class="btn c-sm" data-block-cancel>Close</button></div>';
+      return;
+    }
+    body.innerHTML = '<p class="cases-block-text" id="cases-block-sentence">' + esc(blockSentence('email', options.email.value)) + '</p>'
+      + '<p class="cases-block-text" id="cases-block-impact">' + esc(blockImpactText('email')) + '</p>'
+      + '<div class="cases-block-choice" role="radiogroup" aria-label="What to block">'
+      + '<label><input type="radio" name="cases-block-kind" value="email" checked> Just this address</label>'
+      + (options.domain
+        ? '<label><input type="radio" name="cases-block-kind" value="domain"> The whole domain ' + esc(options.domain.value) + '</label>'
+        : '')
+      + '</div>'
+      + (!options.domain && options.domainRefusal ? '<div class="cases-block-hint">Whole-domain block not offered: ' + esc(options.domainRefusal) + '</div>' : '')
+      + '<label for="cases-block-reason">Reason (optional)</label>'
+      + '<input type="text" id="cases-block-reason" maxlength="500" placeholder="For example: repeated sales pitches">'
+      + '<div class="cases-form-actions">'
+      + '<button type="button" class="btn btn-red c-sm" data-block-confirm>Block</button>'
+      + '<button type="button" class="btn c-sm" data-block-cancel>Cancel</button>'
+      + '</div>';
+  }
+
+  function chosenBlockTarget() {
+    var target = state.blockTarget;
+    if (!target || !target.options || !target.options.email) return null;
+    var picked = document.querySelector('input[name="cases-block-kind"]:checked');
+    var kind = picked && picked.value === 'domain' && target.options.domain ? 'domain' : 'email';
+    return { kind: kind, value: target.options[kind].value };
+  }
+
+  function blockResultText(value, data) {
+    var closed = data.closedCases || [];
+    var warnings = data.warnings || [];
+    return 'Blocked ' + value + '.'
+      + (closed.length ? ' Closed ' + closed.join(', ') + '.' : ' No open contact-form cases to close.')
+      + (warnings.length ? ' ' + warnings.join(' ') : '');
+  }
+
+  async function confirmBlockSender(button) {
+    var chosen = chosenBlockTarget();
+    var target = state.blockTarget;
+    if (!chosen || !target) return;
+    var reasonInput = document.getElementById('cases-block-reason');
+    var buttons = document.querySelectorAll('#cases-block-body button');
+    Array.prototype.forEach.call(buttons, function(b) { b.disabled = true; });
+    if (button) button.textContent = 'Blocking...';
+    setBlockStatus('');
+    try {
+      var data = await request(BLOCKS_URL, {
+        method: 'POST',
+        body: JSON.stringify({ target: chosen.value, reason: reasonInput ? reasonInput.value : '', caseId: target.caseId }),
+      });
+      var text = blockResultText((data.block && data.block.value) || chosen.value, data);
+      state.blockNotice = { caseId: target.caseId, text: text };
+      state.blockTarget = null;
+      ownerToast(text, (data.warnings || []).length ? 'info' : 'success');
+      if (state.blocks.open) loadBlockedSenders();
+      load(target.caseId);
+    } catch (error) {
+      Array.prototype.forEach.call(buttons, function(b) { b.disabled = false; });
+      if (button) button.textContent = 'Block';
+      setBlockStatus(error.status
+        ? 'Not blocked: ' + reasonText(error.message)
+        : 'The block may not have saved (no answer from the server). Open Blocked senders to check.', true);
+    }
+  }
+
+  function cancelBlockSender() {
+    state.blockTarget = null;
+    var body = document.getElementById('cases-block-body');
+    if (body) body.innerHTML = blockIdleHtml();
+    setBlockStatus('');
+  }
+
+  // The list of every block, opened from the Cases toolbar.
+  function toggleBlockedSenders() {
+    if (state.blocks.open) {
+      state.blocks.open = false;
+      renderBlockedSenders();
+      return;
+    }
+    state.blocks.open = true;
+    loadBlockedSenders();
+  }
+
+  async function loadBlockedSenders() {
+    state.blocks.loading = true;
+    state.blocks.error = null;
+    renderBlockedSenders();
+    try {
+      var data = await request(BLOCKS_URL);
+      if (!Array.isArray(data.blocks)) throw new Error('The block list answer was not readable');
+      state.blocks.rows = data.blocks;
+      state.blocks.attemptsKnown = data.attemptsKnown !== false;
+    } catch (error) {
+      state.blocks.rows = null;
+      state.blocks.error = error.message || 'unknown reason';
+    } finally {
+      state.blocks.loading = false;
+      renderBlockedSenders();
+    }
+  }
+
+  function blockedRowHtml(row) {
+    var asking = state.blocks.unblockId === row.id;
+    var busy = state.blocks.busyId === row.id;
+    var attempts = row.attempts == null ? 'unknown' : String(row.attempts);
+    var action = asking
+      ? '<div class="cases-blocks-confirm">Unblock ' + esc(row.value) + '? Their forms open cases and email reaches them again.'
+        + ' <button type="button" class="btn btn-teal c-sm" data-unblock-confirm="' + attr(row.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Unblocking...' : 'Unblock') + '</button>'
+        + ' <button type="button" class="btn c-sm" data-unblock-cancel' + (busy ? ' disabled' : '') + '>Cancel</button></div>'
+      : '<button type="button" class="btn c-sm" data-unblock-ask="' + attr(row.id) + '">Unblock</button>';
+    return '<tr>'
+      + '<td><span class="c-pill ' + (row.kind === 'domain' ? 'c-pill--warn' : 'c-pill--bad') + '">' + (row.kind === 'domain' ? 'Domain' : 'Address') + '</span> '
+      + '<strong>' + esc(row.value) + '</strong>' + (row.sourceCaseRef ? '<div class="cases-blocks-dim">From ' + esc(row.sourceCaseRef) + '</div>' : '') + '</td>'
+      + '<td>' + (row.reason ? esc(row.reason) : '<span class="cases-blocks-dim">No reason given</span>') + '</td>'
+      + '<td>' + esc(row.createdAt ? formatDate(row.createdAt) : 'Unknown') + '</td>'
+      + '<td>' + esc(attempts) + '</td>'
+      + '<td>' + esc(row.lastAttemptAt ? formatDate(row.lastAttemptAt) : (row.attempts == null ? 'unknown' : 'None')) + '</td>'
+      + '<td class="cases-blocks-action">' + action + '</td>'
+      + '</tr>';
+  }
+
+  function addBlockHtml() {
+    var adding = state.blocks.adding;
+    if (adding && adding.confirm) {
+      return '<div class="cases-blocks-add">'
+        + '<span class="cases-blocks-confirm">Block ' + esc(adding.target) + '? No new cases or email from it. Its open contact-form cases close.</span>'
+        + ' <button type="button" class="btn btn-red c-sm" data-blocks-add-confirm' + (adding.busy ? ' disabled' : '') + '>' + (adding.busy ? 'Blocking...' : 'Block') + '</button>'
+        + ' <button type="button" class="btn c-sm" data-blocks-add-cancel' + (adding.busy ? ' disabled' : '') + '>Cancel</button>'
+        + '</div>';
+    }
+    return '<form class="cases-blocks-add" id="cases-blocks-add-form">'
+      + '<label for="cases-blocks-target" class="sr-only">Email address or domain</label>'
+      + '<input type="text" id="cases-blocks-target" maxlength="254" placeholder="Email address or domain" value="' + attr(adding ? adding.target : '') + '">'
+      + '<label for="cases-blocks-reason" class="sr-only">Reason (optional)</label>'
+      + '<input type="text" id="cases-blocks-reason" maxlength="500" placeholder="Reason (optional)" value="' + attr(adding ? adding.reason : '') + '">'
+      + '<button type="submit" class="btn c-sm">Block an address or domain</button>'
+      + '</form>';
+  }
+
+  function renderBlockedSenders() {
+    var host = document.getElementById('cases-blocked-senders');
+    if (!host) return;
+    var blocks = state.blocks;
+    if (!blocks.open) { host.innerHTML = ''; return; }
+    var rows = blocks.rows;
+    var head = '<div class="cases-blocks-head"><span>Blocked senders' + (rows ? ' (' + rows.length + ')' : '') + '</span>'
+      + '<button type="button" class="btn c-sm" data-blocks-close>Close</button></div>';
+    var notice = blocks.notice
+      ? '<div class="cases-blocks-notice' + (blocks.notice.error ? ' is-bad' : '') + '" role="' + (blocks.notice.error ? 'alert' : 'status') + '">' + esc(blocks.notice.text) + '</div>'
+      : '';
+    var body;
+    if (blocks.loading && !rows) {
+      body = '<div class="cases-blocks-dim" role="status">Loading the block list...</div>';
+    } else if (blocks.error) {
+      body = '<div class="cases-blocks-notice is-bad" role="alert">The block list could not be read: ' + esc(reasonText(blocks.error)) + ' '
+        + '<button type="button" class="btn c-sm" data-blocks-retry>Retry</button></div>';
+    } else if (!rows || !rows.length) {
+      body = '<div class="cases-blocks-dim">No blocked senders.</div>';
+    } else {
+      body = '<table class="cases-blocks-table"><thead><tr><th>Blocked</th><th>Reason</th><th>Blocked on</th><th>Attempts</th><th>Last attempt</th><th></th></tr></thead><tbody>'
+        + rows.map(blockedRowHtml).join('') + '</tbody></table>'
+        + (blocks.attemptsKnown ? '' : '<div class="cases-blocks-dim">Attempt counts could not be read just now.</div>');
+    }
+    host.innerHTML = '<div class="cases-blocks-box">' + head + notice + (blocks.error ? '' : addBlockHtml()) + body + '</div>';
+  }
+
+  async function unblockSender(id) {
+    state.blocks.busyId = id;
+    renderBlockedSenders();
+    try {
+      var data = await request(BLOCKS_URL, { method: 'DELETE', body: JSON.stringify({ id: id }) });
+      var value = data.removed && data.removed.value || 'the sender';
+      state.blocks.notice = { text: 'Unblocked ' + value + '.' };
+      ownerToast('Unblocked ' + value + '.', 'success');
+      state.blocks.unblockId = null;
+      state.blocks.busyId = null;
+      loadBlockedSenders();
+    } catch (error) {
+      state.blocks.busyId = null;
+      state.blocks.notice = { error: true, text: error.status
+        ? 'Not unblocked: ' + reasonText(error.message)
+        : 'The unblock may not have saved (no answer from the server). Refresh the list to check.' };
+      renderBlockedSenders();
+    }
+  }
+
+  async function addBlockFromList() {
+    var adding = state.blocks.adding;
+    if (!adding) return;
+    adding.busy = true;
+    renderBlockedSenders();
+    try {
+      var data = await request(BLOCKS_URL, { method: 'POST', body: JSON.stringify({ target: adding.target, reason: adding.reason }) });
+      var text = blockResultText((data.block && data.block.value) || adding.target, data);
+      state.blocks.adding = null;
+      state.blocks.notice = { text: text };
+      ownerToast(text, (data.warnings || []).length ? 'info' : 'success');
+      loadBlockedSenders();
+      load();
+    } catch (error) {
+      adding.busy = false;
+      adding.confirm = false;
+      state.blocks.notice = { error: true, text: error.status
+        ? 'Not blocked: ' + reasonText(error.message)
+        : 'The block may not have saved (no answer from the server). Refresh the list to check.' };
+      renderBlockedSenders();
+    }
+  }
+
+  function handleBlockClick(event) {
+    var el;
+    if (event.target.closest('[data-block-sender-open]')) { openBlockSender(); return true; }
+    if (event.target.closest('[data-block-cancel]')) { cancelBlockSender(); return true; }
+    if ((el = event.target.closest('[data-block-confirm]'))) { confirmBlockSender(el); return true; }
+    if (event.target.closest('[data-blocks-close]')) { state.blocks.open = false; renderBlockedSenders(); return true; }
+    if (event.target.closest('[data-blocks-retry]')) { loadBlockedSenders(); return true; }
+    if ((el = event.target.closest('[data-unblock-ask]'))) { state.blocks.unblockId = el.getAttribute('data-unblock-ask'); state.blocks.notice = null; renderBlockedSenders(); return true; }
+    if (event.target.closest('[data-unblock-cancel]')) { state.blocks.unblockId = null; renderBlockedSenders(); return true; }
+    if ((el = event.target.closest('[data-unblock-confirm]'))) { unblockSender(el.getAttribute('data-unblock-confirm')); return true; }
+    if (event.target.closest('[data-blocks-add-confirm]')) { addBlockFromList(); return true; }
+    if (event.target.closest('[data-blocks-add-cancel]')) { if (state.blocks.adding) state.blocks.adding.confirm = false; renderBlockedSenders(); return true; }
+    return false;
+  }
+
+  function handleBlockSubmit(form) {
+    if (form.id !== 'cases-blocks-add-form') return false;
+    var target = valueOf('cases-blocks-target').trim();
+    var reason = valueOf('cases-blocks-reason').trim();
+    if (!target) {
+      state.blocks.notice = { error: true, text: 'Enter an email address or a domain.' };
+      renderBlockedSenders();
+      return true;
+    }
+    state.blocks.adding = { target: target, reason: reason, confirm: true, busy: false };
+    state.blocks.notice = null;
+    renderBlockedSenders();
+    return true;
+  }
+
   document.addEventListener('click', function(event) {
+    if (handleBlockClick(event)) return;
     var callButton = event.target.closest('[data-call-case]');
     if (callButton) {
       if (typeof window.callViaBusinessLine === 'function') window.callViaBusinessLine('case', callButton.dataset.callCase, callButton);
@@ -736,12 +1065,25 @@
   });
 
   document.addEventListener('change', function(event) {
+    if (event.target.name === 'cases-block-kind') {
+      var chosen = chosenBlockTarget();
+      var sentence = document.getElementById('cases-block-sentence');
+      if (chosen && sentence) sentence.textContent = blockSentence(chosen.kind, chosen.value);
+      var impactLine = document.getElementById('cases-block-impact');
+      if (chosen && impactLine) impactLine.textContent = blockImpactText(chosen.kind);
+      return;
+    }
     if (event.target.id === 'cases-action-select') updateConfirmationVisibility();
     if (event.target.id === 'cases-status-filter' && event.target.value !== 'all') state.view = 'all';
     if (['cases-status-filter', 'cases-type-filter', 'cases-severity-filter'].includes(event.target.id)) load();
   });
 
   document.addEventListener('submit', function(event) {
+    if (event.target.id === 'cases-blocks-add-form') {
+      event.preventDefault();
+      handleBlockSubmit(event.target);
+      return;
+    }
     if (event.target.id === 'cases-update-form') {
       event.preventDefault();
       submitUpdate(event.target);
@@ -758,5 +1100,6 @@
     select: select,
     open: load,
     findTestCases: findTestCases,
+    toggleBlockedSenders: toggleBlockedSenders,
   };
 })();

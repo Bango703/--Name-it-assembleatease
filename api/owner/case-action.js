@@ -38,6 +38,7 @@ export default async function handler(req, res) {
     if (input.action === 'send_update') {
       const recipient = await resolveCaseRecipient(sb, existing, input.recipientType);
       const notification = await sendCaseUpdate(existing, recipient, input.publicMessage);
+      if (notification.blocked) return res.status(409).json({ error: BLOCKED_RECIPIENT_ERROR, code: 'CASE_RECIPIENT_BLOCKED' });
       if (!notification.providerAccepted) {
         return res.status(502).json({
           error: 'The update was not accepted for delivery. The case was not changed.',
@@ -98,6 +99,7 @@ export default async function handler(req, res) {
       const expectedRecipientType = input.action === 'wait_customer' ? 'customer' : 'easer';
       const recipient = await resolveCaseRecipient(sb, existing, expectedRecipientType);
       notification = await sendCaseUpdate(existing, recipient, input.publicMessage);
+      if (notification.blocked) return res.status(409).json({ error: BLOCKED_RECIPIENT_ERROR, code: 'CASE_RECIPIENT_BLOCKED' });
       if (!notification.providerAccepted) {
         return res.status(502).json({
           error: `The ${expectedRecipientType === 'customer' ? 'customer' : 'Easer'} update was not accepted for delivery. The case status was not changed.`,
@@ -221,6 +223,10 @@ async function resolveCaseRecipient(sb, operationCase, recipientType) {
   throw error;
 }
 
+// sendEmail answers suppressed/blocked for an address on the owner's block list
+// (api/_contact-blocks.js). Say so instead of a generic delivery failure.
+const BLOCKED_RECIPIENT_ERROR = 'This address is blocked. Unblock it under Blocked senders to email them. The case was not changed.';
+
 async function sendCaseUpdate(operationCase, recipient, publicMessage) {
   const firstName = String(recipient.name || (recipient.type === 'easer' ? 'Easer' : 'Customer')).split(/\s+/)[0];
   const result = await sendEmail({
@@ -245,6 +251,7 @@ async function sendCaseUpdate(operationCase, recipient, publicMessage) {
     },
   }).catch(error => ({ ok: false, error: error?.message || String(error) }));
   return {
+    blocked: result?.suppressed === true && result?.reason === 'blocked',
     providerAccepted: result?.ok === true && result?.suppressed !== true,
     providerId: result?.providerId || null,
     deliveryStatus: result?.deliveryStatus || (result?.ok ? 'provider_accepted' : 'failed'),
