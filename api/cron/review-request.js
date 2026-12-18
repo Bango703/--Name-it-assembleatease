@@ -4,7 +4,7 @@ import { issueReviewToken } from '../_review-token.js';
 import { buildReviewEmail, completionPhotoUrl, bookingsWithOpenCase } from '../_review-email.js';
 import { minSendIntervalMs, remainingDailyBudget } from '../_send-governor.js';
 import { broadcastFooter, unsubscribeUrl } from '../_broadcast.js';
-import { canSendPostjobMessage, loadPostjobSuppressions } from '../_postjob-notifications.js';
+import { POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions } from '../_postjob-notifications.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -44,7 +44,7 @@ export default async function handler(req, res) {
   }
 
   // Candidates: completed within the age window, not yet at the request cap.
-  const COLS_BASE = 'id, ref, service, customer_name, customer_email, completed_at, review_requested_at, assembler_id, assembler_name, job_started_at, evidence_requested_at, source, payment_status, status, return_visit_required, is_test_booking';
+  const COLS_BASE = 'id, ref, service, customer_name, customer_email, completed_at, review_requested_at, assembler_id, assembler_name, job_started_at, evidence_requested_at, source, payment_status, status, return_visit_required, is_test_booking, ' + POSTJOB_GATE_FIELDS;
   const cutoff = new Date(now - MAX_AGE_DAYS * 86400000).toISOString();
 
   // Deploy-order-safe: review_request_count (migration 064) may not be applied yet.

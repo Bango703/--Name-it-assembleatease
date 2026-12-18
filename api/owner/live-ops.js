@@ -9,7 +9,8 @@ import { verifyOwner } from '../_email.js';
 import { notificationOwnerAction } from '../_notification-display.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
-import { DISPATCH_PAYMENT_STATUSES, isBookingPaymentReadyForDispatch, isBookingPaymentReadyForStaffing } from '../_source-of-truth.js';
+import { DISPATCH_PAYMENT_STATUSES, easerPayoutDueCents, isBookingPaymentReadyForDispatch, isBookingPaymentReadyForStaffing } from '../_source-of-truth.js';
+import { payoutPauseCategory } from '../_payout-pause.js';
 import { chicagoTodayIso, appointmentTimestampMs } from '../booking/_appt-date.js';
 import { arrivalFollowUp, appointmentNeedsNewTime } from '../booking/_arrival-follow-up.js';
 import { addIsoDays, SCHEDULED_AUTHORIZATION_LEAD_DAYS } from '../booking/_booking-window.js';
@@ -212,7 +213,7 @@ export default async function handler(req, res) {
   // Carries every column the shared booking stage reads (BOOKING_STAGE_FIELDS;
   // test-booking-stage fails if one is missing).
   const bookingProjection = 'id, ref, is_test_booking, service, source, status, payment_status, payment_method_type, payment_collected, amount_charged, refund_amount, payout_status, payout_review_status, assembler_due, pipeline_stage, customer_name, customer_email, customer_phone, date, time, return_visit_required, return_visit_date, return_visit_time, return_visit_completed_at, return_visit_completed_scope, return_visit_remaining_scope, address, service_zip, service_city, assembler_id, assembler_name, assembler_tier, assigned_at, assembler_accepted_at, checked_in_at, en_route_at, job_started_at, completed_at, authorization_capture_before, created_at, dispatch_offered_at, dispatch_status, dispatch_paused, needs_manual_dispatch, total_price, tax_amount, assemblecash_redeemed_cents, gift_card_applied_cents, review_reward_discount_cents, deposit_amount, stripe_payment_method_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, confirmed_by, quote_amount_cents, quote_sent_at, quote_expires_at, quote_approval_started_at, financial_operation_key, financial_operation_type, financial_operation_started_at, cancellation_reconciliation_required_at, cancellation_reconciliation_reason, financial_reconciliation_required_at, financial_reconciliation_reason, damage_review_status, damage_claim_opened_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_amount_cents, stripe_dispute_reason, stripe_dispute_opened_at, stripe_dispute_updated_at';
-  const [bookingsRes, financialHoldsRes, easersRes, activeOffersRes, runtimeErrorsRes, failedNotificationsRes, cronErrorsRes, damageReportsRes, customerThreadRes] = await Promise.all([
+  const [bookingsRes, financialHoldsRes, easersRes, activeOffersRes, runtimeErrorsRes, failedNotificationsRes, cronErrorsRes, damageReportsRes, customerThreadRes, pausedPayoutsRes] = await Promise.all([
     sb.from('bookings')
       .select(bookingProjection)
       .not('status', 'in', '("cancelled","declined")')
@@ -272,6 +273,13 @@ export default async function handler(req, res) {
       .in('sender', ['assembler', 'customer'])
       .order('created_at', { ascending: true })
       .limit(1000),
+    // Easer payouts the owner paused (api/_payout-pause.js). A pause has no end
+    // date, so each one stays in front of the owner until it is resumed.
+    sb.from('bookings')
+      .select('id, ref, status, assembler_name, assembler_due, easer_bonus_cents, easer_reimbursement_cents, cancellation_easer_due_cents, payout_paused_at, payout_pause_category')
+      .not('payout_paused_at', 'is', null)
+      .order('payout_paused_at', { ascending: true })
+      .limit(50),
   ]);
 
   const essentialErrors = [
@@ -294,6 +302,7 @@ export default async function handler(req, res) {
     ['notification failures', failedNotificationsRes.error],
     ['cron failures', cronErrorsRes.error],
     ['damage reports', damageReportsRes.error],
+    ['paused Easer payouts', pausedPayoutsRes.error],
   ].filter(([, error]) => error);
 
   const bookingMap = new Map();
@@ -620,6 +629,21 @@ export default async function handler(req, res) {
       // The remedy outranks the diagnosis: sending the opt-in is what clears
       // this alert, where opening the timeline only shows it again.
       action: blockedOnJobTexts ? 'enable_job_texts' : (activeAssignment ? 'review_timeline' : null),
+    });
+  });
+
+  (pausedPayoutsRes.data || []).forEach(booking => {
+    const pausedMs = now.getTime() - new Date(booking.payout_paused_at).getTime();
+    const days = Math.floor(pausedMs / 86400000);
+    const age = days >= 1 ? `${days} day${days === 1 ? '' : 's'}` : `${Math.max(1, Math.round(pausedMs / 3600000))}h`;
+    const ground = payoutPauseCategory(booking.payout_pause_category);
+    alerts.push({
+      type: 'easer_payout_paused',
+      severity: days >= 7 ? 'high' : 'medium',
+      ref: booking.ref,
+      bookingId: booking.id,
+      message: `Easer payout paused for ${age}: $${(easerPayoutDueCents(booking) / 100).toFixed(2)} to ${booking.assembler_name || 'the Easer'}.${ground ? ` ${ground.label}.` : ''} Resume it from the booking when the review is finished.`,
+      action: 'review_timeline',
     });
   });
 

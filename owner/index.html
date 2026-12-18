@@ -12951,10 +12951,29 @@ window.intelQuick = intelQuick;
 
   // Pause one Easer payout while a problem is looked into (owner, 2026-12-17).
   // The server decides (api/_payout-pause.js); this only shows the control where
-  // the server would accept it and renders the server's answer.
+  // the server would accept it and renders the server's answer. The grounds, the
+  // words the Easer is shown for each, and the ways a pause can end all come
+  // from GET /api/owner/payout-pause, so this page never keeps its own copy.
   function payoutSent(b) {
     var status = String((b.status === 'cancelled' ? (b.cancellation_easer_payout_status || b.payout_status) : b.payout_status) || '').toLowerCase();
     return status === 'paid' || status === 'transferred' || !!b.stripe_transfer_id || !!b.paid_out_at;
+  }
+  var payoutPauseOptions = null;
+  function loadPayoutPauseOptions() {
+    if (!payoutPauseOptions) {
+      payoutPauseOptions = fetch('/api/owner/payout-pause', { headers: headers() })
+        .then(function(r) {
+          return r.json().catch(function() { return {}; }).then(function(data) {
+            if (!r.ok) throw new Error(data.error || 'The pause options could not be loaded. Reload the page.');
+            return data;
+          });
+        })
+        .catch(function(err) { payoutPauseOptions = null; throw err; });
+    }
+    return payoutPauseOptions;
+  }
+  function payoutPauseGround(options, key) {
+    return ((options && options.categories) || []).find(function(c) { return c.key === key; }) || null;
   }
   function renderPayoutPauseSection(b) {
     var section = document.getElementById('payout-pause-section');
@@ -12970,46 +12989,87 @@ window.intelQuick = intelQuick;
     if (paused) {
       body.innerHTML = '<div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;line-height:1.5;margin-bottom:0.6rem">'
         + '<strong>Paused</strong> by you on ' + esc(formatDateTime(b.payout_paused_at)) + '. ' + who + ' is not paid until you resume it.'
-        + (b.payout_pause_reason ? '<div style="margin-top:0.35rem;color:#7c2d12">' + esc(b.payout_pause_reason) + '</div>' : '')
+        + '<div id="payout-pause-ground" style="margin-top:0.35rem;color:#7c2d12"></div>'
+        + (b.payout_pause_reason ? '<div style="margin-top:0.35rem;color:#7c2d12"><span style="font-weight:600">Your note:</span> ' + esc(b.payout_pause_reason) + '</div>' : '')
         + '</div>'
         + '<div id="payout-pause-form"><button class="btn" onclick="showPayoutPauseForm(\'' + esc(b.id) + '\',\'resume\')">Resume payout</button></div>';
+      loadPayoutPauseOptions().then(function(options) {
+        var el = document.getElementById('payout-pause-ground');
+        var ground = payoutPauseGround(options, b.payout_pause_category);
+        if (!el || selectedId !== b.id) return;
+        el.innerHTML = ground
+          ? '<span style="font-weight:600">' + esc(ground.label) + '.</span> ' + who + '\'s Payouts screen says: "' + esc(ground.easerMessage) + '"'
+          : 'No reason was recorded with this pause.';
+      }).catch(function(err) {
+        var el = document.getElementById('payout-pause-ground');
+        if (el) el.textContent = err.message;
+      });
     } else {
-      body.innerHTML = '<div style="margin-bottom:0.5rem">Hold ' + who + '\'s pay on this job while you look into a problem. The customer\'s payment, tax and our fee do not change.</div>'
+      body.innerHTML = '<div style="margin-bottom:0.5rem">Hold ' + who + '\'s pay on this job while you look into a problem. ' + who + ' is shown the reason you choose and is emailed. The customer\'s payment, tax and our fee do not change.</div>'
         + '<div id="payout-pause-form"><button class="btn btn-amber" onclick="showPayoutPauseForm(\'' + esc(b.id) + '\',\'pause\')">Pause payout</button></div>';
     }
   }
-  function showPayoutPauseForm(bookingId, action) {
+  async function showPayoutPauseForm(bookingId, action) {
     var box = document.getElementById('payout-pause-form');
     if (!box) return;
     var pause = action === 'pause';
-    box.innerHTML = '<label for="payout-pause-text" style="display:block;font-weight:600;color:var(--ink);margin-bottom:0.3rem">'
+    var b = allBookings.find(function(x) { return x.id === bookingId; }) || {};
+    var who = esc(b.assembler_name || 'The Easer');
+    var options;
+    try {
+      options = await loadPayoutPauseOptions();
+    } catch (err) {
+      box.innerHTML = '<div role="alert" style="color:#b91c1c">' + esc(err.message) + '</div>';
+      return;
+    }
+    var field = 'display:block;width:100%;box-sizing:border-box;font:inherit;padding:0.5rem;border:1px solid var(--border);border-radius:8px';
+    var labelStyle = 'display:block;font-weight:600;color:var(--ink);margin:0.5rem 0 0.3rem';
+    var choices = pause ? (options.categories || []) : (options.outcomes || []);
+    box.innerHTML = '<label for="payout-pause-choice" style="' + labelStyle + ';margin-top:0">' + (pause ? 'What did the customer report?' : 'How was it resolved?') + '</label>'
+      + '<select id="payout-pause-choice" style="' + field + '"><option value="">Choose one</option>'
+      + choices.map(function(c) { return '<option value="' + esc(c.key) + '">' + esc(c.label) + '</option>'; }).join('')
+      + '</select>'
+      + (pause ? '<div id="payout-pause-preview" style="display:none;margin-top:0.45rem;padding:0.55rem 0.7rem;background:var(--paper, #f8fafc);border:1px solid var(--border);border-radius:8px;line-height:1.5"></div>' : '')
+      + '<label for="payout-pause-text" style="' + labelStyle + '">'
       + (pause ? 'What happened? Only you see this.' : 'Note (optional). Only you see this.') + '</label>'
-      + '<textarea id="payout-pause-text" rows="3" maxlength="1000" style="width:100%;box-sizing:border-box;font:inherit;padding:0.5rem;border:1px solid var(--border);border-radius:8px"></textarea>'
+      + '<textarea id="payout-pause-text" rows="3" maxlength="' + Number(options.reasonMax || 1000) + '" style="' + field + '"></textarea>'
       + '<div id="payout-pause-error" role="alert" style="display:none;color:#b91c1c;margin-top:0.35rem"></div>'
       + '<div style="display:flex;gap:0.5rem;margin-top:0.5rem">'
       + '<button class="btn ' + (pause ? 'btn-amber' : 'btn-teal') + '" id="payout-pause-confirm">' + (pause ? 'Pause payout' : 'Resume payout') + '</button>'
       + '<button class="btn" id="payout-pause-cancel">Cancel</button></div>';
-    var text = document.getElementById('payout-pause-text');
-    if (text) text.focus();
+    var select = document.getElementById('payout-pause-choice');
+    var preview = document.getElementById('payout-pause-preview');
+    if (select) {
+      select.onchange = function() {
+        var errEl = document.getElementById('payout-pause-error');
+        if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
+        if (!preview) return;
+        var ground = payoutPauseGround(options, select.value);
+        preview.style.display = ground ? '' : 'none';
+        preview.innerHTML = ground ? who + '\'s Payouts screen will say: "' + esc(ground.easerMessage) + '" ' + who + ' is emailed too.' : '';
+      };
+    }
+    if (select) select.focus();
     document.getElementById('payout-pause-cancel').onclick = function() {
-      var b = allBookings.find(function(x) { return x.id === bookingId; });
-      if (b) renderPayoutPauseSection(b);
+      var current = allBookings.find(function(x) { return x.id === bookingId; });
+      if (current) renderPayoutPauseSection(current);
     };
     document.getElementById('payout-pause-confirm').onclick = function() { submitPayoutPause(bookingId, action, this); };
   }
   async function submitPayoutPause(bookingId, action, button) {
     var text = (document.getElementById('payout-pause-text') || {}).value || '';
+    var choice = (document.getElementById('payout-pause-choice') || {}).value || '';
     var errEl = document.getElementById('payout-pause-error');
     var label = button.textContent;
     button.disabled = true;
     button.textContent = 'Saving...';
     try {
       var payload = { bookingId: bookingId, action: action };
-      if (action === 'pause') payload.reason = text; else payload.note = text;
+      if (action === 'pause') { payload.category = choice; payload.reason = text; } else { payload.outcome = choice; payload.note = text; }
       var r = await fetch('/api/owner/payout-pause', { method: 'POST', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(payload) });
       var data = await r.json().catch(function() { return {}; });
       if (!r.ok) throw new Error(data.error || 'The server did not say why. Nothing was changed.');
-      toast(data.message || 'Saved.', 'success');
+      toast(data.message || 'Saved.', data.easerNotified === false ? 'error' : 'success');
       await loadBookings(true);
       if (selectedId) selectBooking(selectedId);
     } catch (err) {

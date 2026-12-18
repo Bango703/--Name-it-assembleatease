@@ -3,7 +3,7 @@ import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from '../booking/_activity.js';
 import { bookingsWithOpenCase } from '../_review-email.js';
 import { broadcastFooter, unsubscribeUrl } from '../_broadcast.js';
-import { canSendPostjobMessage, loadPostjobSuppressions } from '../_postjob-notifications.js';
+import { POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions } from '../_postjob-notifications.js';
 import { minSendIntervalMs, remainingDailyBudget } from '../_send-governor.js';
 
 /**
@@ -33,7 +33,7 @@ export default async function handler(req, res) {
 
   const { data: bookings, error } = await sb
     .from('bookings')
-    .select('id, ref, service, customer_name, customer_email, completed_at, status, return_visit_required, is_test_booking')
+    .select('id, ref, service, customer_name, customer_email, completed_at, status, return_visit_required, is_test_booking, ' + POSTJOB_GATE_FIELDS)
     .eq('status', 'completed')
     .lt('completed_at', olderThan)
     .gt('completed_at', newerThan)

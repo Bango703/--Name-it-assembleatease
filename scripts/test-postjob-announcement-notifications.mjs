@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { canSendPostjobMessage, loadPostjobSuppressions } from '../api/_postjob-notifications.js';
+import { POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions } from '../api/_postjob-notifications.js';
 import { broadcastFooter, unsubscribeUrl } from '../api/_broadcast.js';
 import { isReminderDue } from '../api/_announcements.js';
 import { governedSend, describeGovernedRun } from '../api/_send-governor.js';
@@ -86,7 +86,7 @@ const dependencies = sb => ({
   completionPhotoUrl: async () => null,
   bookingsWithOpenCase: async (_sb, ids) => new Set((sb.rows.operations_cases || []).filter(row => ids.includes(row.booking_id) && !['closed', 'resolved'].includes(row.status)).map(row => row.booking_id)),
   minSendIntervalMs: () => 0, remainingDailyBudget: async () => ({ remaining: 20 }),
-  canSendPostjobMessage, loadPostjobSuppressions, broadcastFooter, unsubscribeUrl,
+  POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions, broadcastFooter, unsubscribeUrl,
   logActivity: async (_sb, event) => {
     const result = await sb.from('activity_logs').insert({ booking_id: event.bookingId, event_type: event.eventType, description: event.description });
     return { ok: !result.error, error: result.error?.message };
@@ -128,6 +128,11 @@ const dependencies = sb => ({
 for (const fixture of [
   { overrides: { is_test_booking: true } },
   { overrides: { return_visit_required: true } },
+  // A customer who reported a problem is not asked for a review while it is
+  // open, whether or not anyone opened an operations case for it.
+  { overrides: { payout_paused_at: age(1) } },
+  { overrides: { stripe_dispute_hold: true } },
+  { overrides: { damage_review_status: 'review_required' } },
   { cases: [{ booking_id: 'booking-1', status: 'open' }] },
   { suppressed: [{ email: ' CASEY@EXAMPLE.COM ' }] },
   { reviewed: [{ booking_id: 'booking-1' }] },
@@ -136,7 +141,7 @@ for (const fixture of [
   let calls = 0;
   const { handler } = await loadHandler('api/cron/review-request.js', { ...dependencies(sb), sendEmail: async () => { calls++; return { ok: true }; } });
   await handler(request, response());
-  assert.equal(calls, 0, 'review must stop for test, return, case, preference or existing review');
+  assert.equal(calls, 0, 'review must stop for test, return, pause, dispute, damage review, case, preference or existing review');
 }
 
 // The rebooking follow-up respects the same gates and existing opt-out source,
@@ -167,7 +172,7 @@ for (const fixture of [
   await handler(request, response());
   assert.equal(messages.length, accepted);
 }
-for (const overrides of [{ is_test_booking: true }, { return_visit_required: true }]) {
+for (const overrides of [{ is_test_booking: true }, { return_visit_required: true }, { payout_paused_at: age(1) }, { stripe_dispute_hold: true }, { damage_review_status: 'review_required' }]) {
   const sb = database({ bookings: [booking({ completed_at: age(22), ...overrides })] });
   const { handler } = await loadHandler('api/cron/followup.js', { ...dependencies(sb), sendEmail: async () => assert.fail('excluded follow-up was sent') });
   await handler(request, response());

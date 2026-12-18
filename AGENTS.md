@@ -99,6 +99,8 @@ Translate internal truth into concise external statuses such as:
 
 If no user action is required, do not explain which person, department, queue, payment rail, or internal event caused the status. Say what the status is and that the user will be notified when it changes. If action is required, state only that action.
 
+One exception, because the Easer contract requires it. Contractor Agreement 3.10 says "The Company will show the reason for a hold in the Easer dashboard." So a payout held on a 3.10 ground (a customer report about the work, a damage report, a refund, a card dispute, or an owner pause naming one of these) states that ground in one plain sentence and what the Easer can do. It never shows the owner's private note, a person's name, an internal status, or the payment rail. The wording lives in `api/_payout-pause.js` and `api/assembler/_earnings.js`.
+
 Detailed internal reasons, actor names, payment truth, reconciliation state, and operational instructions belong in owner APIs, owner dashboards, audit logs, and internal notifications only. Preserve the underlying safety controls and source-of-truth fields; translate their presentation at the external boundary.
 
 Do not repeat the same amount and label in adjacent Easer components. Use one status summary and one clearly labeled payout amount.

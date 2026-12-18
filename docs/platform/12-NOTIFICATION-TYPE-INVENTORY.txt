@@ -60,6 +60,8 @@ easer_job_issue
 easer_membership_active
 easer_onboarding_link_reissued
 easer_payout_failed_owner
+easer_payout_hold_lifted
+easer_payout_on_hold
 easer_payout_recorded
 easer_payout_transferred
 easer_phone_required
