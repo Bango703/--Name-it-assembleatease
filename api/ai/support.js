@@ -4,6 +4,7 @@ import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { hasDurableRateLimit, rateLimitKey } from '../_ratelimit.js';
 import { createOperationCase, appendOperationCaseEvent, buildOperationCaseRef } from '../_operation-cases.js';
+import { checkContactBlock, recordBlockedAttempt } from '../_contact-blocks.js';
 import { cleanIntakeText, intakeCallReference, intakeCallbackPhone, INTAKE_ITEMS_NOTE, INTAKE_SYSTEM_LINES } from '../_ai-intake-validation.js';
 
 // Intake only. This module has no booking, Stripe, dispatch, or profile mutation dependency.
@@ -185,8 +186,12 @@ function authorized(req, secret) {
 export function createSupportHandler({ env = process.env, catalog = getBookingCatalog, supabase = getSupabase,
   createCase = createOperationCase, appendEvent = appendOperationCaseEvent, email = options => sendEmail(options),
   ownerAddress = ownerEmail, newRef = buildOperationCaseRef, durableLimit = hasDurableRateLimit, limit = rateLimitKey,
-  now = () => new Date(),
+  now = () => new Date(), checkBlock = checkContactBlock, recordBlocked = recordBlockedAttempt,
 } = {}) {
+  const savedResponse = ref => ({ success: true, ref, status: 'received',
+    bookingCreated: false, appointmentConfirmed: false, paymentTaken: false, accountChanged: false,
+    identityVerified: false, callbackTimeConfirmed: false,
+    message: 'Your request is saved for follow-up. No appointment or callback time is confirmed, and no payment or account change has been made.' });
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed.' });
@@ -223,6 +228,15 @@ export function createSupportHandler({ env = process.env, catalog = getBookingCa
     let sb, saved;
     try {
       sb = supabase();
+      // A caller who gives an email on the owner's block list (api/_contact-blocks.js)
+      // opens no case and alerts nobody. The agent reads back an ordinary answer.
+      if (input.email) {
+        const block = await checkBlock(sb, input.email, { ownerAddress: ownerAddress() });
+        if (block?.blocked) {
+          await recordBlocked(sb, { match: block.match, channel: 'inbound', path: '/api/ai/support' });
+          return res.status(200).json(savedResponse(proposedRef));
+        }
+      }
       saved = await createCase(sb, {
         caseRef: proposedRef, caseType, severity, source: 'system',
         // Same prefix as existing customer intake so a retry/role switch cannot create another case.
@@ -256,10 +270,7 @@ export function createSupportHandler({ env = process.env, catalog = getBookingCa
         });
       } catch { console.warn('Sora intake notification timeline needs review:', createHash('sha256').update(saved.id).digest('hex').slice(0, 12)); }
     }
-    return res.status(200).json({ success: true, ref: saved.case_ref, status: 'received',
-      bookingCreated: false, appointmentConfirmed: false, paymentTaken: false, accountChanged: false,
-      identityVerified: false, callbackTimeConfirmed: false,
-      message: 'Your request is saved for follow-up. No appointment or callback time is confirmed, and no payment or account change has been made.' });
+    return res.status(200).json(savedResponse(saved.case_ref));
   };
 }
 

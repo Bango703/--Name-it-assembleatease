@@ -7,6 +7,7 @@ import { logActivity } from '../booking/_activity.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { acquireNotificationLease, releaseNotificationLease, notificationDeliveryKey } from '../_notification-policy.js';
 import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_FIELDS } from '../booking/_booking-stage.js';
+import { isBlockedSendResult } from '../_contact-blocks.js';
 
 const SITE = process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com';
 
@@ -192,6 +193,16 @@ export default async function handler(req, res) {
       error: emailResult?.deferred || emailResult?.retryScheduled
         ? 'The email is queued for another attempt. Do not resend while it is pending.'
         : 'The email was not confirmed sent. Check notification delivery before retrying.',
+      trackUrl,
+    });
+  }
+
+  // A recipient on the owner's block list got nothing. That is not "already
+  // sent": say so, and keep the link so the owner can give it by phone.
+  if (isBlockedSendResult(emailResult)) {
+    return res.status(409).json({
+      error: 'This address is blocked. Unblock it under Blocked senders to email them. Nothing was sent.',
+      code: 'RECIPIENT_BLOCKED',
       trackUrl,
     });
   }

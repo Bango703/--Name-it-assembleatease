@@ -3,6 +3,7 @@ import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { normalizeEmail, unsubscribeUrl, broadcastFooter } from '../_broadcast.js';
 import { governedSend, describeGovernedRun, remainingDailyBudget } from '../_send-governor.js';
 import { createHash } from 'node:crypto';
+import { loadContactBlocks, matchContactBlock } from '../_contact-blocks.js';
 
 // Give the send loop headroom (Pro plans honor this).
 export const config = { maxDuration: 60 };
@@ -51,6 +52,7 @@ async function sendOne(email, subject, bodyHtml, { notificationKey, test = false
     return {
       ok: !!result?.ok,
       suppressed: !!result?.suppressed,
+      blocked: result?.suppressed === true && result?.reason === 'blocked',
       deferred: !!(result?.deferred || (result?.retryScheduled && result?.logged)),
       status: result?.status || null,
       error: result?.error || null,
@@ -85,6 +87,9 @@ export default async function handler(req, res) {
   if (testEmail) {
     if (!EMAIL_RE.test(testEmail)) return res.status(400).json({ error: 'Enter a valid test email.' });
     const result = await sendOne(testEmail, `[TEST] ${subject}`, bodyHtml, { notificationKey, test: true, audience });
+    if (result.blocked) {
+      return res.status(409).json({ error: 'This test address is blocked. Unblock it under Cases, Blocked senders, or use another address.', code: 'TEST_ADDRESS_BLOCKED' });
+    }
     const sent = result.ok && !result.suppressed ? 1 : 0;
     const failed = !result.ok && !result.deferred ? 1 : 0;
     await sb.from('email_broadcasts').insert({
@@ -122,17 +127,22 @@ export default async function handler(req, res) {
   const { data: suppRows, error: suppErr } = await sb.from('email_suppressions').select('email');
   if (suppErr) { console.error('broadcast suppression query failed:', suppErr.message); return res.status(503).json({ error: 'Could not verify the opt-out list. No email was sent.' }); }
   const suppressed = new Set((suppRows || []).map(r => normalizeEmail(r.email)));
-  const recipients = unique.filter(e => !suppressed.has(e));
-  const suppressedCount = unique.length - recipients.length;
+  const optedIn = unique.filter(e => !suppressed.has(e));
+  const suppressedCount = unique.length - optedIn.length;
+  // The owner's block list (api/_contact-blocks.js), read once for the whole
+  // list. Fails open, like every other reader: sendEmail checks again per send.
+  const blockList = await loadContactBlocks(sb);
+  const recipients = optedIn.filter(e => !matchContactBlock(blockList.blocks, e, { ownerAddress: ownerEmail() }));
+  const blockedCount = optedIn.length - recipients.length;
 
   // Pre-send count so the owner sees exactly how many people this will email
   // (and how many are opted out) before committing. Nothing is sent.
   if (req.body?.countOnly === true) {
-    return res.status(200).json({ ok: true, countOnly: true, audience, recipientCount: recipients.length, suppressed: suppressedCount });
+    return res.status(200).json({ ok: true, countOnly: true, audience, recipientCount: recipients.length, suppressed: suppressedCount, blocked: blockedCount });
   }
 
   if (recipients.length === 0) {
-    return res.status(200).json({ ok: true, recipientCount: 0, sent: 0, failed: 0, suppressed: suppressedCount, message: 'No eligible recipients (all opted out or none on this list).' });
+    return res.status(200).json({ ok: true, recipientCount: 0, sent: 0, failed: 0, suppressed: suppressedCount, blocked: blockedCount, message: 'No eligible recipients (all opted out, blocked, or none on this list).' });
   }
   if (recipients.length > MAX_RECIPIENTS) {
     return res.status(413).json({
@@ -176,7 +186,7 @@ export default async function handler(req, res) {
   return res.status(200).json({
     ok: true, audience,
     recipientCount: recipients.length,
-    sent, failed, suppressed: suppressedCount,
+    sent, failed, suppressed: suppressedCount, blocked: blockedCount,
     deferred: run.deferred, alreadySent: run.alreadySent,
     notSent: run.skipped,
     stoppedBy: run.stoppedBy,

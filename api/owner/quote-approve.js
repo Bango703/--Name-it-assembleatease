@@ -17,6 +17,7 @@ import { normalizePersonName } from '../_person-name.js';
 import { customerQuoteForEarnings, quoteFeeOptions, privateEaserOffersEnabled, QUOTE_OFFER_STATUS } from '../booking/_quote-offers.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { notifyEaserPriceApproved } from '../booking/_quote-offer-invites.js';
+import { isBlockedSendResult } from '../_contact-blocks.js';
 
 const QUOTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const QUOTE_TERMS_VERSION = '2026-07-cancellation-v1';
@@ -379,7 +380,9 @@ async function prepareQuote(req, res) {
     expiresAt: expiresAt.toISOString(),
     ...(chosenOffer ? { quoteOfferId: chosenOffer.id, easerEarningsCents: offerQuote.easerEarningsCents, platformFeeCents: offerQuote.platformFeeCents, feePct: offerQuote.feePct, schedulePct: offerQuote.schedulePct, contributionCents: offerQuote.contributionCents } : {}),
     ...(easerNotice ? { easerNotice: { reached: easerNotice.reached, channels: easerNotice.channels } } : {}),
-    warnings: emailResult.ok ? [] : ['quote_approval_email_failed'],
+    // A blocked customer is told nothing; that is not a sent quote.
+    warnings: isBlockedSendResult(emailResult) ? ['quote_approval_email_blocked']
+      : (emailResult.ok ? [] : ['quote_approval_email_failed']),
   });
 }
 

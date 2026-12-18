@@ -2,6 +2,8 @@ import { getSupabase } from '../_supabase.js';
 import { rateLimit } from '../_ratelimit.js';
 import { normalizeUsPhone } from '../_phone.js';
 import { isLikelySpamQuote } from './_quote-spam.js';
+import { ownerEmail } from '../_email.js';
+import { checkContactBlock, recordBlockedAttempt } from '../_contact-blocks.js';
 
 /**
  * POST /api/booking/quote-lead
@@ -38,7 +40,11 @@ export function normalizeQuoteLead(body = {}) {
   };
 }
 
-export function createQuoteLeadHandler({ getSb = getSupabase, limit = rateLimit, now = () => Date.now() } = {}) {
+export function createQuoteLeadHandler({
+  getSb = getSupabase, limit = rateLimit, now = () => Date.now(),
+  checkBlock = (sb, email) => checkContactBlock(sb, email, { ownerAddress: ownerEmail() }),
+  recordBlocked = recordBlockedAttempt,
+} = {}) {
   return async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
     const ok = () => res.status(200).json({ ok: true });
@@ -51,6 +57,12 @@ export function createQuoteLeadHandler({ getSb = getSupabase, limit = rateLimit,
 
     try {
       const sb = getSb();
+      // A sender on the owner's block list leaves no lead (api/_contact-blocks.js).
+      const block = await checkBlock(sb, lead.email);
+      if (block?.blocked) {
+        await recordBlocked(sb, { match: block.match, channel: 'inbound', path: '/api/booking/quote-lead' });
+        return ok();
+      }
       const since = new Date(now() - 24 * 3600 * 1000).toISOString();
       const row = {
         status: 'new',

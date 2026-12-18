@@ -9,6 +9,7 @@ import { operationalDate, operationalTime } from '../api/owner/_active-jobs.js';
 import { BOOKING_STATUS } from '../api/_source-of-truth.js';
 import { notificationDeliveryKey } from '../api/_notification-policy.js';
 import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_FIELDS } from '../api/booking/_booking-stage.js';
+import { isBlockedSendResult } from '../api/_contact-blocks.js';
 
 const source = await readFile(new URL('../api/owner/resend-booking-details.js', import.meta.url), 'utf8');
 const runnable = source.replace(/^import [^\r\n]+;\r?$/gm, '').replace('export default async function handler', 'async function handler') + '\nglobalThis.handler = handler;';
@@ -74,6 +75,7 @@ function harness(options = {}) {
       return typeof options.send === 'function' ? options.send(message) : options.send || { ok: true, providerAccepted: true };
     },
     logActivity: async (sb, row) => { state.activity.push(plain(row)); },
+    isBlockedSendResult,
   });
   vm.runInContext(runnable, context, { filename:'api/owner/resend-booking-details.js' });
   return { state, async call(overrides = {}) {
@@ -93,6 +95,18 @@ function harness(options = {}) {
   assert.equal(unpaidApi.state.sent.length, 0);
   assert.equal(unpaidApi.state.updates.length, 0);
   assert.equal(unpaidApi.state.leaseAttempts, 0);
+}
+// A customer on the owner's block list got nothing: that is a refusal with a
+// reason, never "already sent", and no activity says details were re-sent.
+{
+  const blockedApi = harness({ send: { ok: true, suppressed: true, reason: 'blocked', notificationType: 'booking_details_resend' } });
+  const refused = await blockedApi.call();
+  assert.equal(refused.code, 409);
+  assert.equal(refused.body.code, 'RECIPIENT_BLOCKED');
+  assert.match(refused.body.error, /This address is blocked\. Unblock it under Blocked senders/);
+  assert.equal(refused.body.alreadySent, undefined);
+  assert.ok(refused.body.trackUrl);
+  assert.equal(blockedApi.state.activity.length, 0);
 }
 const unauthorized = harness();
 assert.equal((await unauthorized.call({ owner:false })).code,401);

@@ -5,6 +5,7 @@ import { sendEmail, ownerEmail, esc as escapeHtml } from './_email.js';
 import { createHash } from 'node:crypto';
 import { cleanAcquisitionAttribution } from './_attribution.js';
 import { getSupabase } from './_supabase.js';
+import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 
 const esc = value => escapeHtml(String(value || ''));
 
@@ -37,6 +38,15 @@ export default async function handler(req, res) {
   const displayPhone = formatUsPhone(cleanPhone);
 
   const TO = ownerEmail();
+
+  // A sender on the owner's block list (api/_contact-blocks.js) alerts nobody,
+  // is not logged as a lead, gets no reply and reaches no CRM. The answer looks
+  // like a success but carries no reference, so the page records no lead.
+  const block = await checkContactBlock(getSupabase, email, { ownerAddress: TO });
+  if (block.blocked) {
+    await recordBlockedAttempt(getSupabase, { match: block.match, channel: 'inbound', path: '/api/business-inquiry' });
+    return res.status(200).json({ success: true });
+  }
   // Retries of the same form during a day reuse one reference and channel key.
   // A different scope/contact is a new inquiry, even for the same company.
   const inquiryKey = createHash('sha256').update(JSON.stringify([

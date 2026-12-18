@@ -3,6 +3,7 @@ import { verifyOwner, sendEmail, ownerEmail } from './_email.js';
 import { issueReviewToken } from './_review-token.js';
 import { buildReviewEmail, completionPhotoUrl } from './_review-email.js';
 import { logActivity } from './booking/_activity.js';
+import { isBlockedSendResult } from './_contact-blocks.js';
 
 // Owner-triggered manual review request ("Request Review" / "Resend Review Request"
 // in the dashboard). Deliberately OVERRIDES the automatic suppressions: the owner
@@ -15,6 +16,9 @@ import { logActivity } from './booking/_activity.js';
 export function reviewSendRefusal(result) {
   if (result?.suppressed === true && result.reason === 'unsubscribed') {
     return { status: 409, code: 'CUSTOMER_UNSUBSCRIBED', error: 'This customer unsubscribed from these emails, so no review request was sent.' };
+  }
+  if (isBlockedSendResult(result)) {
+    return { status: 409, code: 'RECIPIENT_BLOCKED', error: 'This address is blocked. Unblock it under Blocked senders to email them. Nothing was marked sent.' };
   }
   if (result?.skipped === 'test_booking') {
     return { status: 409, code: 'TEST_BOOKING', error: 'Automatic emails are not sent for test bookings. Nothing was marked sent.' };

@@ -27,8 +27,20 @@ assert.equal(routineNotBefore(new Date('2026-09-23T13:30:00Z'),'America/Denver')
 const email={to:'FIXTURE@example.invalid',from:'Fixture <fixture@example.invalid>',subject:'Appointment',html:'<p>Fixture</p>',meta:{recipientType:'customer',notificationType:'reminder',notificationKey:'event-1'}};
 process.env.RESEND_API_KEY='offline-fixture';process.env.TELNYX_API_KEY='offline-fixture';process.env.TELNYX_FROM_NUMBER='+15125550100';
 let requests=[];
+let blockedAddress=null,blockedAttempts=[];
 async function emailWith(sb,response){return sender('_email.js','sendEmail',{getSupabase:()=>sb,prepareNotification,settleNotification,
+ checkContactBlock:async(_sb,address)=>address===blockedAddress?{blocked:true,match:{id:'block-1',kind:'email',value:address},checked:true}:{blocked:false,match:null,checked:true},
+ recordBlockedAttempt:async(_sb,attempt)=>{blockedAttempts.push(attempt);return{ok:true};},
  fetch:async(url,options)=>{requests.push({url,options});if(response instanceof Error)throw response;return response;}});}
+// The owner's block list: no claim, no log row, no provider call, and the same
+// suppressed shape the unsubscribe list returns.
+{blockedAddress='fixture@example.invalid';requests=[];const sb=database();const send=await emailWith(sb,{ok:true,json:async()=>({id:'provider'})});const result=await send(email);
+ assert.equal(requests.length,0);assert.equal(sb.calls.length,0);assert.equal(sb.writes.length,0);
+ assert.deepEqual(result,{ok:true,suppressed:true,reason:'blocked',notificationType:'reminder'});
+ assert.equal(blockedAttempts.length,1);assert.equal(blockedAttempts[0].channel,'outbound');assert.equal(blockedAttempts[0].match.id,'block-1');
+ blockedAttempts=[];const owner=await send({...email,to:'service@assembleatease.com',meta:{...email.meta,recipientType:'owner'}});
+ assert.equal(owner.ok,true);assert.equal(owner.suppressed,undefined);assert.equal(blockedAttempts.length,0);
+ blockedAddress=null;requests=[];}
 for(const action of ['deferred','already_sent','rpc_error']){
  requests=[];const sb=database({action});const send=await emailWith(sb,{ok:true,json:async()=>({id:'provider'})});const result=await send(email);
  assert.equal(requests.length,0);assert.equal(result.ok,action==='already_sent');
