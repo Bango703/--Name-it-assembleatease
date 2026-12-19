@@ -1,3 +1,4 @@
+import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { easerPayoutDueCents } from '../_source-of-truth.js';
@@ -12,6 +13,8 @@ import {
 import { notifyEaserOfPayoutPause } from '../_payout-pause-notice.js';
 import { deriveManualPayoutReadiness } from './_finance-ledger.js';
 import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
+import { isStripeConnectEnabled } from '../_stripe-connect.js';
+import { previewReleaseFunding } from '../_easer-pay-in-stripe.js';
 
 /**
  * GET  /api/owner/payout-pause
@@ -62,6 +65,11 @@ export default async function handler(req, res) {
       ));
     },
     notifyEaser: (booking, details) => notifyEaserOfPayoutPause(sb, booking, details),
+    // After a resume: does Stripe have the money to send it now? Read only.
+    fundingFor: async (booking) => {
+      if (booking.payout_mode_snapshot !== 'stripe_connect' || !isStripeConnectEnabled() || !process.env.STRIPE_SECRET_KEY) return null;
+      return previewReleaseFunding(sb, new Stripe(process.env.STRIPE_SECRET_KEY), booking);
+    },
   });
   if (!result.ok) return res.status(result.status || 409).json({ error: result.error, code: result.code });
   return res.status(200).json({ success: true, paused: result.paused, easerNotified: result.easerNotified, message: result.message });

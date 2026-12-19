@@ -10,6 +10,7 @@ import {
 import { normalizeOwnerOfflinePaymentMethod } from './_offline-payment.js';
 import { payoutPauseHoldReason } from '../_payout-pause.js';
 import { usesThumbtackStripePayment } from '../_owner-easer.js';
+import { OWED_REASON_LABELS, waitingForStripeFunds } from '../_easer-pay-in-stripe.js';
 
 const RESOLVED_DISPUTE_STATUSES = new Set(['won', 'warning_closed', 'prevented']);
 
@@ -163,6 +164,11 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
   const financeBookings = bookings || [];
   const bookingIds = financeBookings.map(b => b.id).filter(Boolean);
 
+  // Migration 141: which Connect payouts are waiting for Stripe funds. Read on
+  // its own and never required, so a database without 141 (or a failed read)
+  // still loads every earning; the owner label is then simply absent.
+  const connectWaitingSince = await loadConnectWaitingSince(sb, financeBookings);
+
   // Owner-created bookings do not have the website checkout/capture flow.
   // Their payment-event ledger is financial truth; the quoted booking total
   // must never be counted as revenue merely because the job says completed.
@@ -297,6 +303,11 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       && payoutReadiness.holdCodes.length > 0
       && payoutReadiness.holdCodes.every(code => code === 'stripe_connect_path');
     const payoutDisposition = connectRailPending ? 'pending' : payoutReadiness.disposition;
+    // Owner words only. The Easer's screen keeps "Pending" (api/assembler/_earnings.js).
+    const waitingSince = connectWaitingSince.get(b.id) || null;
+    const ownerPayoutLabel = connectRailPending && waitingSince
+      ? OWED_REASON_LABELS.waiting_funds
+      : null;
     const legacyDerived = !ledger;
 
     // Sales tax is a pass-through liability owed to the state — NOT platform revenue.
@@ -358,6 +369,8 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       payoutDisposition,
       payoutHoldReasons: connectRailPending ? [] : payoutReadiness.holdReasons,
       payoutHoldCodes: connectRailPending ? [] : payoutReadiness.holdCodes,
+      ownerPayoutLabel,
+      connectWaitingSince: waitingSince,
       // The ground of an owner pause; the Easer's Payouts screen states it.
       payoutPauseCategory: b.payout_paused_at ? (b.payout_pause_category || null) : null,
       cancellationEarnings: isCancellationEarning,
@@ -434,6 +447,25 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       duplicateLedgerBookingIds: duplicateBookingIds,
     },
   };
+}
+
+async function loadConnectWaitingSince(sb, financeBookings) {
+  const out = new Map();
+  const ids = financeBookings
+    .filter(b => b.payout_mode_snapshot === 'stripe_connect' && b.payout_status === 'pending' && !b.stripe_transfer_id)
+    .map(b => b.id)
+    .filter(Boolean);
+  if (!ids.length) return out;
+  try {
+    const { data, error } = await sb.from('bookings')
+      .select('id, connect_transfer_waiting_since, connect_transfer_last_error')
+      .in('id', ids)
+      .not('connect_transfer_waiting_since', 'is', null);
+    if (error) return out;
+    // A refusal for any other reason is not a wait for funds.
+    for (const row of data || []) if (waitingForStripeFunds(row)) out.set(row.id, row.connect_transfer_waiting_since);
+  } catch { /* the label is optional; the earning is not */ }
+  return out;
 }
 
 export function classifyOutstandingPayout(row = {}) {

@@ -17,6 +17,9 @@ export { classifyOutstandingPayout } from './_finance-ledger.js';
  *   total_owed:    sum of assembler_due (what the platform owes them, cents)
  *   total_paid:    sum where payout_status='paid' (cents)
  *   total_pending: unpaid, non-refunded canonical earnings (cents)
+ *   total_pending_manual: the part of total_pending paid by hand (not Stripe
+ *                  Connect). Connect pay is drawn from the Stripe balance; what
+ *                  Stripe is short of it comes from /api/owner/easer-pay-in-stripe.
  *   last_job_date: most recent completed_at
  *
  * Also returns a summary of unpaid jobs (with booking refs) for quick action.
@@ -53,6 +56,7 @@ export default async function handler(req, res) {
         total_owed:     0,
         total_paid:     0,
         total_pending:  0,
+        total_pending_manual: 0,
         total_payable:  0,
         total_connect_pending: 0,
         total_on_hold:  0,
@@ -76,6 +80,7 @@ export default async function handler(req, res) {
 
     if (!b.paidOut && ['pending', 'transferred', 'on_hold'].includes(b.payoutDisposition) && owed > 0) {
       e.total_pending += owed;
+      if (b.payoutMode !== 'stripe_connect') e.total_pending_manual += owed;
       const payoutQueue = classifyOutstandingPayout(b);
       if (payoutQueue === 'on_hold') e.total_on_hold += owed;
       else if (payoutQueue === 'connect_pending') e.total_connect_pending += owed;
@@ -99,6 +104,9 @@ export default async function handler(req, res) {
         payout_mode: b.payoutMode,
         hold_reasons: b.payoutHoldReasons || [],
         hold_codes: b.payoutHoldCodes || [],
+        // Owner words for a Connect payout waiting on Stripe funds, else null.
+        owner_label: b.ownerPayoutLabel || null,
+        waiting_since: b.connectWaitingSince || null,
         age_days: ageDays,
         source: b.legacyDerived ? 'legacy' : 'ledger',
       });
@@ -158,6 +166,7 @@ export default async function handler(req, res) {
     total_owed:    acc.total_owed    + e.total_owed,
     total_paid:    acc.total_paid    + e.total_paid,
     total_pending: acc.total_pending + e.total_pending,
+    total_pending_manual: acc.total_pending_manual + e.total_pending_manual,
     total_payable: acc.total_payable + e.total_payable,
     total_connect_pending: acc.total_connect_pending + e.total_connect_pending,
     total_on_hold: acc.total_on_hold + e.total_on_hold,
@@ -168,6 +177,7 @@ export default async function handler(req, res) {
     total_owed: 0,
     total_paid: 0,
     total_pending: 0,
+    total_pending_manual: 0,
     total_payable: 0,
     total_connect_pending: 0,
     total_on_hold: 0,

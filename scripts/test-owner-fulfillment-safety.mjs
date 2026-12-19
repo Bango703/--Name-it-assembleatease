@@ -79,6 +79,8 @@ function harness(source, booking, options = {}) {
     notificationOwnerAction: () => null,
     hasEffectiveEaserMembership: () => false,
     loadDemoEaserIds: async () => new Set(),
+    // Easer pay kept in Stripe (api/_easer-pay-in-stripe.js): Connect off here.
+    loadEaserPayAlerts: async () => ({ ok: true, enabled: false, alerts: [], error: null }),
     getEaserReadiness: async () => { throw new Error('No Easer profiles expected in fixture'); },
   });
   const executable = source.replace(/^import\s+[\s\S]*?;\r?\n/gm, '').replace('export default async function handler', 'async function handler').replace(/export (async )?function /g, '$1function ');

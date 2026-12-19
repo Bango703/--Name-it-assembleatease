@@ -19,7 +19,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { collapseFailureAttempts } from '../api/owner/live-ops.js';
+import { collapseFailureAttempts, isShownAsEaserPayAlert } from '../api/owner/live-ops.js';
 
 const api = await fs.readFile(new URL('../api/owner/live-ops.js', import.meta.url), 'utf8');
 const ui = await fs.readFile(new URL('../owner/index.html', import.meta.url), 'utf8');
@@ -115,6 +115,29 @@ assert.match(ui, /r\.attempts > 1[\s\S]*attempts/, 'the dashboard must label rep
   assert.ok(/border:1px solid ' \+ edge \+ '/.test(body),
     'the panel border must follow the computed tone rather than a fixed red');
   console.log('PASS a settled incident is toned and labelled differently from a live one');
+}
+
+// ── A payout waiting for Stripe funds is not an incident ────────────────────
+// Held-Pay Floor (2026-12-19). A payout whose charge was already paid out to
+// the bank waits for funds; release-payouts audits that as 'deferred', which
+// this list never reads. A transfer Stripe refused outright, and a failed bank
+// transfer, are shown as named Live Ops alerts with the booking ref, so the raw
+// row is dropped, but only when those alerts loaded. An ambiguous failure
+// (Stripe may have moved the money) stays a raw incident.
+{
+  const fn = api.slice(api.indexOf('async function loadSelfDiagnosedFailures'));
+  const body = fn.slice(0, fn.indexOf('\nexport default'));
+  assert.ok(!/'deferred'/.test(body), 'deferred audits are never read as failures');
+  assert.match(body, /payoutAlertsShown && isShownAsEaserPayAlert\(r\)/, 'a raw row is dropped only when its named alert is shown');
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_attempt', metadata: { definitive: true } }), true);
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_attempt', metadata: { definitive: false } }), false);
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_attempt' }), false, 'a row from before 141 stays visible');
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'easer_pay_topup_failed' }), true);
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_reconciliation_required' }), false);
+  const release = await fs.readFile(new URL('../api/cron/release-payouts.js', import.meta.url), 'utf8');
+  assert.match(release.replace(/\r\n/g, '\n'), /eventType: 'transfer_waiting_funds'[\s\S]{0,300}status: 'deferred'/,
+    'a payout waiting for funds is audited as deferred');
+  console.log('PASS a waiting payout is not an incident; a refused one is a named alert, not a raw row');
 }
 
 console.log('\nSelf-diagnosed failure tests passed.');

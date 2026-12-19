@@ -276,7 +276,13 @@ console.log('Easer payout truth tests: PASS');
   assert.ok(release.includes('expected_bank_arrival_at:'), 'the estimate must be stored at transfer time');
   assert.ok(release.includes('fundsAvailableAt'),
     'the estimate must be based on when the charge settles, not on when the cron ran');
-  assert.ok(release.includes("expand: ['latest_charge.balance_transaction']"),
+  // The lookup moved to api/_easer-pay-in-stripe.js (Held-Pay Floor, 2026-12-19);
+  // the cron must still get the settlement date from it.
+  const payInStripe = await fs.readFile(new URL('../api/_easer-pay-in-stripe.js', import.meta.url), 'utf8');
+  assert.ok(/import \{[^}]*resolveChargeSettlement[^}]*\} from '\.\.\/_easer-pay-in-stripe\.js'/.test(release)
+      && release.includes('fundsAvailableAt = settlement.availableAt'),
+    'the cron must take available_on from the settlement lookup');
+  assert.ok(payInStripe.includes("expand: ['latest_charge.balance_transaction']"),
     'available_on must be read from Stripe rather than assumed');
   assert.ok(!/expectedPayoutArrival\(new Date\(\)/.test(release),
     'counting from now() promised a date three days earlier than the truth');

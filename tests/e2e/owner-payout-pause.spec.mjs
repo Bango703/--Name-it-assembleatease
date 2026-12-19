@@ -40,7 +40,7 @@ function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function openBooking(page, { booking = DONE, answer } = {}) {
+async function openBooking(page, { booking = DONE, answer, fundingLine = null } = {}) {
   const posts = [];
   let current = booking;
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -52,6 +52,8 @@ async function openBooking(page, { booking = DONE, answer } = {}) {
     if (path === '/api/booking/list') return json(route, { bookings: [current], count: 1 });
     if (path === '/api/owner/live-ops') return json(route, { businessDate: '2026-12-17', summary: {}, alerts: [] });
     if (path === '/api/owner/payout-pause' && request.method() === 'GET') return json(route, OPTIONS);
+    // The one server line for a Connect payout (fundingStatusForOwner).
+    if (path === '/api/owner/easer-pay-in-stripe') return json(route, { connectEnabled: true, line: fundingLine });
     if (path === '/api/owner/payout-pause') {
       const body = JSON.parse(request.postData() || '{}');
       posts.push(body);
@@ -154,4 +156,38 @@ test('a paused payout shows its ground and resumes with how it was resolved', as
 test('a payout already sent offers no pause', async ({ page }) => {
   await openBooking(page, { booking: { ...DONE, payout_status: 'transferred', stripe_transfer_id: 'tr_e2e' } });
   await expect(page.locator('#payout-pause-section')).toBeHidden();
+});
+
+// Held-Pay Floor (2026-12-19): a resumed payout whose money already went to the
+// bank waits for Stripe funds. The owner reads that in the Resume message and
+// in one server line on the booking, never "next hour" when it is not true.
+const SHORT_RESUME = 'Payout resumed. Stripe has $20.00 of the $352.37. It cannot be sent until Stripe has the full amount. Live Ops shows it. Luis Example was emailed.';
+
+test('a resume while Stripe is short shows the server message', async ({ page }) => {
+  const posts = await openBooking(page, {
+    booking: { ...DONE, payout_paused_at: '2026-12-17T19:46:51Z', payout_pause_reason: 'Customer reported an assembly problem.', payout_paused_by: 'owner', payout_pause_category: 'work_problem' },
+    answer: (body) => (body.action === 'resume' && body.outcome
+      ? { status: 200, body: { success: true, easerNotified: true, message: SHORT_RESUME } }
+      : null),
+  });
+  const section = page.locator('#payout-pause-section');
+  await section.getByRole('button', { name: 'Resume payout' }).click();
+  await page.locator('#payout-pause-choice').selectOption('not_easer_fault');
+  await page.click('#payout-pause-confirm');
+  await expect(page.locator('#toast')).toContainText(SHORT_RESUME);
+  await expect(page.locator('#toast')).not.toContainText('start of the next hour');
+  expect(posts.at(-1)).toEqual({ bookingId: 'b-done', action: 'resume', outcome: 'not_easer_fault', note: '' });
+});
+
+test('a payout waiting for Stripe funds shows the server line on the booking', async ({ page }) => {
+  const line = 'Waiting for Stripe funds: $20.00 of $352.37 since Dec 19, 9:00 AM.';
+  await openBooking(page, { fundingLine: line });
+  await expect(page.locator('#payout-funding-line')).toHaveText(line);
+  await expect(page.locator('#payout-pause-section').getByRole('button', { name: 'Pause payout' })).toBeVisible();
+});
+
+test('no line is shown when the server has nothing to say', async ({ page }) => {
+  await openBooking(page, { fundingLine: null });
+  await expect(page.locator('#payout-pause-section')).toBeVisible();
+  await expect(page.locator('#payout-funding-line')).toBeHidden();
 });

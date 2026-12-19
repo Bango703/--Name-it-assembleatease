@@ -71,6 +71,8 @@ export const PAYOUT_PAUSE_OUTCOMES = Object.freeze([
 
 const SENT = new Set(['paid', 'transferred']);
 const money = (cents) => `$${(Math.max(0, Number(cents) || 0) / 100).toFixed(2)}`;
+// A balance can be below zero (after a refund); an amount owed cannot.
+const signedMoney = (cents) => (Number(cents) < 0 ? `-${money(-Number(cents))}` : money(cents));
 
 export function payoutPauseCategory(key) {
   return PAYOUT_PAUSE_CATEGORIES.find(c => c.key === key) || null;
@@ -127,8 +129,16 @@ export function payoutPauseHoldReason(booking) {
   return `You paused this payout. ${ground}${reason}`.trim();
 }
 
-/** When a resumed payout would leave, in the owner's words. */
-export function resumeTiming(booking, { now = Date.now(), otherHolds = [] } = {}) {
+/**
+ * When a resumed payout would leave, in the owner's words.
+ * funding is previewReleaseFunding's answer (api/_easer-pay-in-stripe.js),
+ * read by the route after the resume: { state, availableCents, dueCents,
+ * floorActive, topup }. floorActive: Stripe is keeping Easer pay back from
+ * bank deposits now. topup: 'auto' (moved from the bank without asking),
+ * 'needs_ok' (waits for the owner in Live Ops) or 'off'. It only matters once
+ * the hold window is over.
+ */
+export function resumeTiming(booking, { now = Date.now(), otherHolds = [], funding = null } = {}) {
   if (otherHolds.length) return `It stays on hold: ${otherHolds.join(' ')}`;
   if (booking.payout_mode_snapshot !== 'stripe_connect') {
     return 'Record the payout from this booking when you pay the Easer.';
@@ -136,9 +146,25 @@ export function resumeTiming(booking, { now = Date.now(), otherHolds = [] } = {}
   const eventAt = new Date(booking.status === 'cancelled' ? booking.cancelled_at : booking.completed_at).getTime();
   if (!Number.isFinite(eventAt)) return 'It is sent automatically after the job is complete.';
   const releaseAt = eventAt + PAYOUT_HOLD_HOURS * 3600000;
-  if (releaseAt <= now) return 'It is sent to the Easer at the start of the next hour.';
+  if (releaseAt <= now) return releaseNowTiming(funding);
   const when = new Date(releaseAt).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   return `It is sent to the Easer automatically after ${when} Central.`;
+}
+
+const SENT_NEXT_HOUR = 'It is sent to the Easer at the start of the next hour.';
+
+// Past the hold window: whether Stripe has the money decides the sentence.
+function releaseNowTiming(funding) {
+  if (!funding || ['pending_charge', 'covered'].includes(funding.state)) return SENT_NEXT_HOUR;
+  if (funding.state === 'short') {
+    const has = `Stripe has ${signedMoney(funding.availableCents)} of the ${money(funding.dueCents)}.`;
+    // A top-up is only made while the floor keeps it in Stripe.
+    if (funding.floorActive && funding.topup === 'auto') return `${has} We move the rest from your bank automatically, and the Easer is paid when it arrives.`;
+    if (funding.floorActive && funding.topup === 'needs_ok') return `${has} Moving the rest from your bank needs your OK in Live Ops.`;
+    if (funding.floorActive) return `${has} Your Stripe deposits to the bank wait until it is covered, then the Easer is paid automatically.`;
+    return `${has} It cannot be sent until Stripe has the full amount. Live Ops shows it.`;
+  }
+  return 'Its sending time could not be checked. Live Ops shows it within the hour.';
 }
 
 function noticeSentence(notice, name) {
@@ -158,7 +184,7 @@ function noticeSentence(notice, name) {
  */
 export async function setPayoutPause(sb, {
   bookingId, pause, category = '', reason = '', outcome = '', note = '',
-  actor = 'owner', otherHoldsFor = null, notifyEaser = null,
+  actor = 'owner', otherHoldsFor = null, notifyEaser = null, fundingFor = null,
 }) {
   const { data: booking, error } = await sb.from('bookings').select('*').eq('id', bookingId).maybeSingle();
   if (error) return { ok: false, status: 500, error: 'The booking could not be read. Nothing was changed.' };
@@ -213,6 +239,16 @@ export async function setPayoutPause(sb, {
   if (writeError) return { ok: false, status: 500, error: 'The payout could not be resumed. It is still paused.' };
   if (!rows?.length) return { ok: false, status: 409, code: 'STATE_CHANGED', error: 'The pause changed while you were resuming it. Reload the booking.' };
   const otherHolds = typeof otherHoldsFor === 'function' ? await otherHoldsFor(rows[0]) : [];
+  // Read only. Whether Stripe has the money now; a failed read says so.
+  let funding = null;
+  if (!otherHolds.length && typeof fundingFor === 'function') {
+    try {
+      funding = await fundingFor(rows[0]);
+    } catch (err) {
+      console.error('[payout-pause] funding preview failed:', err?.message || err);
+      funding = { state: 'unknown' };
+    }
+  }
   const notice = await tellEaser(notifyEaser, booking, { paused: false, dueCents, stillHeld: otherHolds.length > 0 });
   await recordPauseEvent(sb, booking, {
     paused: false,
@@ -229,7 +265,7 @@ export async function setPayoutPause(sb, {
     ok: true,
     paused: false,
     easerNotified: notice?.emailed === true,
-    message: `Payout resumed. ${resumeTiming(rows[0], { otherHolds })}${noticeSentence(notice, name)}`,
+    message: `Payout resumed. ${resumeTiming(rows[0], { otherHolds, funding })}${noticeSentence(notice, name)}`,
   };
 }
 

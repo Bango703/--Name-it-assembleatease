@@ -18,6 +18,9 @@ workers:
   - name: release-payouts
     route: /api/cron/release-payouts
     domain: payout
+  - name: held-pay-floor
+    route: /api/cron/held-pay-floor
+    domain: payout
   - name: stripe-reconciliation
     route: /api/cron/stripe-reconciliation
     domain: reconciliation
