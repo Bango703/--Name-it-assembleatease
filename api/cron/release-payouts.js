@@ -219,6 +219,44 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
   // already hold that transfer under this key.
   const resumingAmbiguous = lockState === 'resumable';
   let reservationHeld = false;
+  // An early stop (a hold, an account not ready) normally lets go of the lock.
+  // A resumed lock may guard a transfer Stripe already made, and letting go
+  // would send the booking back at revision 0 with no adoption check, so a
+  // retry after Stripe forgets the key would pay twice. Ask Stripe first: no
+  // transfer means letting go is safe; a transfer keeps the lock and asks the
+  // owner to reconcile; no answer keeps the lock for the next run, and after
+  // AMBIGUOUS_LOCK_HOLD_HOURS it goes to the owner too.
+  const releaseUnlessTransferMade = async () => {
+    if (!resumingAmbiguous) {
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+      return true;
+    }
+    let existing = null;
+    try {
+      existing = await findBookingTransfer(stripe, b, dueCents);
+    } catch (lookupErr) {
+      console.error('[release-payouts] transfer lookup before release failed for ' + b.ref + ':', lookupErr?.message || lookupErr);
+      const startedMs = new Date(b.financial_operation_started_at || '').getTime();
+      if (lookupErr?.code === 'existing_transfer_mismatch'
+        || (Number.isFinite(startedMs) && Date.now() - startedMs > AMBIGUOUS_LOCK_HOLD_HOURS * 3600000)) {
+        await holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout, operationKey, auditError: lookupErr?.message, reason: lookupErr?.code === 'existing_transfer_mismatch' ? lookupErr.message : undefined });
+      }
+      return false;
+    }
+    if (!existing) {
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+      return true;
+    }
+    await holdAmbiguousConnectPayout(sb, b, {
+      dueCents,
+      cancellationPayout,
+      operationKey,
+      reason: `Stripe already holds transfer ${existing.id} of ${money(existing.amount)} for ${b.ref}, and the payout is now held or the Easer account is not ready. Record or reverse that transfer before paying again.`,
+    });
+    return false;
+  };
   let transferAttempted = false;
   let transferCreated = false;
   let connectState = null;
@@ -239,16 +277,14 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
     const postReservation = await verifyConnectPayoutReleaseState(sb, b, operationKey, dueCents);
     if (!postReservation.ok) {
       console.error(`release-payouts post-reservation hold for ${b.ref}: ${postReservation.reason}`);
-      await releaseReservedConnectPayout(sb, b, operationKey);
-      reservationHeld = false;
+      await releaseUnlessTransferMade();
       return 'held';
     }
 
     connectState = await getAssemblerConnectAccount(sb, b.assembler_id);
     if (!connectState.ok) {
-      await releaseReservedConnectPayout(sb, b, operationKey);
-      reservationHeld = false;
-      await recordConnectNotReady(sb, b, { dueCents, cancellationPayout, connectState, fundingFeatures });
+      const released = await releaseUnlessTransferMade();
+      if (released) await recordConnectNotReady(sb, b, { dueCents, cancellationPayout, connectState, fundingFeatures });
       run?.skipped?.push(b.ref);
       return 'connect_not_ready';
     }

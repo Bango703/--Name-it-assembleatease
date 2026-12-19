@@ -301,6 +301,69 @@ const stripeError = (code, statusCode = 400, type = 'StripeInvalidRequestError')
   console.log('PASS a resumed lock is sent with its own key; a lookup failure keeps it');
 }
 
+// ── A hold on a resumed lock never drops the lock before Stripe is asked ────
+// RESUMED-LOCK-HOLD-RELEASE (2026-12-19): an early stop on a resumed lock used
+// to release it with no Stripe check, so a retry after Stripe forgot the key
+// could pay a second time.
+{
+  const lockOf = (b, ageH) => ({ ...b, financial_operation_key: `payout:connect:${b.id}`, financial_operation_type: 'payout_connect', financial_operation_started_at: iso(NOW - ageH * H) });
+  const made = b => ({ data: [{ id: `tr_made_${b.id}`, amount: 35237, reversed: false, created: Math.floor(NOW / 1000), metadata: { bookingId: b.id } }] });
+
+  // Paused after the lock was taken, and Stripe already made the transfer.
+  const a = booking();
+  const lockedA = lockOf(a, 2);
+  const tA = setup([{ ...lockedA, payout_paused_at: iso(NOW - H) }], { list: () => made(a) });
+  assert.equal(await releaseOneConnectPayout({ sb: tA.sb, stripe: tA.stripe, booking: { ...lockedA }, run: tA.run(100000) }), 'held');
+  assert.equal(tA.creates().length, 0, 'no second transfer');
+  assert.equal(tA.row(a.id).financial_operation_key, `payout:connect:${a.id}`, 'the lock stays while Stripe holds a transfer');
+  assert.ok(tA.row(a.id).financial_reconciliation_required_at, 'the owner is asked to reconcile');
+  assert.match(tA.row(a.id).financial_reconciliation_reason, /Stripe already holds transfer tr_made_/);
+  assert.equal(tA.audits('transfer_reconciliation_required').length, 1);
+
+  // Paused after the lock was taken, and Stripe has no transfer: safe to let go.
+  const b = booking();
+  const lockedB = lockOf(b, 2);
+  const tB = setup([{ ...lockedB, payout_paused_at: iso(NOW - H) }]);
+  assert.equal(await releaseOneConnectPayout({ sb: tB.sb, stripe: tB.stripe, booking: { ...lockedB }, run: tB.run(100000) }), 'held');
+  assert.ok(tB.events.some(e => e[0] === 'list'), 'Stripe is asked before letting go');
+  assert.equal(tB.row(b.id).financial_operation_key, null, 'no transfer at Stripe: the lock is released');
+  assert.equal(tB.row(b.id).financial_reconciliation_required_at, null);
+
+  // Stripe does not answer: the lock stays; past 24 hours the owner is asked.
+  const c = booking();
+  const lockedC = lockOf(c, 2);
+  const down = () => { throw Object.assign(new Error('Stripe 503'), { type: 'StripeAPIError', statusCode: 503 }); };
+  const tC = setup([{ ...lockedC, payout_paused_at: iso(NOW - H) }], { list: down });
+  assert.equal(await releaseOneConnectPayout({ sb: tC.sb, stripe: tC.stripe, booking: { ...lockedC }, run: tC.run(100000) }), 'held');
+  assert.equal(tC.row(c.id).financial_operation_key, `payout:connect:${c.id}`, 'no answer keeps the lock');
+  assert.equal(tC.row(c.id).financial_reconciliation_required_at, null, 'and is retried before 24 hours');
+  const d = booking();
+  const lockedD = lockOf(d, 30);
+  const tD = setup([{ ...lockedD, payout_paused_at: iso(NOW - H) }], { list: down });
+  assert.equal(await releaseOneConnectPayout({ sb: tD.sb, stripe: tD.stripe, booking: { ...lockedD }, run: tD.run(100000) }), 'held');
+  assert.equal(tD.row(d.id).financial_operation_key, `payout:connect:${d.id}`);
+  assert.ok(tD.row(d.id).financial_reconciliation_required_at, 'after 24 hours with no answer the owner is asked');
+
+  // The Easer account stops being ready, and Stripe already made the transfer.
+  const e = booking({ assembler_id: 'easer-new' });
+  const lockedE = lockOf(e, 2);
+  const tE = setup([lockedE], { list: () => made(e) });
+  const rE = tE.run(100000);
+  assert.equal(await releaseOneConnectPayout({ sb: tE.sb, stripe: tE.stripe, booking: { ...lockedE }, run: rE }), 'connect_not_ready');
+  assert.equal(tE.creates().length, 0);
+  assert.equal(tE.row(e.id).financial_operation_key, `payout:connect:${e.id}`, 'the lock stays while Stripe holds a transfer');
+  assert.ok(tE.row(e.id).financial_reconciliation_required_at);
+  assert.equal(tE.audits('transfer_skipped_connect_not_ready').length, 0, 'not recorded as a plain skip');
+
+  // A fresh lock (not resumed) still lets go at once, with no Stripe call.
+  const f = booking();
+  const tF = setup([{ ...f, payout_paused_at: iso(NOW - H) }]);
+  assert.equal(await releaseOneConnectPayout({ sb: tF.sb, stripe: tF.stripe, booking: { ...f }, run: tF.run(100000) }), 'held');
+  assert.equal(tF.events.filter(x => x[0] === 'list').length, 0, 'a fresh lock needs no Stripe check');
+  assert.equal(tF.row(f.id).financial_operation_key, null);
+  console.log('PASS a hold on a resumed lock asks Stripe before letting go, and never pays twice');
+}
+
 // ── Connect not ready: skipped, audited, and recorded ───────────────────────
 {
   const b = booking({ assembler_id: 'easer-new', connect_transfer_waiting_since: iso(NOW - 30 * H), connect_transfer_last_error: 'Stripe available $20.00 of $352.37' });
