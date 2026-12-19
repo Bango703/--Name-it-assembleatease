@@ -1,5 +1,6 @@
 import { getSupabase } from '../_supabase.js';
-import { buildStatusEmail, esc, sendEmail, verifyOwner } from '../_email.js';
+import { buildStatusEmail, derivePreheader, esc, sendEmail, verifyOwner } from '../_email.js';
+import { normalizePersonName } from '../_person-name.js';
 import {
   appendOperationCaseEvent,
   availableOperationCaseActions,
@@ -227,20 +228,141 @@ async function resolveCaseRecipient(sb, operationCase, recipientType) {
 // (api/_contact-blocks.js). Say so instead of a generic delivery failure.
 const BLOCKED_RECIPIENT_ERROR = 'This address is blocked. Unblock it under Blocked senders to email them. The case was not changed.';
 
-async function sendCaseUpdate(operationCase, recipient, publicMessage) {
-  const firstName = String(recipient.name || (recipient.type === 'easer' ? 'Easer' : 'Customer')).split(/\s+/)[0];
-  const result = await sendEmail({
-    to: recipient.email,
-    subject: `Update for your AssembleAtEase request - ${operationCase.case_ref}`,
+const CASE_TEXT_STYLE = 'margin:0 0 16px;font-size:15px;color:#3f3f46;line-height:1.7';
+const CASE_LINK_STYLE = 'color:#0099CC;text-decoration:underline';
+// Smart quotes never belong inside an address, so they end it.
+const URL_RE = /https?:\/\/[^\s<>"‘’“”]+/g;
+const TRAILING_PUNCTUATION = /[.,;:!?'…\]]$/;
+
+// Sentence punctuation and a closing quote after an address are not part of
+// it. A closing parenthesis is, when the address opened one ("Foo_(bar)").
+function trimUrl(raw) {
+  let url = raw;
+  for (;;) {
+    if (TRAILING_PUNCTUATION.test(url)) { url = url.slice(0, -1); continue; }
+    if (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) { url = url.slice(0, -1); continue; }
+    return url;
+  }
+}
+
+function findUrls(text) {
+  return [...String(text || '').matchAll(URL_RE)].map(match => ({ index: match.index, url: trimUrl(match[0]) }));
+}
+
+// esc() leaves single quotes alone; inside an href they also cut the address
+// short in the plain-text copy, so they are encoded here.
+function escAttr(value) {
+  return esc(value).replace(/'/g, '&#39;');
+}
+
+function shortLinkLabel(url) {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
+    return `${parsed.host.replace(/^www\./, '')}${path}`;
+  } catch {
+    return url;
+  }
+}
+
+function linkifyLine(line) {
+  let html = '';
+  let last = 0;
+  for (const { index, url } of findUrls(line)) {
+    html += esc(line.slice(last, index));
+    html += `<a href="${escAttr(url)}" style="${CASE_LINK_STYLE}">${esc(shortLinkLabel(url))}</a>`;
+    last = index + url.length;
+  }
+  return html + esc(line.slice(last));
+}
+
+// A bare greeting line only ("Hi Mark,"), never a sentence ("Hi, your Easer is on the way.").
+const OPENING_LINE = /^(hi|hello|hey|dear|good (morning|afternoon|evening))(\s+[\p{L}'.-]+){0,3}\s*[,!]?$/iu;
+const CLOSING_LINE = /^(thanks|thank you|many thanks|best|best regards|kind regards|warm regards|regards|sincerely|cheers)[,.!]?$/i;
+
+// The email adds its own greeting and sign-off, so one the owner (or the AI
+// suggestion) typed is dropped rather than shown twice.
+export function caseMessageBody(message) {
+  const lines = String(message || '').replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length && !lines[0].trim()) lines.shift();
+  if (lines.length > 1 && OPENING_LINE.test(lines[0].trim())) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  for (let back = 1; back <= 3 && back <= lines.length; back += 1) {
+    const at = lines.length - back;
+    const tail = lines.slice(at + 1);
+    if (CLOSING_LINE.test(lines[at].trim()) && tail.every(line => line.trim().length <= 40) && at > 0) {
+      lines.length = at;
+      break;
+    }
+  }
+  return lines.join('\n').trim();
+}
+
+// The owner types the update as plain text. A blank line starts a new
+// paragraph, a single line break stays a line break, and web addresses become
+// short links, so an itemized quote reads the way it was written.
+export function caseMessageHtml(message) {
+  const text = caseMessageBody(message);
+  if (!text) return '';
+  return text.split(/\n\s*\n/).map(block => {
+    const lines = block.split('\n').map(line => linkifyLine(line.trim()));
+    return `<p style="${CASE_TEXT_STYLE}">${lines.join('<br/>')}</p>`;
+  }).join('\n');
+}
+
+function greetingName(recipient) {
+  const first = normalizePersonName(recipient?.name).split(' ')[0] || '';
+  if (!/\p{L}/u.test(first) || /^(customer|easer)$/i.test(first) || first.includes('@')) return '';
+  return first;
+}
+
+// A single booking link in the update becomes the email's button. With two or
+// more (two options to choose from) the button stays Contact Us, so the big
+// button never quietly picks one of them.
+function bookingButton(message) {
+  const links = new Set();
+  for (const { url } of findUrls(caseMessageBody(message))) {
+    try {
+      const parsed = new URL(url);
+      if (/^(www\.)?assembleatease\.com$/i.test(parsed.hostname) && !parsed.port && !parsed.username
+        && /^\/book\/?$/.test(parsed.pathname)) {
+        links.add(`https://www.assembleatease.com${parsed.pathname}${parsed.search}`);
+      }
+    } catch { /* not a link */ }
+  }
+  return links.size === 1 ? { href: [...links][0], label: 'Book now' } : undefined;
+}
+
+export function buildCaseUpdateEmail(operationCase, recipient, publicMessage) {
+  const name = greetingName(recipient);
+  const body = caseMessageBody(publicMessage);
+  return {
+    subject: `An update from AssembleAtEase - ${operationCase.case_ref}`,
     html: buildStatusEmail({
-      customerName: firstName,
+      customerName: name || 'there',
       ref: operationCase.case_ref,
+      refLabel: 'Reference',
       status: 'Update',
       statusColor: '#0369a1',
       statusBg: '#e0f2fe',
-      headline: 'We have an update for you',
-      bodyHtml: `<p style="margin:0 0 16px;font-size:15px;color:#52525b;line-height:1.7">${esc(publicMessage)}</p><p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Reply to this email if you need help. Keep reference <strong>${esc(operationCase.case_ref)}</strong> for your records.</p>`,
+      headline: 'An update from AssembleAtEase',
+      // The preview line is the owner's own first line, without link markup.
+      preheader: derivePreheader(`<p>${esc(body)}</p>`),
+      button: bookingButton(publicMessage),
+      bodyHtml: `<p style="${CASE_TEXT_STYLE}">${name ? `Hello ${esc(name)},` : 'Hello,'}</p>
+${caseMessageHtml(publicMessage)}`,
+      closingHtml: `<p style="${CASE_TEXT_STYLE}">If you have any questions, reply to this email and we will be glad to help.</p>
+<p style="margin:0;font-size:15px;color:#3f3f46;line-height:1.7">Best regards,<br/>The AssembleAtEase Team</p>`,
     }),
+  };
+}
+
+async function sendCaseUpdate(operationCase, recipient, publicMessage) {
+  const email = buildCaseUpdateEmail(operationCase, recipient, publicMessage);
+  const result = await sendEmail({
+    to: recipient.email,
+    subject: email.subject,
+    html: email.html,
     meta: {
       bookingId: operationCase.booking_id || null,
       operationCaseId: operationCase.id,

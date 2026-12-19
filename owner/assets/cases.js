@@ -311,7 +311,7 @@
             '<label for="cases-contact-message">Message they will receive</label>' +
             '<textarea id="cases-contact-message" maxlength="2000" placeholder="Write only what this person needs to know and what happens next."></textarea>' +
             '<div class="cases-form-actions">' +
-              '<div class="cases-form-status" id="cases-contact-status">This sends an email and records the exact message in the case timeline.</div>' +
+              '<div class="cases-form-status" id="cases-contact-status">This sends an email with a greeting and our sign-off added, and records your message in the case timeline.</div>' +
               '<button type="submit" class="btn btn-teal" id="cases-contact-btn">Send Update</button>' +
             '</div>' +
           '</form>' +
