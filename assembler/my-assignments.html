@@ -444,6 +444,7 @@
   // This job's messages as the server returned them; each carries its thread.
   var _threadMessages = [];
   var _supportRequestInFlight = false;
+  var _messageSendInFlight = false;
   var _detailReturnFocus = null;
 
   function setAssignmentSheetOpen(sheetId, open, focusId) {
@@ -566,6 +567,20 @@
       headers: { 'Authorization': 'Bearer ' + bearerToken },
       cache: 'no-store',
     });
+  }
+
+  // Brings the job list up to date after a change the server already saved.
+  // The action that calls it never waits for it; if it fails, the list on
+  // screen stays and the 30-second poll catches up.
+  function refreshAssignmentListQuietly() {
+    fetchAssignments().then(function(resp) {
+      return resp.ok ? resp.json() : null;
+    }).then(function(fd) {
+      if (!fd) return;
+      allAssignments = fd.bookings || [];
+      renderAssignments(filterList(allAssignments, currentFilter));
+      updateFilterCounts(allAssignments);
+    }).catch(function() {});
   }
 
   async function refreshEarningsTruth(token) {
@@ -703,6 +718,24 @@
         { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 }
       );
     });
+  }
+
+  /**
+   * When location access is already allowed, asks the phone for a fix as soon
+   * as the Arrived button is shown, so the tap does not wait on GPS. Nothing is
+   * sent here: captureArrivalFix() still runs on the tap with the same settings
+   * and picks up this fix only while it is under 30 seconds old. Never prompts.
+   */
+  function primeArrivalFix() {
+    if (!navigator.geolocation || !navigator.permissions || !navigator.permissions.query) return;
+    navigator.permissions.query({ name: 'geolocation' }).then(function(permission) {
+      if (!permission || permission.state !== 'granted') return;
+      navigator.geolocation.getCurrentPosition(
+        function() {},
+        function() {},
+        { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 }
+      );
+    }).catch(function() {});
   }
 
   function setStageMessage(element, title, message, tone) {
@@ -1733,11 +1766,17 @@
     }
 
     async function sendMsg() {
+      // Enter and the Send button share one guard, so a second press while
+      // the first message is on its way never posts it twice.
+      if (_messageSendInFlight) return;
       const input = document.getElementById('asgn-msg-input');
       const body = input.value.trim();
       if (!body || !selectedBookingId) return;
+      _messageSendInFlight = true;
       var sendButton = document.getElementById('asgn-msg-send');
       sendButton.disabled = true;
+      input.readOnly = true;
+      showSupportStatus('Sending...', 'info');
       try {
         if (_relayToCustomer) {
           await postCustomerRelay(body);
@@ -1754,6 +1793,8 @@
         // rejected, and replacing that with something generic hides the rule.
         showSupportStatus(error.message || 'Message could not be sent. Please try again.', 'error');
       } finally {
+        _messageSendInFlight = false;
+        input.readOnly = false;
         sendButton.disabled = false;
       }
     }
@@ -1766,6 +1807,9 @@
           headers: { 'Authorization': 'Bearer ' + (await getToken()) },
         });
         var data = await response.json();
+        // A reload still running after the Easer opened another job must not
+        // paint this job's messages into that job's window.
+        if (bId !== selectedBookingId) return;
         if (!response.ok) throw new Error(data.error || 'Could not load messages.');
         _threadMessages = Array.isArray(data.messages) ? data.messages : [];
         // A job opened from a customer's reply opens on the customer conversation.
@@ -1775,11 +1819,11 @@
         // Existing conversations stay one tap away once Support is opened.
         if (_threadMessages.length) document.getElementById('support-conversation').style.display = 'block';
     } catch (error) {
+      if (bId !== selectedBookingId) return;
       _threadMessages = [];
       thread.style.display = 'block';
       thread.innerHTML = '<div style="color:var(--pro-muted);font-size:0.8rem;text-align:center;padding:1rem">Could not load messages.</div>';
     }
-    loadCustomerPhotosForEaser(bId);
   }
 
   // The Easer has two conversations on a job: with the customer, and with
@@ -2020,7 +2064,8 @@
     });
     var data = await response.json();
     if (!response.ok || !data.success) throw new Error(data.error || 'Support request could not be sent.');
-    await refreshThread(selectedBookingId);
+    // Saved. The thread reloads behind the confirmation.
+    refreshThread(selectedBookingId);
     return data;
   }
 
@@ -2032,7 +2077,8 @@
     });
     var data = await response.json().catch(function() { return {}; });
     if (!response.ok || data.error) throw new Error(data.error || 'Message could not be sent.');
-    await refreshThread(selectedBookingId);
+    // Saved. The thread reloads behind the confirmation.
+    refreshThread(selectedBookingId);
     return data;
   }
 
@@ -2619,6 +2665,7 @@
           }
         } else {
           showReadyHint();
+          if (s.stage === 'arrived') primeArrivalFix();
         }
 
         btn2.addEventListener('click', async function() {
@@ -2655,10 +2702,16 @@
               }
               return;
             }
-            // Refresh assignments
-            const freshResp = await fetchAssignments();
-            if (freshResp.ok) { const fd = await freshResp.json(); allAssignments = fd.bookings || []; renderAssignments(filterList(allAssignments, currentFilter)); updateFilterCounts(allAssignments); }
+            // The server saved the step. Close now and confirm with the
+            // server's own label; the list catches up without holding the Easer.
             closeAssignmentModal(false);
+            const savedNote = (d.label || s.label) + '. Saved.';
+            APP.showAlert('page-alert', savedNote, 'success');
+            setTimeout(function() {
+              const alertEl = document.getElementById('page-alert');
+              if (alertEl && alertEl.textContent === savedNote) APP.hideAlert('page-alert');
+            }, 6000);
+            refreshAssignmentListQuietly();
           } catch {
             btn2.textContent = s.label;
             setStageButtonReady(true);
@@ -2846,8 +2899,10 @@
     // Keep exceptions subordinate to the normal job flow. Existing messages
     // remain available after the Easer deliberately opens Support.
     setSupportPanelOpen(false);
-    // Load messages from Supabase
+    // Load messages from Supabase. The customer's photos load once per open,
+    // not again after every message.
     refreshThread(bookingId, true);
+    loadCustomerPhotosForEaser(bookingId);
   };
 </script>
 
