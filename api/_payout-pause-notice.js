@@ -7,8 +7,57 @@
 // api/_payout-pause.js), the amount, and the one thing to do.
 import { sendEmail, ownerEmail, esc } from './_email.js';
 import { sendPushToUser } from './_push.js';
+import { greetingFirstName } from './_person-name.js';
 
 const money = (cents) => `$${(Math.max(0, Number(cents) || 0) / 100).toFixed(2)}`;
+
+const SIGN_OFF = '<p>Best regards,<br>The AssembleAtEase Team</p>';
+
+// The words of the three notices, kept apart from sending so a test can read
+// them. Every one is a short letter: greeting, the fact, the one next step,
+// and the team sign-off (every AssembleAtEase email reads this way).
+export function buildPayoutPauseNotice({ paused, category = null, dueCents = 0, stillHeld = false, firstName = '', service = '', ref = '' }) {
+  const first = esc(greetingFirstName(firstName));
+  const job = service
+    ? `the ${esc(service)} job (${esc(ref)})`
+    : `your job (${esc(ref)})`;
+  const amount = esc(money(dueCents));
+  // The inbox preview line. Without it the preview is the greeting.
+  const lifted = `The hold on your ${money(dueCents)} payout for ${ref} has been lifted.`;
+
+  if (paused) {
+    return {
+      subject: `Payout on hold: ${ref}`,
+      html: `<p>Hi ${first},</p>
+<p>${esc(category.easerReason)} Your payout of <strong>${amount}</strong> for ${job} is on hold ${esc(category.holdUntil)}.</p>
+<p>Please reply to this email with any photos or notes about the work, or use Contact Support on the job.</p>
+<p>We will email you as soon as the hold is lifted.</p>
+${SIGN_OFF}`,
+      preheader: `Your ${money(dueCents)} payout for ${ref} is on hold ${category.holdUntil}.`,
+      push: { title: 'Payout on hold', body: category.easerReason },
+    };
+  }
+  if (stillHeld) {
+    return {
+      subject: `Payout update: ${ref}`,
+      html: `<p>Hi ${first},</p>
+<p>The hold on your payout of <strong>${amount}</strong> for ${job} has been lifted. The payout cannot be sent yet for another reason.</p>
+<p>We will email you as soon as it is sent.</p>
+${SIGN_OFF}`,
+      preheader: lifted,
+      push: { title: 'Payout update', body: 'The hold on your payout has been lifted. It cannot be sent yet for another reason.' },
+    };
+  }
+  return {
+    subject: `Payout hold lifted: ${ref}`,
+    html: `<p>Hi ${first},</p>
+<p>The hold on your payout of <strong>${amount}</strong> for ${job} has been lifted.</p>
+<p>We will email you as soon as it is sent.</p>
+${SIGN_OFF}`,
+    preheader: lifted,
+    push: { title: 'Payout hold lifted', body: `Your ${money(dueCents)} payout is no longer on hold.` },
+  };
+}
 
 export async function notifyEaserOfPayoutPause(sb, booking, { paused, category = null, dueCents = 0, stillHeld = false }) {
   if (!booking?.assembler_id) return { emailed: false, reason: 'no Easer is assigned' };
@@ -18,8 +67,12 @@ export async function notifyEaserOfPayoutPause(sb, booking, { paused, category =
     .maybeSingle();
   if (error) return { emailed: false, reason: 'their profile could not be read' };
 
-  const first = esc(String(easer?.full_name || booking.assembler_name || 'there').split(' ')[0]);
-  const job = `${esc(booking.service || 'your job')} (${esc(booking.ref)})`;
+  const { subject, html, preheader, push } = buildPayoutPauseNotice({
+    paused, category, dueCents, stillHeld,
+    firstName: easer?.full_name || booking.assembler_name,
+    service: booking.service,
+    ref: booking.ref,
+  });
   // Literal types, so the notification-type guards can see them.
   const meta = {
     bookingId: booking.id,
@@ -27,31 +80,8 @@ export async function notifyEaserOfPayoutPause(sb, booking, { paused, category =
     recipientType: 'easer',
     recipientUserId: booking.assembler_id,
     disableDedupe: true,
+    preheader,
   };
-
-  let subject;
-  let html;
-  let push;
-  if (paused) {
-    subject = `Payout on hold: ${booking.ref}`;
-    html = `<p>Hi ${first},</p>
-<p>${esc(category.easerReason)}</p>
-<p>Your payout of <strong>${esc(money(dueCents))}</strong> for ${job} is on hold ${esc(category.holdUntil)}.</p>
-<p>Reply to this email with any photos or notes about the work, or use Contact Support on the job.</p>
-<p>We email you when the hold is lifted.</p>`;
-    push = { title: 'Payout on hold', body: category.easerReason };
-  } else if (stillHeld) {
-    subject = `Payout update: ${booking.ref}`;
-    html = `<p>Hi ${first},</p>
-<p>The review of ${job} is finished. Your payout is still on hold for another reason. Payouts shows its status.</p>`;
-    push = { title: 'Payout update', body: 'The review is finished. Payouts shows your payout status.' };
-  } else {
-    subject = `Payout hold lifted: ${booking.ref}`;
-    html = `<p>Hi ${first},</p>
-<p>The hold on your payout of <strong>${esc(money(dueCents))}</strong> for ${job} is lifted.</p>
-<p>We email you when it is sent.</p>`;
-    push = { title: 'Payout hold lifted', body: `Your ${money(dueCents)} payout is no longer on hold.` };
-  }
 
   let emailed = false;
   let reason = null;

@@ -64,7 +64,7 @@ export const NOTIFICATION_COPY = Object.freeze({
   easer_payout_recorded: notice('Payout recorded', 'A payout was recorded for this job. Payouts shows the amount.', 'payouts', 'Open Payouts', MONEY),
   easer_payout_transferred: notice('Payment sent', 'Your earnings for this job were sent to your Stripe account.', 'payouts', 'Open Payouts', MONEY),
   easer_payout_on_hold: notice('Payout on hold', 'Your payout for this job is on hold. Payouts shows the reason.', 'payouts', 'Open Payouts', MONEY),
-  easer_payout_hold_lifted: notice('Payout update', 'The hold we placed on your payout for this job is lifted. Payouts shows its status.', 'payouts', 'Open Payouts', MONEY),
+  easer_payout_hold_lifted: notice('Payout update', 'The hold we placed on your payout for this job has been lifted. Payouts shows its status.', 'payouts', 'Open Payouts', MONEY),
   easer_membership_active: notice('Membership active', 'Your Easer membership is active.', 'account', 'Open Account', MONEY),
 
   // Account

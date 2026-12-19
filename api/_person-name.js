@@ -23,3 +23,14 @@ export function normalizePersonName(value) {
   if (!shouting && !whispering) return name;
   return name.toLowerCase().replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (_, sep, letter) => sep + letter.toUpperCase());
 }
+
+/**
+ * The first name to greet someone by in an email ("Hi Luis,"). Stored casing
+ * rules apply (normalizePersonName). Anything that is not a name (empty, an
+ * email address, a role word like "Customer" or "Easer") gives the fallback.
+ */
+export function greetingFirstName(value, fallback = 'there') {
+  const first = normalizePersonName(value).split(' ')[0] || '';
+  if (!/\p{L}/u.test(first) || first.includes('@') || /^(customer|easer)$/i.test(first)) return fallback;
+  return first;
+}

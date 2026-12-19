@@ -22,6 +22,7 @@ import { captureOrRecoverBookingPayment } from './_stripe-booking-payment.js';
 import { offlineMethodFeeCents } from '../owner/_offline-payment.js';
 import { isOwnerManualLiveFlow, isThumbtackLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
 import { notifyCustomerApp } from '../_customer-push.js';
+import { greetingFirstName } from '../_person-name.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -494,6 +495,7 @@ export default async function handler(req, res) {
         // the full frame. Handing over a fragment puts it back in the house
         // style and keeps the branding in one place.
         html: `
+    <p style="margin:0 0 16px;font-size:15px;color:#1a1a1a">Hi ${esc(greetingFirstName(asmProfile.full_name))},</p>
     <p style="margin:0 0 6px;font-size:13px;color:#71717a">${esc(booking.ref)} &bull; ${esc(booking.service)}</p>
     <p style="margin:0 0 22px;font-size:20px;font-weight:700;color:#1a1a1a">Nice work. Here is what you earned.</p>
 
@@ -509,13 +511,13 @@ export default async function handler(req, res) {
       <tr><td style="padding:9px 0;color:#71717a">Paid by</td><td style="padding:9px 0;font-weight:600;text-align:right">${isStripeConnectEnabled() ? 'Direct deposit' : 'AssembleAtEase, arranged with you'}</td></tr>
     </table>
 
-    <p style="margin:0 0 18px;font-size:13.5px;color:#52525b;line-height:1.7">We email you when it is sent.</p>
+    <p style="margin:0 0 18px;font-size:13.5px;color:#52525b;line-height:1.7">We will email you as soon as it is sent.</p>
 
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:6px"><tr><td style="text-align:center;padding:4px 0">
       <a href="https://www.assembleatease.com/assembler/payouts.html" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600">See my earnings</a>
     </td></tr></table>
 
-    <p style="margin:16px 0 0;font-size:13px;color:#71717a;line-height:1.6">Something look wrong? Reply to this email and we will check it.</p>`,
+    <p style="margin:16px 0 0;font-size:13px;color:#71717a;line-height:1.6">If anything looks wrong, reply to this email and we will check it.</p>`,
         meta: { bookingId: booking.id, notificationType: 'completion', recipientType: 'easer', recipientUserId: booking.assembler_id },
       });
     }
