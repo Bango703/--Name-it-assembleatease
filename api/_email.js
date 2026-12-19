@@ -464,7 +464,7 @@ const EMAIL_HEADER = `  <table width="100%" cellpadding="0" cellspacing="0" styl
 function emailFooter(recipientType, contactEmail = SUPPORT_EMAIL, hasOwnUnsubscribe = false) {
   const optOut = recipientType === 'owner' || hasOwnUnsubscribe
     ? ''
-    : `\n    <p style="margin:0;font-size:10px;color:#c4c4c4">This is a transactional email related to your booking. To opt out of non-essential emails, <a href="${SITE}/contact?subject=Email+Preferences" style="color:#a1a1aa;text-decoration:underline">contact us here</a>.</p>`;
+    : `\n    <p style="margin:0;font-size:10px;color:#c4c4c4">This is a transactional email from AssembleAtEase. To opt out of non-essential emails, <a href="${SITE}/contact?subject=Email+Preferences" style="color:#a1a1aa;text-decoration:underline">contact us here</a>.</p>`;
   return `  <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:20px 24px;text-align:center">
     <img src="${LOGO}" alt="AssembleAtEase" width="28" height="28" style="border-radius:50%;display:inline-block"/>
     <p style="margin:8px 0 4px;font-size:12px;font-weight:600;color:#71717a">AssembleAtEase</p>
@@ -505,6 +505,9 @@ export function htmlToText(html) {
   return String(html || '')
     .replace(/<head[\s\S]*?<\/head>/gi, '')
     .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '')
+    // The hidden inbox preview line is not part of the letter; left in, it
+    // repeats the first sentence at the top of the text copy.
+    .replace(/<div\b[^>]*display:none[^>]*>[\s\S]*?<\/div>/gi, '')
     .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
       const text = label.replace(/<[^>]+>/g, '').trim();
       const url = href.replace(/^mailto:/i, '');
@@ -512,6 +515,8 @@ export function htmlToText(html) {
       return text === url ? text : `${text} (${url})`;
     })
     .replace(/<br\s*\/?>/gi, '\n')
+    // Table cells side by side ("Reference" | "Status") stay apart.
+    .replace(/<\/t[dh]>/gi, '  ')
     .replace(/<\/(p|div|tr|h[1-6]|li|table)>/gi, '\n')
     .replace(/<li\b[^>]*>/gi, '- ')
     .replace(/<[^>]+>/g, '')
@@ -556,7 +561,10 @@ ${emailFooter(recipientType, contactEmail, hasOwnUnsubscribe)}
 
 // button: optional { href, label } that takes the place of Contact Us, so an
 // email with its own action shows one button, not two stacked (owner, 2026-11-23).
-export function buildStatusEmail({ customerName, ref, status, statusColor, statusBg, headline, bodyHtml, preheader, button }) {
+// refLabel: what the reference box calls the ref. Case updates carry a case
+// number, not a booking number, so they pass 'Reference'.
+// closingHtml: rendered after the button, so a sign-off ends the letter.
+export function buildStatusEmail({ customerName, ref, refLabel = 'Booking Reference', status, statusColor, statusBg, headline, bodyHtml, preheader, button, closingHtml = '' }) {
   const sName = esc(customerName);
   const preview = preheader === undefined ? derivePreheader(bodyHtml) : preheader;
   const action = button && button.href && button.label
@@ -569,14 +577,15 @@ ${EMAIL_HEADER}
     <p style="margin:0 0 6px;font-size:24px;font-weight:700;color:#1a1a1a">${headline}</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin:20px 0"><tr><td style="padding:18px 20px">
       <table width="100%" cellpadding="0" cellspacing="0">
-        <tr><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px">Booking Reference</td><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px;text-align:right">Status</td></tr>
+        <tr><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px">${esc(refLabel)}</td><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px;text-align:right">Status</td></tr>
         <tr><td style="font-size:16px;font-weight:700;color:#1a1a1a">${esc(ref)}</td><td style="text-align:right"><span style="display:inline-block;background:${statusBg};color:${statusColor};font-size:11px;font-weight:700;padding:3px 10px;border-radius:99px">${status}</span></td></tr>
       </table>
     </td></tr></table>
     ${bodyHtml}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px"><tr><td style="text-align:center;padding:8px 0">
       <a href="${action.href}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600">${action.label}</a>
-    </td></tr></table>
+    </td></tr></table>${closingHtml ? `
+    <div style="margin-top:24px">${closingHtml}</div>` : ''}
   </td></tr></table>
 ${emailFooter('customer')}
 </div></body></html>`;
