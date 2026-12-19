@@ -12,19 +12,39 @@ import {
 } from '../booking/_financial-operation.js';
 import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
 import { isPayoutPaused } from '../_payout-pause.js';
+import {
+  CONNECT_NOT_READY_TEXT,
+  connectPaymentReleasable,
+  isDefinitiveStripeRefusal,
+  money,
+  ownerDayKey,
+  readPlatformBalance,
+  resolveChargeSettlement,
+} from '../_easer-pay-in-stripe.js';
 
 /**
  * GET /api/cron/release-payouts  — hourly.
  *
  * Releases held Easer payouts via Stripe Connect once the hold window has passed.
- * The hold (PAYOUT_HOLD_HOURS after completion):
- *   - gives a dispute / work-verification window before money leaves, and
- *   - lets the captured booking funds settle pending -> available (Stripe transfers
- *     need AVAILABLE balance, which is why an at-completion transfer fails).
+ * The hold (PAYOUT_HOLD_HOURS after completion) gives a dispute and
+ * work-verification window before money leaves.
  *
  * Eligible booking: completed, payment captured (not refunded), payout still pending,
- * assembler_due > 0, completed_at older than the hold. On a transfer error (e.g. funds
- * not yet available) the booking stays pending and is retried on the next run.
+ * assembler_due > 0, completed_at older than the hold.
+ *
+ * Funding (migration 141, api/_easer-pay-in-stripe.js). A transfer that names
+ * its charge (source_transaction) succeeds while that charge is still pending.
+ * Once the charge has settled, the transfer draws on the platform's AVAILABLE
+ * balance, and if Stripe's daily payout already sent that money to the bank it
+ * is refused with balance_insufficient. So:
+ *   - a settled charge with too little available is not sent to Stripe at all;
+ *     the booking is marked waiting for funds, its lock is released, and the
+ *     next run tries again;
+ *   - a transfer Stripe refused (a 4xx) releases its lock and moves to a new
+ *     idempotency key, after checking Stripe for a transfer that already exists;
+ *   - an ambiguous failure (no answer, 5xx, 409, 429, our own write after the
+ *     transfer) keeps the lock and the key, and a lock older than 24 hours is
+ *     handed to the owner as a reconciliation hold.
  */
 // Hold window before a payout is released. Defaults to 24h; override with the
 // PAYOUT_HOLD_HOURS env var (e.g. set to 0 in test to release immediately).
@@ -46,6 +66,22 @@ const CONNECT_PAYOUT_RECHECK_FIELDS = [
 ].join(', ');
 
 const ACTIVE_FINANCIAL_LOCK_MINUTES = 15;
+// An ambiguous transfer failure keeps its lock so the next run can resume it
+// under the same key. A lock this old is handed to the owner instead.
+const AMBIGUOUS_LOCK_HOLD_HOURS = 24;
+const CONNECT_NOT_READY_ERROR = CONNECT_NOT_READY_TEXT;
+
+// The release query, before migration 141.
+const PENDING_PAYOUT_SELECT = 'id, ref, status, assembler_id, assembler_name, assembler_due, cancellation_easer_due_cents, cancellation_easer_payout_status, easer_bonus_cents, easer_reimbursement_cents, completed_at, cancelled_at, payment_status, payout_status, payout_amount, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, stripe_dispute_id, stripe_dispute_status, paid_out_at, total_price, tax_amount, service_call_fee, amount_charged, refund_amount, is_deposit, deposit_amount, cancellation_fee, stripe_customer_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_transfer_id, assemblecash_redeemed_cents, gift_card_applied_cents, reschedule_count, rescheduled_at, easer_fee_snapshot_easer_id, easer_fee_pct_snapshot, easer_estimated_due_snapshot, evidence_requested_at, job_started_at, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, payout_paused_at';
+// Migration 141 columns. Missing columns never stop a payout: see the fallback.
+const FUNDING_SELECT = 'stripe_source_charge_id, stripe_funds_available_at, connect_transfer_waiting_since, connect_transfer_last_error, connect_transfer_last_attempt_at, connect_transfer_revision';
+const FUNDING_PATCH_COLUMNS = ['connect_transfer_waiting_since', 'connect_transfer_last_error'];
+
+function isMissingColumnError(error) {
+  const code = String(error?.code || '');
+  return code === '42703' || code === 'PGRST204'
+    || /column .* does not exist|could not find the .* column/i.test(String(error?.message || ''));
+}
 
 export default async function handler(req, res) {
   const cronSecret = process.env.CRON_SECRET;
@@ -62,9 +98,9 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const cutoff = new Date(Date.now() - PAYOUT_HOLD_HOURS * 3600000).toISOString();
 
-  const { data: pendingRows, error } = await sb
+  const selectPendingPayouts = columns => sb
     .from('bookings')
-    .select('id, ref, status, assembler_id, assembler_name, assembler_due, cancellation_easer_due_cents, cancellation_easer_payout_status, easer_bonus_cents, easer_reimbursement_cents, completed_at, cancelled_at, payment_status, payout_status, payout_amount, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, stripe_dispute_id, stripe_dispute_status, paid_out_at, total_price, tax_amount, service_call_fee, amount_charged, refund_amount, is_deposit, deposit_amount, cancellation_fee, stripe_customer_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_transfer_id, assemblecash_redeemed_cents, gift_card_applied_cents, reschedule_count, rescheduled_at, easer_fee_snapshot_easer_id, easer_fee_pct_snapshot, easer_estimated_due_snapshot, evidence_requested_at, job_started_at, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, payout_paused_at')
+    .select(columns)
     .in('status', ['completed', 'cancelled'])
     .eq('payout_status', 'pending')
     .eq('payout_mode_snapshot', 'stripe_connect')
@@ -73,6 +109,16 @@ export default async function handler(req, res) {
     .is('payout_paused_at', null)
     .order('completed_at', { ascending: true, nullsFirst: true })
     .limit(100);
+
+  // Payouts must never stop because migration 141 is missing. Without it the
+  // run uses the old select, writes no funding columns, and keeps revision 0.
+  let fundingFeatures = true;
+  let { data: pendingRows, error } = await selectPendingPayouts(`${PENDING_PAYOUT_SELECT}, ${FUNDING_SELECT}`);
+  if (error && isMissingColumnError(error)) {
+    console.warn('[release-payouts] migration 141 not applied; releasing without the funding columns:', error.message || error.code);
+    fundingFeatures = false;
+    ({ data: pendingRows, error } = await selectPendingPayouts(PENDING_PAYOUT_SELECT));
+  }
 
   if (error) {
     console.error('release-payouts query error:', error);
@@ -84,15 +130,8 @@ export default async function handler(req, res) {
     const cancellation = booking.status === 'cancelled';
     const dueCents = easerPayoutDueCents(booking);
     const eventAt = cancellation ? booking.cancelled_at : booking.completed_at;
-    const paymentReady = cancellation
-      ? booking.payment_status === 'cancellation_fee_captured'
-      : (
-        (booking.payment_status === 'captured' && booking.payout_review_status !== 'review_required')
-        || (
-          ['partially_refunded', 'refunded'].includes(booking.payment_status)
-          && booking.payout_review_status === 'approved_full'
-        )
-      );
+    // The payment rule has one owner: api/_easer-pay-in-stripe.js.
+    const paymentReady = connectPaymentReleasable(booking);
     return dueCents > 0
       && paymentReady
       && !isPayoutPaused(booking)
@@ -103,286 +142,560 @@ export default async function handler(req, res) {
   }).slice(0, 25);
 
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-  let released = 0;
-  const releasedRefs = [];
 
-  for (const b of due || []) {
-    const cancellationPayout = b.status === 'cancelled';
-    // Earnings + owner-funded bonus + approved reimbursement, decided once in
-    // _source-of-truth.js. A cancellation payout has neither: there was no job.
-    const dueCents = easerPayoutDueCents(b);
-    if (!cancellationPayout && b.evidence_requested_at) {
-      const evidenceResult = await loadCurrentCompletionEvidence(sb, b, {
-        select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
-        acceptSuppliedOnBehalf: true,
-        requireAllPhotos: true,
-      });
-      if (evidenceResult.error
-          || !evidenceResult.satisfied) {
-        console.error(`release-payouts evidence hold remains for ${b.ref}:`, evidenceResult.error?.message || evidenceResult.reason);
-        continue;
-      }
-    }
-    const idem = `transfer-booking-${b.id}`;
-    const operationKey = `payout:connect:${b.id}`;
-    const lockState = classifyConnectPayoutLock(b, operationKey);
-    if (lockState === 'active_foreign') continue;
-    if (lockState === 'stale_foreign') {
-      await holdStaleConnectPayoutLock(sb, b, { dueCents, cancellationPayout });
-      continue;
-    }
-    let reservationHeld = false;
-    let transferAttempted = false;
+  // Read once per run. Unreadable means the funds pre-check is skipped and the
+  // transfer is attempted as before.
+  let runBalance = null;
+  try {
+    runBalance = await readPlatformBalance(stripe);
+  } catch (balanceErr) {
+    console.error('[release-payouts] platform balance unreadable; skipping the funds pre-check:', balanceErr?.message || balanceErr);
+    runBalance = null;
+  }
+
+  const run = { runBalance, fundingFeatures, released: [], waited: [], failed: [], skipped: [] };
+  for (const b of due) {
     try {
-      await reserveBookingFinancialOperation(sb, {
-        bookingId: b.id,
-        operationKey,
-        operationType: 'payout_connect',
-        expectedStatuses: [b.status],
-        expectedAssemblerId: b.assembler_id,
-        expectedBooking: b,
-      });
-      reservationHeld = true;
-
-      // Re-read every durable payout hold only after the row-locking reservation
-      // commits. This catches stale cron query rows before any Connect lookup.
-      const postReservation = await verifyConnectPayoutReleaseState(sb, b, operationKey, dueCents);
-      if (!postReservation.ok) {
-        console.error(`release-payouts post-reservation hold for ${b.ref}: ${postReservation.reason}`);
-        await releaseReservedConnectPayout(sb, b, operationKey);
-        reservationHeld = false;
-        continue;
-      }
-
-      const connectState = await getAssemblerConnectAccount(sb, b.assembler_id);
-      if (!connectState.ok) {
-        await releaseReservedConnectPayout(sb, b, operationKey);
-        reservationHeld = false;
-        continue;
-      }
-
-      await writeFinancialAudit(sb, {
-        eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
-        bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
-        status: 'processing', metadata: { ref: b.ref, destinationAccount: connectState.accountId, amount: dueCents, cancellationPayout },
-      });
-
-      // Keep this check immediately adjacent to the Stripe mutation. Evidence
-      // and damage workflows row-lock against this reservation; the final read
-      // also catches any out-of-band service-role write that ignored the lock.
-      const immediatelyBeforeTransfer = await verifyConnectPayoutReleaseState(sb, b, operationKey, dueCents);
-      if (!immediatelyBeforeTransfer.ok) {
-        console.error(`release-payouts final payout hold for ${b.ref}: ${immediatelyBeforeTransfer.reason}`);
-        await releaseReservedConnectPayout(sb, b, operationKey);
-        reservationHeld = false;
-        continue;
-      }
-
-      transferAttempted = true;
-
-      // source_transaction is what stops an Easer waiting on OUR settlement.
-      //
-      // A plain transfer draws on the platform's AVAILABLE balance, and a card
-      // charge sits in PENDING for two days first — so without this the transfer
-      // simply fails until the money settles, and the Easer waits for a delay
-      // that has nothing to do with their work. Naming the originating charge
-      // lets Stripe accept the transfer immediately and execute it the moment
-      // that specific charge clears. No platform float, no failed retries, and
-      // the hold below goes back to being purely a work-verification window
-      // rather than a settlement queue.
-      //
-      // Resolved rather than stored: the charge id is not on the booking, and one
-      // retrieve per payout is cheaper than a migration plus a backfill.
-      let sourceCharge = null;
-      let fundsAvailableAt = null;
-      try {
-        // balance_transaction expanded: available_on is when the customer's
-        // payment actually settles, which is the real base for any date we
-        // promise the Easer.
-        const intent = await stripe.paymentIntents.retrieve(b.stripe_payment_intent_id, {
-          expand: ['latest_charge.balance_transaction'],
-        });
-        const bt = intent?.latest_charge?.balance_transaction;
-        if (bt?.available_on) fundsAvailableAt = new Date(bt.available_on * 1000);
-        sourceCharge = typeof intent?.latest_charge === 'string'
-          ? intent.latest_charge
-          : intent?.latest_charge?.id || null;
-      } catch (chargeErr) {
-        // Fall through to a plain transfer. It still succeeds once funds are
-        // available, so a lookup failure delays the payout — it never loses it.
-        console.error('[release-payouts] charge lookup failed:', b.ref, chargeErr?.message || chargeErr);
-      }
-
-      const transfer = await stripe.transfers.create({
-        amount: dueCents,
-        currency: 'usd',
-        destination: connectState.accountId,
-        transfer_group: `booking_${b.id}`,
-        ...(sourceCharge ? { source_transaction: sourceCharge } : {}),
-        metadata: {
-          bookingId: b.id,
-          bookingRef: b.ref,
-          type: 'assembler_payout',
-          sourceCharge: sourceCharge || 'unresolved',
-          // Part of this transfer that repays an approved expense, not pay.
-          reimbursementCents: String(cancellationPayout ? 0 : Math.max(0, Number(b.easer_reimbursement_cents || 0))),
-        },
-      }, { idempotencyKey: idem });
-
-      // What the Easer will be told, captured at transfer time from THEIR OWN
-      // payout schedule. Stored rather than recomputed so the dashboard shows
-      // the same date the email promised, and so a later schedule change cannot
-      // silently rewrite history. Estimate only — Stripe's real arrival_date
-      // does not exist until it creates the bank payout.
-      let arrivalDelayDays = null;
-      let expectedArrivalAt = null;
-      try {
-        const acctForSchedule = await stripe.accounts.retrieve(connectState.accountId);
-        arrivalDelayDays = acctForSchedule?.settings?.payouts?.schedule?.delay_days ?? null;
-        // Base it on when the money actually REACHES the platform, not on when
-        // this cron ran. Stripe is explicit that a source_transaction transfer
-        // succeeds immediately but does not execute until the source charge
-        // settles, so counting from now() promised Trapper Tuesday when the
-        // truth was Friday. Being three days early about someone's money is how
-        // they stop believing anything else we tell them.
-        expectedArrivalAt = fundsAvailableAt
-          ? expectedPayoutArrival(fundsAvailableAt, arrivalDelayDays)
-          : null;
-      } catch (schedErr) {
-        console.error('[release-payouts] payout schedule unreadable for ' + b.ref + ':', schedErr?.message || schedErr);
-      }
-
-      const notes = `Stripe Connect transfer ${transfer.id} created after ${PAYOUT_HOLD_HOURS}h hold; bank payout not yet verified`;
-      const transferPatch = {
-        payout_status: 'transferred',
-        payout_amount: dueCents,
-        payout_notes: notes,
-        stripe_transfer_id: transfer.id,
-        stripe_destination_account_id: connectState.accountId,
-        stripe_transfer_status: 'succeeded',
-        stripe_transfer_created_at: new Date().toISOString(),
-        stripe_bank_payout_status: 'pending',
-        expected_bank_arrival_at: expectedArrivalAt ? expectedArrivalAt.toISOString() : null,
-        cancellation_easer_payout_status: cancellationPayout ? 'transferred' : b.cancellation_easer_payout_status,
-        financial_operation_key: null,
-        financial_operation_type: null,
-        financial_operation_started_at: null,
-      };
-
-      // expected_bank_arrival_at arrives with migration 086. If the code ships
-      // first, naming it here makes PostgREST reject the WHOLE update — and the
-      // transfer has already been created by this point, so the booking would be
-      // left claiming the money never moved. Losing a nice-to-have date is fine;
-      // losing the record of a real transfer is not.
-      const applyTransferState = patch => sb.from('bookings').update(patch)
-        .eq('id', b.id)
-        .eq('payout_status', 'pending')
-        .eq('financial_operation_key', operationKey)
-        .eq('financial_operation_type', 'payout_connect')
-        .eq('assembler_id', b.assembler_id)
-        .select('id');
-
-      let { error: transferStateErr, data: transferredRows } = await applyTransferState(transferPatch);
-      if (transferStateErr && /expected_bank_arrival_at|PGRST204|42703/i.test(String(transferStateErr.message || transferStateErr.code || ''))) {
-        console.warn('[release-payouts] migration 086 not applied; recording the transfer without an arrival estimate');
-        const { expected_bank_arrival_at: _skip, ...withoutArrival } = transferPatch;
-        ({ error: transferStateErr, data: transferredRows } = await applyTransferState(withoutArrival));
-      }
-      if (transferStateErr || !transferredRows?.length) {
-        throw new Error(`Transfer created but booking state failed: ${transferStateErr?.message || 'reservation changed'}`);
-      }
-      reservationHeld = false;
-
-      await writeFinancialAudit(sb, {
-        eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
-        bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
-        status: 'processed', metadata: {
-          ref: b.ref,
-          transferId: transfer.id,
-          amount: dueCents,
-          transferStatus: 'succeeded',
-          bankPayoutStatus: 'pending',
-        },
-      });
-
-
-      // The Easer has just been paid and, until now, was told nothing: sendEmail
-      // was imported in this file and never called, so the automated rail — the
-      // one that actually pays people — was silent. Rule 10: an Easer must
-      // always know when and how they get paid.
-      //
-      // This can never affect the payout. The transfer is already created and
-      // recorded; a notification failure is logged and nothing more (Rule 7).
-      try {
-        const { data: easerProfile } = await sb
-          .from('profiles')
-          .select('email, full_name')
-          .eq('id', b.assembler_id)
-          .maybeSingle();
-        if (easerProfile?.email) {
-          // Read the real schedule off their own account rather than hardcoding
-          // a number that belongs to Stripe and can differ per Easer.
-          let delayDays = arrivalDelayDays;
-          try {
-            if (delayDays == null) {
-              const acct = await stripe.accounts.retrieve(connectState.accountId);
-              delayDays = acct?.settings?.payouts?.schedule?.delay_days ?? null;
-            }
-          } catch { /* copy stays non-specific rather than inventing a figure */ }
-
-          const payoutDisplay = '$' + (dueCents / 100).toFixed(2);
-          await sendEmail({
-            to: easerProfile.email,
-            subject: `Your payment is on the way — ${payoutDisplay}` + (b.service ? ` for ${b.service}` : ''),
-            html: buildPayoutEmail({
-              firstName: (easerProfile.full_name || b.assembler_name || 'there').split(' ')[0],
-              ref: b.ref,
-              service: b.service || 'your job',
-              date: b.completed_at ? String(b.completed_at).slice(0, 10) : '',
-              payoutDisplay,
-              notes: '',
-              method: 'stripe',
-              isCancellation: cancellationPayout,
-              viaStripeConnect: true,
-              delayDays,
-              arrivalAt: expectedArrivalAt,
-            }),
-            replyTo: ownerEmail(),
-            meta: {
-              bookingId: b.id,
-              notificationType: 'easer_payout_transferred',
-              recipientType: 'easer',
-              recipientUserId: b.assembler_id,
-              disableDedupe: true,
-            },
-          });
-        }
-      } catch (notifyErr) {
-        console.error('[release-payouts] Easer payout notice failed for ' + b.ref + ':', notifyErr?.message || notifyErr);
-      }
-      released++;
-      releasedRefs.push(b.ref);
-    } catch (err) {
-      if (reservationHeld && !transferAttempted) {
-        await releaseReservedConnectPayout(sb, b, operationKey);
-        reservationHeld = false;
-      }
-      // Most common transient cause: platform balance not yet available. Leave pending; retry next run.
-      console.error('release-payouts transfer error for ' + b.ref + ':', err.message);
-      const auditError = err?.cause?.message
-        ? `${err.message} Database reason: ${err.cause.message}`
-        : err?.message || 'transfer failed';
-      await writeFinancialAudit(sb, {
-        eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
-        bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
-        status: 'failed', metadata: { ref: b.ref, amount: dueCents, cancellationPayout }, error: auditError,
-      });
+      await releaseOneConnectPayout({ sb, stripe, booking: b, run });
+    } catch (unexpected) {
+      // releaseOneConnectPayout handles its own failures; this only stops one
+      // booking's surprise from ending the whole run.
+      console.error('[release-payouts] unexpected failure for ' + b.ref + ':', unexpected?.message || unexpected);
+      run.failed.push(b.ref);
     }
   }
 
-  await logCron('release-payouts', { status: 'ok', records: released, duration: Date.now() - t });
-  return res.status(200).json({ released, refs: releasedRefs });
+  const { released, waited, failed, skipped } = run;
+  const summary = [
+    waited.length ? `waiting for Stripe funds: ${waited.join(', ')}` : '',
+    failed.length ? `failed: ${failed.join(', ')}` : '',
+    skipped.length ? `Easer Stripe account not ready: ${skipped.join(', ')}` : '',
+  ].filter(Boolean).join('; ') || null;
+  await logCron('release-payouts', {
+    status: (failed.length || waited.length || skipped.length) ? 'partial' : 'ok',
+    records: released.length,
+    errorText: summary,
+    duration: Date.now() - t,
+  });
+  return res.status(200).json({ released: released.length, refs: released, waiting: waited, failed, skipped });
 }
+
+/**
+ * One booking's Connect payout. Exported so the tests can drive it with a fake
+ * sb and stripe. run: { runBalance, fundingFeatures, released[], waited[], failed[], skipped[] }.
+ * Returns what happened: released | adopted | waiting_funds | refused |
+ * connect_not_ready | evidence_hold | locked | stale_lock | held | failed.
+ */
+export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
+  const fundingFeatures = run?.fundingFeatures !== false;
+  const cancellationPayout = b.status === 'cancelled';
+  // Earnings + owner-funded bonus + approved reimbursement, decided once in
+  // _source-of-truth.js. A cancellation payout has neither: there was no job.
+  const dueCents = easerPayoutDueCents(b);
+  if (!cancellationPayout && b.evidence_requested_at) {
+    const evidenceResult = await loadCurrentCompletionEvidence(sb, b, {
+      select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
+      acceptSuppliedOnBehalf: true,
+      requireAllPhotos: true,
+    });
+    if (evidenceResult.error
+        || !evidenceResult.satisfied) {
+      console.error(`release-payouts evidence hold remains for ${b.ref}:`, evidenceResult.error?.message || evidenceResult.reason);
+      return 'evidence_hold';
+    }
+  }
+  // A refused transfer moves to a new key: Stripe answers a reused key with
+  // its first answer, so the old key could never succeed.
+  const rev = fundingFeatures ? Math.max(0, Math.round(Number(b.connect_transfer_revision) || 0)) : 0;
+  const idem = rev === 0 ? `transfer-booking-${b.id}` : `transfer-booking-${b.id}-r${rev}`;
+  const operationKey = `payout:connect:${b.id}`;
+  const lockState = classifyConnectPayoutLock(b, operationKey);
+  if (lockState === 'active_foreign') return 'locked';
+  if (lockState === 'stale_foreign') {
+    await holdStaleConnectPayoutLock(sb, b, { dueCents, cancellationPayout });
+    return 'stale_lock';
+  }
+  // Our own lock from an earlier run whose transfer got no answer: Stripe may
+  // already hold that transfer under this key.
+  const resumingAmbiguous = lockState === 'resumable';
+  let reservationHeld = false;
+  let transferAttempted = false;
+  let transferCreated = false;
+  let connectState = null;
+  let fundsAvailableAt = null;
+  try {
+    await reserveBookingFinancialOperation(sb, {
+      bookingId: b.id,
+      operationKey,
+      operationType: 'payout_connect',
+      expectedStatuses: [b.status],
+      expectedAssemblerId: b.assembler_id,
+      expectedBooking: b,
+    });
+    reservationHeld = true;
+
+    // Re-read every durable payout hold only after the row-locking reservation
+    // commits. This catches stale cron query rows before any Connect lookup.
+    const postReservation = await verifyConnectPayoutReleaseState(sb, b, operationKey, dueCents);
+    if (!postReservation.ok) {
+      console.error(`release-payouts post-reservation hold for ${b.ref}: ${postReservation.reason}`);
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+      return 'held';
+    }
+
+    connectState = await getAssemblerConnectAccount(sb, b.assembler_id);
+    if (!connectState.ok) {
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+      await recordConnectNotReady(sb, b, { dueCents, cancellationPayout, connectState, fundingFeatures });
+      run?.skipped?.push(b.ref);
+      return 'connect_not_ready';
+    }
+
+    // source_transaction is what stops an Easer waiting on OUR settlement.
+    //
+    // A plain transfer draws on the platform's AVAILABLE balance, and a card
+    // charge sits in PENDING for two days first. Naming the originating charge
+    // (latest_charge on the PaymentIntent) lets Stripe accept the transfer
+    // while that charge is pending and execute it the moment it clears. Once
+    // the charge has SETTLED, the transfer draws on available balance like any
+    // other, so a settled charge whose money already left for the bank cannot
+    // be transferred until the balance covers it: that is the pre-check below.
+    //
+    // Resolved before anything is attempted, and cached on the booking
+    // (migration 141). A lookup failure falls through to a plain transfer,
+    // which delays a payout but never loses it.
+    const settlement = await resolveChargeSettlement(sb, stripe, b, { cache: fundingFeatures });
+    const sourceCharge = settlement.chargeId;
+    // available_on is when the customer's payment actually settles, which is
+    // the real base for any date we promise the Easer.
+    fundsAvailableAt = settlement.availableAt;
+
+    // A transfer may already exist: from an earlier key whose booking write
+    // never landed (revision >= 1), or from this key's own earlier attempt that
+    // got no answer (the lock we are resuming). Adopt it rather than pay twice.
+    // This runs before the funds pre-check, because that transfer is what made
+    // the balance short.
+    if (rev >= 1 || resumingAmbiguous) {
+      const existing = await findBookingTransfer(stripe, b, dueCents);
+      if (existing) {
+        await recordConnectTransfer({ sb, stripe, b, run, transfer: existing, adopted: true, connectState, operationKey, idem, dueCents, cancellationPayout, fundsAvailableAt, fundingFeatures });
+        reservationHeld = false;
+        return 'adopted';
+      }
+    }
+
+    // Funds pre-check. A settled charge with too little available would be
+    // refused (balance_insufficient), so it is not sent to Stripe at all.
+    // Never for a resumed ambiguous lock: releasing it would drop the key that
+    // Stripe replays, and a run after the key expires would pay again. That
+    // retry goes to Stripe with the same key; a real shortfall comes back as a
+    // definitive refusal, which checks Stripe, releases and moves the key.
+    if (!resumingAmbiguous && settlement.settled === true && run?.runBalance && run.runBalance.availableCents < dueCents) {
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+      await recordWaitingForFunds(sb, b, {
+        dueCents,
+        availableCents: run.runBalance.availableCents,
+        cancellationPayout,
+        fundingFeatures,
+      });
+      run.waited?.push(b.ref);
+      return 'waiting_funds';
+    }
+
+    await writeFinancialAudit(sb, {
+      eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+      bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
+      status: 'processing', metadata: { ref: b.ref, destinationAccount: connectState.accountId, amount: dueCents, cancellationPayout, revision: rev },
+    });
+
+    // Keep this check immediately adjacent to the Stripe mutation. Evidence
+    // and damage workflows row-lock against this reservation; the final read
+    // also catches any out-of-band service-role write that ignored the lock.
+    const immediatelyBeforeTransfer = await verifyConnectPayoutReleaseState(sb, b, operationKey, dueCents);
+    if (!immediatelyBeforeTransfer.ok) {
+      console.error(`release-payouts final payout hold for ${b.ref}: ${immediatelyBeforeTransfer.reason}`);
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+      return 'held';
+    }
+
+    transferAttempted = true;
+    const transfer = await stripe.transfers.create({
+      amount: dueCents,
+      currency: 'usd',
+      destination: connectState.accountId,
+      transfer_group: `booking_${b.id}`,
+      ...(sourceCharge ? { source_transaction: sourceCharge } : {}),
+      metadata: {
+        bookingId: b.id,
+        bookingRef: b.ref,
+        type: 'assembler_payout',
+        sourceCharge: sourceCharge || 'unresolved',
+        // Part of this transfer that repays an approved expense, not pay.
+        reimbursementCents: String(cancellationPayout ? 0 : Math.max(0, Number(b.easer_reimbursement_cents || 0))),
+      },
+    }, { idempotencyKey: idem });
+    transferCreated = true;
+    // A settled charge's transfer came out of available balance; later rows in
+    // this run (oldest first) are pre-checked against what is left.
+    if (settlement.settled === true && run?.runBalance) run.runBalance.availableCents -= dueCents;
+
+    await recordConnectTransfer({ sb, stripe, b, run, transfer, adopted: false, connectState, operationKey, idem, dueCents, cancellationPayout, fundsAvailableAt, fundingFeatures });
+    reservationHeld = false;
+    return 'released';
+  } catch (err) {
+    // Stripe already holds a different transfer for this booking: never pay
+    // again on top of it. The owner reconciles it.
+    if (err?.code === 'existing_transfer_mismatch' && reservationHeld) {
+      await holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout, operationKey, reason: err.message });
+      run?.failed?.push(b.ref);
+      return 'held';
+    }
+    // A resumed ambiguous lock keeps its lock and key on any error, even one
+    // before the transfer call (the adoption check): the transfer it guards
+    // may exist.
+    if (reservationHeld && !transferAttempted && !resumingAmbiguous) {
+      await releaseReservedConnectPayout(sb, b, operationKey);
+      reservationHeld = false;
+    }
+    console.error('release-payouts transfer error for ' + b.ref + ':', err.message);
+    const auditError = err?.cause?.message
+      ? `${err.message} Database reason: ${err.cause.message}`
+      : err?.message || 'transfer failed';
+    const code = err?.code || err?.raw?.code || null;
+
+    // Definitive: Stripe refused this exact request and will refuse it again
+    // under this key. Ours ("Transfer created but booking state failed") is
+    // never definitive: the money moved.
+    const definitive = transferAttempted
+      && !transferCreated
+      && isDefinitiveStripeRefusal(err)
+      && !/Transfer created but booking state failed/.test(String(err?.message || ''));
+
+    if (definitive) {
+      let existing = null;
+      let listFailed = false;
+      try {
+        existing = await findBookingTransfer(stripe, b, dueCents);
+      } catch (listErr) {
+        listFailed = true;
+        console.error('[release-payouts] transfer lookup failed for ' + b.ref + ':', listErr?.message || listErr);
+        if (listErr?.code === 'existing_transfer_mismatch' && reservationHeld) {
+          await holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout, operationKey, reason: listErr.message });
+          run?.failed?.push(b.ref);
+          return 'held';
+        }
+      }
+      if (existing) {
+        try {
+          await recordConnectTransfer({ sb, stripe, b, run, transfer: existing, adopted: true, connectState, operationKey, idem, dueCents, cancellationPayout, fundsAvailableAt, fundingFeatures });
+          return 'adopted';
+        } catch (adoptErr) {
+          console.error('[release-payouts] adopting an existing transfer failed for ' + b.ref + ':', adoptErr?.message || adoptErr);
+        }
+      } else if (!listFailed) {
+        await releaseReservedConnectPayout(sb, b, operationKey);
+        reservationHeld = false;
+        const nowIso = new Date().toISOString();
+        if (fundingFeatures) {
+          const patch = {
+            connect_transfer_revision: Math.min(50, rev + 1),
+            connect_transfer_last_error: String(code || err?.message || 'refused').slice(0, 500),
+            connect_transfer_last_attempt_at: nowIso,
+          };
+          // Waiting for funds only when funds were the reason; any other
+          // refusal clears an older waiting mark so no screen calls it a wait.
+          patch.connect_transfer_waiting_since = code === 'balance_insufficient'
+            ? (b.connect_transfer_waiting_since || nowIso)
+            : null;
+          const { error: revErr } = await sb.from('bookings').update(patch)
+            .eq('id', b.id)
+            .eq('payout_status', 'pending')
+            .eq('connect_transfer_revision', rev);
+          if (revErr) console.error('[release-payouts] could not record the refusal for ' + b.ref + ':', revErr.message || revErr);
+        }
+        await writeFinancialAudit(sb, {
+          eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+          bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
+          status: 'failed',
+          metadata: { ref: b.ref, amount: dueCents, cancellationPayout, code, definitive: true, revision: rev },
+          error: auditError,
+        });
+        if (code === 'balance_insufficient') run?.waited?.push(b.ref);
+        else run?.failed?.push(b.ref);
+        return 'refused';
+      }
+    }
+
+    // Ambiguous: Stripe may have made the transfer. Keep the lock and the key
+    // so the next run resumes this exact request.
+    await writeFinancialAudit(sb, {
+      eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+      bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
+      status: 'failed',
+      metadata: { ref: b.ref, amount: dueCents, cancellationPayout, code, definitive: false, revision: rev },
+      error: auditError,
+    });
+    if (reservationHeld) {
+      const startedMs = new Date(b.financial_operation_started_at || '').getTime();
+      if (Number.isFinite(startedMs) && Date.now() - startedMs > AMBIGUOUS_LOCK_HOLD_HOURS * 3600000) {
+        await holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout, operationKey, auditError });
+      }
+    }
+    run?.failed?.push(b.ref);
+    return 'failed';
+  }
+}
+
+/**
+ * The transfer for this booking that Stripe already holds, if any. A
+ * transfer with a different amount is not adopted: it is a reconciliation.
+ */
+export async function findBookingTransfer(stripe, b, dueCents) {
+  const list = await stripe.transfers.list({ transfer_group: `booking_${b.id}`, limit: 10 });
+  const live = (list?.data || []).filter(t => !t.reversed && t?.metadata?.bookingId === b.id);
+  if (!live.length) return null;
+  const match = live.find(t => Number(t.amount) === Number(dueCents));
+  if (match) return match;
+  const error = new Error(`Stripe already holds transfer ${live[0].id} of ${money(live[0].amount)} for ${b.ref}, not ${money(dueCents)}. Reconcile before paying again.`);
+  error.code = 'existing_transfer_mismatch';
+  throw error;
+}
+
+/** The success write: booking state, audit, and the Easer's email. */
+async function recordConnectTransfer({ sb, stripe, b, run, transfer, adopted, connectState, operationKey, idem, dueCents, cancellationPayout, fundsAvailableAt, fundingFeatures }) {
+  // What the Easer will be told, captured at transfer time from THEIR OWN
+  // payout schedule. Stored rather than recomputed so the dashboard shows
+  // the same date the email promised, and so a later schedule change cannot
+  // silently rewrite history. Estimate only — Stripe's real arrival_date
+  // does not exist until it creates the bank payout.
+  let arrivalDelayDays = null;
+  let expectedArrivalAt = null;
+  try {
+    const acctForSchedule = await stripe.accounts.retrieve(connectState.accountId);
+    arrivalDelayDays = acctForSchedule?.settings?.payouts?.schedule?.delay_days ?? null;
+    // Base it on when the money actually REACHES the platform, not on when
+    // this cron ran. Stripe is explicit that a source_transaction transfer
+    // succeeds immediately but does not execute until the source charge
+    // settles, so counting from now() promised Trapper Tuesday when the
+    // truth was Friday. Being three days early about someone's money is how
+    // they stop believing anything else we tell them.
+    expectedArrivalAt = fundsAvailableAt
+      ? expectedPayoutArrival(fundsAvailableAt, arrivalDelayDays)
+      : null;
+  } catch (schedErr) {
+    console.error('[release-payouts] payout schedule unreadable for ' + b.ref + ':', schedErr?.message || schedErr);
+  }
+
+  const notes = adopted
+    ? `Stripe Connect transfer ${transfer.id} found in Stripe after a refused retry and recorded; bank payout not yet verified`
+    : `Stripe Connect transfer ${transfer.id} created after ${PAYOUT_HOLD_HOURS}h hold; bank payout not yet verified`;
+  const createdAt = adopted && transfer.created ? new Date(transfer.created * 1000) : new Date();
+  const transferPatch = {
+    payout_status: 'transferred',
+    payout_amount: dueCents,
+    payout_notes: notes,
+    stripe_transfer_id: transfer.id,
+    stripe_destination_account_id: connectState.accountId,
+    stripe_transfer_status: 'succeeded',
+    stripe_transfer_created_at: createdAt.toISOString(),
+    stripe_bank_payout_status: 'pending',
+    expected_bank_arrival_at: expectedArrivalAt ? expectedArrivalAt.toISOString() : null,
+    cancellation_easer_payout_status: cancellationPayout ? 'transferred' : b.cancellation_easer_payout_status,
+    financial_operation_key: null,
+    financial_operation_type: null,
+    financial_operation_started_at: null,
+    // Migration 141: the payout is no longer waiting for Stripe funds.
+    ...(fundingFeatures ? { connect_transfer_waiting_since: null, connect_transfer_last_error: null } : {}),
+  };
+
+  // expected_bank_arrival_at arrives with migration 086. If the code ships
+  // first, naming it here makes PostgREST reject the WHOLE update — and the
+  // transfer has already been created by this point, so the booking would be
+  // left claiming the money never moved. Losing a nice-to-have date is fine;
+  // losing the record of a real transfer is not. The migration 141 columns
+  // are dropped the same way.
+  const applyTransferState = patch => sb.from('bookings').update(patch)
+    .eq('id', b.id)
+    .eq('payout_status', 'pending')
+    .eq('financial_operation_key', operationKey)
+    .eq('financial_operation_type', 'payout_connect')
+    .eq('assembler_id', b.assembler_id)
+    .select('id');
+
+  let { error: transferStateErr, data: transferredRows } = await applyTransferState(transferPatch);
+  if (transferStateErr && /expected_bank_arrival_at|PGRST204|42703/i.test(String(transferStateErr.message || transferStateErr.code || ''))) {
+    console.warn('[release-payouts] migration 086 or 141 not applied; recording the transfer without the optional columns');
+    const withoutOptional = { ...transferPatch };
+    delete withoutOptional.expected_bank_arrival_at;
+    for (const column of FUNDING_PATCH_COLUMNS) delete withoutOptional[column];
+    ({ error: transferStateErr, data: transferredRows } = await applyTransferState(withoutOptional));
+  }
+  if (transferStateErr || !transferredRows?.length) {
+    throw new Error(`Transfer created but booking state failed: ${transferStateErr?.message || 'reservation changed'}`);
+  }
+
+  await writeFinancialAudit(sb, {
+    eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+    bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: idem,
+    status: 'processed', metadata: {
+      ref: b.ref,
+      transferId: transfer.id,
+      amount: dueCents,
+      transferStatus: 'succeeded',
+      bankPayoutStatus: 'pending',
+      ...(adopted ? { adopted: true } : {}),
+    },
+  });
+
+
+  // The Easer has just been paid and, until now, was told nothing: sendEmail
+  // was imported in this file and never called, so the automated rail — the
+  // one that actually pays people — was silent. Rule 10: an Easer must
+  // always know when and how they get paid.
+  //
+  // This can never affect the payout. The transfer is already created and
+  // recorded; a notification failure is logged and nothing more (Rule 7).
+  try {
+    const { data: easerProfile } = await sb
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', b.assembler_id)
+      .maybeSingle();
+    if (easerProfile?.email) {
+      // Read the real schedule off their own account rather than hardcoding
+      // a number that belongs to Stripe and can differ per Easer.
+      let delayDays = arrivalDelayDays;
+      try {
+        if (delayDays == null) {
+          const acct = await stripe.accounts.retrieve(connectState.accountId);
+          delayDays = acct?.settings?.payouts?.schedule?.delay_days ?? null;
+        }
+      } catch { /* copy stays non-specific rather than inventing a figure */ }
+
+      const payoutDisplay = '$' + (dueCents / 100).toFixed(2);
+      await sendEmail({
+        to: easerProfile.email,
+        subject: `Your payment is on the way — ${payoutDisplay}` + (b.service ? ` for ${b.service}` : ''),
+        html: buildPayoutEmail({
+          firstName: (easerProfile.full_name || b.assembler_name || 'there').split(' ')[0],
+          ref: b.ref,
+          service: b.service || 'your job',
+          date: b.completed_at ? String(b.completed_at).slice(0, 10) : '',
+          payoutDisplay,
+          notes: '',
+          method: 'stripe',
+          isCancellation: cancellationPayout,
+          viaStripeConnect: true,
+          delayDays,
+          arrivalAt: expectedArrivalAt,
+        }),
+        replyTo: ownerEmail(),
+        meta: {
+          bookingId: b.id,
+          notificationType: 'easer_payout_transferred',
+          recipientType: 'easer',
+          recipientUserId: b.assembler_id,
+          disableDedupe: true,
+        },
+      });
+    }
+  } catch (notifyErr) {
+    console.error('[release-payouts] Easer payout notice failed for ' + b.ref + ':', notifyErr?.message || notifyErr);
+  }
+  run?.released?.push(b.ref);
+}
+
+/** Write a deferred audit row at most once per idempotency key. */
+async function writeFinancialAuditOnce(sb, payload) {
+  try {
+    const { data } = await sb.from('financial_event_audit')
+      .select('id')
+      .eq('idempotency_key', payload.idempotencyKey)
+      .limit(1);
+    if (data?.length) return { ok: true, existed: true };
+  } catch { /* write it; a duplicate row is better than none */ }
+  return writeFinancialAudit(sb, payload);
+}
+
+async function recordWaitingForFunds(sb, b, { dueCents, availableCents, cancellationPayout, fundingFeatures }) {
+  const nowIso = new Date().toISOString();
+  if (fundingFeatures) {
+    const { error } = await sb.from('bookings').update({
+      connect_transfer_waiting_since: b.connect_transfer_waiting_since || nowIso,
+      connect_transfer_last_error: `Stripe available ${money(availableCents)} of ${money(dueCents)}`,
+      connect_transfer_last_attempt_at: nowIso,
+    })
+      .eq('id', b.id)
+      .eq('payout_status', 'pending');
+    if (error) console.error('[release-payouts] could not mark ' + b.ref + ' waiting for funds:', error.message || error);
+  }
+  await writeFinancialAuditOnce(sb, {
+    eventType: 'transfer_waiting_funds', eventSource: 'cron_release_payouts',
+    bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id,
+    idempotencyKey: `transfer-waiting-${b.id}-${ownerDayKey(nowIso)}`,
+    status: 'deferred',
+    metadata: { ref: b.ref, availableCents, dueCents, cancellationPayout },
+  });
+}
+
+async function recordConnectNotReady(sb, b, { dueCents, cancellationPayout, connectState, fundingFeatures }) {
+  const nowIso = new Date().toISOString();
+  if (fundingFeatures && (b.connect_transfer_last_error !== CONNECT_NOT_READY_ERROR || b.connect_transfer_waiting_since)) {
+    const { error } = await sb.from('bookings').update({
+      connect_transfer_last_error: CONNECT_NOT_READY_ERROR,
+      connect_transfer_last_attempt_at: nowIso,
+      // Not a wait for funds: the Easer's account is what holds it.
+      connect_transfer_waiting_since: null,
+    })
+      .eq('id', b.id)
+      .eq('payout_status', 'pending');
+    if (error) console.error('[release-payouts] could not record the Connect state for ' + b.ref + ':', error.message || error);
+  }
+  await writeFinancialAuditOnce(sb, {
+    eventType: 'transfer_skipped_connect_not_ready', eventSource: 'cron_release_payouts',
+    bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id,
+    idempotencyKey: `transfer-skip-${b.id}-${ownerDayKey(nowIso)}`,
+    status: 'deferred',
+    metadata: { ref: b.ref, amount: dueCents, cancellationPayout, reason: connectState?.reason || 'not-ready' },
+  });
+}
+
+/**
+ * An ambiguous failure whose lock is older than 24 hours: the owner decides.
+ * The existing Live Ops financial_reconciliation_required alert shows it.
+ */
+async function holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout, operationKey, auditError, reason: givenReason }) {
+  const reason = givenReason || `Automatic payout could not confirm a Stripe transfer for more than ${AMBIGUOUS_LOCK_HOLD_HOURS} hours. Last error: ${String(auditError || 'unknown').slice(0, 300)}. Check Stripe for a transfer in transfer group booking_${b.id} before retrying.`;
+  const { data, error } = await sb.from('bookings').update({
+    financial_reconciliation_required_at: new Date().toISOString(),
+    financial_reconciliation_reason: reason,
+  })
+    .eq('id', b.id)
+    .eq('payout_status', 'pending')
+    .eq('financial_operation_key', operationKey)
+    .is('financial_reconciliation_required_at', null)
+    .select('id');
+  if (error || !data?.length) {
+    console.error(`release-payouts reconciliation hold failed for ${b.ref}:`, error?.message || 'lock changed');
+    return false;
+  }
+  await writeFinancialAudit(sb, {
+    eventType: 'transfer_reconciliation_required',
+    eventSource: 'cron_release_payouts',
+    bookingId: b.id,
+    paymentIntentId: b.stripe_payment_intent_id,
+    idempotencyKey: `transfer-ambiguous-hold-${b.id}-${b.financial_operation_started_at || 'unknown'}`,
+    status: 'failed',
+    metadata: { ref: b.ref, amount: dueCents, cancellationPayout },
+    error: reason,
+  });
+  return true;
+}
+
 
 export function classifyConnectPayoutLock(booking, operationKey, nowMs = Date.now()) {
   const hasAnyLock = Boolean(

@@ -2,6 +2,9 @@
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { easerPayoutDueCents } from '../_source-of-truth.js';
 import { describeBookingStage, BOOKING_STAGE_FIELDS } from '../booking/_booking-stage.js';
+import Stripe from 'stripe';
+import { isStripeConnectEnabled } from '../_stripe-connect.js';
+import { computeShortfallCents, loadEaserPayInStripe, money, readPlatformBalance } from '../_easer-pay-in-stripe.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -62,7 +65,7 @@ export default async function handler(req, res) {
     // to lose supply, and supply is the platform's only real constraint.
     const { data: owedRows } = await sb
       .from('bookings')
-      .select('ref, status, assembler_name, assembler_due, easer_bonus_cents, easer_reimbursement_cents, completed_at, payout_paused_at').eq('is_test_booking', false)
+      .select('ref, status, assembler_name, assembler_due, easer_bonus_cents, easer_reimbursement_cents, completed_at, payout_paused_at, payout_mode_snapshot').eq('is_test_booking', false)
       .eq('status', 'completed')
       .eq('payout_status', 'pending')
       .not('assembler_id', 'is', null);
@@ -72,11 +75,13 @@ export default async function handler(req, res) {
       cents: easerPayoutDueCents(r),
       // Owed, but held by the owner's own pause (api/_payout-pause.js).
       paused: Boolean(r.payout_paused_at),
+      connect: r.payout_mode_snapshot === 'stripe_connect',
       daysWaiting: r.completed_at
         ? Math.floor((Date.now() - new Date(r.completed_at).getTime()) / 86400000)
         : null,
     })).filter(r => r.cents > 0).sort((a, b) => (b.daysWaiting || 0) - (a.daysWaiting || 0));
     const owedTotalCents = owed.reduce((sum, r) => sum + r.cents, 0);
+    const easerPayInStripe = await easerPayInStripeLine(sb);
 
     // Revenue: sum captured amounts from yesterday's completed bookings
     const revenueYesterday = (completedBookings || []).reduce((sum, b) => {
@@ -96,6 +101,7 @@ export default async function handler(req, res) {
       revenue: revDisplay,
       owed,
       owedTotalCents,
+      easerPayInStripe,
     });
 
     await sendEmail({
@@ -128,7 +134,35 @@ export function notConfirmedByStage(rows = []) {
   return { total: rows.length, stages: [...groups.values()].sort((a, b) => b.count - a.count) };
 }
 
-function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0 }) {
+/**
+ * Stripe Connect payouts leave by themselves; what the owner needs to know is
+ * whether Stripe has the money for them. The numbers come from
+ * api/_easer-pay-in-stripe.js. Null when Connect is off or nothing waits.
+ */
+export async function easerPayInStripeLine(sb, { stripe = null, now } = {}) {
+  if (!isStripeConnectEnabled() || (!stripe && !process.env.STRIPE_SECRET_KEY)) return null;
+  try {
+    const client = stripe || new Stripe(process.env.STRIPE_SECRET_KEY);
+    const owed = await loadEaserPayInStripe(sb, client, { now });
+    if (!owed.ok) return `Easer pay waiting in Stripe could not be read: ${owed.error}.`;
+    if (!owed.rows.length) return null;
+    const n = owed.rows.length;
+    // The refs make the count openable: it is not the owed list above it,
+    // which counts completed jobs only.
+    const refs = owed.rows.slice(0, 10).map(r => r.ref).join(', ') + (n > 10 ? ` and ${n - 10} more` : '');
+    let balance = null;
+    try { balance = await readPlatformBalance(client); } catch { balance = null; }
+    const shortfall = computeShortfallCents(owed.rows, balance ? balance.availableCents : null, { now });
+    const shortText = shortfall == null
+      ? '; the Stripe balance could not be read'
+      : (shortfall > 0 ? `; Stripe is short ${money(shortfall)}` : '');
+    return `${n} Easer payout${n === 1 ? ' waits' : 's wait'} in Stripe (${money(owed.owedCents)}): ${refs}${shortText}.`;
+  } catch (err) {
+    return `Easer pay waiting in Stripe could not be read: ${err?.message || err}.`;
+  }
+}
+
+function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null }) {
   const bookingRows = newBookings.length
     ? newBookings.map(b => `
       <tr>
@@ -195,7 +229,12 @@ function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCo
           <td style="padding:3px 0;text-align:right;font-weight:600">$${(r.cents / 100).toFixed(2)}${r.daysWaiting != null ? ` <span style="font-weight:400">(${r.daysWaiting}d)</span>` : ''}</td>
         </tr>`).join('')}
       </table>
-      <p style="margin:8px 0 0;font-size:12px;color:#9a3412">Money is captured on completion, but a manual payout only leaves when you record it.</p>
+      ${owed.some(r => !r.connect) ? '<p style="margin:8px 0 0;font-size:12px;color:#9a3412">Money is captured on completion, but a manual payout only leaves when you record it.</p>' : ''}
+    </td></tr></table>` : ''}
+
+    ${easerPayInStripe ? `
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff7ed;border:1px solid #fdba74;border-radius:6px;margin-bottom:14px"><tr><td style="padding:10px 16px">
+      <p style="margin:0;font-size:12px;color:#9a3412">${esc(easerPayInStripe)}</p>
     </td></tr></table>` : ''}
 
     <!-- Status row -->

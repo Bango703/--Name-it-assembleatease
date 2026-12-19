@@ -207,6 +207,10 @@
       "schedule": "0 * * * *"
     },
     {
+      "path": "/api/cron/held-pay-floor",
+      "schedule": "30 * * * *"
+    },
+    {
       "path": "/api/cron/expire-assemblecash",
       "schedule": "0 8 * * *"
     },
