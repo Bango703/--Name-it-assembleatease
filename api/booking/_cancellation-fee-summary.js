@@ -11,6 +11,7 @@
 // could quote a fee the server would never charge (Article 3).
 
 import { esc } from '../_email.js';
+import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from './_payment-method.js';
 
 export const CANCELLATION_REASONS = Object.freeze([
   'easer_no_show',
@@ -60,13 +61,20 @@ export function customerCancellationMessage(policy) {
 }
 
 // What the customer is told after cancelling (email and tracking page).
-// `holdReleased` is the fact: a card authorization existed and was released.
-export function customerCancellationResult({ policy, feeCaptured = 0, holdReleased = false }) {
+// `holdReleased` is the fact: a payment authorization existed and was released.
+// `paymentMethod` names it: a Klarna customer has a Klarna purchase, not a card
+// hold, and is told so.
+export function customerCancellationResult({ policy, feeCaptured = 0, holdReleased = false, paymentMethod = null }) {
   assertReason(policy);
   const captured = Number(feeCaptured || 0);
+  const klarna = normalizeBookingPaymentMethod(paymentMethod) === BOOKING_PAYMENT_METHOD.KLARNA;
   if (captured > 0) {
+    if (klarna) {
+      return `A cancellation fee of ${dollars(captured)} was charged through Klarna. ${customerCancellationMessage(policy)}${holdReleased ? ' The rest of your Klarna purchase is cancelled.' : ''}`;
+    }
     return `A cancellation fee of ${dollars(captured)} was charged. ${customerCancellationMessage(policy)}${holdReleased ? ' The rest of your card hold has been released.' : ''}`;
   }
+  if (klarna) return `Your booking is cancelled at no charge.${holdReleased ? ' Your Klarna purchase is cancelled in full.' : ''}`;
   return `Your booking is cancelled at no charge.${holdReleased ? ' Your card hold has been released in full.' : ''}`;
 }
 

@@ -5,6 +5,7 @@ import { validateBookingWindowDate } from '../api/booking/_booking-window.js';
 import { loadEaserJobExtras } from '../api/booking/_easer-job-extras.js';
 import { parseServiceLocation } from '../api/_booking-location.js';
 import { isQuoteAwaitingPrice } from '../api/booking/_quote-state.js';
+import { ownerScheduleEditLock } from '../api/owner/_schedule-edit-lock.js';
 
 // Execute the production handler with isolated persistence and notification
 // boundaries. No environment file, network, live write, or delivery is used.
@@ -62,7 +63,7 @@ async function fixture(overrides = {}, options = {}) {
     },
     buildStatusEmail: input => `<h1>${input.headline}</h1>${input.bodyHtml}`,
     ownerEmail: () => 'owner@example.test', esc: value => String(value ?? ''), formatAddress: value => value,
-    logActivity: async (_sb, input) => activities.push(input), appointmentTimestampMs, formatAppointmentDate, validateBookingWindowDate, parseServiceLocation, isQuoteAwaitingPrice,
+    logActivity: async (_sb, input) => activities.push(input), appointmentTimestampMs, formatAppointmentDate, validateBookingWindowDate, parseServiceLocation, isQuoteAwaitingPrice, ownerScheduleEditLock,
     console: { log() {}, error() {} },
   };
   const handler = await new AsyncFunction(...Object.keys(dependencies), `${source}\nreturn handler;`)(...Object.values(dependencies));

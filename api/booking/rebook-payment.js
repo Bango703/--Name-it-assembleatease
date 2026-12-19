@@ -4,12 +4,23 @@ import { getSupabase } from '../_supabase.js';
 import { esc, ownerEmail, sendEmail } from '../_email.js';
 import { rateLimit } from '../_ratelimit.js';
 import { safeTokenHashMatch } from '../_payment-security.js';
-import { isAutomaticDispatchZip } from '../_source-of-truth.js';
-import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { needsScheduledAuthorization, validateBookingWindowDate } from './_booking-window.js';
 import { logActivity } from './_activity.js';
 import { isRecoverablePaymentIntentStatus, validateBookingPaymentIntent } from './_pending-payment-recovery.js';
 import { formatRebookDate } from './_rebook-payment-email.js';
+import {
+  getOrCreateStripeCustomer,
+  prepareSavedCardSetup,
+  savedCardSetupMatches,
+  switchBookingToSavedCard,
+} from './_saved-card-switch.js';
+
+// The card save for a replacement appointment past the card window goes
+// through the one saved-card implementation (./_saved-card-switch.js), shared
+// with /api/booking and the secure payment page. Rebook keeps its own rules on
+// top: the appointment stays off the dispatch board until its hold is placed
+// (dispatchPaused), and the row must still carry this link's token.
+const REBOOK_SETUP_TYPE = 'owner_rebook_setup';
 
 const SITE = String(process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com').replace(/\/$/, '');
 const BOOKING_SELECT = 'id, ref, service, status, payment_status, customer_name, customer_email, address, service_zip, date, time, details, total_price, tax_amount, call_zone, stripe_customer_id, stripe_payment_method_id, stripe_payment_intent_id, guest_mutation_token_hash, rebooked_from_booking_id, source, dispatch_status, dispatch_paused, needs_manual_dispatch, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at';
@@ -81,22 +92,13 @@ async function preparePayment(req, res, state) {
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
   const futureCardOnly = needsScheduledAuthorization(booking.date);
   if (futureCardOnly) {
-    let customer;
     try {
-      customer = await getOrCreateCustomer(stripe, booking);
-      const setupIntent = await stripe.setupIntents.create({
-        customer: customer.id,
-        payment_method_types: ['card'],
-        usage: 'off_session',
-        metadata: {
-          bookingId: booking.id,
-          bookingRef: booking.ref,
-          type: 'owner_rebook_setup',
-          email: String(booking.customer_email || '').toLowerCase(),
-          appointmentDate: booking.date,
-        },
-      }, { idempotencyKey: `owner-rebook-card-setup-${booking.id}-${formatAppointmentDate(booking.date)}` });
-      if (!setupIntent.client_secret) throw new Error('SetupIntent client secret missing');
+      const { setupIntent } = await prepareSavedCardSetup(booking, {
+        stripe,
+        type: REBOOK_SETUP_TYPE,
+        idempotencyKey: `owner-rebook-card-setup-${booking.id}-${formatAppointmentDate(booking.date)}`,
+        customerSource: 'owner_rebook',
+      });
       const unlocked = await rebookPaymentStateStillUnlocked(sb, booking);
       if (!unlocked.ok) {
         await cancelUnlinkedSetupIntent(stripe, setupIntent.id);
@@ -143,7 +145,7 @@ async function preparePayment(req, res, state) {
     let customer;
     let replacement;
     try {
-      customer = await getOrCreateCustomer(stripe, booking);
+      customer = await getOrCreateStripeCustomer(stripe, booking, { source: 'owner_rebook' });
       replacement = await stripe.paymentIntents.create({
         amount: Number(booking.total_price),
         currency: 'usd',
@@ -269,69 +271,34 @@ async function finalizeFutureCard(req, res, state) {
     console.error('[rebook-payment] SetupIntent lookup failed:', error?.message || error);
     return res.status(502).json({ error: 'Card setup could not be verified. Please try again.' });
   }
-  const customerId = stripeId(setupIntent.customer);
-  const paymentMethodId = stripeId(setupIntent.payment_method);
-  const expectedLivemode = stripeLivemodeForSecret(process.env.STRIPE_SECRET_KEY);
-  const valid = setupIntent.status === 'succeeded'
-    && setupIntent.metadata?.bookingId === booking.id
-    && setupIntent.metadata?.bookingRef === booking.ref
-    && setupIntent.metadata?.type === 'owner_rebook_setup'
-    && String(setupIntent.metadata?.email || '').toLowerCase() === String(booking.customer_email || '').toLowerCase()
-    && setupIntent.metadata?.appointmentDate === booking.date
-    && !!customerId
-    && !!paymentMethodId
-    && expectedLivemode != null
-    && setupIntent.livemode === expectedLivemode;
-  if (!valid) return res.status(409).json({ error: 'Card setup does not match this appointment. Contact AssembleAtEase.' });
-
-  const automaticDispatch = isAutomaticDispatchZip(booking.service_zip || '', await loadAutomaticDispatchMarkets(sb));
-  const now = new Date().toISOString();
-  const { data: rows, error: updateError } = await sb.from('bookings').update({
-    status: 'confirmed',
-    payment_status: 'card_saved',
-    confirmed_at: now,
-    confirmed_by: 'customer_rebook_card_setup',
-    stripe_customer_id: customerId,
-    stripe_payment_method_id: paymentMethodId,
-    stripe_payment_intent_id: null,
-    dispatch_paused: true,
-    dispatch_status: null,
-    needs_manual_dispatch: !automaticDispatch,
-  })
-    .eq('id', booking.id)
-    .eq('status', 'pending')
-    .eq('payment_status', 'pending')
-    .eq('guest_mutation_token_hash', booking.guest_mutation_token_hash)
-    .is('stripe_payment_intent_id', null)
-    .is('financial_operation_key', null)
-    .is('financial_operation_type', null)
-    .is('financial_operation_started_at', null)
-    .is('financial_reconciliation_required_at', null)
-    .is('cancellation_reconciliation_required_at', null)
-    .select('id');
-
-  if (updateError || !rows?.length) {
-    const { data: current } = await sb.from('bookings')
-      .select('id, status, payment_status, stripe_customer_id, stripe_payment_method_id')
-      .eq('id', booking.id)
-      .maybeSingle();
-    const alreadyFinalized = current?.status === 'confirmed'
-      && current?.payment_status === 'card_saved'
-      && current?.stripe_customer_id === customerId
-      && current?.stripe_payment_method_id === paymentMethodId;
-    if (!alreadyFinalized) {
-      return res.status(updateError ? 503 : 409).json({ error: 'The card was saved, but the appointment state changed. Contact AssembleAtEase; do not enter the card again.' });
-    }
+  if (!savedCardSetupMatches(setupIntent, booking, { type: REBOOK_SETUP_TYPE })) {
+    return res.status(409).json({ error: 'Card setup does not match this appointment. Contact AssembleAtEase.' });
   }
+  const stateChanged = 'The card was saved, but the appointment state changed. Contact AssembleAtEase; do not enter the card again.';
+  // A replacement appointment that already has a payment attached is not this
+  // path's to change (the card save never links one).
+  if (booking.stripe_payment_intent_id) return res.status(409).json({ error: stateChanged });
 
-  await logActivity(sb, {
-    bookingId: booking.id,
-    eventType: 'rebook_card_saved',
+  const switched = await switchBookingToSavedCard({
+    sb,
+    stripe,
+    booking,
+    setupIntent,
+    confirmedBy: 'customer_rebook_card_setup',
     actorType: 'customer',
     actorName: 'Customer',
-    description: 'Customer saved a payment method for the replacement appointment. Authorization remains scheduled closer to service.',
-    metadata: { setupIntentId, appointmentDate: booking.date },
-  }).catch(() => {});
+    dispatchPaused: true,
+    dispatch: false,
+    match: { guest_mutation_token_hash: booking.guest_mutation_token_hash },
+    activity: {
+      eventType: 'rebook_card_saved',
+      description: 'Customer saved a payment method for the replacement appointment. Authorization remains scheduled closer to service.',
+      metadata: { setupIntentId, appointmentDate: booking.date },
+    },
+  });
+  if (!switched.ok) {
+    return res.status(switched.status === 503 ? 503 : 409).json({ error: stateChanged });
+  }
 
   const trackUrl = `${SITE}/track?ref=${encodeURIComponent(booking.ref)}&email=${encodeURIComponent(booking.customer_email)}&token=${encodeURIComponent(String(req.body?.token || ''))}`;
   const emailResults = await Promise.all([
@@ -381,21 +348,6 @@ async function loadRebookState({ bookingId, token, allowCompleted = false }) {
     return { ok: false, status: 409, publicError: 'The appointment total needs review before payment can continue.' };
   }
   return { ok: true, booking, sb };
-}
-
-async function getOrCreateCustomer(stripe, booking) {
-  const linkedId = stripeId(booking.stripe_customer_id);
-  if (linkedId) {
-    const linked = await stripe.customers.retrieve(linkedId);
-    if (!linked?.deleted) return linked;
-  }
-  const existing = await stripe.customers.list({ email: booking.customer_email, limit: 1 });
-  const reusable = existing.data.find(customer => !customer?.deleted);
-  return reusable || stripe.customers.create({
-    email: booking.customer_email,
-    name: booking.customer_name,
-    metadata: { bookingRef: booking.ref, source: 'owner_rebook' },
-  });
 }
 
 async function cancelUnlinkedIntent(stripe, paymentIntentId) {
@@ -472,16 +424,6 @@ async function rebookPaymentStateStillUnlocked(sb, booking) {
   };
 }
 
-function stripeId(value) {
-  return typeof value === 'string' ? value : value?.id || null;
-}
-
-function stripeLivemodeForSecret(secret) {
-  if (String(secret || '').startsWith('sk_live_')) return true;
-  if (String(secret || '').startsWith('sk_test_')) return false;
-  return null;
-}
-
 function hasActiveFinancialOperation(booking) {
   return Boolean(
     booking?.financial_operation_key
@@ -505,7 +447,7 @@ function setSecurityHeaders(res) {
 function buildPaymentPage({ booking, token }) {
   const amount = money(booking.total_price);
   const subtotal = money(Number(booking.total_price || 0) - Number(booking.tax_amount || 0));
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Complete rebooking - AssembleAtEase</title><script src="https://js.stripe.com/v3/"></script><style>body{margin:0;background:#f4f4f5;color:#18181b;font-family:Arial,sans-serif}.card{max-width:590px;margin:32px auto;background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:28px;box-sizing:border-box}.brand{font-size:13px;font-weight:800;color:#0369a1;text-transform:uppercase;letter-spacing:.08em}.summary{background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:14px 16px;margin:18px 0}.row{display:flex;justify-content:space-between;gap:18px;padding:6px 0;font-size:14px}.row span{min-width:0;overflow-wrap:anywhere}.row span:last-child{text-align:right}.total{font-size:19px;font-weight:800;border-top:1px solid #e2e8f0;margin-top:5px;padding-top:11px}.stripe-box{border:1px solid #cbd5e1;border-radius:8px;padding:14px}.terms{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.55;color:#52525b;margin:16px 0}.btn{width:100%;padding:14px;border:0;border-radius:8px;background:#00BFFF;color:#002b3a;font-size:16px;font-weight:800;cursor:pointer}.btn:disabled{opacity:.5;cursor:not-allowed}.msg{font-size:14px;line-height:1.6;margin-top:14px;color:#52525b}@media(max-width:640px){.card{margin:0;min-height:100vh;border:0;border-radius:0;padding:24px 18px}.row{gap:10px}}</style></head><body><main class="card"><div class="brand">AssembleAtEase</div><h1>Complete your rebooking</h1><p>Review the appointment and add a payment method for booking <strong>${esc(booking.ref)}</strong>.</p><div class="summary"><div class="row"><span>Service</span><span><strong>${esc(booking.service)}</strong></span></div><div class="row"><span>Date</span><span>${esc(formatRebookDate(booking.date))}${booking.time ? ` at ${esc(booking.time)}` : ''}</span></div><div class="row"><span>Address</span><span>${esc(booking.address)}</span></div>${booking.details ? `<div class="row"><span>Job details</span><span>${esc(booking.details)}</span></div>` : ''}<div class="row"><span>Service subtotal</span><span>${subtotal}</span></div><div class="row"><span>Texas sales tax</span><span>${money(booking.tax_amount)}</span></div><div class="row total"><span>Total</span><span>${amount}</span></div></div><div id="card" class="stripe-box"></div><label class="terms"><input id="terms" type="checkbox"><span>I reviewed the appointment total and agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a>, including the cancellation policy, and acknowledge the <a href="/privacy" target="_blank" rel="noopener">Privacy Notice</a>.</span></label><button class="btn" id="continue" disabled>Add payment method</button><p class="msg" id="msg">Loading secure payment...</p></main><script>const bookingId=${jsonForScript(booking.id)};const token=${jsonForScript(token)};const customerName=${jsonForScript(booking.customer_name)};const customerEmail=${jsonForScript(booking.customer_email)};const button=document.getElementById('continue');const checkbox=document.getElementById('terms');const msg=document.getElementById('msg');let stripe;let card;let startData;let cardComplete=false;function sync(){button.disabled=!(startData&&checkbox.checked&&(cardComplete||startData.setupComplete));}checkbox.onchange=sync;async function finalizeBooking(){const response=await fetch('/api/booking-confirmed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId,guestMutationToken:token})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Authorization succeeded, but confirmation is pending. Contact support and do not enter the card again.');done('Your card is authorized and your rebooking is confirmed.');}async function finalizeCard(setupIntentId){const response=await fetch('/api/booking/rebook-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'finalize_card',bookingId,token,setupIntentId})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Your card was saved, but confirmation is pending. Contact support and do not enter the card again.');done('Your payment method is saved and your rebooking is scheduled. We will authorize it closer to the appointment date.');}function done(message){msg.textContent=message;button.style.display='none';document.getElementById('card').style.display='none';document.querySelector('.terms').style.display='none';}async function start(){try{const response=await fetch('/api/booking/rebook-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'prepare',bookingId,token})});startData=await response.json();if(!response.ok)throw new Error(startData.error||'Secure payment could not be loaded.');if(startData.confirmed){done(startData.paymentStatus==='authorized'?'Your card is authorized and your rebooking is confirmed.':'Your payment method is saved and your rebooking is scheduled.');return;}if(startData.alreadyAuthorized){msg.textContent='Payment details accepted. Finishing up...';await finalizeBooking();return;}if(startData.setupComplete&&startData.setupIntentId){msg.textContent='Finishing your saved payment method...';await finalizeCard(startData.setupIntentId);return;}stripe=Stripe(startData.publishableKey);card=stripe.elements().create('card');card.mount('#card');card.on('change',event=>{cardComplete=event.complete;msg.textContent=event.error?event.error.message:(event.complete?'Card details ready.':'Enter your card details.');sync();});button.textContent=startData.mode==='save'?'Save payment method':'Authorize ${esc(amount)} and confirm';msg.textContent=startData.mode==='save'?'Add your card securely. Nothing is charged today.':'Add your card securely. The total will be authorized, not charged today.';sync();}catch(error){msg.textContent=error.message;button.disabled=true;}}button.onclick=async()=>{button.disabled=true;msg.textContent=startData.mode==='save'?'Saving securely...':'Authorizing securely...';try{if(startData.mode==='save'){const result=await stripe.confirmCardSetup(startData.clientSecret,{payment_method:{card,billing_details:{name:customerName,email:customerEmail}}});if(result.error)throw new Error(result.error.message);if(!result.setupIntent||result.setupIntent.status!=='succeeded')throw new Error('The card was not saved. Please try again.');await finalizeCard(result.setupIntent.id);}else{const result=await stripe.confirmCardPayment(startData.clientSecret,{payment_method:{card,billing_details:{name:customerName,email:customerEmail}}});if(result.error)throw new Error(result.error.message);if(!result.paymentIntent||result.paymentIntent.status!=='requires_capture')throw new Error('Something went wrong finishing this payment. Do not try again — call (979) 232-5139 and we will check it.');await finalizeBooking();}}catch(error){msg.textContent=error.message;sync();}};start();</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Complete rebooking - AssembleAtEase</title><script src="https://js.stripe.com/v3/"></script><style>body{margin:0;background:#f4f4f5;color:#18181b;font-family:Arial,sans-serif}.card{max-width:590px;margin:32px auto;background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:28px;box-sizing:border-box}.brand{font-size:13px;font-weight:800;color:#0369a1;text-transform:uppercase;letter-spacing:.08em}.summary{background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:14px 16px;margin:18px 0}.row{display:flex;justify-content:space-between;gap:18px;padding:6px 0;font-size:14px}.row span{min-width:0;overflow-wrap:anywhere}.row span:last-child{text-align:right}.total{font-size:19px;font-weight:800;border-top:1px solid #e2e8f0;margin-top:5px;padding-top:11px}.stripe-box{border:1px solid #cbd5e1;border-radius:8px;padding:14px}.terms{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.55;color:#52525b;margin:16px 0}.btn{width:100%;padding:14px;border:0;border-radius:8px;background:#00BFFF;color:#002b3a;font-size:16px;font-weight:800;cursor:pointer}.btn:disabled{opacity:.5;cursor:not-allowed}.msg{font-size:14px;line-height:1.6;margin-top:14px;color:#52525b}@media(max-width:640px){.card{margin:0;min-height:100vh;border:0;border-radius:0;padding:24px 18px}.row{gap:10px}}</style></head><body><main class="card"><div class="brand">AssembleAtEase</div><h1>Complete your rebooking</h1><p>Review the appointment and add a payment method for booking <strong>${esc(booking.ref)}</strong>.</p><div class="summary"><div class="row"><span>Service</span><span><strong>${esc(booking.service)}</strong></span></div><div class="row"><span>Date</span><span>${esc(formatRebookDate(booking.date))}${booking.time ? ` at ${esc(booking.time)}` : ''}</span></div><div class="row"><span>Address</span><span>${esc(booking.address)}</span></div>${booking.details ? `<div class="row"><span>Job details</span><span>${esc(booking.details)}</span></div>` : ''}<div class="row"><span>Service subtotal</span><span>${subtotal}</span></div><div class="row"><span>Texas sales tax</span><span>${money(booking.tax_amount)}</span></div><div class="row total"><span>Total</span><span>${amount}</span></div></div><div id="card" class="stripe-box"></div><label class="terms"><input id="terms" type="checkbox"><span>I reviewed the appointment total and agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a>, including the cancellation policy, and acknowledge the <a href="/privacy" target="_blank" rel="noopener">Privacy Notice</a>.</span></label><button class="btn" id="continue" disabled>Add payment method</button><p class="msg" id="msg">Loading secure payment...</p></main><script>const bookingId=${jsonForScript(booking.id)};const token=${jsonForScript(token)};const customerName=${jsonForScript(booking.customer_name)};const customerEmail=${jsonForScript(booking.customer_email)};const button=document.getElementById('continue');const checkbox=document.getElementById('terms');const msg=document.getElementById('msg');let stripe;let card;let startData;let cardComplete=false;function sync(){button.disabled=!(startData&&checkbox.checked&&(cardComplete||startData.setupComplete));}checkbox.onchange=sync;async function finalizeBooking(){const response=await fetch('/api/booking-confirmed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId,guestMutationToken:token})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Authorization succeeded, but confirmation is pending. Contact support and do not enter the card again.');done('Your card is authorized and your rebooking is confirmed.');}async function finalizeCard(setupIntentId){const response=await fetch('/api/booking/rebook-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'finalize_card',bookingId,token,setupIntentId})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Your card was saved, but confirmation is pending. Contact support and do not enter the card again.');done('Your payment method is saved and your rebooking is scheduled. We will authorize it closer to the appointment date.');}function done(message){msg.textContent=message;button.style.display='none';document.getElementById('card').style.display='none';document.querySelector('.terms').style.display='none';}async function start(){try{const response=await fetch('/api/booking/rebook-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'prepare',bookingId,token})});startData=await response.json();if(!response.ok)throw new Error(startData.error||'Secure payment could not be loaded.');if(startData.confirmed){done(startData.paymentStatus==='authorized'?'Your card is authorized and your rebooking is confirmed.':'Your payment method is saved and your rebooking is scheduled.');return;}if(startData.alreadyAuthorized){msg.textContent='Payment details accepted. Finishing up...';await finalizeBooking();return;}if(startData.setupComplete&&startData.setupIntentId){msg.textContent='Finishing your saved payment method...';await finalizeCard(startData.setupIntentId);return;}stripe=Stripe(startData.publishableKey);card=stripe.elements().create('card');card.mount('#card');card.on('change',event=>{cardComplete=event.complete;msg.textContent=event.error?event.error.message:(event.complete?'Card details ready.':'Enter your card details.');sync();});button.textContent=startData.mode==='save'?'Save payment method':'Authorize ${esc(amount)} and confirm';msg.textContent=startData.mode==='save'?'Add your card securely. Nothing is charged today.':'Add your card securely. The total will be authorized, not charged today.';sync();}catch(error){msg.textContent=error.message;button.disabled=true;}}button.onclick=async()=>{button.disabled=true;msg.textContent=startData.mode==='save'?'Saving securely...':'Authorizing securely...';try{if(startData.mode==='save'){const result=await stripe.confirmCardSetup(startData.clientSecret,{payment_method:{card,billing_details:{name:customerName,email:customerEmail}}});if(result.error){const already=result.error.setup_intent;if(already&&already.status==='succeeded'&&already.id){await finalizeCard(already.id);return;}throw new Error(result.error.message);}if(!result.setupIntent||result.setupIntent.status!=='succeeded')throw new Error('The card was not saved. Please try again.');await finalizeCard(result.setupIntent.id);}else{const result=await stripe.confirmCardPayment(startData.clientSecret,{payment_method:{card,billing_details:{name:customerName,email:customerEmail}}});if(result.error)throw new Error(result.error.message);if(!result.paymentIntent||result.paymentIntent.status!=='requires_capture')throw new Error('Something went wrong finishing this payment. Do not try again — call (979) 232-5139 and we will check it.');await finalizeBooking();}}catch(error){msg.textContent=error.message;sync();}};start();</script></body></html>`;
 }
 
 function buildSimplePage(title, body) {

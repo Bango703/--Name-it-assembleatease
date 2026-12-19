@@ -6,9 +6,25 @@ import { logActivity } from '../booking/_activity.js';
 import { classifyPendingExpiry } from '../booking/_pending-payment-recovery.js';
 import { expirePendingBooking, STALE_DAYS } from '../booking/_pending-expiry.js';
 import { chicagoTodayIso, formatAppointmentDate } from '../booking/_appt-date.js';
+import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from '../booking/_payment-method.js';
 
 // STALE_DAYS (7): a pending request still waiting a week after it was made closes.
 const ACCEPT_HOURS = 24;    // auto-cancel assigned bookings not accepted within 24 hours
+
+// The payment line of the reassignment email, by what the booking actually
+// has: a Klarna payment in place, a card saved for a later visit (no hold
+// yet), or a card hold in place. Anything else (an owner-recorded cash, Zelle
+// or Thumbtack job, a hold that has not gone through, a failed one) has no
+// payment this email can vouch for, so the line is left out ('').
+export function reassignmentPaymentLine(booking = {}) {
+  const method = normalizeBookingPaymentMethod(booking.payment_method_type);
+  const status = String(booking.payment_status || '');
+  if (method === BOOKING_PAYMENT_METHOD.KLARNA) return status === 'authorized' ? 'Your Klarna payment is unchanged.' : '';
+  if (method !== BOOKING_PAYMENT_METHOD.CARD) return '';
+  if (status === 'card_saved') return 'Your saved card is unchanged. Nothing has been charged.';
+  if (status === 'authorized') return 'The hold on your card is unchanged. You are charged after the work is done.';
+  return '';
+}
 
 export default async function handler(req, res) {
   const cronSecret = process.env.CRON_SECRET;
@@ -107,6 +123,7 @@ export default async function handler(req, res) {
       });
 
       // Reassure customer there is no disruption
+      const paymentLine = reassignmentPaymentLine(b);
       await sendEmail({
         to: b.customer_email,
         subject: `Update on your booking — ${esc(b.ref)}`,
@@ -116,7 +133,7 @@ export default async function handler(req, res) {
     <p style="margin:0 0 8px;font-size:18px;font-weight:700">Hi ${esc((b.customer_name||'').split(' ')[0])},</p>
     <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.6">We're making a quick adjustment to your upcoming booking (<strong>${esc(b.ref)}</strong>) and are assigning a new Easer. Your appointment date and time remain unchanged.</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:13px;color:#166534;line-height:1.6">
-      Your booking is still confirmed.<br/>We will email you once your new Easer is set.<br/>The hold on your card is unchanged. You are charged after the work is done.
+      Your booking is still confirmed.<br/>We will email you once your new Easer is set.${paymentLine ? `<br/>${paymentLine}` : ''}
     </td></tr></table>
     <p style="margin:0;font-size:13px;color:#71717a">Questions? Reply to this email or call us at (979) 232-5139.</p>
   </td></tr></table>

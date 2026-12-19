@@ -9,6 +9,8 @@ import {
   paymentClosedReason,
   validateBookingPaymentIntent,
 } from '../booking/_pending-payment-recovery.js';
+import { BOOKING_PAYMENT_METHOD } from '../booking/_payment-method.js';
+import { savesCardForRecovery } from '../booking/_saved-card-switch.js';
 
 const SITE = String(process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com').replace(/\/$/, '');
 
@@ -97,7 +99,11 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
       code: 'PAYMENT_RECOVERY_STRIPE_MISMATCH',
     });
   }
-  if (intent.status === 'canceled') {
+  // A visit past the card window: the secure page saves the card instead of
+  // holding it now (savesCardForRecovery), so a released payment needs no
+  // replacement here. The link goes out as it is and the page saves the card.
+  const savesCard = savesCardForRecovery(booking);
+  if (intent.status === 'canceled' && !savesCard) {
     const oldIntentId = intent.id;
     const preCreateState = await ownerRecoveryStillUnlocked({
       sb,
@@ -130,6 +136,8 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
           bookingRef: booking.ref,
           bookingId: booking.id,
           type: 'customer_booking',
+          // Confirmation and the webhook match this against the booking row.
+          paymentMethodType: BOOKING_PAYMENT_METHOD.CARD,
           replacesPaymentIntentId: oldIntentId,
           paymentRecovery: 'true',
         },
@@ -153,6 +161,9 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
     const { data: linkedRows, error: linkError } = await sb.from('bookings').update({
       stripe_payment_intent_id: replacement.id,
       payment_status: 'pending',
+      // A Klarna checkout finished by card is a card booking from here on;
+      // leaving 'klarna' makes confirmation refuse the card hold.
+      payment_method_type: BOOKING_PAYMENT_METHOD.CARD,
     })
       .eq('id', booking.id)
       .eq('status', booking.status)
@@ -196,6 +207,7 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
         const { data: recoveryRows, error: recoveryError } = await sb.from('bookings').update({
           stripe_payment_intent_id: replacement.id,
           payment_status: 'pending',
+          payment_method_type: BOOKING_PAYMENT_METHOD.CARD,
         })
           .eq('id', booking.id)
           .eq('status', booking.status)
@@ -258,7 +270,7 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
       code: 'PAYMENT_ALREADY_AUTHORIZED',
     });
   }
-  if (!isRecoverablePaymentIntentStatus(intent.status)) {
+  if (!isRecoverablePaymentIntentStatus(intent.status) && !(savesCard && intent.status === 'canceled')) {
     return reply(409, {
       error: `This Stripe payment cannot be continued from its current state (${intent.status}).`,
       code: 'PAYMENT_INTENT_NOT_RECOVERABLE',

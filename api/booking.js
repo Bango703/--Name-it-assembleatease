@@ -40,16 +40,20 @@ import { APPLE_TRADEMARK_CREDIT, appStoreBadgeEmailHtml } from './_app-store.js'
 import { reserveReviewReward, releaseReviewReward } from './_review-rewards.js';
 import { GIFT_CARD_REDEMPTION_READY, applyGiftCardToBooking, releaseGiftCardReservation, formatCents as formatGiftCardCents, hashCode as hashGiftCardCode } from './_gift-cards.js';
 import {
+  alreadyAuthorizedRetryBody,
   cartAllowsBookingReuse,
   classifyExistingIntent,
   isReusableBookingRow,
+  savedCardRetryMatchesBooking,
   UNPAID_BOOKING_REUSE_WINDOW_MS,
 } from './booking/_duplicate-booking-guard.js';
 import {
   BOOKING_PAYMENT_METHOD,
   getKlarnaEligibility,
+  klarnaUnavailableMessage,
   normalizeBookingPaymentMethod,
 } from './booking/_payment-method.js';
+import { switchBookingToSavedCard } from './booking/_saved-card-switch.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -147,13 +151,30 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Invalid appointment date.' });
   }
   if (!dateCheck.ok) {
+    // Say which: a date that has already passed (a page left open past
+    // midnight) is not the same refusal as one too far ahead.
+    if (dateCheck.code === 'APPOINTMENT_IN_PAST') {
+      return res.status(400).json({
+        error: 'That date has passed. Choose today or a later date.',
+        code: 'APPOINTMENT_IN_PAST',
+        latestBookableDate: dateCheck.lastDate,
+      });
+    }
     return res.status(400).json({
       error: `Online appointments can be booked up to ${BOOKING_WINDOW_DAYS} days ahead.`,
       code: 'BOOKING_WINDOW_RESTRICTED',
       latestBookableDate: dateCheck.lastDate,
     });
   }
-  const scheduledAuthorization = !quoteRequested && needsScheduledAuthorization(date);
+  // The method decides the payment path, so it is read before anything else
+  // about payment. Klarna is authorized at checkout inside its own window
+  // (KLARNA_IMMEDIATE_AUTHORIZATION_DAYS); only a card waits for the scheduled
+  // authorization (needsScheduledAuthorization is the CARD rule).
+  const requestedPaymentMethod = normalizeBookingPaymentMethod(paymentMethod);
+  if (!requestedPaymentMethod) {
+    return res.status(400).json({ error: 'Select a supported payment method.', code: 'PAYMENT_METHOD_UNSUPPORTED' });
+  }
+  const scheduledAuthorization = !quoteRequested && requestedPaymentMethod === BOOKING_PAYMENT_METHOD.CARD && needsScheduledAuthorization(date);
   // Same-day service fee — server-authoritative, decided from the appointment date
   // (never the browser). Non-zero only when the feature is enabled AND the date is
   // today in America/Chicago. It is additive and never enters the 30/70 split.
@@ -188,7 +209,9 @@ export default async function handler(req, res) {
 
   const KEY = process.env.RESEND_API_KEY;
   const TO  = ownerEmail();
-  const ref = 'AAE-' + randomToken(8).replace(/[^a-zA-Z0-9]/g, '').slice(0, 10).toUpperCase();
+  // A card retry of an unfinished checkout keeps that booking's reference (see
+  // the saved-card retry guard below), so this is reassigned only there.
+  let ref = 'AAE-' + randomToken(8).replace(/[^a-zA-Z0-9]/g, '').slice(0, 10).toUpperCase();
   const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
   const SITE = 'https://www.assembleatease.com';
 
@@ -242,22 +265,19 @@ export default async function handler(req, res) {
     ...extra,
   }) : null);
   const shouldAuthorizeNow = pricedBooking && !scheduledAuthorization;
-  const requestedPaymentMethod = normalizeBookingPaymentMethod(paymentMethod);
-  if (!requestedPaymentMethod) {
-    return res.status(400).json({ error: 'Select a supported payment method.', code: 'PAYMENT_METHOD_UNSUPPORTED' });
-  }
   if (requestedPaymentMethod === BOOKING_PAYMENT_METHOD.KLARNA) {
     const klarnaEligibility = getKlarnaEligibility({
       quoteRequested,
-      scheduledAuthorization,
+      date,
       accountMode,
       amountCents: amount,
     });
     if (!klarnaEligibility.eligible) {
       return res.status(409).json({
-        error: 'Klarna is not available for this booking. Select card to continue.',
+        error: klarnaUnavailableMessage(klarnaEligibility),
         code: 'KLARNA_NOT_AVAILABLE',
         reason: klarnaEligibility.reason,
+        lastDate: klarnaEligibility.lastDate,
       });
     }
   }
@@ -338,6 +358,7 @@ export default async function handler(req, res) {
   }
   let verifiedQuotePaymentMethodId = null;
   let verifiedQuoteCustomerId = null;
+  let verifiedSetupIntent = null;
 
   if (scheduledAuthorization || (quoteRequested && setupIntentId)) {
     if (!setupIntentId || !process.env.STRIPE_SECRET_KEY) {
@@ -366,6 +387,7 @@ export default async function handler(req, res) {
       }
       verifiedQuoteCustomerId = setupIntent.customer;
       verifiedQuotePaymentMethodId = setupIntent.payment_method;
+      verifiedSetupIntent = setupIntent;
     } catch (setupErr) {
       console.error('Booking SetupIntent verification failed:', setupErr);
       return res.status(502).json({ error: 'Could not verify secure card setup. Please retry the booking.' });
@@ -413,6 +435,80 @@ export default async function handler(req, res) {
       code: 'ADDON_ONLY_NOT_ALLOWED',
       callZone: pricingWithPromo.callZone,
     });
+  }
+
+  // ── Saved-card retry guard: the scheduled card path ───────────────────────
+  // The guard above runs only when the card is held now. A card for a date past
+  // the card window is saved instead, so a customer whose Klarna payment did
+  // not finish and who then pays by card for the same visit used to get a
+  // SECOND booking, while the first one waited on its open Klarna payment and
+  // the checkout follow-up invited her to finish that one too. The same
+  // unfinished booking (same rule, reuseUnpaidBooking's match) now becomes the
+  // saved-card booking instead (api/booking/_saved-card-switch.js): its open
+  // payment is cancelled under the booking's financial lock and it is confirmed
+  // with this card. If that payment went through a moment ago, nothing is
+  // changed and no second booking is made.
+  let reusedScheduledBooking = null;
+  if (scheduledAuthorization && verifiedSetupIntent) {
+    let candidate = null;
+    try {
+      candidate = await findSavedCardRetryBooking(sb, {
+        email, date, time, service, address, amount,
+        hasPromo: !!promo.applied,
+        hasAssembleCash: !!assemblecashToken,
+        giftCardCode,
+        name,
+        phone,
+        details,
+        smsConsent: smsConsent === true,
+        city: serviceLocation.city,
+        zip: serviceLocation.zip,
+        itemsByService: pricingWithPromo.normalizedItems,
+      });
+    } catch (reuseErr) {
+      // Same rule as the guard above: a failed lookup never blocks a booking.
+      console.error('Saved-card reuse check failed:', reuseErr?.message || reuseErr);
+      candidate = null;
+    }
+    if (candidate) {
+      const switched = await switchBookingToSavedCard({
+        sb,
+        stripe: new Stripe(process.env.STRIPE_SECRET_KEY),
+        booking: candidate,
+        setupIntent: verifiedSetupIntent,
+        confirmedBy: 'scheduled_card_setup',
+        actorName: name,
+        // Offered below with every other saved-card booking.
+        dispatch: false,
+      });
+      if (switched.alreadyPaid) {
+        // That payment went through while the switch held the booking's lock,
+        // and the Stripe webhook leaves a locked booking alone (Stripe does not
+        // send that event again). The page confirms it through
+        // /api/booking-confirmed with this id and token, exactly as after a
+        // return from the payment page; nothing is paid twice.
+        return res.status(409).json(alreadyAuthorizedRetryBody(candidate, {
+          email,
+          message: 'Your payment for this booking is already in place. We are confirming your booking and will email you shortly.',
+        }));
+      }
+      if (!switched.ok) {
+        return res.status(switched.status === 503 ? 503 : 409).json({
+          error: 'We could not finish your booking just now. Wait a moment and submit again.',
+          code: switched.code || 'SAVED_CARD_SWITCH_FAILED',
+        });
+      }
+      reusedScheduledBooking = candidate;
+      ref = candidate.ref;
+      await logActivity(sb, {
+        bookingId: candidate.id,
+        eventType: 'payment_retry_reused_booking',
+        actorType: 'customer',
+        actorName: name,
+        description: 'Customer finished by card for a date past the card hold window; the unfinished booking now uses the saved card instead of a second booking being created.',
+        metadata: { cancelledPaymentIntentId: candidate.stripe_payment_intent_id || null, setupIntentId: verifiedSetupIntent.id || null },
+      }).catch(() => {});
+    }
   }
 
   // No hard minimum BLOCK. The per-ZIP service-call fee already covers travel and
@@ -513,7 +609,19 @@ export default async function handler(req, res) {
   const releaseHeldCredits = async (reason) => {
     if (assemblecashRedeemedCents > 0) await releasePendingRedemption(sb, { bookingRef: ref, customerEmail: email, reason });
   };
-  if (enteredGiftCardCode) {
+  if (reusedScheduledBooking) {
+    // The reused booking already holds its gift card (if any); the card is
+    // saved for what is left, exactly as stored on that booking.
+    amount = Number(reusedScheduledBooking.total_price);
+    giftCardAppliedCents = Number(reusedScheduledBooking.gift_card_applied_cents || 0);
+    if (giftCardAppliedCents > 0) {
+      giftCardApplied = {
+        giftCardId: reusedScheduledBooking.gift_card_id,
+        last4: reusedScheduledBooking.gift_card_last4 || '',
+        priority: reusedScheduledBooking.gift_card_priority === true,
+      };
+    }
+  } else if (enteredGiftCardCode) {
     if (!GIFT_CARD_REDEMPTION_READY) {
       await releaseHeldCredits('reverse:gift_card_not_ready');
       return res.status(409).json({ error: 'Gift cards cannot be used yet. Remove the code to continue.', code: 'GIFT_CARD_NOT_AVAILABLE' });
@@ -618,7 +726,11 @@ export default async function handler(req, res) {
   };
 
   let activeBookingInsertPayload = bookingInsertPayload;
-  let { data: savedBooking, error: insertErr } = await sb.from('bookings').insert(activeBookingInsertPayload).select('id').single();
+  // A reused unfinished booking is already saved (and now confirmed with the
+  // saved card), so nothing is inserted for it.
+  let { data: savedBooking, error: insertErr } = reusedScheduledBooking
+    ? { data: { id: reusedScheduledBooking.id }, error: null }
+    : await sb.from('bookings').insert(activeBookingInsertPayload).select('id').single();
 
   if (insertErr && isMissingColumnError(insertErr) && /service_(?:city|state|zip)/i.test(String(insertErr.message || ''))) {
     const { service_city, service_state, service_zip, ...withoutLocationColumns } = activeBookingInsertPayload;
@@ -707,7 +819,12 @@ export default async function handler(req, res) {
   const { error: guestTokenErr } = await sb.from('bookings').update({
     guest_mutation_token_hash: guestMutationTokenHash({ id: bookingId, ref, customer_email: email }),
   }).eq('id', bookingId);
-  if (guestTokenErr) {
+  if (guestTokenErr && reusedScheduledBooking) {
+    // The reused booking is already confirmed with the saved card and keeps the
+    // link it was created with (the token is derived from its id, ref and
+    // email). It is never deleted here.
+    console.error('Reused booking guest-token refresh failed:', guestTokenErr);
+  } else if (guestTokenErr) {
     if (reviewRewardReserved) await releaseReviewReward(sb, bookingId).catch(() => {});
     if (assemblecashRedeemedCents > 0) {
       await releasePendingRedemption(sb, { bookingId, bookingRef: ref, customerEmail: email, reason: 'reverse:guest_token_setup_failed' });
@@ -738,7 +855,8 @@ export default async function handler(req, res) {
     });
   }
 
-  const bookingItemRows = buildBookingItemRows({ bookingId, itemsByService: pricingWithPromo.normalizedItems });
+  // A reused booking already has its items.
+  const bookingItemRows = reusedScheduledBooking ? [] : buildBookingItemRows({ bookingId, itemsByService: pricingWithPromo.normalizedItems });
   if (bookingItemRows.length) {
     const { error: itemInsertErr } = await sb.from('booking_items').insert(bookingItemRows);
     if (itemInsertErr) {
@@ -1066,8 +1184,8 @@ export default async function handler(req, res) {
       });
     }
 
-    // HubSpot CRM — non-blocking
-    if (process.env.HUBSPOT_ACCESS_TOKEN) {
+    // HubSpot CRM — non-blocking. A reused booking already has its deal.
+    if (process.env.HUBSPOT_ACCESS_TOKEN && !reusedScheduledBooking) {
       try {
         const contactId = await upsertContact({ email, name, phone, address, lifecycleStage: 'opportunity' });
         if (contactId) {
@@ -1086,6 +1204,7 @@ export default async function handler(req, res) {
       scheduledAuthorization,
       isDeposit,
       depositAmountCents,
+      ...(reusedScheduledBooking ? { reusedExistingBooking: true } : {}),
       conversionValueCents: conversionValueCentsFor({
         giftCardAppliedCents,
         assemblecashRedeemedCents,
@@ -1164,39 +1283,10 @@ async function reuseUnpaidBooking(sb, {
   email, date, time, service, address, amount, hasPromo, hasAssembleCash,
   paymentMethodType, name, phone, city, zip, giftCardCode = '',
 }) {
-  if (!cartAllowsBookingReuse({ hasPromo, hasAssembleCash })) return null;
-  if (!process.env.STRIPE_SECRET_KEY) return null;
-
-  // A retry with the same gift card lands on the same booking, so the credit it
-  // already holds is not held twice (the first booking keeps it for days).
-  let giftCardId = null;
-  if (String(giftCardCode || '').trim()) {
-    const giftHash = hashGiftCardCode(giftCardCode);
-    if (!giftHash) return null;
-    const { data: card, error: cardError } = await sb.from('gift_cards').select('id').eq('code_hash', giftHash).maybeSingle();
-    if (cardError || !card) return null;
-    giftCardId = card.id;
-  }
-
-  const since = new Date(Date.now() - UNPAID_BOOKING_REUSE_WINDOW_MS).toISOString();
-  const { data: rows, error } = await sb.from('bookings')
-    .select('id, ref, total_price, stripe_payment_intent_id, stripe_customer_id, created_at, promo_code, assemblecash_redeemed_cents, gift_card_applied_cents, gift_card_id')
-    .eq('customer_email', email)
-    .eq('date', date)
-    .eq('time', time)
-    .eq('service', service)
-    .eq('address', address)
-    .eq('status', 'pending')
-    .in('payment_status', ['pending', 'failed'])
-    .is('assembler_id', null)
-    .gte('created_at', since)
-    .order('created_at', { ascending: false })
-    .limit(1);
-
-  if (error || !rows?.length) return null;
-
-  const booking = rows[0];
-  if (!isReusableBookingRow(booking, { amountCents: amount, giftCardId })) return null;
+  const booking = await findReusableUnpaidBooking(sb, {
+    email, date, time, service, address, amount, hasPromo, hasAssembleCash, giftCardCode,
+  });
+  if (!booking) return null;
   // What the customer's card is held for: the full price less the gift card.
   const chargeCents = Number(booking.total_price);
 
@@ -1251,6 +1341,95 @@ async function reuseUnpaidBooking(sb, {
     default:
       return null;
   }
+}
+
+// The unfinished booking a card retry for a visit past the card window (the
+// saved-card guard in the handler) takes over, or null for a new booking.
+// Stricter than the card-now guard's match, because the takeover keeps the
+// stored row and its items while the confirmation, texts and owner email are
+// built from THIS request: the name, phone, notes, text consent, service city
+// and ZIP and the item list must match as well (savedCardRetryMatchesBooking).
+// Only a row the switch can lock: a row held by another payment operation, or
+// flagged for reconciliation, would refuse every retry for the whole reuse
+// window. Anything different, items that cannot be read, or no such row: null,
+// and the request becomes a new booking, as before this guard existed.
+export async function findSavedCardRetryBooking(sb, {
+  email, date, time, service, address, amount, hasPromo, hasAssembleCash, giftCardCode = '',
+  name, phone, details, smsConsent, city, zip, itemsByService,
+}) {
+  const candidate = await findReusableUnpaidBooking(sb, {
+    email, date, time, service, address, amount, hasPromo, hasAssembleCash, giftCardCode,
+    unlockedOnly: true,
+  });
+  if (!candidate) return null;
+  const { data: candidateItems, error: candidateItemsErr } = await sb.from('booking_items')
+    .select('service_category, item_name, quantity, item_price')
+    .eq('booking_id', candidate.id);
+  if (candidateItemsErr) return null;
+  return savedCardRetryMatchesBooking(candidate, candidateItems, {
+    name,
+    phone,
+    details,
+    smsConsent: smsConsent === true,
+    city,
+    zip,
+    itemRows: buildBookingItemRows({ bookingId: candidate.id, itemsByService }),
+  }) ? candidate : null;
+}
+
+// The unfinished booking a retry may land on, by reuseUnpaidBooking's rule:
+// same person, slot, service, address and server total, nothing assigned, no
+// promo or AssembleCash, created inside UNPAID_BOOKING_REUSE_WINDOW_MS. Shared
+// by the card-now guard and the saved-card guard so the two cannot disagree.
+async function findReusableUnpaidBooking(sb, {
+  email, date, time, service, address, amount, hasPromo, hasAssembleCash, giftCardCode = '',
+  unlockedOnly = false,
+}) {
+  if (!cartAllowsBookingReuse({ hasPromo, hasAssembleCash })) return null;
+  if (!process.env.STRIPE_SECRET_KEY) return null;
+
+  // A retry with the same gift card lands on the same booking, so the credit it
+  // already holds is not held twice (the first booking keeps it for days).
+  let giftCardId = null;
+  if (String(giftCardCode || '').trim()) {
+    const giftHash = hashGiftCardCode(giftCardCode);
+    if (!giftHash) return null;
+    const { data: card, error: cardError } = await sb.from('gift_cards').select('id').eq('code_hash', giftHash).maybeSingle();
+    if (cardError || !card) return null;
+    giftCardId = card.id;
+  }
+
+  const since = new Date(Date.now() - UNPAID_BOOKING_REUSE_WINDOW_MS).toISOString();
+  let candidates = sb.from('bookings')
+    // customer_name through service_city: what savedCardRetryMatchesBooking
+    // compares before the saved-card guard takes a row over.
+    .select('id, ref, status, payment_status, payment_method_type, customer_email, customer_name, customer_phone, details, sms_consent_at, date, service_city, service_zip, total_price, stripe_payment_intent_id, stripe_customer_id, created_at, promo_code, assemblecash_redeemed_cents, gift_card_applied_cents, gift_card_id, gift_card_last4, gift_card_priority')
+    .eq('customer_email', email)
+    .eq('date', date)
+    .eq('time', time)
+    .eq('service', service)
+    .eq('address', address)
+    .eq('status', 'pending')
+    .in('payment_status', ['pending', 'failed'])
+    .is('assembler_id', null)
+    .gte('created_at', since);
+  if (unlockedOnly) {
+    // The same columns switchBookingToSavedCard's lock requires to be empty.
+    candidates = candidates
+      .is('financial_operation_key', null)
+      .is('financial_operation_type', null)
+      .is('financial_operation_started_at', null)
+      .is('financial_reconciliation_required_at', null)
+      .is('cancellation_reconciliation_required_at', null);
+  }
+  const { data: rows, error } = await candidates
+    .order('created_at', { ascending: false })
+    .limit(1);
+
+  if (error || !rows?.length) return null;
+
+  const booking = rows[0];
+  return isReusableBookingRow(booking, { amountCents: amount, giftCardId }) ? booking : null;
 }
 
 function buildBookingPaymentIntentParams({

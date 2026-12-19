@@ -20,6 +20,14 @@
  * this module. If they each decided for themselves they would disagree, and the
  * disagreement would only show up as a failed capture on a finished job.
  *
+ * KLARNA
+ * Stripe reports no capture_before for Klarna, so a Klarna booking never has a
+ * recorded deadline. Stripe's documented rule is fixed instead: capture by
+ * midnight UTC of the 28th calendar day after the charge request. The deadline
+ * for a Klarna row is DERIVED here from payment_authorized_at (see
+ * klarnaCaptureDeadlineMs) and is never written anywhere:
+ * authorization_capture_before keeps meaning "reported by Stripe".
+ *
  * WHAT IT WILL NOT DO
  * It does not authorize, capture, cancel or change any booking. It answers a
  * question. The canonical flow — authorize, hold, work, capture the existing
@@ -27,6 +35,7 @@
  */
 
 import { appointmentTimestampMs } from './_appt-date.js';
+import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from './_payment-method.js';
 
 /**
  * How long after the appointment window opens we still expect to be capturing.
@@ -57,10 +66,41 @@ function ms(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** The moment Stripe stops letting us capture, or null when it was never recorded. */
-export function captureDeadlineMs(booking = {}) {
-  return ms(booking.authorization_capture_before);
+/**
+ * Stripe's place-a-hold rule for Klarna: "capture the charge by midnight of the
+ * 28th calendar day after the charge request" (a request at UTC 2020-10-01
+ * 14:00 must be captured by UTC 2020-10-29 00:00).
+ */
+export const KLARNA_AUTHORIZATION_VALID_DAYS = 28;
+
+/**
+ * The derived Klarna deadline: 00:00 UTC of (the UTC calendar date of
+ * payment_authorized_at + 27 days). One day short of Stripe's rule on purpose:
+ * payment_authorized_at is stamped when we confirm, after the charge request,
+ * so it can fall on the next UTC day. Null for any other payment method or
+ * when the authorization time was never recorded. Never count Chicago days to
+ * this deadline: UTC midnight is 6 PM or 7 PM the previous Chicago evening.
+ */
+export function klarnaCaptureDeadlineMs(booking = {}) {
+  if (normalizeBookingPaymentMethod(booking.payment_method_type) !== BOOKING_PAYMENT_METHOD.KLARNA) return null;
+  const authorizedMs = ms(booking.payment_authorized_at);
+  if (authorizedMs == null) return null;
+  const at = new Date(authorizedMs);
+  return Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + KLARNA_AUTHORIZATION_VALID_DAYS - 1);
 }
+
+/**
+ * The moment Stripe stops letting us capture: the deadline Stripe reported,
+ * else the derived Klarna deadline, else null (never recorded).
+ */
+export function captureDeadlineMs(booking = {}) {
+  const recorded = ms(booking.authorization_capture_before);
+  if (recorded != null) return recorded;
+  return klarnaCaptureDeadlineMs(booking);
+}
+
+/** The booking columns captureDeadlineMs reads. Every caller's select includes them (or '*'). */
+export const CAPTURE_DEADLINE_FIELDS = Object.freeze(['payment_method_type', 'payment_authorized_at', 'authorization_capture_before']);
 
 /**
  * The latest we should still expect to be capturing for this booking. Uses the
@@ -177,6 +217,35 @@ export function captureBeforeFromIntent(intent) {
   const seconds = charge?.payment_method_details?.card?.capture_before;
   if (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0) return null;
   return new Date(Number(seconds) * 1000).toISOString();
+}
+
+/**
+ * When Stripe took the authorization: the charge's own creation time, read off
+ * a PaymentIntent whose latest_charge is expanded. Null when that shape is not
+ * there, never a guessed time.
+ *
+ * The Klarna deadline is derived from payment_authorized_at (above) with one
+ * day of margin, so the stamp must fall on the charge's UTC day or the next.
+ * A writer that can run days after the charge (an owner reconciliation after a
+ * missed webhook) stamps this instead of its own clock.
+ */
+export function authorizedAtFromIntent(intent) {
+  const charge = intent?.latest_charge && typeof intent.latest_charge === 'object'
+    ? intent.latest_charge
+    : intent?.charges?.data?.[0];
+  const seconds = Number(charge?.created);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return new Date(seconds * 1000).toISOString();
+}
+
+/**
+ * The authorization time to record: the earlier of what is on the row and
+ * what Stripe says, else `fallbackIso`. Earlier is always the safe side: it
+ * moves a derived deadline sooner, never later.
+ */
+export function authorizationStamp(existingIso, stripeIso, fallbackIso) {
+  const known = [existingIso, stripeIso].map(ms).filter(value => value != null);
+  return known.length ? new Date(Math.min(...known)).toISOString() : fallbackIso;
 }
 
 /**

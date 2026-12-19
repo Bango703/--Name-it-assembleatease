@@ -58,7 +58,7 @@ assert.equal(isBookingPaymentReadyForDispatch({ ...dispatchReady, cancellation_r
 const [
   ownerUi, createApi, editApi, resendApi, rebookPaymentApi, rebookEmail,
   bookingConfirmed, paymentRecovery, scheduledAuthorization, stripeWebhook,
-  dispatchInternal, sourceTruth, migration,
+  dispatchInternal, sourceTruth, migration, savedCardSwitch,
 ] = await Promise.all([
   readFile(new URL('../owner/index.html', import.meta.url), 'utf8'),
   readFile(new URL('../api/owner/create-booking.js', import.meta.url), 'utf8'),
@@ -73,6 +73,7 @@ const [
   readFile(new URL('../api/booking/_dispatch-internal.js', import.meta.url), 'utf8'),
   readFile(new URL('../api/_source-of-truth.js', import.meta.url), 'utf8'),
   readFile(new URL('../api/migrations/067_cancelled_booking_rebook_lineage.sql', import.meta.url), 'utf8'),
+  readFile(new URL('../api/booking/_saved-card-switch.js', import.meta.url), 'utf8'),
 ]);
 
 assert.match(ownerUi, /data-action="rebook"/);
@@ -124,9 +125,13 @@ assert.match(resendApi, /sendRebookPaymentEmail/);
 assert.match(rebookPaymentApi, /safeTokenHashMatch\(token, booking\.guest_mutation_token_hash\)/);
 assert.match(rebookPaymentApi, /needsScheduledAuthorization\(booking\.date\)/);
 assert.match(rebookPaymentApi, /capture_method: 'manual'/);
-assert.match(rebookPaymentApi, /setupIntents\.create/);
-assert.match(rebookPaymentApi, /payment_status: 'card_saved'/);
-assert.match(rebookPaymentApi, /dispatch_paused: true/);
+// The saved-card prepare and switch live in one module shared with booking.js
+// and the secure payment page (api/booking/_saved-card-switch.js).
+assert.match(rebookPaymentApi, /prepareSavedCardSetup\(booking, \{/);
+assert.match(rebookPaymentApi, /switchBookingToSavedCard\(\{[\s\S]{0,400}dispatchPaused: true,/, 'a rebooking stays off the dispatch board until its hold is placed');
+assert.match(savedCardSwitch, /setupIntents\.create/);
+assert.match(savedCardSwitch, /\.\.\.SAVED_CARD_FIELDS,/);
+assert.match(savedCardSwitch, /dispatch_paused: dispatchPaused,/);
 assert.match(rebookPaymentApi, /validateBookingPaymentIntent/);
 assert.match(rebookPaymentApi, /REBOOK_PAYMENT_RECONCILIATION_REQUIRED/);
 assert.match(rebookPaymentApi, /financial_reconciliation_required_at/);

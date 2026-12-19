@@ -664,7 +664,7 @@ export default async function handler(req, res) {
       : `<p style="margin:0 0 20px;font-size:15px;color:#52525b;line-height:1.7">We're sorry this one didn't work out.</p>`;
     // Nothing moved: say so, from the cancellation's own result.
     const noChargeHtml = feeCaptured === 0 && refundAmount === 0
-      ? `<p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.7">${esc(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: releasedWithoutCharge && !paymentUnfinished }))}</p>`
+      ? `<p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.7">${esc(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: releasedWithoutCharge && !paymentUnfinished, paymentMethod: booking.payment_method_type }))}</p>`
       : '';
     const rebookUrl = `${SITE}/book${REBOOK_SERVICES.has(booking.service) ? `?service=${encodeURIComponent(booking.service)}` : ''}`;
     const html = buildStatusEmail({

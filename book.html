@@ -3966,7 +3966,7 @@
 
                 <div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">3</div>
 
-                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">After the job</strong> - the Pro marks it complete when the work is done. Only then is your card charged.</div>
+                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">After the job</strong> - the Pro marks it complete when the work is done. <span id="confirm-payment-timing">Only then is your card charged.</span></div>
 
               </div>
 
@@ -3994,7 +3994,7 @@
 
           <p style="font-size:0.78rem;color:var(--muted);margin-top:1.5rem;line-height:1.6">
 
-            Confirmation sent to <strong id="confirm-email"></strong><br>
+            <span id="confirm-email-line">Confirmation sent to <strong id="confirm-email"></strong><br></span>
 
             Questions <a href="mailto:service@assembleatease.com" style="color:var(--teal)">service@assembleatease.com</a> &nbsp;•&nbsp; <a href="tel:+19792325139" style="color:var(--teal)">(979) 232-5139</a>
 
@@ -4080,7 +4080,14 @@
           };
         }
         if (cfg && cfg.klarna && window.AAE_BOOKING_SOURCE) {
-          window.AAE_BOOKING_SOURCE.klarna = { enabled: !!cfg.klarna.enabled };
+          // klarna.windowDays is the only Klarna date window this page knows.
+          // It is the server's number; a missing or malformed one stays null
+          // and getKlarnaWindowDays() falls back to the card window.
+          var klarnaWindowDays = cfg.klarna.windowDays;
+          window.AAE_BOOKING_SOURCE.klarna = {
+            enabled: !!cfg.klarna.enabled,
+            windowDays: (typeof klarnaWindowDays === 'number' && Number.isInteger(klarnaWindowDays) && klarnaWindowDays >= 0) ? klarnaWindowDays : null
+          };
           if (typeof renderBookingPaymentMethods === 'function') renderBookingPaymentMethods();
         }
       })
@@ -4197,6 +4204,27 @@ var BOOKING_WINDOW_DAYS = 30;
 // authorization window (Visa merchant-initiated, 4 days 18 hours), not chosen
 // freely. Change it there first.
 var IMMEDIATE_AUTHORIZATION_DAYS = 2;
+
+// Klarna has its own date window, sent by /api/booking-config as
+// klarna.windowDays (api/booking/_booking-window.js owns it). Until that
+// arrives, or when it is missing, Klarna gets the card window above, which the
+// server also accepts for Klarna. No Klarna day count is written on this page.
+function getKlarnaWindowDays() {
+  var config = (window.AAE_BOOKING_SOURCE && window.AAE_BOOKING_SOURCE.klarna) || {};
+  var days = config.windowDays;
+  return (typeof days === 'number' && Number.isInteger(days) && days >= 0) ? days : IMMEDIATE_AUTHORIZATION_DAYS;
+}
+
+function hasServerKlarnaWindow() {
+  var config = (window.AAE_BOOKING_SOURCE && window.AAE_BOOKING_SOURCE.klarna) || {};
+  return typeof config.windowDays === 'number';
+}
+
+// "Wednesday, December 23" for a YYYY-MM-DD date, read at noon UTC and printed
+// in UTC so the device's time zone can never move it to another day.
+function formatIsoDateLong(isoDate) {
+  return new Date(isoDate + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
 
 // The campaign tags on this page's own address, read once when it loads and
 // kept in memory only. Owner, 2026-11-18: five of the six website bookings
@@ -4679,6 +4707,10 @@ function renderStep5OrderTotal() {
       + '</div>'
       + '</div></div>'
   );
+  // The Klarna installment preview shows the current total, not the one it was mounted with.
+  if (BOOK._klarnaMessageEl && BOOK._elements && BOOK._klarnaMessageAmount !== Number(BOOK._grandTotalCents || 0)) {
+    mountKlarnaMessaging(BOOK._elements);
+  }
 }
 
 function getPricingSnapshot(zip) {
@@ -7225,6 +7257,9 @@ async function goToStep5Payment() {
 
 
 
+  // The payment path is decided again below; until then nothing acts on the old one.
+  BOOK._checkoutPathReady = false;
+
   goToStep(5);
 
   syncPaymentSubmitState();
@@ -7265,12 +7300,6 @@ async function goToStep5Payment() {
 
   }
 
-  document.getElementById('s5-banner').innerHTML = 'You&rsquo;re almost done &mdash; just 1 step left';
-
-  document.getElementById('s5-heading').textContent = 'Secure your booking';
-
-  document.getElementById('s5-sub').textContent = 'Review the total, add your card, and confirm. Payment is only processed after the job is complete.';
-
   document.getElementById('s5-payment-section').style.display = 'block';
 
   document.getElementById('s5-quote-section').style.display = 'none';
@@ -7283,25 +7312,27 @@ async function goToStep5Payment() {
   document.getElementById('s5-confidence').innerHTML =
     '';
 
-  document.getElementById('s5-submit').innerHTML = 'Complete Booking <span>&#8594;</span>';
-
-  var resetProg4Label = document.querySelector('#prog-4 .progress-label');
-  if (resetProg4Label) resetProg4Label.textContent = 'Payment';
-
 
 
   // Detect quote-only flow: all items are custom quotes OR user checked the quote checkbox
 
   var isQuoteFlow = (BOOK._grandTotalCents === 0) || BOOK.wantsQuote || BOOK._hasCustomQuoteItems;
+  // The CARD rule, by date alone: past the card window a card is saved now and
+  // held closer to the visit. Klarna has its own window (getKlarnaWindowDays)
+  // and is paid at checkout, so this never decides whether Klarna is offered.
   var isScheduledAuthorization = !isQuoteFlow
     && BOOK.date > addIsoDays(getChicagoTodayIso(), IMMEDIATE_AUTHORIZATION_DAYS);
 
   BOOK._isQuoteFlow = isQuoteFlow;
-  BOOK._scheduledAuthorization = isScheduledAuthorization;
-  if (isQuoteFlow || isScheduledAuthorization) BOOK.paymentMethod = 'card';
-  if (isQuoteFlow || isScheduledAuthorization) BOOK._setupIntentSecret = null;
+  BOOK._cardNeedsScheduledAuthorization = isScheduledAuthorization;
+  // A card saved for one date or email is never used for another; ensureFutureSetupIntent
+  // checks both. Off the saved-card path nothing is kept.
+  if (!isScheduledAuthorization) clearFutureSetupIntent();
+  BOOK._checkoutPathReady = true;
+  refreshKlarnaDateEligibility();
+  // Draws the method picker, then syncCheckoutPath(): the effective path, its
+  // copy, the card setup and the submit button.
   renderBookingPaymentMethods();
-  syncPaymentSubmitState();
   await refreshPromoPreview({ silentFailure: true });
 
   // Custom quote (owner, 2026-10-21): no card on this step. 12 of 15 people
@@ -7329,66 +7360,9 @@ async function goToStep5Payment() {
 
 
 
-  if (isQuoteFlow || isScheduledAuthorization) {
-
-    document.getElementById('s5-banner').textContent = isQuoteFlow
-      ? 'Almost done - request your quote'
-      : 'Almost done - reserve your appointment';
-
-    document.getElementById('s5-heading').textContent = isQuoteFlow
-      ? 'Request custom quote'
-      : 'Reserve your appointment';
-
-    document.getElementById('s5-sub').textContent = isQuoteFlow
-      ? 'Save your card securely so we can finalize the quote faster if you approve it. No appointment is confirmed yet.'
-      : 'Save your card securely without a charge or temporary hold. We will verify it two days before your visit and process payment only after the job is complete.';
-
-    document.getElementById('s5-payment-section').style.display = 'block';
-
-    document.getElementById('s5-quote-section').style.display = 'none';
-
-    document.getElementById('s5-charge-note').style.display = 'none';
-
-    document.getElementById('s5-stripe-note').style.display = '';
-
-    document.getElementById('s5-confidence').innerHTML =
-
-      '';
-
-    document.getElementById('s5-submit').innerHTML = isQuoteFlow
-      ? 'Request Custom Quote <span>&#8594;</span>'
-      : 'Reserve Appointment <span>&#8594;</span>';
-
-    var prog4Label = document.querySelector('#prog-4 .progress-label');
-    if (prog4Label) prog4Label.textContent = isQuoteFlow ? 'Review' : 'Card';
-
-    if (!await initStripe()) return;
-
-    try {
-      var siResp = await fetch('/api/booking/setup-intent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: BOOK.firstName + ' ' + BOOK.lastName,
-          email: BOOK.email,
-          purpose: isScheduledAuthorization ? 'future_booking' : 'quote_booking',
-          date: BOOK.date
-        })
-      });
-      var siData = await siResp.json();
-      if (!siResp.ok) throw new Error(siData.error || 'Could not initialize payment form');
-      BOOK._setupIntentSecret = siData.clientSecret;
-      syncPaymentSubmitState();
-    } catch(siErr) {
-      var errElSetup = document.getElementById('s5-err');
-      if (errElSetup) { errElSetup.textContent = siErr.message; errElSetup.classList.add('show'); }
-    }
-
-  } else {
-
-    if (await initStripe()) syncPaymentSubmitState();
-
-  }
+  if (!await initStripe()) return;
+  syncCheckoutPath();
+  await ensureFutureSetupIntent();
 
 }
 
@@ -8094,11 +8068,13 @@ function syncPaymentSubmitState() {
   var usesSetupIntent = !!BOOK._isQuoteFlow || !!BOOK._scheduledAuthorization;
   var usesKlarna = !usesSetupIntent && BOOK.paymentMethod === 'klarna';
   var setupReady = !usesSetupIntent || !!BOOK._setupIntentSecret;
-  var canSubmit = paymentFormReady && setupReady && (usesKlarna || !!BOOK._cardComplete);
+  // A card setup that failed is tried again by pressing the button.
+  var setupRetry = usesSetupIntent && !setupReady && !BOOK._setupIntentRequest && !!BOOK._setupIntentError;
+  var canSubmit = paymentFormReady && (setupReady || setupRetry) && (usesKlarna || !!BOOK._cardComplete);
 
   submitBtn.disabled = !canSubmit;
 
-  if (!paymentFormReady || !setupReady) {
+  if (!paymentFormReady || (!setupReady && !setupRetry)) {
     submitBtn.textContent = 'Preparing secure checkout...';
   } else if (!usesKlarna && !BOOK._cardComplete) {
     submitBtn.textContent = 'Enter card details to continue';
@@ -8114,16 +8090,34 @@ function syncPaymentSubmitState() {
 
 }
 
+// Klarna is offered by the facts of the booking and its date, never by which
+// method is selected. BOOK._scheduledAuthorization depends on the method, so
+// reading it here would hide Klarna whenever card is selected.
 function klarnaAvailableForCurrentBooking() {
   var config = (window.AAE_BOOKING_SOURCE && window.AAE_BOOKING_SOURCE.klarna) || {};
   return !!config.enabled
     && !BOOK._isQuoteFlow
-    && !BOOK._scheduledAuthorization
+    && !!BOOK._klarnaDateEligible
+    && BOOK._klarnaRefusedDate !== BOOK.date
     && BOOK.accountMode !== 'business'
     && Number(BOOK._grandTotalCents || 0) > 0;
 }
 
+// Klarna's date check, from the server's window. Runs on step-5 entry and on
+// every redraw of the payment methods, so a window that arrives late applies.
+function refreshKlarnaDateEligibility() {
+  if (!BOOK._checkoutPathReady) return;
+  BOOK._klarnaDateEligible = !BOOK._isQuoteFlow && !!BOOK.date
+    && BOOK.date <= addIsoDays(getChicagoTodayIso(), getKlarnaWindowDays());
+}
+
+function isCheckoutStepActive() {
+  var panel = document.getElementById('step-5');
+  return !!BOOK._checkoutPathReady && !!panel && !panel.classList.contains('hidden');
+}
+
 function renderBookingPaymentMethods() {
+  refreshKlarnaDateEligibility();
   var picker = document.getElementById('payment-method-picker');
   var bookingNotice = document.getElementById('klarna-booking-availability');
   var eligibilityNote = document.getElementById('klarna-eligibility-note');
@@ -8138,7 +8132,13 @@ function renderBookingPaymentMethods() {
   if (eligibilityNote) {
     var reason = '';
     if (klarnaEnabled && BOOK._isQuoteFlow) reason = 'Klarna is not available for custom quote requests.';
-    else if (klarnaEnabled && BOOK._scheduledAuthorization) reason = 'Klarna is currently available for appointments within six days. Card is available for this appointment.';
+    // The server's own refusal for this date wins over the page's reading.
+    else if (klarnaEnabled && BOOK._klarnaRefusedMessage && BOOK._klarnaRefusedDate === BOOK.date) reason = BOOK._klarnaRefusedMessage;
+    else if (klarnaEnabled && BOOK._checkoutPathReady && !BOOK._klarnaDateEligible) {
+      reason = hasServerKlarnaWindow()
+        ? 'Klarna is available for appointments through ' + formatIsoDateLong(addIsoDays(getChicagoTodayIso(), getKlarnaWindowDays())) + '. Pay by card for this date.'
+        : 'Klarna is not available for this date. Pay by card.';
+    }
     else if (klarnaEnabled && BOOK.accountMode === 'business') reason = 'Klarna is not available for business bookings. Card is available.';
     eligibilityNote.textContent = reason;
     eligibilityNote.style.display = reason ? 'block' : 'none';
@@ -8150,15 +8150,151 @@ function renderBookingPaymentMethods() {
   document.querySelectorAll('[data-payment-method]').forEach(function(button) {
     button.setAttribute('aria-pressed', String(button.getAttribute('data-payment-method') === BOOK.paymentMethod));
   });
-  if (available && BOOK._elements && !BOOK._klarnaMessageEl) mountKlarnaMessaging(BOOK._elements);
+  if (available && BOOK._elements && (!BOOK._klarnaMessageEl || BOOK._klarnaMessageAmount !== Number(BOOK._grandTotalCents || 0))) {
+    mountKlarnaMessaging(BOOK._elements);
+  }
+  syncCheckoutPath();
+}
+
+// One place turns the card rule and the chosen method into the path this
+// checkout takes: Klarna is paid at checkout; a card past the card window is
+// saved now (SetupIntent); any other card is held now. Everything that depends
+// on the path (copy, card setup, submit button) follows from here. It never
+// calls renderBookingPaymentMethods, which calls it.
+function syncCheckoutPath() {
+  var klarnaChosen = BOOK.paymentMethod === 'klarna' && klarnaAvailableForCurrentBooking();
+  BOOK._scheduledAuthorization = !!BOOK._checkoutPathReady && !!BOOK._cardNeedsScheduledAuthorization && !klarnaChosen;
+  renderCheckoutPathCopy();
+  ensureFutureSetupIntent();
+  renderSetupIntentError();
   syncPaymentSubmitState();
+}
+
+// Banner, heading, subtitle and progress label for the path in effect. The
+// submit button belongs to syncPaymentSubmitState. Quote and emerging-market
+// requests write their own copy in goToStep5Payment.
+function renderCheckoutPathCopy() {
+  if (BOOK.isEmergingMarket || BOOK._isQuoteFlow || !isCheckoutStepActive()) return;
+  var banner = document.getElementById('s5-banner');
+  var heading = document.getElementById('s5-heading');
+  var sub = document.getElementById('s5-sub');
+  var progLabel = document.querySelector('#prog-4 .progress-label');
+  var usesKlarna = BOOK.paymentMethod === 'klarna' && klarnaAvailableForCurrentBooking();
+  if (BOOK._scheduledAuthorization) {
+    if (banner) banner.textContent = 'Almost done - reserve your appointment';
+    if (heading) heading.textContent = 'Reserve your appointment';
+    if (sub) sub.textContent = 'Save your card securely without a charge or temporary hold. We will verify it two days before your visit and process payment only after the job is complete.';
+    if (progLabel) progLabel.textContent = 'Card';
+    return;
+  }
+  if (banner) banner.innerHTML = 'You&rsquo;re almost done &mdash; just 1 step left';
+  if (heading) heading.textContent = 'Secure your booking';
+  if (sub) {
+    sub.textContent = usesKlarna
+      ? 'Review the total, then continue.'
+      : 'Review the total, add your card, and confirm. Payment is only processed after the job is complete.';
+  }
+  if (progLabel) progLabel.textContent = 'Payment';
+}
+
+function clearFutureSetupIntent() {
+  BOOK._setupIntentSecret = null;
+  BOOK._setupIntentDate = null;
+  BOOK._setupIntentEmail = null;
+  BOOK._setupIntentError = '';
+  BOOK._setupIntentRequest = null;
+}
+
+// The card setup for a booking past the card window. It is made for one
+// appointment date and one email (the server checks both), fetched once for
+// that pair even while Klarna is selected, and a reply for a date or email the
+// customer has since changed is dropped. Resolves when the request settles.
+async function ensureFutureSetupIntent() {
+  if (!isCheckoutStepActive() || BOOK.isEmergingMarket || BOOK._isQuoteFlow || !BOOK._cardNeedsScheduledAuthorization) return;
+  var isScheduledAuthorization = !!BOOK._cardNeedsScheduledAuthorization;
+  var date = BOOK.date;
+  var rawEmail = BOOK.email;
+  var email = String(rawEmail || '').trim().toLowerCase();
+  if (BOOK._setupIntentSecret && BOOK._setupIntentDate === date && BOOK._setupIntentEmail === email) return;
+  var inFlight = BOOK._setupIntentRequest;
+  if (inFlight && inFlight.date === date && inFlight.email === email) return inFlight.promise;
+  var request = { date: date, email: email, promise: null };
+  clearFutureSetupIntent();
+  BOOK._setupIntentRequest = request;
+  var name = BOOK.firstName + ' ' + BOOK.lastName;
+  request.promise = (async function() {
+    var secret = null;
+    var failure = '';
+    var stripeReady = false;
+    try {
+      stripeReady = await initStripe();
+      if (stripeReady) {
+        var siResp = await fetch('/api/booking/setup-intent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: name,
+            email: rawEmail,
+            purpose: isScheduledAuthorization ? 'future_booking' : 'quote_booking',
+            date: date
+          })
+        });
+        var siData = await siResp.json().catch(function() { return {}; });
+        if (!siResp.ok || !siData.clientSecret) throw new Error(siData.error || 'Secure card entry could not be prepared. Try again.');
+        secret = siData.clientSecret;
+      }
+    } catch (siErr) {
+      failure = (siErr && siErr.message) || 'Secure card entry could not be prepared. Try again.';
+    }
+    if (BOOK._setupIntentRequest !== request) return;
+    BOOK._setupIntentRequest = null;
+    if (secret) {
+      BOOK._setupIntentSecret = secret;
+      BOOK._setupIntentDate = date;
+      BOOK._setupIntentEmail = email;
+    } else if (stripeReady) {
+      BOOK._setupIntentError = failure;
+    }
+    // A Stripe.js load failure already shows its own retry in the card box.
+    renderSetupIntentError();
+    syncPaymentSubmitState();
+  })();
+  return request.promise;
+}
+
+// The card-setup error is shown only while the saved-card path is in effect,
+// and taken down when the customer moves to Klarna or a new setup is under way.
+function renderSetupIntentError() {
+  var errEl = document.getElementById('s5-err');
+  if (!errEl) return;
+  var message = (BOOK._scheduledAuthorization && !BOOK._setupIntentSecret && !BOOK._setupIntentRequest)
+    ? (BOOK._setupIntentError || '')
+    : '';
+  if (message) {
+    errEl.textContent = message;
+    errEl.classList.add('show');
+    BOOK._setupIntentErrorShown = message;
+  } else if (BOOK._setupIntentErrorShown) {
+    if (errEl.textContent === BOOK._setupIntentErrorShown) {
+      errEl.textContent = '';
+      errEl.classList.remove('show');
+    }
+    BOOK._setupIntentErrorShown = '';
+  }
 }
 
 function selectBookingPaymentMethod(method) {
   if (method !== 'card' && method !== 'klarna') return;
   if (method === 'klarna' && !klarnaAvailableForCurrentBooking()) return;
+  var changed = BOOK.paymentMethod !== method;
   BOOK.paymentMethod = method;
   BOOK._pendingPayment = null;
+  if (changed) {
+    // An error from the other method no longer applies.
+    var errEl = document.getElementById('s5-err');
+    if (errEl) { errEl.textContent = ''; errEl.classList.remove('show'); }
+    BOOK._setupIntentErrorShown = '';
+  }
   renderBookingPaymentMethods();
 }
 
@@ -8170,13 +8306,15 @@ function mountKlarnaMessaging(elements) {
     BOOK._klarnaMessageEl = null;
   }
   target.innerHTML = '';
+  var amount = Number(BOOK._grandTotalCents || 0);
   try {
     BOOK._klarnaMessageEl = elements.create('paymentMethodMessaging', {
-      amount: Number(BOOK._grandTotalCents || 0),
+      amount: amount,
       currency: 'USD',
       paymentMethodTypes: ['klarna']
     });
     BOOK._klarnaMessageEl.mount('#klarna-payment-message');
+    BOOK._klarnaMessageAmount = amount;
   } catch (e) {
     target.textContent = 'Klarna payment options are shown after you continue. Eligibility is determined by Klarna.';
   }
@@ -8382,11 +8520,19 @@ async function submitBooking() {
 
   }
 
-  if (BOOK._scheduledAuthorization && !BOOK._setupIntentSecret) {
+  if (BOOK._scheduledAuthorization) {
 
-    errEl.textContent = 'Payment setup failed. Please refresh and try again.';
+    // The saved card must be set up for this date and email. A setup that is
+    // missing, failed, or made for an earlier date or email is made again here.
+    submitBtn.disabled = true;
+    await ensureFutureSetupIntent();
 
-    errEl.classList.add('show'); return;
+    if (!BOOK._setupIntentSecret) {
+      errEl.textContent = BOOK._setupIntentError || 'Secure card entry could not be prepared. Try again.';
+      errEl.classList.add('show');
+      syncPaymentSubmitState();
+      return;
+    }
 
   }
 
@@ -8436,6 +8582,9 @@ async function submitBooking() {
     }
 
     savedSetupIntentId = setupResult.setupIntent.id;
+    // A card setup is confirmed once. If the booking request below fails, the
+    // next try gets a new setup instead of confirming this one again.
+    clearFutureSetupIntent();
 
     submitBtn.innerHTML = 'Submitting request&hellip;';
 
@@ -8576,6 +8725,28 @@ async function submitBooking() {
             : 'Your AssembleCash balance changed and is no longer available for this booking.';
         }
       }
+      // The server refused Klarna for this booking: stop offering it for this
+      // date and switch to card. Its sentence (the reason and what to do) goes
+      // in the note under the payment methods, as it came. Nothing else writes
+      // there, so a card-setup error or the next try cannot erase it.
+      if (resp.status === 409 && data.code === 'KLARNA_NOT_AVAILABLE') {
+        BOOK._klarnaRefusedDate = BOOK.date;
+        BOOK._klarnaRefusedMessage = data.error || '';
+        BOOK.paymentMethod = 'card';
+        renderBookingPaymentMethods();
+        var klarnaRefusal = new Error(data.error || 'Server error. Please try again.');
+        klarnaRefusal.shownInNote = !!BOOK._klarnaRefusedMessage;
+        throw klarnaRefusal;
+      }
+      // The payment for this booking is already in place (finished in another
+      // tab or in the Klarna app). That is final: nothing here can pay a
+      // second time. With the booking's id and token the page confirms that
+      // booking, as a return from the payment page does.
+      if (resp.status === 409 && data.code === 'BOOKING_ALREADY_AUTHORIZED') {
+        BOOK._pendingPayment = null;
+        await confirmAlreadyPaidBooking(data);
+        return;
+      }
       throw new Error(data.error || 'Server error. Please try again.');
     }
 
@@ -8589,11 +8760,14 @@ async function submitBooking() {
 
   } catch(e) {
 
-    errEl.textContent = e.message; errEl.classList.add('show');
+    if (e && e.shownInNote) { errEl.textContent = ''; errEl.classList.remove('show'); }
+    else { errEl.textContent = e.message; errEl.classList.add('show'); }
 
     submitBtn.disabled=false; backBtn.disabled=false;
 
-    submitBtn.innerHTML = 'Complete Booking <span>&#8594;</span>'; return;
+    // The button follows the path in effect again (and a used card setup is
+    // replaced for the next try).
+    syncCheckoutPath(); return;
 
   }
 
@@ -8614,6 +8788,8 @@ async function submitBooking() {
       address: BOOK.address,
       selectedServices: BOOK.selectedServices,
       analytics: BOOK._analytics || {},
+      paymentMethod: data.paymentMethodType || BOOK.paymentMethod,
+      conversionValueCents: BOOK._conversionValueCents,
       isQuote: false
     }));
 
@@ -8679,14 +8855,14 @@ async function submitBooking() {
 
       submitBtn.disabled=false; backBtn.disabled=false;
 
-      submitBtn.innerHTML = 'Complete Booking <span>&#8594;</span>'; return;
+      syncPaymentSubmitState(); return;
 
     }
 
     try {
       var confirmResp = await fetch('/api/booking-confirmed', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({bookingId:data.bookingId,guestMutationToken:data.guestMutationToken}) });
       var confirmData = await confirmResp.json();
-      if (!confirmResp.ok) throw new Error(confirmData.error || 'Payment was authorized, but the booking is still being confirmed.');
+      if (!confirmResp.ok) throw new Error(confirmData.error || 'The booking is still being confirmed.');
       sessionStorage.removeItem('aaePaymentRecovery');
       BOOK._pendingPayment = null;
     } catch(e) {
@@ -8805,8 +8981,11 @@ function showMarketDemandConfirmation(ref) {
 
 function trackBookingConfirmation(ref, isQuote, isScheduledAuthorization) {
   if (!ref) return;
+  // 'future' is about the date (past the card window), whichever method paid:
+  // a Klarna booking for the same day counts the same as a saved card.
+  var pastCardWindow = !!BOOK.date && BOOK.date > addIsoDays(getChicagoTodayIso(), IMMEDIATE_AUTHORIZATION_DAYS);
   var outcome = {
-    booking_type: isQuote ? 'quote' : (isScheduledAuthorization ? 'future' : 'near_term'),
+    booking_type: isQuote ? 'quote' : ((isScheduledAuthorization || pastCardWindow) ? 'future' : 'near_term'),
     outcome_stage: 'form_confirmation'
   };
   trackBookingFunnelOnce(isQuote ? 'quote_requested' : 'booking_confirmed', outcome, ref);
@@ -8881,6 +9060,11 @@ function showConfirmation(ref, isQuote, isScheduledAuthorization) {
     if (portal) portal.textContent = 'Track Your Request \u2192';
     if (cal) cal.style.display = 'none';
 
+  }
+
+  var paymentTiming = document.getElementById('confirm-payment-timing');
+  if (paymentTiming && !isQuote && BOOK.paymentMethod === 'klarna') {
+    paymentTiming.textContent = 'Only then does Klarna start your payment schedule.';
   }
 
   if (isScheduledAuthorization && !isQuote) {
@@ -8999,48 +9183,172 @@ function showConfirmation(ref, isQuote, isScheduledAuthorization) {
 
 }
 
-function showConfirmationPending(ref, message) {
+// The confirmation panel for a payment that is not (yet) a confirmed booking.
+// It shows only what is known: no check mark, no booking summary, no
+// "confirmation sent", and one next step when there is one.
+function showPaymentStatusPanel(opts) {
   for (var i=1;i<=TOTAL_STEPS;i++) { var p=document.getElementById('step-'+i); if(p) p.classList.add('hidden'); }
-  document.getElementById('step-confirm').classList.remove('hidden');
+  var panel = document.getElementById('step-confirm');
+  panel.classList.remove('hidden');
   syncBookingChrome(true);
-  var title=document.querySelector('#step-confirm .confirm-title');
-  if(title) title.textContent='Payment authorized — confirmation pending';
-  var refEl=document.getElementById('confirm-ref');
-  if(refEl) refEl.textContent=ref ? 'Ref: '+ref : '';
-  var steps=document.getElementById('confirm-next-steps');
-  if(steps) steps.innerHTML='<div style="font-size:0.9rem;color:var(--ink-soft);line-height:1.6"><strong style="color:var(--ink)">Do not submit another booking.</strong> Your card authorization exists, but we could not finish confirming the booking. Retry this page or contact (979) 232-5139 with your reference.<br><br>'+esc(message||'Confirmation is still pending.')+'</div>';
-  var portal=document.getElementById('confirm-portal-link'); if(portal) portal.style.display='none';
-  var cal=document.getElementById('confirm-calendar-link'); if(cal) cal.style.display='none';
+  var icon = panel.querySelector('.confirm-icon'); if (icon) icon.style.display = 'none';
+  var title = panel.querySelector('.confirm-title'); if (title) title.textContent = opts.title;
+  var refEl = document.getElementById('confirm-ref'); if (refEl) refEl.textContent = opts.ref ? 'Ref: ' + opts.ref : '';
+  var summary = document.getElementById('confirm-summary'); if (summary) summary.style.display = 'none';
+  var steps = document.getElementById('confirm-next-steps');
+  if (steps) {
+    if (steps.previousElementSibling) steps.previousElementSibling.style.display = 'none';
+    steps.innerHTML = '<div style="font-size:0.9rem;color:var(--ink-soft);line-height:1.6">' + opts.html + '</div>';
+  }
+  var portal = document.getElementById('confirm-portal-link');
+  if (portal) {
+    if (opts.action) {
+      portal.href = opts.action.href;
+      portal.textContent = opts.action.label;
+      portal.style.display = 'inline-flex';
+    } else {
+      portal.style.display = 'none';
+    }
+  }
+  var cal = document.getElementById('confirm-calendar-link'); if (cal) cal.style.display = 'none';
+  var app = document.getElementById('confirm-app'); if (app) app.style.display = 'none';
+  var emailLine = document.getElementById('confirm-email-line'); if (emailLine) emailLine.style.display = 'none';
   window.scrollTo({top:0,behavior:'smooth'});
 }
 
+// Only for a payment that is in place whose booking could not be confirmed
+// from this page. Stripe tells the server too, which confirms the booking and
+// emails the customer.
+function showConfirmationPending(ref, message) {
+  if (message) console.error('booking confirmation pending:', message);
+  showPaymentStatusPanel({
+    ref: ref,
+    title: 'Confirming your booking',
+    html: '<strong style="color:var(--ink)">Your payment is in place.</strong> We are confirming your booking and will email you shortly. Do not submit another booking.'
+  });
+}
+
+// The server found this visit's unfinished booking already paid (Klarna
+// approved in its app, or a card in another tab) when this page tried to
+// finish it by card. Its answer carries that booking's id and guest token: the
+// booking is confirmed through /api/booking-confirmed with the same body a
+// return from the payment page sends, so the confirmation email goes out and
+// the job is offered. Without them, or if that call fails, the honest pending
+// screen; a network or server failure never reaches the caller.
+async function confirmAlreadyPaidBooking(data) {
+  data = data || {};
+  if (!data.bookingId || !data.guestMutationToken) {
+    showConfirmationPending(data.ref || '', data.error || '');
+    return;
+  }
+  try {
+    var confirmResp = await fetch('/api/booking-confirmed', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ bookingId: data.bookingId, guestMutationToken: data.guestMutationToken }) });
+    var confirmData = await confirmResp.json().catch(function() { return {}; });
+    if (!confirmResp.ok) throw new Error(confirmData.error || 'Booking confirmation is still pending.');
+  } catch (e) {
+    showConfirmationPending(data.ref || '', e.message);
+    return;
+  }
+  try { sessionStorage.removeItem('aaePaymentRecovery'); } catch (e) {}
+  BOOK._guestMutationToken = data.guestMutationToken;
+  // The confirmation describes the payment that went through, not the card
+  // this page was about to save.
+  if (data.paymentMethodType === 'klarna' || data.paymentMethodType === 'card') BOOK.paymentMethod = data.paymentMethodType;
+  showConfirmation(data.ref || '', false, false);
+}
+
+// Back on /book from a payment page (Klarna, or a card that needed a bank
+// check). The next step follows Stripe's status for that payment, never a guess.
 async function recoverRedirectedPayment() {
-  var params=new URLSearchParams(window.location.search);
-  if(!params.get('payment_intent_client_secret')) return;
-  var raw=sessionStorage.getItem('aaePaymentRecovery');
-  if(!raw){ showConfirmationPending('', 'This browser no longer has the booking recovery details. Contact support with the Stripe payment reference shown by your bank.'); return; }
-  var recovery;
-  try{ recovery=JSON.parse(raw); }catch(e){ showConfirmationPending('', 'Stored booking recovery details could not be read.'); return; }
-  try{
+  var params = new URLSearchParams(window.location.search);
+  var clientSecret = params.get('payment_intent_client_secret');
+  if (!clientSecret) return;
+  var recovery = null;
+  try { recovery = JSON.parse(sessionStorage.getItem('aaePaymentRecovery') || 'null'); } catch (e) { recovery = null; }
+  if (!recovery || typeof recovery !== 'object') recovery = null;
+  var checkAgain = { href: window.location.pathname + window.location.search, label: 'Check again' };
+
+  var paymentIntent;
+  try {
     await loadStripeJs();
-    var cfgResp=await fetch('/api/config/public-key');
-    var cfg=await cfgResp.json();
-    if(!cfgResp.ok||!cfg.publishableKey) throw new Error('Could not load secure payment.');
-    var stripe=Stripe(cfg.publishableKey);
-    var retrieved=await stripe.retrievePaymentIntent(params.get('payment_intent_client_secret'));
-    if(retrieved.error) throw new Error(retrieved.error.message);
-    if(!retrieved.paymentIntent||retrieved.paymentIntent.status!=='requires_capture') throw new Error('The payment authorization is not ready for booking confirmation.');
-    var confirmResp=await fetch('/api/booking-confirmed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId:recovery.bookingId,guestMutationToken:recovery.guestMutationToken})});
-    var confirmData=await confirmResp.json();
-    if(!confirmResp.ok) throw new Error(confirmData.error||'Booking confirmation is still pending.');
-    BOOK.email=recovery.email||''; BOOK.date=recovery.date||''; BOOK.time=recovery.time||''; BOOK.address=recovery.address||'';
-    BOOK.selectedServices=Array.isArray(recovery.selectedServices)?recovery.selectedServices:[];
-    BOOK._analytics=recovery.analytics||{};
-    BOOK._guestMutationToken=recovery.guestMutationToken||'';
+    var cfgResp = await fetch('/api/config/public-key');
+    var cfg = await cfgResp.json();
+    if (!cfgResp.ok || !cfg.publishableKey) throw new Error('Payment configuration unavailable');
+    var stripe = Stripe(cfg.publishableKey);
+    var retrieved = await stripe.retrievePaymentIntent(clientSecret);
+    if (retrieved.error || !retrieved.paymentIntent) throw new Error((retrieved.error && retrieved.error.message) || 'Payment not found');
+    paymentIntent = retrieved.paymentIntent;
+  } catch (e) {
+    console.error('payment return check failed:', e);
+    showPaymentStatusPanel({
+      ref: recovery && recovery.ref,
+      title: 'Checking your payment',
+      html: 'We could not check your payment yet.',
+      action: checkAgain
+    });
+    return;
+  }
+
+  var status = String(paymentIntent.status || '');
+
+  // The payment is in place: confirm the booking it belongs to.
+  if (status === 'requires_capture' || status === 'succeeded') {
+    if (!recovery || !recovery.bookingId) { showConfirmationPending('', 'This browser no longer has the booking details.'); return; }
+    try {
+      var confirmResp = await fetch('/api/booking-confirmed', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ bookingId: recovery.bookingId, guestMutationToken: recovery.guestMutationToken }) });
+      var confirmData = await confirmResp.json().catch(function() { return {}; });
+      if (!confirmResp.ok) throw new Error(confirmData.error || 'Booking confirmation is still pending.');
+    } catch (e) {
+      showConfirmationPending(recovery.ref, e.message);
+      return;
+    }
+    BOOK.email = recovery.email || ''; BOOK.date = recovery.date || ''; BOOK.time = recovery.time || ''; BOOK.address = recovery.address || '';
+    BOOK.selectedServices = Array.isArray(recovery.selectedServices) ? recovery.selectedServices : [];
+    BOOK._analytics = recovery.analytics || {};
+    BOOK._guestMutationToken = recovery.guestMutationToken || '';
+    BOOK.paymentMethod = recovery.paymentMethod === 'klarna' ? 'klarna' : 'card';
+    BOOK._conversionValueCents = Number.isFinite(Number(recovery.conversionValueCents)) && recovery.conversionValueCents !== null
+      ? Math.max(0, Math.round(Number(recovery.conversionValueCents))) : null;
     sessionStorage.removeItem('aaePaymentRecovery');
-    history.replaceState({},document.title,'/book');
-    showConfirmation(recovery.ref,false);
-  }catch(e){ showConfirmationPending(recovery.ref,e.message); }
+    history.replaceState({}, document.title, '/book');
+    showConfirmation(recovery.ref, false);
+    return;
+  }
+
+  // Not paid: Klarna declined it, the customer stopped, it timed out, or it
+  // was cancelled. The same booking continues on its secure payment page,
+  // which offers Klarna again or a card.
+  if (status === 'requires_payment_method' || status === 'requires_action' || status === 'requires_confirmation' || status === 'canceled') {
+    if (recovery && recovery.bookingId && recovery.guestMutationToken) {
+      sessionStorage.removeItem('aaePaymentRecovery');
+      window.location.replace('/api/booking/payment-recovery?bookingId=' + encodeURIComponent(recovery.bookingId) + '&token=' + encodeURIComponent(recovery.guestMutationToken));
+      return;
+    }
+    // Without the booking's secure link this page cannot reopen that booking.
+    var methodTypes = Array.isArray(paymentIntent.payment_method_types) ? paymentIntent.payment_method_types : [];
+    var isKlarna = methodTypes.indexOf('klarna') !== -1 || params.get('payment_method') === 'klarna';
+    var declineCode = paymentIntent.last_payment_error && paymentIntent.last_payment_error.code;
+    var sentence = isKlarna
+      ? (declineCode === 'payment_method_provider_decline'
+        ? 'Klarna did not approve this payment. Try Klarna again or pay by card.'
+        : 'Your Klarna payment was not finished. Try Klarna again or pay by card.')
+      : 'Your card payment did not go through. Start again to pay.';
+    showPaymentStatusPanel({
+      ref: recovery && recovery.ref,
+      title: 'Your booking is not finished',
+      html: esc(sentence) + ' Nothing was charged.',
+      action: { href: '/book', label: 'Start again' }
+    });
+    return;
+  }
+
+  // Still processing, or a status this page does not handle: check again shortly.
+  showPaymentStatusPanel({
+    ref: recovery && recovery.ref,
+    title: 'Checking your payment',
+    html: 'Your payment is still being processed.',
+    action: checkAgain
+  });
 }
 
 window.setTimeout(recoverRedirectedPayment, 0);

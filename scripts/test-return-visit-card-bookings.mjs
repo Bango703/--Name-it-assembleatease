@@ -82,8 +82,10 @@ console.log('PASS Easer and owner card completions close any open return visit')
 
 // ── The owner can reach it; the Easer inbox can name it ─────────────────────
 const owner = await read('owner/index.html');
-assert.match(owner, /if \(b\.payment_status === 'authorized'\) \{[\s\S]{0,900}data-action="schedule-return-visit"/,
+assert.match(owner, /if \(b\.payment_status === 'authorized'\) \{[\s\S]{0,400}btns\.push\(returnVisitButton\(\)\)/,
   'the owner sees Schedule Return Visit on a held card booking');
+assert.match(owner, /function returnVisitButton\(\) \{\s*return '<button class="btn" data-action="schedule-return-visit"/,
+  'one markup for Schedule and Update Return Visit');
 assert.match(await read('api/assembler/notifications.js'), /return_visit_easer: notice\(/);
 console.log('PASS owner action and Easer inbox wording');
 

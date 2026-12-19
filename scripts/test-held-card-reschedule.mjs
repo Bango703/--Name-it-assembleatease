@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { heldCardCanWait, SAVED_CARD_FIELDS, releaseSupersededHold } from '../api/booking/_held-card-reschedule.js';
-import { reschedulePaymentConflict } from '../api/booking/reschedule.js';
+import { reschedulePaymentConflict, rescheduleDateBounds, TIME_SLOTS } from '../api/booking/reschedule.js';
 import { chicagoTodayIso } from '../api/booking/_appt-date.js';
 import { addIsoDays } from '../api/booking/_booking-window.js';
 
@@ -50,6 +50,34 @@ console.log('PASS held card: only a confirmed card hold with its saved card and 
 }
 console.log('PASS conflict: a held card is no longer refused past two days; Klarna and missing cards still are');
 
+// A Klarna payment cannot be placed again, but it is good until its derived
+// deadline (00:00 UTC of authorization day + 27). Authorized today, it covers
+// moves up to the last date every arrival window still finishes before then;
+// the move check and the picker's bounds give the same answer for every day.
+{
+  const now = new Date();
+  const klarnaHeld = held({ payment_method_type: 'klarna', payment_authorized_at: now.toISOString(), date: addIsoDays(today, 6), time: '10:00 AM - 12:00 PM' });
+  assert.equal(reschedulePaymentConflict(klarnaHeld, addIsoDays(today, 6), '2:00 PM - 4:00 PM', now), null, 'a time change on the same day is allowed');
+  const bounds = rescheduleDateBounds(klarnaHeld, now);
+  assert.equal(bounds.minDate, today);
+  assert.ok(bounds.maxDate >= addIsoDays(today, 6), 'a payment taken today covers its whole Klarna window');
+  assert.ok(bounds.maxDate < addIsoDays(today, 30), 'and stops before the booking window ends');
+  assert.equal(reschedulePaymentConflict(klarnaHeld, bounds.maxDate, '6:00 PM - 8:00 PM', now), null, 'the last date, last arrival window, is allowed');
+  const after = reschedulePaymentConflict(klarnaHeld, addIsoDays(bounds.maxDate, 1), '8:00 AM - 10:00 AM', now);
+  assert.equal(after?.code, 'KLARNA_PAYMENT_ENDS_BEFORE_DATE', 'the next day is refused');
+  assert.equal(after.lastDate, bounds.maxDate, 'and the refusal names the same last date as the picker');
+  for (let offset = 0; offset <= 30; offset += 1) {
+    const date = addIsoDays(today, offset);
+    const inBounds = date >= bounds.minDate && date <= bounds.maxDate;
+    for (const slot of TIME_SLOTS) {
+      const startsLater = Date.parse(`${date}T23:59:00Z`) > now.getTime();
+      if (!startsLater) continue;
+      assert.equal(reschedulePaymentConflict(klarnaHeld, date, slot, now) === null, inBounds, `+${offset} ${slot}: move check and picker agree`);
+    }
+  }
+}
+console.log('PASS Klarna: a paid Klarna booking moves up to the last date its payment covers; the move check and the picker agree for days 0 to 30');
+
 // Releasing the old hold never throws and is idempotent.
 {
   const calls = [];
@@ -87,7 +115,7 @@ console.log('PASS release: idempotent, already-released counts, failure is repor
   // Every reader of the rule has the fields it needs (Easer proposals call it too).
   const proposal = read('api/booking/time-proposal.js');
   const select = proposal.match(/\.select\('(id, ref, service, status, date, time, payment_status[^']*)'\)/)[1];
-  for (const column of ['payment_method_type', 'total_price', 'stripe_payment_intent_id', 'stripe_customer_id', 'stripe_payment_method_id', 'stripe_deposit_intent_id']) {
+  for (const column of ['payment_method_type', 'payment_authorized_at', 'authorization_capture_before', 'total_price', 'stripe_payment_intent_id', 'stripe_customer_id', 'stripe_payment_method_id', 'stripe_deposit_intent_id']) {
     assert.ok(select.split(/,\s*/).includes(column), `time-proposal selects ${column} for the held-card rule`);
   }
   assert.match(read('api/booking/reschedule.js'), /\.from\('bookings'\)\s*\.select\('\*'\)/, 'the reschedule reads the whole row');

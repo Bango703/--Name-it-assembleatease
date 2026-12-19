@@ -476,7 +476,7 @@ Stripe manual-capture flow:
 1. `api/booking.js` — customer submits booking → Stripe PaymentIntent created with `capture_method: 'manual'`, card held
 2. `api/booking/assembler-complete.js` — Easer marks job done → `stripe.paymentIntents.capture()` with idempotency key `complete-{bookingId}`
 3. `api/booking/payout.js` — Owner manually records Easer payout via `payout_ledger` (no Stripe Connect — payouts are manual/offline)
-4. `api/cron/reauth-payments.js` — Daily at 10:00 UTC: re-authorizes cards 5 days before appointment (7-day Stripe auth window)
+4. `api/cron/reauth-payments.js` — Daily at 10:00 UTC: renews a card hold within 48 hours (`RENEWAL_LEAD_HOURS`) of the capture deadline Stripe reported (`authorization_capture_before`), and inspects held bookings dated 5 days out whose deadline was never recorded. A card for a visit past the 2-day card rule is saved at booking and held by `api/cron/authorize-scheduled-payments.js` (daily 10:15 UTC) two days before the visit. Klarna is taken at checkout for visits up to 6 days out and never re-authorized; its deadline is derived by `klarnaCaptureDeadlineMs` in `api/booking/_authorization-window.js`.
 
 **Fee structure:** Easer membership is disabled for launch, so new accepted jobs use the standard 30% platform fee. The dormant future tier is 25% only when `EASER_MEMBERSHIP_ENABLED=true` and a verified membership is active. Use `getPlatformFeePct(hasMembership)` from `_source-of-truth.js`; never hardcode rates or trust a stale profile flag.
 
@@ -496,7 +496,7 @@ Auto-dispatch flow (`api/booking/_dispatch-internal.js`):
 | `expire-offers` | Every 10 min | Expire stale dispatch offers, retry or flag manual |
 | `auto-dispatch` | Every 30 min | Dispatch unassigned confirmed bookings |
 | `reminders` | Hourly | Customer appointment reminders |
-| `reauth-payments` | Daily 10:00 UTC | Re-authorize Stripe cards before 7-day expiry |
+| `reauth-payments` | Daily 10:00 UTC | Renew a card hold within 48 hours of the capture deadline Stripe reported (Payment Flow step 4); Klarna is never re-authorized |
 | `stale-booking` | Daily 06:00 UTC | Re-queue unaccepted assignments after 24h |
 | `identity-followup` | Daily 15:17 UTC | Easer applicants who signed the agreement but have not finished Stripe Identity get a fresh 72-hour link on days 1, 3 and 7 (email, plus text with consent); owner emailed after the third. Never marks anyone verified (`api/_identity-followup.js`) |
 | `referral-rewards` | Daily 14:41 UTC | Easer referrals: a pending reward becomes earned when the referred Easer completes 2 paid jobs within 90 days (owner and referrer emailed once), or is voided; never moves money, the owner pays and records it (`api/_easer-referrals.js`, migration 134) |

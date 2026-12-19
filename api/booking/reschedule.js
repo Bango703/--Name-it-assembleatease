@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import Stripe from 'stripe';
-import { formatAppointmentDate } from './_appt-date.js';
+import { formatAppointmentDate, formatAppointmentDateShort, formatCalendarDayLong } from './_appt-date.js';
 import { getSupabase } from '../_supabase.js';
 import { rateLimit } from '../_ratelimit.js';
 import { sendEmail, buildStatusEmail, ownerEmail, esc, verifyOwner } from '../_email.js';
@@ -8,12 +8,15 @@ import { randomToken, sha256 } from '../_payment-security.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { appointmentTimestampMs, parseIsoCalendarDate } from './_appt-date.js';
-import { BOOKING_WINDOW_DAYS, addIsoDays, bookingWindow, needsScheduledAuthorization, validateBookingWindowDate } from './_booking-window.js';
+import { BOOKING_WINDOW_DAYS, addIsoDays, bookingWindow, klarnaDateEligible, klarnaWindowLastDate, needsScheduledAuthorization, validateBookingWindowDate } from './_booking-window.js';
+import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from './_payment-method.js';
+import { evaluateAuthorizationWindow, klarnaCaptureDeadlineMs } from './_authorization-window.js';
 import { customerBookingAccess, usesCustomerAccount } from './_customer-access.js';
 import { matchingProposal, settleProposalsAfterReschedule } from './_time-proposals.js';
 import { sendPushToUser } from '../_push.js';
 import { heldCardCanWait, SAVED_CARD_FIELDS, releaseSupersededHold } from './_held-card-reschedule.js';
 import { easerMissedVisit } from './_easer-no-show.js';
+import { hasOpenPaymentAction, openPaymentActionMessage, paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
 
 export const MAX_RESCHEDULES = 2;
 /** The statuses a customer may still move themselves (read by track.js for the button). */
@@ -44,12 +47,47 @@ export function validatePublishedRescheduleSlot(date, time) {
 }
 
 /**
- * A move the card hold cannot follow without support. Returns the customer
- * message and code, or null. Used here and by api/booking/time-proposal.js so an
- * Easer never proposes a time this path would then refuse.
+ * A move the payment cannot follow. Returns the customer message and code, or
+ * null. Used here and by api/booking/time-proposal.js so an Easer never
+ * proposes a time this path would then refuse, and mirrored by
+ * rescheduleDateBounds so a picker never offers one.
+ *
+ * Card rules: a held card that cannot wait stays inside the card window, a
+ * saved card stays outside it. Klarna (cannot be placed again off-session):
+ *   - authorized, with its derived deadline known (klarnaCaptureDeadlineMs):
+ *     any date and time the payment still covers when the work finishes
+ *     (evaluateAuthorizationWindow), refused with KLARNA_PAYMENT_ENDS_BEFORE_DATE
+ *     and the last date it covers;
+ *   - authorized with no authorization time on record: the card window, as
+ *     before, since nothing can vouch for a later date;
+ *   - not yet paid: the Klarna window (klarnaDateEligible), so a checkout
+ *     finished later is never for a date Klarna would refuse.
+ * `time` is the new arrival window; without one the last window of the day is
+ * judged, which is the strictest.
  */
-export function reschedulePaymentConflict(booking, date) {
-  const movingToScheduledAuthorization = needsScheduledAuthorization(date);
+export function reschedulePaymentConflict(booking, date, time = TIME_SLOTS[TIME_SLOTS.length - 1], now = new Date()) {
+  const klarna = normalizeBookingPaymentMethod(booking.payment_method_type) === BOOKING_PAYMENT_METHOD.KLARNA;
+  if (klarna && booking.payment_status === 'authorized' && klarnaCaptureDeadlineMs(booking) != null) {
+    if (evaluateAuthorizationWindow({ ...booking, date, time }, now.getTime()).ok) return null;
+    const lastDate = klarnaCoveredLastDate(booking, now);
+    return {
+      error: lastDate
+        ? `Your Klarna payment covers appointments through ${formatCalendarDayLong(lastDate)}. Choose that date or earlier.`
+        : 'Your Klarna payment does not cover a new date. Call (979) 232-5139 to change this booking.',
+      code: 'KLARNA_PAYMENT_ENDS_BEFORE_DATE',
+      lastDate,
+    };
+  }
+  if (klarna && ['pending', 'failed'].includes(String(booking.payment_status || ''))) {
+    if (klarnaDateEligible(date, now)) return null;
+    const lastDate = klarnaWindowLastDate(now);
+    return {
+      error: `Klarna is available for appointments through ${formatCalendarDayLong(lastDate)}. Choose that date or earlier, or finish booking by card.`,
+      code: 'KLARNA_DATE_NOT_AVAILABLE',
+      lastDate,
+    };
+  }
+  const movingToScheduledAuthorization = needsScheduledAuthorization(date, now);
   // A held card that can be re-placed later goes back to a saved card on the
   // move (api/booking/_held-card-reschedule.js), so nobody is sent to support.
   if (booking.payment_status === 'authorized' && movingToScheduledAuthorization && !heldCardCanWait(booking)) {
@@ -68,6 +106,21 @@ export function reschedulePaymentConflict(booking, date) {
 }
 
 /**
+ * The last Chicago date an authorized Klarna payment still covers: every
+ * arrival window on it, the latest included, finishes (slot start plus
+ * EXPECTED_COMPLETION_BUFFER_HOURS) before the derived capture deadline. Capped
+ * at the booking window. Null when no date in the window is covered.
+ */
+export function klarnaCoveredLastDate(booking, now = new Date()) {
+  const w = bookingWindow(now);
+  const lastSlot = TIME_SLOTS[TIME_SLOTS.length - 1];
+  for (let date = w.lastDate; date >= w.firstDate; date = addIsoDays(date, -1)) {
+    if (evaluateAuthorizationWindow({ ...booking, date, time: lastSlot }, now.getTime()).ok) return date;
+  }
+  return null;
+}
+
+/**
  * The first and last dates this booking can move to, from the same rules as
  * reschedulePaymentConflict, so the date picker never offers a day the server
  * would refuse (track.html used to cap held cards at 6 days and make saved
@@ -75,6 +128,15 @@ export function reschedulePaymentConflict(booking, date) {
  */
 export function rescheduleDateBounds(booking, now = new Date()) {
   const w = bookingWindow(now);
+  const klarna = normalizeBookingPaymentMethod(booking.payment_method_type) === BOOKING_PAYMENT_METHOD.KLARNA;
+  if (klarna && booking.payment_status === 'authorized' && klarnaCaptureDeadlineMs(booking) != null) {
+    // No covered date left: the picker offers nothing rather than a day the
+    // server would refuse (maxDate before minDate).
+    return { minDate: w.firstDate, maxDate: klarnaCoveredLastDate(booking, now) || addIsoDays(w.firstDate, -1) };
+  }
+  if (klarna && ['pending', 'failed'].includes(String(booking.payment_status || ''))) {
+    return { minDate: w.firstDate, maxDate: klarnaWindowLastDate(now) };
+  }
   if (booking.payment_status === 'authorized' && !heldCardCanWait(booking)) {
     return { minDate: w.firstDate, maxDate: w.immediateAuthorizationLastDate };
   }
@@ -82,6 +144,19 @@ export function rescheduleDateBounds(booking, now = new Date()) {
     return { minDate: addIsoDays(w.immediateAuthorizationLastDate, 1), maxDate: w.lastDate };
   }
   return { minDate: w.firstDate, maxDate: w.lastDate };
+}
+
+/** The owner's words for a payment refusal on Move to a New Time. */
+export function ownerMoveRefusal(conflict) {
+  if (conflict?.code === 'KLARNA_PAYMENT_ENDS_BEFORE_DATE') {
+    return conflict.lastDate
+      ? `This Klarna payment covers appointments through ${formatAppointmentDateShort(conflict.lastDate)}. Choose a date on or before then, or cancel and rebook.`
+      : 'This Klarna payment does not cover any date that can still be booked. Cancel and rebook.';
+  }
+  if (conflict?.code === 'KLARNA_DATE_NOT_AVAILABLE') {
+    return `Klarna is available for appointments through ${formatAppointmentDateShort(conflict.lastDate)}. Choose a date on or before then, or have the customer finish by card first.`;
+  }
+  return "This booking's payment cannot be held again automatically for that date. Choose a date the picker allows, or cancel and rebook.";
 }
 
 function deliveryFailed(result) {
@@ -97,6 +172,18 @@ function whereExact(query, column, value) {
 // customer's own reschedule or the Easer's proposal). Same route, same rules:
 // card hold, offer cleanup, Easer reconfirmation, customer email. GET returns
 // the times and dates the owner can choose, from the rules enforced below.
+// A payment step that started a few minutes ago is usually a scheduled
+// authorization finishing; anything older needs us.
+export const PAYMENT_STEP_RETRY_MS = 5 * 60 * 1000;
+export function customerPaymentStepMessage(booking = {}, nowMs = Date.now()) {
+  if (String(booking.financial_operation_type || '').startsWith('cancel_')) return "This booking is being cancelled. It can't be moved.";
+  const started = Date.parse(booking.financial_operation_started_at || '');
+  if (Number.isFinite(started) && nowMs - started < PAYMENT_STEP_RETRY_MS) {
+    return "We're finishing an update to your booking. Try again in a few minutes.";
+  }
+  return "This booking can't be moved online right now. Please call (979) 232-5139 to change it.";
+}
+
 async function ownerMoveOptions(req, res) {
   const ref = String(req.query?.ref || '').trim().toUpperCase();
   if (!ref) return res.status(400).json({ error: 'ref is required' });
@@ -104,12 +191,16 @@ async function ownerMoveOptions(req, res) {
   if (error) return res.status(503).json({ error: 'The booking could not be read.' });
   if (!booking) return res.status(404).json({ error: 'Booking not found' });
   const bounds = rescheduleDateBounds(booking);
+  const statusAllows = RESCHEDULABLE_STATUSES.includes(booking.status);
+  const held = statusAllows && hasOpenPaymentAction(booking);
   return res.status(200).json({
     slots: TIME_SLOTS,
     minDate: bounds.minDate,
     maxDate: bounds.maxDate,
-    canMove: RESCHEDULABLE_STATUSES.includes(booking.status),
-    reason: RESCHEDULABLE_STATUSES.includes(booking.status) ? null : `The job is ${String(booking.status).replace('_', ' ')}, so its time cannot be moved here.`,
+    canMove: statusAllows && !held,
+    reason: !statusAllows
+      ? `The job is ${String(booking.status).replace('_', ' ')}, so its time cannot be moved here.`
+      : held ? openPaymentActionMessage(booking) : null,
   });
 }
 
@@ -166,10 +257,21 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: message });
   }
 
-  const paymentConflict = reschedulePaymentConflict(booking, date);
+  // The owner moves nothing under the dashboard's Financial hold (the record
+  // draws no Move button then). A customer is refused only while a payment
+  // step is running, which the write below refuses anyway: say that instead
+  // of "Refresh". A reconciliation flag alone does not stop the customer.
+  if (byOwner ? hasOpenPaymentAction(booking) : paymentOperationInFlight(booking)) {
+    return res.status(409).json({
+      error: byOwner ? openPaymentActionMessage(booking) : customerPaymentStepMessage(booking),
+      code: 'PAYMENT_ACTION_OPEN',
+    });
+  }
+
+  const paymentConflict = reschedulePaymentConflict(booking, date, normalizedTime);
   if (paymentConflict) {
     return res.status(409).json(byOwner
-      ? { ...paymentConflict, error: "This booking's payment cannot be held again automatically for that date. Choose a date the picker allows, or cancel and rebook." }
+      ? { ...paymentConflict, error: ownerMoveRefusal(paymentConflict) }
       : paymentConflict);
   }
 
@@ -434,7 +536,7 @@ export default async function handler(req, res) {
         subject: `Action required: job date changed — ${booking.ref}`,
         replyTo: ownerEmail(),
         html: `<p>Hi ${esc((easer.full_name || '').split(' ')[0] || 'there')},</p>
-          <p>The customer moved booking <strong>${esc(booking.ref)}</strong> to <strong>${esc(formatAppointmentDate(date))}</strong> at <strong>${esc(time)}</strong>.</p>
+          <p>${byOwner ? 'We' : 'The customer'} moved booking <strong>${esc(booking.ref)}</strong> to <strong>${esc(formatAppointmentDate(date))}</strong> at <strong>${esc(time)}</strong>.</p>
           <p>Review and accept the new schedule before starting travel. Any prior offer or acceptance no longer authorizes travel for the old appointment.</p>
           <p><a href="${esc(acceptUrl)}">Review and accept the rescheduled job</a></p>`,
         meta: { bookingId: booking.id, notificationType: 'reschedule_easer_reconfirmation', recipientType: 'easer', recipientUserId: booking.assembler_id, disableDedupe: true },
@@ -442,7 +544,7 @@ export default async function handler(req, res) {
       notifications.push({ recipient: 'easer', ...easerResult });
       await sendPushToUser(booking.assembler_id, {
         title: 'Schedule changed',
-        body: `The customer moved ${booking.ref} to ${formatAppointmentDate(date)}, ${time}. Review and accept the new time.`,
+        body: `${byOwner ? 'We' : 'The customer'} moved ${booking.ref} to ${formatAppointmentDate(date)}, ${time}. Review and accept the new time.`,
         jobId: booking.id,
       }, { bookingId: booking.id, notificationType: 'reschedule_easer_reconfirmation', recipientType: 'easer' }).catch(() => {});
     } else {
