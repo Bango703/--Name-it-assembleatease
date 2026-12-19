@@ -1,6 +1,7 @@
 {
   "cleanUrls": true,
   "trailingSlash": false,
+  "regions": ["pdx1"],
   "redirects": [
     {
       "source": "/about-us",
