@@ -90,3 +90,25 @@ test('a photo the Easer owes is added after the reason', async ({ page }) => {
   await expect(row.locator('.earn-tx-date')).toContainText('The customer reported a problem with the work on this job.');
   await expect(row.locator('.earn-tx-date')).toContainText('Upload a completion photo to continue your payout.');
 });
+
+// Held-Pay Floor (2026-12-19): a resumed payout waiting for Stripe funds has
+// its lock released and only the waiting columns set. The Easer is told the
+// truth, that it is approved and waiting to be sent: "Pending", never
+// "On Hold", and nothing about Stripe balances, banks or top-ups.
+test('a payout waiting for Stripe funds shows Pending', async ({ page }) => {
+  const waiting = {
+    ...BOOKING,
+    payout_paused_at: null, payout_pause_reason: null, payout_paused_by: null, payout_pause_category: null,
+    financial_operation_key: null,
+    connect_transfer_waiting_since: '2026-12-17T20:00:00Z',
+    connect_transfer_last_error: 'Stripe available $20.00 of $352.37',
+  };
+  const earning = earningFor(waiting);
+  expect(earning.payout.status_label).toBe('Pending');
+  await openPayouts(page, earning);
+  const row = page.locator('.earn-tx-row');
+  await expect(row.locator('.earn-tx-status')).toHaveText('Pending');
+  await expect(row).not.toContainText('On Hold');
+  await expect(row).not.toContainText(/stripe|balance|bank|top-?up|floor/i);
+  if (SHOTS) await row.screenshot({ path: `${SHOTS}/easer-waiting.png` });
+});

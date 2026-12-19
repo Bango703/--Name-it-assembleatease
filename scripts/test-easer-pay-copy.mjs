@@ -1,0 +1,413 @@
+#!/usr/bin/env node
+// The words around Easer pay kept in Stripe (Held-Pay Floor, 2026-12-19).
+//
+// AAE-JMVJPSQXFJ: a paused payout of $352.37 outlived its charge's settlement,
+// Stripe's daily payout sent the money to the bank, and the resumed transfer
+// was refused. The release cron now waits instead of failing. This locks what
+// each person is told about that wait:
+//   - the Easer sees "Pending" (their pay is approved and waiting to be sent),
+//     never "On Hold", and no Stripe, balance, bank, top-up or floor wording;
+//   - the owner's Resume message says whether Stripe has the money;
+//   - every Live Ops alert names its booking, and an alert about several
+//     bookings is the sum of the rows it carries;
+//   - a waiting payout never shows twice (named alert and raw MONEY row).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createFakeSupabase } from './lib/fake-supabase.mjs';
+import { toEaserEarningDto } from '../api/assembler/_earnings.js';
+import { deriveManualPayoutReadiness, loadLedgerFirstFinanceRows } from '../api/owner/_finance-ledger.js';
+import { resumeTiming } from '../api/_payout-pause.js';
+import {
+  buildEaserPayAlerts,
+  computeShortfallCents,
+  fundingStatusForOwner,
+  loadEaserPayAlerts,
+  loadOwnerEaserPaySummary,
+  OWED_REASON_LABELS,
+  previewReleaseFunding,
+} from '../api/_easer-pay-in-stripe.js';
+import { isShownAsEaserPayAlert } from '../api/owner/live-ops.js';
+import { easerPayInStripeLine } from '../api/cron/daily-summary.js';
+
+const read = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const NOW = Date.parse('2026-12-19T15:00:00Z');
+const H = 3600000;
+const iso = ms => new Date(ms).toISOString();
+
+for (const k of ['HELD_PAY_FLOOR_ENABLED', 'EASER_PAY_AUTO_TOPUP_ENABLED', 'HELD_PAY_FLOOR_MAX_CENTS', 'HELD_PAY_FLOOR_BASE_CENTS']) delete process.env[k];
+
+const EASER_BANNED = /stripe|balance|top-?up|bank|floor|minimum/i;
+const OWNER_BANNED = /balance_insufficient|connect_transfer|payout_status|_cents|waiting_funds|needs_owner_ok|stripe_connect\b|—/;
+
+const LUIS = {
+  id: 'b-luis', ref: 'AAE-JMVJPSQXFJ', status: 'completed', assembler_id: 'e-luis', assembler_name: 'Luis',
+  assembler_due: 25487, easer_bonus_cents: 9750, easer_reimbursement_cents: 0,
+  cancellation_easer_due_cents: null, cancellation_easer_payout_status: null,
+  payment_status: 'captured', payout_status: 'pending', payout_mode_snapshot: 'stripe_connect',
+  payout_review_status: 'not_required', completed_at: iso(NOW - 72 * H), cancelled_at: null, date: '2026-12-16',
+  stripe_payment_intent_id: 'pi_luis', stripe_transfer_id: null, stripe_dispute_id: null, stripe_dispute_status: null,
+  damage_review_status: 'not_required', evidence_requested_at: null, return_visit_required: false,
+  financial_operation_key: null, financial_reconciliation_required_at: null,
+  payout_paused_at: null, payout_pause_category: null, is_test_booking: false, source: 'online', service: 'Fitness Equipment',
+  connect_transfer_waiting_since: iso(NOW - 2 * H), connect_transfer_last_error: 'Stripe available $20.00 of $352.37',
+  connect_transfer_revision: 0, stripe_source_charge_id: 'ch_luis', stripe_funds_available_at: iso(NOW - 24 * H),
+};
+
+// ── 1. The Easer sees "Pending" while the payout waits for funds ────────────
+{
+  // Through the real ledger, the way /api/assembler/earnings builds it.
+  const sb = createFakeSupabase({ tables: { bookings: [LUIS], payout_ledger: [] } });
+  const finance = await loadLedgerFirstFinanceRows(sb, { assemblerId: 'e-luis' });
+  const row = finance.rows.find(r => r.bookingId === LUIS.id);
+  assert.ok(row, 'the waiting payout is an earning');
+  assert.equal(row.payoutDisposition, 'pending', 'a waiting payout with its lock released is pending, not held');
+  assert.deepEqual(row.payoutHoldCodes, [], 'no hold code is added for waiting');
+  assert.equal(row.ownerPayoutLabel, OWED_REASON_LABELS.waiting_funds, 'the owner row says it waits for Stripe funds');
+  const dto = toEaserEarningDto(row);
+  assert.equal(dto.payout.status_label, 'Pending');
+  assert.equal(dto.payout.status_message, 'Your payout is ready and waiting to be sent.');
+  // The words the Easer reads (rail is a field name the page maps, not text).
+  assert.doesNotMatch(`${dto.payout.status_label} ${dto.payout.status_message}`, EASER_BANNED, 'the Easer is never shown Stripe, balance, bank, top-up or floor words');
+  assert.ok(!('ownerPayoutLabel' in dto) && !JSON.stringify(dto).includes('Waiting for Stripe funds'), 'the owner label never reaches the Easer');
+
+  // The lock is what used to make it "On Hold": a refused transfer kept it forever.
+  const locked = deriveManualPayoutReadiness({ ...LUIS, financial_operation_key: 'connect-transfer-x' }, { owed: 35237 });
+  assert.ok(locked.holdCodes.includes('financial_reconciliation_open'), 'a held lock is a hold');
+  const unlocked = deriveManualPayoutReadiness(LUIS, { owed: 35237 });
+  assert.deepEqual(unlocked.holdCodes, ['stripe_connect_path'], 'a released lock leaves only the Connect rail');
+
+  // Without migration 141 the earning still loads; only the owner label is missing.
+  const old = createFakeSupabase({ tables: { bookings: [LUIS], payout_ledger: [] }, missingColumns: { bookings: ['connect_transfer_waiting_since'] } });
+  const oldFinance = await loadLedgerFirstFinanceRows(old, { assemblerId: 'e-luis' });
+  assert.equal(oldFinance.rows.length, 1, 'a database without 141 still loads every earning');
+  assert.equal(oldFinance.rows[0].ownerPayoutLabel, null);
+  console.log('PASS the Easer sees Pending while pay waits for Stripe funds; the owner sees why');
+}
+
+// ── 2. The owner's Resume message ───────────────────────────────────────────
+{
+  const past = { ...LUIS, completed_at: iso(NOW - 72 * H) };
+  const now = NOW;
+  const SENT = 'It is sent to the Easer at the start of the next hour.';
+  assert.equal(resumeTiming(past, { now }), SENT, 'no preview: the existing sentence');
+  assert.equal(resumeTiming(past, { now, funding: { state: 'pending_charge' } }), SENT);
+  assert.equal(resumeTiming(past, { now, funding: { state: 'covered', availableCents: 50000, dueCents: 35237 } }), SENT);
+  const short = { state: 'short', availableCents: 2000, dueCents: 35237 };
+  assert.equal(resumeTiming(past, { now, funding: { ...short, floorActive: true, topup: 'auto' } }),
+    'Stripe has $20.00 of the $352.37. We move the rest from your bank automatically, and the Easer is paid when it arrives.');
+  // Over a cap, or after a refused top-up, the planner waits for the owner.
+  assert.equal(resumeTiming(past, { now, funding: { ...short, floorActive: true, topup: 'needs_ok' } }),
+    'Stripe has $20.00 of the $352.37. Moving the rest from your bank needs your OK in Live Ops.');
+  assert.equal(resumeTiming(past, { now, funding: { ...short, floorActive: true, topup: 'off' } }),
+    'Stripe has $20.00 of the $352.37. Your Stripe deposits to the bank wait until it is covered, then the Easer is paid automatically.');
+  assert.equal(resumeTiming(past, { now, funding: { ...short, floorActive: false, topup: 'off' } }),
+    'Stripe has $20.00 of the $352.37. It cannot be sent until Stripe has the full amount. Live Ops shows it.');
+  // No top-up is promised without the floor that keeps it in Stripe.
+  assert.equal(resumeTiming(past, { now, funding: { ...short, floorActive: false, topup: 'auto', topupEnabled: true } }),
+    'Stripe has $20.00 of the $352.37. It cannot be sent until Stripe has the full amount. Live Ops shows it.');
+  // A balance below zero is shown as one.
+  assert.equal(resumeTiming(past, { now, funding: { ...short, availableCents: -5000, floorActive: false } }),
+    'Stripe has -$50.00 of the $352.37. It cannot be sent until Stripe has the full amount. Live Ops shows it.');
+  assert.equal(resumeTiming(past, { now, funding: { state: 'unknown' } }),
+    'Its sending time could not be checked. Live Ops shows it within the hour.');
+  // The branches before it are unchanged: other holds, manual mode, the hold window.
+  assert.match(resumeTiming(past, { now, otherHolds: ['A financial operation or reconciliation hold is still open.'], funding: short }), /^It stays on hold:/);
+  assert.match(resumeTiming({ ...past, payout_mode_snapshot: 'manual' }, { now, funding: short }), /Record the payout/);
+  assert.match(resumeTiming({ ...past, completed_at: iso(NOW - 2 * H) }, { now, funding: short }), /automatically after .* Central/);
+
+  const route = read('api/owner/payout-pause.js');
+  assert.match(route, /fundingFor: async \(booking\) =>[\s\S]{0,300}previewReleaseFunding\(sb,/, 'the route previews funding after a resume');
+  assert.match(route, /payout_mode_snapshot !== 'stripe_connect'[\s\S]{0,120}return null/, 'a manual payout never calls Stripe');
+  console.log('PASS the Resume message says whether Stripe has the money, and keeps the existing sentence');
+}
+
+// The preview says what the planner will really do: a top-up over a cap, or
+// after an earlier one failed, needs the owner's OK; none without the floor.
+{
+  const past = { ...LUIS, completed_at: iso(NOW - 72 * H) };
+  const now = NOW;
+  const stripe = { balance: { async retrieve() { return { available: [{ currency: 'usd', amount: 2000 }], pending: [] }; } } };
+  const applied = { id: 'fl1', created_at: iso(NOW - H), status: 'applied', floor_cents: 37237 };
+  const sbWith = (floorRows, funding = []) => createFakeSupabase({ tables: { platform_held_pay_floor: floorRows, easer_pay_funding: funding } });
+  process.env.HELD_PAY_FLOOR_ENABLED = 'true';
+  process.env.EASER_PAY_AUTO_TOPUP_ENABLED = 'true';
+  const auto = await previewReleaseFunding(sbWith([applied]), stripe, LUIS, { now: NOW });
+  assert.deepEqual([auto.state, auto.floorActive, auto.topup], ['short', true, 'auto']);
+  const big = { ...LUIS, id: 'b-big', assembler_due: 250000, easer_bonus_cents: 0 };
+  assert.equal((await previewReleaseFunding(sbWith([applied]), stripe, big, { now: NOW })).topup, 'needs_ok', 'over the per-transfer limit');
+  const failedBefore = [{ id: 'x', booking_id: LUIS.id, seq: 1, status: 'failed', amount_cents: 33237, created_at: iso(NOW - 24 * H) }];
+  assert.equal((await previewReleaseFunding(sbWith([applied], failedBefore), stripe, LUIS, { now: NOW })).topup, 'needs_ok', 'not retried automatically');
+  const week = [{ id: 'w', booking_id: 'other', seq: 1, status: 'used', amount_cents: 190000, created_at: iso(NOW - 24 * H) }];
+  assert.equal((await previewReleaseFunding(sbWith([applied], week), stripe, LUIS, { now: NOW })).topup, 'needs_ok', 'over the weekly limit');
+  const refused = await previewReleaseFunding(sbWith([applied, { id: 'fl2', created_at: iso(NOW - 0.5 * H), status: 'refused', floor_cents: 37237 }]), stripe, LUIS, { now: NOW });
+  assert.deepEqual([refused.floorActive, refused.topup], [false, 'off'], 'no floor in Stripe: no top-up is promised');
+  assert.equal(resumeTiming(past, { now, funding: refused }), 'Stripe has $20.00 of the $352.37. It cannot be sent until Stripe has the full amount. Live Ops shows it.');
+  delete process.env.HELD_PAY_FLOOR_ENABLED;
+  delete process.env.EASER_PAY_AUTO_TOPUP_ENABLED;
+  console.log('PASS the Resume preview promises an automatic bank transfer only when one will be made');
+}
+
+// ── 3. Live Ops alerts name their bookings; counts are their rows ───────────
+{
+  const b = (over) => ({ ...LUIS, ...over });
+  const waitingA = b({ id: 'w1', ref: 'AAE-W1', assembler_name: 'Ana', connect_transfer_waiting_since: iso(NOW - 3 * H) });
+  const waitingOld = b({ id: 'w2', ref: 'AAE-W2', assembler_name: 'Ben', connect_transfer_waiting_since: iso(NOW - 80 * H) });
+  const waitingTopup = b({ id: 'w3', ref: 'AAE-W3', assembler_name: 'Cy' });
+  const needsOk = b({ id: 'w4', ref: 'AAE-W4', assembler_name: 'Di' });
+  const topupRefused = b({ id: 'w5', ref: 'AAE-W5', assembler_name: 'Ed' });
+  const pausedWaiting = b({ id: 'w6', ref: 'AAE-W6', payout_paused_at: iso(NOW - H) });
+  const refused = b({ id: 'r1', ref: 'AAE-R1', assembler_name: 'Flo', connect_transfer_waiting_since: null, connect_transfer_revision: 1, connect_transfer_last_error: 'account_invalid' });
+  const notReady = b({ id: 'r2', ref: 'AAE-R2', connect_transfer_waiting_since: null, connect_transfer_revision: 1, connect_transfer_last_error: 'Easer Stripe account not ready' });
+  const paidAfter = b({ id: 'r3', ref: 'AAE-R3', connect_transfer_waiting_since: null, connect_transfer_revision: 1, connect_transfer_last_error: null });
+  const reversedB = b({ id: 'v1', ref: 'AAE-V1', connect_transfer_waiting_since: null, payout_status: 'transferred', stripe_transfer_id: 'tr_v1' });
+  const bookings = [waitingA, waitingOld, waitingTopup, needsOk, topupRefused, pausedWaiting, refused, notReady, paidAfter, reversedB];
+  const funding = [
+    { booking_id: 'w3', seq: 1, status: 'pending', amount_cents: 33237, expected_available_at: '2026-12-24T12:00:00Z' },
+    { booking_id: 'w4', seq: 1, status: 'needs_owner_ok', amount_cents: 150000 },
+    { booking_id: 'w5', seq: 1, status: 'refused', amount_cents: 33237, failure_message: 'Top-ups are not enabled on this account.' },
+    { booking_id: 'v1', seq: 1, status: 'reversed', amount_cents: 33237, resolved_at: iso(NOW - 24 * H) },
+  ];
+  const alerts = buildEaserPayAlerts({
+    now: NOW, bookings, funding, availableCents: 2000,
+    transferReasons: new Map([['r1', 'The destination account is closed.']]),
+  });
+  for (const a of alerts) {
+    assert.ok(a.ref && a.bookingId, `${a.type} names its booking`);
+    assert.doesNotMatch(a.message, OWNER_BANNED, `${a.type} uses owner words, no codes or column names`);
+  }
+  const byType = t => alerts.filter(a => a.type === t);
+  const waiting = byType('easer_payout_waiting_funds');
+  assert.deepEqual(waiting.map(a => a.ref).sort(), ['AAE-W1', 'AAE-W2', 'AAE-W3'],
+    'one waiting alert per waiting booking; paused or bank-transfer rows are named once elsewhere');
+  assert.equal(waiting.find(a => a.ref === 'AAE-W1').message, "Ana's $352.37 for AAE-W1 is approved. Stripe has $20.00. It is sent when Stripe has the full amount.");
+  assert.equal(waiting.find(a => a.ref === 'AAE-W1').severity, 'high');
+  assert.equal(waiting.find(a => a.ref === 'AAE-W2').severity, 'critical', 'critical after 72 hours');
+  assert.equal(waiting.find(a => a.ref === 'AAE-W3').message, "Cy's $352.37 for AAE-W3 is approved. Stripe has $20.00. $332.37 is on its way from your bank, expected Dec 24.");
+  const ok = byType('easer_pay_topup_needs_ok');
+  assert.equal(ok.length, 1);
+  assert.equal(ok[0].message, 'Move $1500.00 from your bank to pay Di for AAE-W4?');
+  assert.equal(ok[0].action, 'approve_easer_pay_topup');
+  assert.equal(byType('easer_pay_topup_refused')[0].message, 'Stripe did not move $332.37 from your bank for AAE-W5: Top-ups are not enabled on this account. Ed is paid when Stripe has the full amount.');
+  assert.equal(byType('easer_pay_topup_reversed')[0].message, 'Your bank returned the $332.37 moved for AAE-V1. Stripe will take it from your bank account.');
+  const failed = byType('connect_transfer_failed');
+  assert.deepEqual(failed.map(a => a.ref), ['AAE-R1'], 'only a real refusal: not the account-not-ready skip, not a later success');
+  assert.equal(failed[0].message, "Stripe refused Flo's $352.37 for AAE-R1: The destination account is closed.");
+  assert.equal(buildEaserPayAlerts({ now: NOW, bookings: [refused] })[0].message, "Stripe refused Flo's $352.37 for AAE-R1: account invalid.", 'a bare code becomes words');
+
+  // The floor: one alert about several bookings is the sum of the rows it lists.
+  const rowsA = b({ id: 'f1', ref: 'AAE-F1', connect_transfer_waiting_since: null, payout_paused_at: iso(NOW - H) });
+  const rowsB = b({ id: 'f2', ref: 'AAE-F2', connect_transfer_waiting_since: null, assembler_due: 10000, easer_bonus_cents: 0 });
+  const gone = b({ id: 'f3', ref: 'AAE-F3', connect_transfer_waiting_since: null, payout_status: 'transferred', stripe_transfer_id: 'tr_f3' });
+  const floorRow = { status: 'computed_only', owed_booking_ids: ['f1', 'f2', 'f3'], base_cents: 2000, floor_cents: 47237 };
+  const off = buildEaserPayAlerts({ now: NOW, bookings: [rowsA, rowsB, gone], floorComputed: floorRow, floorEnabled: false });
+  assert.equal(off.length, 1);
+  assert.equal(off[0].type, 'held_pay_floor_off');
+  assert.deepEqual(off[0].rows.map(r => r.ref), ['AAE-F1', 'AAE-F2'], 'a payout already sent is not listed');
+  assert.equal(off[0].rows.reduce((t, r) => t + r.dueCents, 0), 45237);
+  assert.equal(off[0].message, "$452.37 of Easer pay can go to your bank in Stripe's next deposit.", 'the amount is the sum of the listed rows');
+  assert.equal(off[0].ref, 'AAE-F1, AAE-F2');
+  assert.equal(off[0].bookingId, 'f1');
+  const refusedFloor = buildEaserPayAlerts({ now: NOW, bookings: [rowsA, rowsB], floorDecision: { ...floorRow, status: 'refused', floor_cents: 47237 }, floorEnabled: true });
+  assert.equal(refusedFloor[0].type, 'held_pay_floor_unavailable');
+  assert.equal(refusedFloor[0].severity, 'critical');
+  assert.equal(refusedFloor[0].message, 'Stripe would not keep $452.37 of Easer pay out of your bank deposits. Set it once: Stripe Dashboard > Settings > Payouts > Minimum balance > $472.37.');
+  const capped = buildEaserPayAlerts({ now: NOW, bookings: [rowsA, rowsB], floorDecision: { ...floorRow, status: 'capped' }, floorEnabled: true, floorMaxCents: 40000 });
+  assert.equal(capped[0].type, 'held_pay_floor_capped');
+  assert.equal(capped[0].message, 'Easer pay waiting in Stripe is $452.37, above the $400.00 limit. $52.37 can still go to your bank.');
+  // Owed plus the base is over the limit, but the limit still covers what is owed.
+  assert.equal(buildEaserPayAlerts({ now: NOW, bookings: [rowsA, rowsB], floorDecision: { ...floorRow, status: 'capped' }, floorEnabled: true, floorMaxCents: 46000 }).length, 0,
+    'no "above the limit" alert for an amount below it');
+  assert.equal(buildEaserPayAlerts({ now: NOW, bookings: [rowsA, rowsB], floorComputed: floorRow, floorEnabled: true }).length, 0, 'floor on: no "can go to your bank" alert');
+
+  // The owner page knows the new action and the alert carries the booking.
+  const ui = read('owner/index.html');
+  assert.match(ui, /approve_easer_pay_topup:'Approve bank transfer'/, 'the new action is in actionLabels');
+  assert.match(ui, /action === 'approve_easer_pay_topup'[\s\S]{0,700}\/api\/owner\/easer-pay-in-stripe[\s\S]{0,300}approve_topup/, 'the button posts the approval');
+  console.log('PASS Live Ops alerts name their booking, and an aggregate alert is the sum of its rows');
+}
+
+// ── 3b. A waiting mark under another hold is not a wait ─────────────────────
+// A payout marked waiting for funds and later held by something else (a
+// dispute, a refund review, a reconciliation hold, an unready Easer account,
+// or a Stripe refusal for another reason) is never announced as "approved,
+// sent at the start of the next hour".
+{
+  const b = (over) => ({ ...LUIS, connect_transfer_waiting_since: iso(NOW - 30 * H), ...over });
+  const held = [
+    b({ id: 'h1', ref: 'AAE-H1', stripe_dispute_id: 'dp_1', stripe_dispute_status: 'needs_response' }),
+    b({ id: 'h2', ref: 'AAE-H2', payment_status: 'partially_refunded', payout_review_status: 'review_required' }),
+    b({ id: 'h3', ref: 'AAE-H3', connect_transfer_last_error: 'Easer Stripe account not ready' }),
+    b({ id: 'h5', ref: 'AAE-H5', financial_reconciliation_required_at: iso(NOW - H) }),
+  ];
+  const refusedLater = b({ id: 'h4', ref: 'AAE-H4', assembler_name: 'Gus', connect_transfer_revision: 3, connect_transfer_last_error: 'account_closed' });
+  const alerts = buildEaserPayAlerts({ now: NOW, bookings: [...held, refusedLater], availableCents: 50000 });
+  assert.deepEqual(alerts.filter(a => a.type === 'easer_payout_waiting_funds').map(a => a.ref), [],
+    'no "is approved ... sent at the start of the next hour" for a payout something else holds');
+  const failed = alerts.filter(a => a.type === 'connect_transfer_failed');
+  assert.deepEqual(failed.map(a => a.ref), ['AAE-H4'], "Stripe's later refusal is shown, not hidden by the old waiting mark");
+  assert.equal(failed[0].message, "Stripe refused Gus's $352.37 for AAE-H4: account closed.");
+
+  assert.equal(fundingStatusForOwner(held[2], null, { availableCents: 50000 }), "Luis's Stripe account cannot receive transfers yet.");
+  assert.equal(fundingStatusForOwner(refusedLater, null, { availableCents: 50000 }), 'Stripe refused the last transfer: account closed.');
+  assert.equal(fundingStatusForOwner(held[0], null, { availableCents: 50000 }), null, 'a dispute speaks for itself, not as a wait for funds');
+  // A balance below zero is shown as one.
+  const negative = buildEaserPayAlerts({ now: NOW, bookings: [b({ id: 'n1', ref: 'AAE-N1', assembler_name: 'Ivy' })], availableCents: -5000 });
+  assert.equal(negative[0].message, "Ivy's $352.37 for AAE-N1 is approved. Stripe has -$50.00. It is sent when Stripe has the full amount.");
+  assert.equal(fundingStatusForOwner({ ...LUIS, connect_transfer_waiting_since: '2026-12-19T15:00:00Z' }, null, { availableCents: -5000 }),
+    'Waiting for Stripe funds: -$50.00 of $352.37 since Dec 19, 9:00 AM.');
+
+  // The Payouts tab: an old waiting mark after another refusal is not "Waiting for Stripe funds".
+  const sb = createFakeSupabase({ tables: { bookings: [refusedLater], payout_ledger: [] } });
+  const finance = await loadLedgerFirstFinanceRows(sb, { assemblerId: 'e-luis' });
+  assert.equal(finance.rows.find(r => r.bookingId === 'h4').ownerPayoutLabel, null);
+
+  // The release cron clears the mark for those causes.
+  const release = read('api/cron/release-payouts.js');
+  assert.match(release, /patch\.connect_transfer_waiting_since = code === 'balance_insufficient'\s*\? \(b\.connect_transfer_waiting_since \|\| nowIso\)\s*: null;/,
+    'a refusal for any other reason clears waiting');
+  assert.match(release, /connect_transfer_last_error: CONNECT_NOT_READY_ERROR,[\s\S]{0,200}connect_transfer_waiting_since: null,/,
+    'an unready Easer account clears waiting');
+  console.log('PASS a waiting mark under another hold is never shown as approved and about to send');
+}
+
+// ── 3c. "Kept back for Easers" only when Stripe's minimum balance covers it ─
+{
+  const tables = () => ({ bookings: [LUIS], profiles: [], easer_pay_funding: [], platform_held_pay_floor: [] });
+  const stripeAt = floor => ({
+    balance: { async retrieve() { return { available: [{ currency: 'usd', amount: 40000 }], pending: [] }; } },
+    balanceSettings: { async retrieve() { return { payments: { payouts: { minimum_balance_by_currency: { usd: floor } } } }; } },
+  });
+  process.env.HELD_PAY_FLOOR_ENABLED = 'true';
+  assert.equal((await loadOwnerEaserPaySummary(createFakeSupabase({ tables: tables() }), stripeAt(37237), { now: NOW })).owed.keptBack, true);
+  assert.equal((await loadOwnerEaserPaySummary(createFakeSupabase({ tables: tables() }), stripeAt(2000), { now: NOW })).owed.keptBack, false,
+    'floor on but not yet written: owed, not kept back');
+  process.env.HELD_PAY_FLOOR_ENABLED = 'false';
+  assert.equal((await loadOwnerEaserPaySummary(createFakeSupabase({ tables: tables() }), stripeAt(37237), { now: NOW })).owed.keptBack, false,
+    'floor off: owed, not kept back');
+  delete process.env.HELD_PAY_FLOOR_ENABLED;
+  console.log('PASS the Finance card says "kept back" only while the minimum balance covers it');
+}
+
+// ── 4. The loader reads, and fails visibly without migration 141 ────────────
+{
+  process.env.HELD_PAY_FLOOR_ENABLED = 'false';
+  process.env.STRIPE_CONNECT_ENABLED = 'true';
+  const tables = {
+    bookings: [LUIS],
+    easer_pay_funding: [],
+    platform_held_pay_floor: [{ id: 'h1', created_at: iso(NOW - 0.5 * H), status: 'computed_only', floor_cents: 37237, base_cents: 2000, owed_cents: 35237, owed_booking_ids: [LUIS.id] }],
+    financial_event_audit: [],
+  };
+  const stripe = { balance: { async retrieve() { return { available: [{ currency: 'usd', amount: 2000 }], pending: [{ currency: 'usd', amount: 13004 }] }; } } };
+  const loaded = await loadEaserPayAlerts(createFakeSupabase({ tables }), { now: NOW, stripe });
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.deepEqual(loaded.alerts.map(a => a.type).sort(), ['easer_payout_waiting_funds', 'held_pay_floor_off']);
+  const missing = await loadEaserPayAlerts(createFakeSupabase({ tables, missingColumns: { bookings: ['connect_transfer_waiting_since'] } }), { now: NOW, stripe });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.error, 'Migration 141 is not applied');
+  process.env.STRIPE_CONNECT_ENABLED = 'false';
+  const off = await loadEaserPayAlerts(createFakeSupabase({ tables }), { now: NOW, stripe });
+  assert.deepEqual(off, { ok: true, enabled: false, alerts: [], error: null }, 'Connect off: nothing is read or shown');
+  delete process.env.STRIPE_CONNECT_ENABLED;
+
+  const api = read('api/owner/live-ops.js');
+  assert.match(api, /if \(payAlerts\.ok\) alerts\.push\(\.\.\.payAlerts\.alerts\)/, 'the alerts join the one Needs you now list');
+  assert.match(api, /Live Ops could not load Easer pay waiting in Stripe/, 'a failed read says so instead of showing zero');
+  assert.match(api, /loadSelfDiagnosedFailures\(sb, .*\{ payoutAlertsShown: payAlerts\.ok && payAlerts\.enabled \}\);/, 'raw rows are hidden only when the named alerts loaded');
+  delete process.env.HELD_PAY_FLOOR_ENABLED;
+  console.log('PASS the alert loader reads its rows and says so when migration 141 is missing');
+}
+
+// ── 5. A waiting payout is not also a raw MONEY incident ────────────────────
+{
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_attempt', metadata: { definitive: true, code: 'balance_insufficient' } }), true);
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_attempt', metadata: { definitive: false } }), false, 'an ambiguous failure stays a raw incident');
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'transfer_attempt', metadata: null }), false);
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'easer_pay_topup_refused' }), true);
+  assert.equal(isShownAsEaserPayAlert({ event_type: 'refund_failed' }), false);
+  const release = read('api/cron/release-payouts.js');
+  assert.match(release, /eventType: 'transfer_waiting_funds'[\s\S]{0,300}status: 'deferred'/, 'waiting is audited as deferred, which Live Ops never reads as failed');
+  console.log('PASS a waiting payout is a named alert, never also a raw MONEY row');
+}
+
+// ── 6. The booking line, the Finance card, the Payouts tab, the reserve ─────
+{
+  const line = fundingStatusForOwner({ ...LUIS, connect_transfer_waiting_since: '2026-12-19T15:00:00Z' }, null, { availableCents: 2000 });
+  assert.equal(line, 'Waiting for Stripe funds: $20.00 of $352.37 since Dec 19, 9:00 AM.');
+  const refusedLine = fundingStatusForOwner({ ...LUIS, connect_transfer_waiting_since: null, connect_transfer_last_error: 'account_invalid' }, null, {});
+  assert.equal(refusedLine, 'Stripe refused the last transfer: account invalid.', 'no raw code reaches the owner');
+  assert.equal(fundingStatusForOwner({ ...LUIS, connect_transfer_waiting_since: null, connect_transfer_last_error: 'Easer Stripe account not ready' }, null, {}),
+    "Luis's Stripe account cannot receive transfers yet.");
+  assert.equal(fundingStatusForOwner({ ...LUIS, payout_status: 'transferred', stripe_transfer_id: 'tr_x' }, null, {}), null);
+
+  assert.equal(computeShortfallCents([{ dueCents: 35237, settlesAt: iso(NOW - H) }, { dueCents: 5000, settlesAt: iso(NOW + 5 * H) }], 2000, { now: NOW }), 33237,
+    'only settled pay draws on the available balance');
+  assert.equal(computeShortfallCents([], null), null, 'unknown balance, unknown shortfall');
+
+  const summary = await loadOwnerEaserPaySummary(createFakeSupabase({
+    tables: { bookings: [LUIS], profiles: [], easer_pay_funding: [], platform_held_pay_floor: [] },
+  }), {
+    balance: { async retrieve() { return { available: [{ currency: 'usd', amount: 2000 }], pending: [] }; } },
+    balanceSettings: { async retrieve() { return { payments: { payouts: { minimum_balance_by_currency: { usd: 2000 } } } }; } },
+  }, { now: NOW });
+  assert.equal(summary.ok, true, summary.errors.join('; '));
+  assert.equal(summary.owed.count, summary.owed.rows.length, 'the count is the length of the list');
+  assert.equal(summary.owed.owedCents, summary.owed.rows.reduce((t, r) => t + r.dueCents, 0), 'the amount is the sum of the list');
+  assert.equal(summary.shortfallCents, 33237);
+  assert.equal(summary.owed.rows[0].reasonLabel, 'Waiting for Stripe funds');
+  assert.equal(summary.owed.rows[0].drawsOnAvailable, true);
+
+  const ui = read('owner/index.html');
+  assert.match(ui, /<h3>Easer pay kept in Stripe<\/h3>/, 'the Finance card exists');
+  assert.match(ui, /figure\('owed', owed\.keptBack \? 'Kept back for Easers' : 'Easer pay owed'/, 'the owed amount opens its rows, and says "kept back" only when it is');
+  assert.match(ui, /' counted', Number\(d\.shortfallCents\)/, 'the shortfall sub-line counts rows, settled or unknown');
+  assert.equal(summary.owed.keptBack, false, 'floor off: nothing is kept back');
+  assert.match(ui, /figure\('short', 'Short by'/, 'the shortfall opens its rows');
+  assert.match(ui, /figure\('topups', 'Open bank transfers'/, 'open bank transfers open their rows');
+  assert.match(ui, /filter\(function \(row\) \{ return row\.drawsOnAvailable; \}\)/, 'the shortfall rows are the server\'s set, not a browser filter of its own');
+  assert.match(ui, /reserveParts\.manualPayouts = totals\.total_pending_manual == null/, 'the reserve uses manual-mode pending pay');
+  assert.match(ui, /function easerPayToCoverCents\(\)[\s\S]{0,300}connectShortfall/, 'and only the Connect shortfall');
+  assert.match(ui, /isConnectPending && job\.owner_label/, 'the Payouts tab shows the server label for a waiting payout');
+  assert.match(ui, /\/api\/owner\/easer-pay-in-stripe\?bookingId=/, 'the booking panel shows the server line');
+  const payouts = read('api/owner/payouts.js');
+  assert.match(payouts, /if \(b\.payoutMode !== 'stripe_connect'\) e\.total_pending_manual \+= owed;/);
+  assert.match(payouts, /owner_label: b\.ownerPayoutLabel \|\| null/);
+  const ownerApi = read('api/owner/easer-pay-in-stripe.js');
+  assert.match(ownerApi, /if \(!verifyOwner\(req\)\) return res\.status\(401\)/, 'owner only');
+  assert.match(ownerApi, /action !== 'approve_topup'/);
+  console.log('PASS booking line, Finance card, Payouts label and reserve come from the server');
+}
+
+// ── 7. The daily summary for Connect payouts ────────────────────────────────
+{
+  process.env.STRIPE_CONNECT_ENABLED = 'true';
+  const stripe = {
+    balance: { async retrieve() { return { available: [{ currency: 'usd', amount: 2000 }], pending: [] }; } },
+  };
+  const sb = createFakeSupabase({ tables: { bookings: [LUIS], profiles: [] } });
+  assert.equal(await easerPayInStripeLine(sb, { stripe, now: NOW }), '1 Easer payout waits in Stripe ($352.37): AAE-JMVJPSQXFJ; Stripe is short $332.37.',
+    'the count is openable: it names its bookings');
+  const summary = read('api/cron/daily-summary.js');
+  assert.ok(summary.indexOf('${easerPayInStripe ?') > summary.indexOf("</td></tr></table>` : ''}"),
+    'the Stripe line stands on its own, not under the owed list it does not count');
+  assert.match(summary, /owed\.some\(r => !r\.connect\) \? .*a manual payout only leaves when you record it/, 'the manual sentence only when a manual payout is owed');
+  process.env.STRIPE_CONNECT_ENABLED = 'false';
+  assert.equal(await easerPayInStripeLine(sb, { stripe, now: NOW }), null, 'Connect off: no line');
+  delete process.env.STRIPE_CONNECT_ENABLED;
+  console.log('PASS the daily summary states Connect pay waiting in Stripe and the shortfall');
+}
+
+// ── 8. No em dash in the new owner strings ──────────────────────────────────
+{
+  const mod = read('api/_easer-pay-in-stripe.js');
+  const section = mod.slice(mod.indexOf('// ── 7. Owner summary and Live Ops alerts'));
+  const strings = section.match(/`[^`]*`|'[^'\n]*'/g) || [];
+  assert.ok(strings.length > 20);
+  for (const s of strings) assert.ok(!s.includes('—'), `no em dash in ${s.slice(0, 60)}`);
+  const pause = read('api/_payout-pause.js');
+  const branch = pause.slice(pause.indexOf('function releaseNowTiming'), pause.indexOf('function noticeSentence'));
+  assert.ok(branch.length > 100 && !branch.includes('—'));
+  console.log('PASS no em dash in the new owner strings');
+}
+
+console.log('\nEaser pay copy tests passed.');

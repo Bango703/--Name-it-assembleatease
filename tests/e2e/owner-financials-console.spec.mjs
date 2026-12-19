@@ -50,7 +50,7 @@ function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function openFinancials(page, finance = FINANCE) {
+async function openFinancials(page, finance = FINANCE, extra = {}) {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.clock.install({ time: new Date('2026-11-13T15:00:00Z') });
   await page.route(/^(?!http:\/\/127\.0\.0\.1)/, route => route.abort());
@@ -59,6 +59,7 @@ async function openFinancials(page, finance = FINANCE) {
     if (path === '/api/owner/session') return json(route, { token: 'e2e-session' });
     if (path === '/api/owner/financial-dashboard') return json(route, finance);
     if (path === '/api/booking/list') return json(route, { bookings: [], count: 0 });
+    if (extra[path]) return json(route, extra[path]);
     return json(route, {});
   });
   await page.goto('/owner/index.html');
@@ -164,4 +165,47 @@ test('each section tab shows its own sections, with one period control', async (
   await page.click('.fin-tabbar [data-fin-tab="overview"]');
   await page.locator('#fin-health .fin-health-row', { hasText: 'Sales tax' }).click();
   await expect(page.locator('.fin-tabbar [data-fin-tab="tax"]')).toHaveClass(/active/);
+});
+
+// Held-Pay Floor (2026-12-19): Easer pay kept in Stripe. Every amount is the
+// sum of rows the server sends, and opens them. The reserve counts manual
+// payouts in full and, for Stripe Connect, only what Stripe is short of.
+const EASER_PAY = {
+  connectEnabled: true, ok: true, errors: [],
+  availableCents: 2000, pendingCents: 13004,
+  floor: { currentCents: 2000, enabled: false, baseCents: 2000, maxCents: 500000, lastChangeAt: null, lastRows: [
+    { at: '2026-11-13T14:30:00Z', status: 'baseline', statusLabel: 'Starting value', floorCents: 2000, owedCents: 0, error: null },
+  ] },
+  owed: { ok: true, keptBack: false, count: 2, owedCents: 45237, rows: [
+    { bookingId: 'b-luis', ref: 'AAE-JMVJPSQXFJ', easerName: 'Luis', dueCents: 35237, settlesAt: '2026-11-11T00:00:00Z', reason: 'waiting_funds', reasonLabel: 'Waiting for Stripe funds', drawsOnAvailable: true },
+    { bookingId: 'b-new', ref: 'AAE-NEW', easerName: 'Ana', dueCents: 10000, settlesAt: '2026-11-14T00:00:00Z', reason: 'in_hold_window', reasonLabel: 'Sends automatically', drawsOnAvailable: false },
+  ] },
+  shortfallCents: 33237,
+  topups: { enabled: false, count: 0, open: [] },
+  nextRunAt: '2026-11-13T15:30:00Z',
+};
+const PAYOUTS = { easers: [], totals: { total_pending: 55237, total_pending_manual: 10000, total_payable: 10000, total_connect_pending: 45237, total_on_hold: 0, total_paid: 0, jobs: 0 } };
+
+test('Easer pay kept in Stripe: each amount opens its rows, and the reserve counts the shortfall', async ({ page }) => {
+  await openFinancials(page, FINANCE, { '/api/owner/easer-pay-in-stripe': EASER_PAY, '/api/owner/payouts': PAYOUTS });
+  const card = page.locator('#fin-easer-pay-card');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('Available in Stripe$20.00');
+  // Floor off: the pay is owed, not kept back (owed.keptBack is false).
+  await expect(card).toContainText('Easer pay owed$452.372 payouts');
+  await expect(card).not.toContainText('Kept back for Easers');
+  await expect(card).toContainText('Short by$332.371 payout counted');
+  await expect(card).toContainText('Minimum balance$20.00Off: not changed by us');
+  await card.locator('[data-easer-pay-open="owed"]').click();
+  const rows = page.locator('#fin-easer-pay-rows tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('AAE-JMVJPSQXFJ');
+  await expect(rows.first()).toContainText('Waiting for Stripe funds');
+  await card.locator('[data-easer-pay-open="short"]').click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('$352.37');
+  if (SHOTS) await card.screenshot({ path: `${SHOTS}/easer-pay-kept.png` });
+  // Manual $100.00 in full plus the $332.37 Stripe is short; not all $552.37 owed.
+  await expect(page.locator('#reserve-payouts')).toHaveText('$432.37');
+  await expect(page.locator('#reserve-payouts-sub')).toHaveText('Manual $100.00 · Stripe short $332.37');
 });

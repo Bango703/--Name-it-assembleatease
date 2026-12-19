@@ -235,6 +235,64 @@ console.log('PASS screens: the owner sees the ground and note; the Easer sees th
 }
 console.log('PASS resume: clears the pause and says when the money goes, or what still holds it');
 
+// ── Resuming when Stripe is short (Held-Pay Floor, 2026-12-19) ──────────────
+// A resumed payout whose charge was already paid out to the bank cannot be
+// sent until Stripe has the money. The route previews that after the resume
+// (previewReleaseFunding) and the message says so instead of "next hour".
+{
+  const short = { state: 'short', availableCents: 2000, dueCents: 35237, floorActive: false, topup: 'off' };
+  const sb = fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' });
+  const asked = [];
+  const resumed = await setPayoutPause(sb, {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault', otherHoldsFor: async () => [],
+    notifyEaser: noticeSpy().fn,
+    fundingFor: async (booking) => { asked.push(booking.id); return short; },
+  });
+  assert.equal(resumed.ok, true, resumed.error);
+  assert.deepEqual(asked, ['b1'], 'the preview runs once, after the resume is saved');
+  assert.equal(sb.state.row.payout_paused_at, null, 'the preview never stops the resume');
+  assert.match(resumed.message, /^Payout resumed\. Stripe has \$20\.00 of the \$352\.37\. It cannot be sent until Stripe has the full amount\. Live Ops shows it\. Luis Example was emailed\.$/);
+
+  const topup = await setPayoutPause(fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' }), {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault', otherHoldsFor: async () => [],
+    fundingFor: async () => ({ ...short, floorActive: true, topup: 'auto' }),
+  });
+  assert.match(topup.message, /We move the rest from your bank automatically, and the Easer is paid when it arrives\./);
+  const needsOk = await setPayoutPause(fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' }), {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault', otherHoldsFor: async () => [],
+    fundingFor: async () => ({ ...short, floorActive: true, topup: 'needs_ok' }),
+  });
+  assert.match(needsOk.message, /Moving the rest from your bank needs your OK in Live Ops\./);
+  const floor = await setPayoutPause(fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' }), {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault', otherHoldsFor: async () => [],
+    fundingFor: async () => ({ ...short, floorActive: true }),
+  });
+  assert.match(floor.message, /Your Stripe deposits to the bank wait until it is covered, then the Easer is paid automatically\./);
+
+  const covered = await setPayoutPause(fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' }), {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault', otherHoldsFor: async () => [],
+    fundingFor: async () => ({ state: 'covered', availableCents: 50000, dueCents: 35237 }),
+  });
+  assert.match(covered.message, /^Payout resumed\. It is sent to the Easer at the start of the next hour\./, 'covered keeps the existing sentence');
+
+  const broken = await setPayoutPause(fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' }), {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault', otherHoldsFor: async () => [],
+    fundingFor: async () => { throw new Error('Stripe timed out'); },
+  });
+  assert.equal(broken.ok, true, 'a failed preview never undoes the resume');
+  assert.match(broken.message, /Its sending time could not be checked\. Live Ops shows it within the hour\./);
+
+  const heldAsked = [];
+  const held = await setPayoutPause(fakeSb({ ...PAUSED, completed_at: '2026-01-01T00:00:00Z' }), {
+    bookingId: 'b1', pause: false, outcome: 'not_easer_fault',
+    otherHoldsFor: async () => ['A financial operation or reconciliation hold is still open.'],
+    fundingFor: async (booking) => { heldAsked.push(booking.id); return short; },
+  });
+  assert.deepEqual(heldAsked, [], 'something else still holds it: Stripe is not asked');
+  assert.match(held.message, /^Payout resumed\. It stays on hold:/);
+}
+console.log('PASS resume while Stripe is short: the message says so, and never blocks the resume');
+
 // ── Owner screen wiring ──────────────────────────────────────────────────────
 {
   const owner = read('owner/index.html');

@@ -6,6 +6,7 @@ import {
 } from '../booking/_authorization-window.js';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
+import { loadEaserPayAlerts } from '../_easer-pay-in-stripe.js';
 import { notificationOwnerAction } from '../_notification-display.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
@@ -128,6 +129,18 @@ function formatAlertAge(ms) {
  */
 
 /**
+ * A failed financial record that Live Ops already shows as a named alert with
+ * its booking ref (api/_easer-pay-in-stripe.js buildEaserPayAlerts): a transfer
+ * Stripe refused outright, and an automatic bank transfer that failed. A
+ * waiting payout is audited as 'deferred', so it never reaches this list.
+ * An ambiguous transfer failure (Stripe may have moved the money) stays here.
+ */
+export function isShownAsEaserPayAlert(row = {}) {
+  if (String(row.event_type || '').startsWith('easer_pay_topup_')) return true;
+  return row.event_type === 'transfer_attempt' && row.metadata?.definitive === true;
+}
+
+/**
  * Failures the platform already diagnosed and told nobody about.
  *
  * Three separate outages in one day were recorded with their exact cause and
@@ -141,17 +154,18 @@ function formatAlertAge(ms) {
  * Fail-soft on purpose: if these lookups break, Live Ops still renders. A
  * diagnostics panel must never be the reason the dashboard goes dark.
  */
-async function loadSelfDiagnosedFailures(sb, sinceIso) {
+async function loadSelfDiagnosedFailures(sb, sinceIso, { payoutAlertsShown = false } = {}) {
   const out = { financial: [], notification: [], total: 0 };
   try {
     const { data } = await sb
       .from('financial_event_audit')
-      .select('event_type, error, created_at, booking_id, payment_intent_id')
+      .select('event_type, error, created_at, booking_id, payment_intent_id, metadata')
       .eq('status', 'failed')
       .gte('created_at', sinceIso)
       .order('created_at', { ascending: false })
       .limit(100);
-    out.financial = collapseFailureAttempts((data || []).map(r => ({
+    const rows = (data || []).filter(r => !(payoutAlertsShown && isShownAsEaserPayAlert(r)));
+    out.financial = collapseFailureAttempts(rows.map(r => ({
       at: r.created_at,
       kind: r.event_type,
       // The server's own words. Never a generic "something went wrong".
@@ -980,9 +994,24 @@ export default async function handler(req, res) {
       is_return_visit: b.return_visit_date === todayStr && (b.return_visit_required || b.return_visit_completed_at),
     })));
 
+  // Easer pay kept in Stripe: payouts waiting for funds, refused transfers,
+  // bank transfers, and the platform floor. Each alert names its booking.
+  // Nothing is read when Stripe Connect is off.
+  const payAlerts = await loadEaserPayAlerts(sb, { now });
+  if (payAlerts.ok) alerts.push(...payAlerts.alerts);
+  else alerts.push({
+    type: 'live_ops_partial_data',
+    severity: 'high',
+    ref: '',
+    bookingId: '',
+    message: 'Live Ops could not load Easer pay waiting in Stripe. Counts may be incomplete; do not treat zero as confirmed.',
+    detail: payAlerts.error,
+    action: null,
+  });
+
   // 72 hours: long enough to catch an overnight failure, short enough that a
   // resolved problem stops shouting.
-  const selfDiagnosed = await loadSelfDiagnosedFailures(sb, new Date(now.getTime() - 72 * 3600000).toISOString());
+  const selfDiagnosed = await loadSelfDiagnosedFailures(sb, new Date(now.getTime() - 72 * 3600000).toISOString(), { payoutAlertsShown: payAlerts.ok && payAlerts.enabled });
 
   // Trust signal, not a verdict: which pros accept a job and then see it
   // cancelled while cancelling is still free. Read-only, and always shipped

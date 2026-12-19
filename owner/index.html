@@ -572,6 +572,7 @@
                    pay is owed and not yet sent, or while it is paused. -->
               <div id="payout-pause-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
                 <div class="detail-section-title">Easer Payout</div>
+                <div id="payout-funding-line" role="status" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.55rem 0.75rem;color:#1e3a8a;font-size:0.82rem;line-height:1.5;margin-bottom:0.6rem"></div>
                 <div id="payout-pause-body" style="font-size:0.82rem;color:var(--soft)"></div>
               </div>
               <div class="detail-actions" id="detail-actions"></div>
@@ -1100,10 +1101,18 @@
             <div class="fin-reserves">
               <div class="fin-reserve fin-reserve-warn"><span class="fin-reserve-label">Set aside (do not spend)</span><span class="fin-reserve-value" id="reserve-total">&mdash;</span></div>
               <div class="fin-reserve fin-reserve-info"><span class="fin-reserve-label">Sales tax owed</span><span class="fin-reserve-value" id="reserve-tax">&mdash;</span></div>
-              <div class="fin-reserve fin-reserve-info"><span class="fin-reserve-label">Pending Easer payouts</span><span class="fin-reserve-value" id="reserve-payouts">&mdash;</span></div>
+              <div class="fin-reserve fin-reserve-info"><span class="fin-reserve-label">Easer pay to cover</span><span class="fin-reserve-value" id="reserve-payouts">&mdash;</span><span id="reserve-payouts-sub" style="font-size:11px;color:var(--c-muted)"></span></div>
               <div class="fin-reserve fin-reserve-info"><span class="fin-reserve-label">AssembleCash liability</span><span class="fin-reserve-value" id="reserve-rewards">&mdash;</span></div>
               <div class="fin-reserve fin-reserve-bad"><span class="fin-reserve-label">Clawbacks to recover</span><span class="fin-reserve-value" id="reserve-clawbacks">&mdash;</span></div>
             </div>
+          </div>
+          <!-- Easer pay kept in Stripe (api/owner/easer-pay-in-stripe.js). Every
+               amount opens the rows it is the sum of. -->
+          <div class="fin-card" id="fin-easer-pay-card" style="display:none">
+            <div class="fin-card-head"><h3>Easer pay kept in Stripe</h3><span class="fin-card-note" id="fin-easer-pay-note"></span></div>
+            <div id="fin-easer-pay-figures" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px"></div>
+            <div id="fin-easer-pay-errors" role="alert" style="display:none;color:var(--red);font-size:0.78rem;margin-top:0.6rem"></div>
+            <div id="fin-easer-pay-rows" class="fin-table-wrap" style="display:none;margin-top:0.75rem"></div>
           </div>
         </section>
 
@@ -9234,7 +9243,7 @@ window.intelQuick = intelQuick;
     // The count above is the length of this list, never a separate figure.
     var alertsEl = document.getElementById('ops-alerts-bar');
     var alerts = d.alerts || [];
-    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in' };
+    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer' };
     var severityKind = { critical: 'bad', high: 'bad', medium: 'warn', low: 'info' };
     var severityLabel = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
     var alertRows = alerts.map(function(a) {
@@ -9527,6 +9536,25 @@ window.intelQuick = intelQuick;
       } catch (e) {
         toast('The opt-in email could not be sent.', 'error');
       }
+      return;
+    }
+    if (action === 'approve_easer_pay_topup') {
+      // The alert asks the question; this button is the owner's yes. The
+      // server checks the payout still needs the money and moves it once.
+      if (!/^[0-9a-f-]{36}$/i.test(String(bookingId || ''))) { toast('No booking is attached to this alert.', 'error'); return; }
+      try {
+        var topupResp = await fetch('/api/owner/easer-pay-in-stripe', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+          body: JSON.stringify({ action: 'approve_topup', bookingId: bookingId })
+        });
+        var topupBody = await topupResp.json().catch(function(){ return {}; });
+        if (!topupResp.ok) { toast(topupBody.error || 'Stripe did not move the money. The server did not say why.', 'error'); }
+        else toast(topupBody.message || 'Approved.', topupBody.success === false ? 'error' : 'success');
+      } catch (e) {
+        toast('The approval could not be sent. Nothing was moved.', 'error');
+      }
+      loadLiveOps();
       return;
     }
     if (action === 'contact_easer') {
@@ -10323,7 +10351,10 @@ window.intelQuick = intelQuick;
   var ownerExpenses = [];
   var expenseEditingId = null;
   var taxGranularity = localStorage.getItem('aae-owner-tax-gran') || 'quarter';
-  var reserveParts = { tax: 0, payouts: 0, rewards: 0, clawbacks: 0 };
+  // payouts: every Easer payout owed. manualPayouts: the part paid by hand.
+  // connectPending: the part paid by Stripe Connect. connectShortfall: what
+  // Stripe's balance is short of the Connect pay it must send (null = unknown).
+  var reserveParts = { tax: 0, payouts: 0, manualPayouts: 0, connectPending: 0, connectShortfall: null, rewards: 0, clawbacks: 0 };
   var payoutTruthAvailable = false;
   var payoutJobsByBookingId = new Map();
   function stripeFee(cents) { return cents > 0 ? Math.round(cents * 0.029) + 30 : 0; }
@@ -10521,7 +10552,7 @@ window.intelQuick = intelQuick;
       { label: 'Sales tax', tab: 'tax', tone: tax > 0 ? 'info' : 'ok', text: tax > 0 ? fmt$(tax) + ' to remit' : 'Nothing owed' },
       { label: 'Reconciliation', tab: 'ledger', tone: !rec ? 'warn' : ((Number(rec.mismatchedCount || 0) + Number(rec.duplicateLedgerBookingCount || 0)) > 0 ? 'bad' : 'ok'),
         text: !rec ? 'Unknown' : ((Number(rec.mismatchedCount || 0) + Number(rec.duplicateLedgerBookingCount || 0)) > 0 ? (Number(rec.mismatchedCount || 0) + Number(rec.duplicateLedgerBookingCount || 0)) + ' to review' : 'In balance') },
-      { label: 'Set aside', tab: 'overview', tone: 'info', text: payoutTruthAvailable ? fmt$(tax + payouts + Number(reserveParts.rewards || 0)) : 'Unknown' },
+      { label: 'Set aside', tab: 'overview', tone: 'info', text: payoutTruthAvailable ? fmt$(setAsideCents()) : 'Unknown' },
       { label: 'Clawbacks', tab: 'tax', tone: clawbacks > 0 ? 'warn' : 'ok', text: clawbacks > 0 ? fmt$(clawbacks) + ' to recover' : 'None' },
     ];
     el.innerHTML = rows.map(function(r) {
@@ -10606,6 +10637,7 @@ window.intelQuick = intelQuick;
 
     loadPayoutLedger();
     loadTaxReport();
+    loadEaserPayKept();
     applyFinTab();
   }
 
@@ -10722,17 +10754,145 @@ window.intelQuick = intelQuick;
     }
   }
 
+  // Easer pay the bank must cover: manual payouts in full, and for Stripe
+  // Connect only what Stripe's balance is short of. While that shortfall is
+  // unknown, all Connect pay owed is counted.
+  function easerPayToCoverCents() {
+    var connect = reserveParts.connectShortfall == null
+      ? Number(reserveParts.connectPending || 0)
+      : Number(reserveParts.connectShortfall || 0);
+    return Number(reserveParts.manualPayouts || 0) + connect;
+  }
+  function setAsideCents() {
+    return Number(reserveParts.tax || 0) + easerPayToCoverCents() + Number(reserveParts.rewards || 0);
+  }
   function renderReserveRollup() {
     var tax = Number(reserveParts.tax || 0);
-    var payouts = Number(reserveParts.payouts || 0);
     var rewards = Number(reserveParts.rewards || 0);
     setText('reserve-tax', fmt$(tax));
-    setText('reserve-payouts', payoutTruthAvailable ? fmt$(payouts) : 'UNKNOWN');
+    setText('reserve-payouts', payoutTruthAvailable ? fmt$(easerPayToCoverCents()) : 'UNKNOWN');
+    setText('reserve-payouts-sub', !payoutTruthAvailable ? '' : (
+      'Manual ' + fmt$(reserveParts.manualPayouts || 0) + ' · '
+      + (reserveParts.connectShortfall == null
+        ? 'Stripe Connect ' + fmt$(reserveParts.connectPending || 0) + ' (Stripe balance unknown)'
+        : 'Stripe short ' + fmt$(reserveParts.connectShortfall))));
     setText('reserve-rewards', fmt$(rewards));
-    setText('reserve-total', payoutTruthAvailable ? fmt$(tax + payouts + rewards) : 'UNKNOWN');
+    setText('reserve-total', payoutTruthAvailable ? fmt$(setAsideCents()) : 'UNKNOWN');
     setText('reserve-clawbacks', fmt$(Number(reserveParts.clawbacks || 0)));
     renderFinanceHealth();
   }
+
+  // Easer pay kept in Stripe. The server decides every figure and the rows
+  // behind it (api/_easer-pay-in-stripe.js); this only draws them, and each
+  // amount opens the rows it is the sum of.
+  var easerPayKept = null;
+  var easerPayKeptOpen = '';
+  async function loadEaserPayKept() {
+    var card = document.getElementById('fin-easer-pay-card');
+    if (!card) return;
+    try {
+      var r = await fetch('/api/owner/easer-pay-in-stripe', { headers: headers() });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) throw new Error(d.error || 'The server did not say why.');
+      easerPayKept = d;
+      reserveParts.connectShortfall = d.connectEnabled === false
+        ? 0
+        : (d.shortfallCents == null ? null : Number(d.shortfallCents));
+      renderReserveRollup();
+      renderEaserPayKept(d);
+    } catch (e) {
+      easerPayKept = null;
+      reserveParts.connectShortfall = null;
+      renderReserveRollup();
+      card.style.display = '';
+      document.getElementById('fin-easer-pay-figures').innerHTML = '';
+      document.getElementById('fin-easer-pay-rows').style.display = 'none';
+      var errEl = document.getElementById('fin-easer-pay-errors');
+      errEl.textContent = 'Easer pay kept in Stripe could not be loaded: ' + ((e && e.message) || 'no reason given') + ' Amounts are not shown as zero.';
+      errEl.style.display = '';
+    }
+  }
+  function renderEaserPayKept(d) {
+    var card = document.getElementById('fin-easer-pay-card');
+    if (!card) return;
+    if (!d || d.connectEnabled === false) { card.style.display = 'none'; return; }
+    card.style.display = '';
+    var owed = d.owed || { rows: [], count: 0, owedCents: 0 };
+    var floor = d.floor || {};
+    var topups = d.topups || { open: [], count: 0 };
+    var unknown = function (v) { return v == null || !Number.isFinite(Number(v)); };
+    var figure = function (key, label, value, sub, tone) {
+      var inner = '<span class="fin-reserve-label">' + esc(label) + '</span><span class="fin-reserve-value">' + esc(value) + '</span>'
+        + (sub ? '<span style="font-size:11px;color:var(--c-muted)">' + esc(sub) + '</span>' : '');
+      return key
+        ? '<button type="button" class="fin-reserve fin-reserve-' + (tone || 'info') + '" data-easer-pay-open="' + key + '" aria-expanded="' + (easerPayKeptOpen === key) + '" style="text-align:left;font:inherit;background:none;cursor:pointer">' + inner + '</button>'
+        : '<div class="fin-reserve fin-reserve-' + (tone || 'info') + '">' + inner + '</div>';
+    };
+    var settledRows = (owed.rows || []).filter(function (row) { return row.drawsOnAvailable; });
+    document.getElementById('fin-easer-pay-figures').innerHTML = [
+      figure('', 'Available in Stripe', unknown(d.availableCents) ? 'Unknown' : fmt$(d.availableCents)),
+      figure('', 'Pending in Stripe', unknown(d.pendingCents) ? 'Unknown' : fmt$(d.pendingCents)),
+      figure('owed', owed.keptBack ? 'Kept back for Easers' : 'Easer pay owed', owed.ok === false ? 'Unknown' : fmt$(owed.owedCents), owed.count + ' payout' + (owed.count === 1 ? '' : 's')),
+      figure('short', 'Short by', unknown(d.shortfallCents) ? 'Unknown' : fmt$(d.shortfallCents), settledRows.length + ' payout' + (settledRows.length === 1 ? '' : 's') + ' counted', Number(d.shortfallCents) > 0 ? 'bad' : 'info'),
+      figure('floor', 'Minimum balance', unknown(floor.currentCents) ? 'None set' : fmt$(floor.currentCents), floor.enabled ? 'On: kept to Easer pay owed' : 'Off: not changed by us', floor.enabled ? 'info' : 'warn'),
+      figure('floor', 'Last change', floor.lastChangeAt ? formatDateTime(floor.lastChangeAt) : 'Never'),
+      figure('topups', 'Open bank transfers', String(topups.count || 0), topups.enabled ? 'Automatic: on' : 'Automatic: off'),
+    ].join('');
+    setText('fin-easer-pay-note', d.nextRunAt ? 'Next check ' + formatDateTime(d.nextRunAt) : '');
+    var errEl = document.getElementById('fin-easer-pay-errors');
+    var errors = Array.isArray(d.errors) ? d.errors.filter(Boolean) : [];
+    errEl.textContent = errors.join(' ');
+    errEl.style.display = errors.length ? '' : 'none';
+    renderEaserPayKeptRows();
+  }
+  function renderEaserPayKeptRows() {
+    var el = document.getElementById('fin-easer-pay-rows');
+    var d = easerPayKept;
+    if (!el) return;
+    if (!d || !easerPayKeptOpen) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    var refCell = function (id, ref) {
+      return id ? '<button type="button" class="btn c-sm c-mono" data-easer-pay-booking="' + esc(id) + '" data-easer-pay-ref="' + esc(ref || '') + '">' + esc(ref || 'Open') + '</button>' : esc(ref || '');
+    };
+    var html;
+    if (easerPayKeptOpen === 'owed' || easerPayKeptOpen === 'short') {
+      var rows = ((d.owed && d.owed.rows) || []).filter(function (row) { return easerPayKeptOpen === 'owed' || row.drawsOnAvailable; });
+      html = rows.length ? cTable(
+        [{ t: 'Booking', w: '20%' }, { t: 'Easer', w: '22%' }, { t: 'Amount', w: '16%', c: 'c-right' }, { t: 'Where it stands', w: '24%' }, { t: 'Settles in Stripe', w: '18%' }],
+        rows.map(function (row) {
+          return [refCell(row.bookingId, row.ref), esc(row.easerName || 'Easer'), fmt$(row.dueCents), esc(row.reasonLabel || ''), row.settlesAt ? formatDateTime(row.settlesAt) : 'Unknown'];
+        })
+      ) : cEmpty('No Easer pay is kept back right now.');
+    } else if (easerPayKeptOpen === 'topups') {
+      var open = (d.topups && d.topups.open) || [];
+      html = open.length ? cTable(
+        [{ t: 'Booking', w: '20%' }, { t: 'Easer', w: '22%' }, { t: 'Amount', w: '16%', c: 'c-right' }, { t: 'State', w: '24%' }, { t: 'Expected', w: '18%' }],
+        open.map(function (row) {
+          return [refCell(row.bookingId, row.ref), esc(row.easerName || 'Easer'), fmt$(row.amountCents), esc(row.statusLabel || ''), row.expectedAvailableAt ? formatDate(row.expectedAvailableAt) : 'Not given yet'];
+        })
+      ) : cEmpty('No bank transfers are open.');
+    } else {
+      var history = (d.floor && d.floor.lastRows) || [];
+      html = history.length ? cTable(
+        [{ t: 'When', w: '20%' }, { t: 'What happened', w: '22%' }, { t: 'Minimum balance', w: '18%', c: 'c-right' }, { t: 'Easer pay owed', w: '16%', c: 'c-right' }, { t: 'Stripe said', w: '24%' }],
+        history.map(function (row) {
+          return [formatDateTime(row.at), esc(row.statusLabel || ''), row.floorCents == null ? 'None' : fmt$(row.floorCents), fmt$(row.owedCents || 0), esc(row.error || '')];
+        })
+      ) : cEmpty('The minimum balance has not been checked yet.');
+    }
+    el.innerHTML = html;
+    el.style.display = '';
+  }
+  var easerPayCard = document.getElementById('fin-easer-pay-card');
+  if (easerPayCard) easerPayCard.addEventListener('click', function (event) {
+    var opener = event.target.closest('[data-easer-pay-open]');
+    if (opener) {
+      easerPayKeptOpen = easerPayKeptOpen === opener.dataset.easerPayOpen ? '' : opener.dataset.easerPayOpen;
+      if (easerPayKept) renderEaserPayKept(easerPayKept);
+      return;
+    }
+    var booking = event.target.closest('[data-easer-pay-booking]');
+    if (booking) window.openPayoutBooking(booking.dataset.easerPayBooking, booking.dataset.easerPayRef, 'booking');
+  });
 
   function renderClawbacks(cb) {
     reserveParts.clawbacks = (cb && cb.totalOwedCents) || 0; renderReserveRollup();
@@ -11344,6 +11504,10 @@ window.intelQuick = intelQuick;
       payoutJobsByBookingId = nextPayoutJobs;
       payoutTruthAvailable = true;
       reserveParts.payouts = Number(totals.total_pending || 0);
+      reserveParts.manualPayouts = totals.total_pending_manual == null
+        ? Number(totals.total_pending || 0)
+        : Number(totals.total_pending_manual || 0);
+      reserveParts.connectPending = Math.max(0, reserveParts.payouts - reserveParts.manualPayouts);
       renderReserveRollup();
 
       var unpaidJobCount = easers.reduce(function(count, easer) {
@@ -11398,6 +11562,11 @@ window.intelQuick = intelQuick;
             return '<div style="font-size:0.68rem;line-height:1.35;color:#0369a1;margin:0 0.2rem 0.3rem">Processing bank payout · ' + esc(job.ref) + '</div>';
           }
           var isConnectPending = job.payout_mode === 'stripe_connect' && job.disposition === 'pending';
+          if (isConnectPending && job.owner_label) {
+            // The server's words (api/owner/_finance-ledger.js), e.g. a payout
+            // waiting for Stripe funds. It opens the booking.
+            return '<button class="btn btn-amber" type="button" data-payout-booking-id="' + esc(job.id) + '" data-payout-booking-ref="' + esc(job.ref) + '" data-payout-intent="review" style="font-size:0.68rem;padding:0.2rem 0.45rem;margin:0 0.2rem 0.2rem 0">' + esc(job.owner_label) + ' · ' + esc(job.ref) + '</button>';
+          }
           if (isConnectPending) {
             return '<div style="font-size:0.68rem;line-height:1.35;color:#0369a1;margin:0 0.2rem 0.3rem">Pending automatic transfer · ' + esc(job.ref) + '</div>';
           }
@@ -13018,6 +13187,7 @@ window.intelQuick = intelQuick;
     if (!paused && !owed) { section.style.display = 'none'; body.innerHTML = ''; return; }
     section.style.display = '';
     var who = esc(b.assembler_name || 'The Easer');
+    loadPayoutFundingLine(b);
     if (paused) {
       body.innerHTML = '<div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;line-height:1.5;margin-bottom:0.6rem">'
         + '<strong>Paused</strong> by you on ' + esc(formatDateTime(b.payout_paused_at)) + '. ' + who + ' is not paid until you resume it.'
@@ -13040,6 +13210,23 @@ window.intelQuick = intelQuick;
       body.innerHTML = '<div style="margin-bottom:0.5rem">Hold ' + who + '\'s pay on this job while you look into a problem. ' + who + ' is shown the reason you choose and is emailed. The customer\'s payment, tax and our fee do not change.</div>'
         + '<div id="payout-pause-form"><button class="btn btn-amber" onclick="showPayoutPauseForm(\'' + esc(b.id) + '\',\'pause\')">Pause payout</button></div>';
     }
+  }
+  // The one sentence the server writes about a Stripe Connect payout waiting
+  // for funds or refused by Stripe (fundingStatusForOwner). Nothing is shown
+  // when the server has nothing to say.
+  async function loadPayoutFundingLine(b) {
+    var line = document.getElementById('payout-funding-line');
+    if (!line) return;
+    line.style.display = 'none';
+    line.textContent = '';
+    if (b.payout_mode_snapshot !== 'stripe_connect' || payoutSent(b)) return;
+    try {
+      var r = await fetch('/api/owner/easer-pay-in-stripe?bookingId=' + encodeURIComponent(b.id), { headers: headers() });
+      var d = await r.json().catch(function(){ return {}; });
+      if (selectedId !== b.id) return;
+      if (!r.ok) { line.textContent = 'The Stripe payout state could not be read: ' + (d.error || 'no reason given') + '.'; line.style.display = ''; return; }
+      if (d.line) { line.textContent = d.line; line.style.display = ''; }
+    } catch (e) { /* the pause controls still work without this line */ }
   }
   async function showPayoutPauseForm(bookingId, action) {
     var box = document.getElementById('payout-pause-form');

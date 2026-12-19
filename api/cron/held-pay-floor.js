@@ -1,0 +1,90 @@
+import Stripe from 'stripe';
+import { getSupabase } from '../_supabase.js';
+import { isStripeConnectEnabled } from '../_stripe-connect.js';
+import { logCron } from './_cron-logger.js';
+import {
+  applyHeldPayFloor,
+  planAndCreateTopups,
+  syncTopups,
+} from '../_easer-pay-in-stripe.js';
+
+/**
+ * GET /api/cron/held-pay-floor: hourly at :30, between release-payouts runs.
+ *
+ * Keeps owed Easer pay in Stripe (api/_easer-pay-in-stripe.js owns the rules):
+ *   1. syncTopups          mirror every open top-up from Stripe;
+ *   2. planAndCreateTopups pull a waiting payout's shortfall back from the bank
+ *                          (only when EASER_PAY_AUTO_TOPUP_ENABLED=true);
+ *   3. applyHeldPayFloor   set the platform's minimum balance to the owed pay
+ *                          (writes to Stripe only when HELD_PAY_FLOOR_ENABLED=true,
+ *                          except the one-time restore of a floor it wrote).
+ *
+ * A dead run leaves the floor at its last value, so money is held, not lost.
+ */
+export default async function handler(req, res) {
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret || req.headers.authorization !== 'Bearer ' + cronSecret) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const t = Date.now();
+  if (!isStripeConnectEnabled() || !process.env.STRIPE_SECRET_KEY) {
+    await logCron('held-pay-floor', { status: 'ok', records: 0, errorText: 'connect off', duration: Date.now() - t });
+    return res.status(200).json({ ok: true, message: 'connect off' });
+  }
+
+  try {
+    const sb = getSupabase();
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const result = await runHeldPayFloor({ sb, stripe });
+    await logCron('held-pay-floor', {
+      status: result.status,
+      records: result.records,
+      errorText: result.summary,
+      duration: Date.now() - t,
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    await logCron('held-pay-floor', { status: 'error', error: err?.message || String(err), duration: Date.now() - t });
+    return res.status(500).json({ error: 'Held-pay floor run failed' });
+  }
+}
+
+/** The three steps, in order. Exported for tests and the test-mode proof. */
+export async function runHeldPayFloor({ sb, stripe, now } = {}) {
+  const sync = await syncTopups(sb, stripe, { now });
+  const topups = await planAndCreateTopups(sb, stripe, { now });
+  const floor = await applyHeldPayFloor(sb, stripe, { now });
+
+  const problems = [];
+  if (!sync.ok) problems.push(`top-up sync: ${sync.error}`);
+  if (sync.reversed?.length) problems.push(`top-up reversed: ${sync.reversed.map(r => r.ref).join(', ')}`);
+  if (!topups.ok) problems.push(`top-ups: ${topups.error}`);
+  if (topups.refused?.length) problems.push(`top-up refused: ${topups.refused.map(r => `${r.ref} (${r.error})`).join(', ')}`);
+  if (topups.needsOk?.length) problems.push(`top-up needs owner OK: ${topups.needsOk.map(r => r.ref).join(', ')}`);
+  const heldForFloor = (topups.skipped || []).filter(r => r.why === 'floor_not_active');
+  if (heldForFloor.length) problems.push(`top-up not made, minimum balance not on: ${heldForFloor.map(r => r.ref).join(', ')}`);
+  if (['refused', 'capped', 'skipped_read_error', 'error'].includes(floor.status)) {
+    problems.push(`floor ${floor.status}${floor.error ? `: ${floor.error}` : ''}`);
+  }
+
+  return {
+    status: problems.length ? 'partial' : 'ok',
+    records: (topups.created?.length || 0) + (['applied', 'capped', 'restored'].includes(floor.status) ? 1 : 0),
+    summary: problems.length ? problems.join('; ').slice(0, 1000) : null,
+    floor: {
+      status: floor.status,
+      floorCents: floor.floorCents ?? null,
+      currentCents: floor.currentCents ?? null,
+      owedCents: floor.owedCents ?? null,
+      enabled: floor.enabled ?? null,
+    },
+    topups: {
+      enabled: topups.enabled,
+      created: topups.created || [],
+      needsOk: topups.needsOk || [],
+      refused: topups.refused || [],
+    },
+    synced: sync.updated || [],
+  };
+}
