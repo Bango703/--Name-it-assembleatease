@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { buildStatusEmail, esc, sendEmail, verifyOwner } from '../_email.js';
+import { buildStatusEmail, derivePreheader, esc, sendEmail, verifyOwner } from '../_email.js';
 import {
   appendOperationCaseEvent,
   availableOperationCaseActions,
@@ -227,20 +227,93 @@ async function resolveCaseRecipient(sb, operationCase, recipientType) {
 // (api/_contact-blocks.js). Say so instead of a generic delivery failure.
 const BLOCKED_RECIPIENT_ERROR = 'This address is blocked. Unblock it under Blocked senders to email them. The case was not changed.';
 
-async function sendCaseUpdate(operationCase, recipient, publicMessage) {
-  const firstName = String(recipient.name || (recipient.type === 'easer' ? 'Easer' : 'Customer')).split(/\s+/)[0];
-  const result = await sendEmail({
-    to: recipient.email,
-    subject: `Update for your AssembleAtEase request - ${operationCase.case_ref}`,
+const CASE_TEXT_STYLE = 'margin:0 0 16px;font-size:15px;color:#3f3f46;line-height:1.7';
+const CASE_LINK_STYLE = 'color:#0099CC;text-decoration:underline';
+const URL_RE = /https?:\/\/[^\s<>"]+/g;
+
+function shortLinkLabel(url) {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
+    return `${parsed.hostname.replace(/^www\./, '')}${path}`;
+  } catch {
+    return url;
+  }
+}
+
+function linkifyLine(line) {
+  let html = '';
+  let last = 0;
+  for (const match of line.matchAll(URL_RE)) {
+    const url = match[0].replace(/[.,;:!?)\]]+$/, '');
+    html += esc(line.slice(last, match.index));
+    html += `<a href="${esc(url)}" style="${CASE_LINK_STYLE}">${esc(shortLinkLabel(url))}</a>`;
+    last = match.index + url.length;
+  }
+  return html + esc(line.slice(last));
+}
+
+// The owner types the update as plain text. A blank line starts a new
+// paragraph, a single line break stays a line break, and web addresses become
+// short links, so an itemized quote reads the way it was written.
+export function caseMessageHtml(message) {
+  const text = String(message || '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return '';
+  return text.split(/\n\s*\n/).map(block => {
+    const lines = block.split('\n').map(line => linkifyLine(line.trim()));
+    return `<p style="${CASE_TEXT_STYLE}">${lines.join('<br/>')}</p>`;
+  }).join('\n');
+}
+
+function greetingName(recipient) {
+  const first = String(recipient?.name || '').trim().split(/\s+/)[0] || '';
+  if (!first || /^(customer|easer)$/i.test(first)) return '';
+  return first === first.toLowerCase() ? first.charAt(0).toUpperCase() + first.slice(1) : first;
+}
+
+// A booking link in the update becomes the email's button.
+function bookingButton(message) {
+  for (const match of String(message || '').matchAll(URL_RE)) {
+    const url = match[0].replace(/[.,;:!?)\]]+$/, '');
+    try {
+      const parsed = new URL(url);
+      if (/^(www\.)?assembleatease\.com$/i.test(parsed.hostname) && /^\/book\/?$/.test(parsed.pathname)) {
+        return { href: url, label: 'Book now' };
+      }
+    } catch { /* not a link */ }
+  }
+  return undefined;
+}
+
+export function buildCaseUpdateEmail(operationCase, recipient, publicMessage) {
+  const name = greetingName(recipient);
+  const messageHtml = caseMessageHtml(publicMessage);
+  return {
+    subject: `Update on your AssembleAtEase request - ${operationCase.case_ref}`,
     html: buildStatusEmail({
-      customerName: firstName,
+      customerName: name || 'there',
       ref: operationCase.case_ref,
+      refLabel: 'Reference',
       status: 'Update',
       statusColor: '#0369a1',
       statusBg: '#e0f2fe',
-      headline: 'We have an update for you',
-      bodyHtml: `<p style="margin:0 0 16px;font-size:15px;color:#52525b;line-height:1.7">${esc(publicMessage)}</p><p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Reply to this email if you need help. Keep reference <strong>${esc(operationCase.case_ref)}</strong> for your records.</p>`,
+      headline: 'An update on your request',
+      preheader: derivePreheader(messageHtml),
+      button: bookingButton(publicMessage),
+      bodyHtml: `<p style="${CASE_TEXT_STYLE}">${name ? `Hello ${esc(name)},` : 'Hello,'}</p>
+${messageHtml}`,
+      closingHtml: `<p style="${CASE_TEXT_STYLE}">If you have any questions, reply to this email and we will be glad to help.</p>
+<p style="margin:0;font-size:15px;color:#3f3f46;line-height:1.7">Best regards,<br/>The AssembleAtEase Team</p>`,
     }),
+  };
+}
+
+async function sendCaseUpdate(operationCase, recipient, publicMessage) {
+  const email = buildCaseUpdateEmail(operationCase, recipient, publicMessage);
+  const result = await sendEmail({
+    to: recipient.email,
+    subject: email.subject,
+    html: email.html,
     meta: {
       bookingId: operationCase.booking_id || null,
       operationCaseId: operationCase.id,
