@@ -129,7 +129,7 @@ export default async function handler(req, res) {
         actorType: 'system',
         actorName: 'Payment readiness',
         description: `Start blocked: the customer's payment will not still be valid when this job finishes (${paymentWindow.reason}).`,
-        metadata: { reason: paymentWindow.reason, deadline: booking.authorization_capture_before || null },
+        metadata: { reason: paymentWindow.reason, deadline: paymentWindow.deadline != null ? new Date(paymentWindow.deadline).toISOString() : null },
       });
       return res.status(409).json({
         error: 'This job cannot start yet. The customer needs to update their payment method first — we have let the office know.',

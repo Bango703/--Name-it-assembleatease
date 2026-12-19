@@ -14,6 +14,7 @@ import { customerPaymentSummary } from './_customer-payment-summary.js';
 import { loadBookingItems } from './_booking-items.js';
 import { TIME_SLOTS, MAX_RESCHEDULES, RESCHEDULABLE_STATUSES, rescheduleDateBounds } from './reschedule.js';
 import { easerMissedVisit } from './_easer-no-show.js';
+import { paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
 import { privateLineConfig, privateLineOpen } from '../_private-line.js';
 import { BOOKING_WINDOW_DAYS } from './_booking-window.js';
 
@@ -241,8 +242,11 @@ export default async function handler(req, res) {
       const bounds = rescheduleDateBounds(booking);
       return { slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds.minDate, max_date: bounds.maxDate };
     })(),
-    // The same gates api/booking/reschedule.js applies first (status, then the limit).
-    can_reschedule: RESCHEDULABLE_STATUSES.includes(booking.status) && (rescheduleCount < MAX_RESCHEDULES || easerMissedVisit(booking)),
+    // The same gates api/booking/reschedule.js applies first (status, the
+    // limit, then a payment step still running).
+    can_reschedule: RESCHEDULABLE_STATUSES.includes(booking.status)
+      && (rescheduleCount < MAX_RESCHEDULES || easerMissedVisit(booking))
+      && !paymentOperationInFlight(booking),
     // The terms shown in the reschedule box, from the same rules the server applies.
     reschedule_note: easerMissedVisit(booking)
       ? 'Rescheduling is free and cancellation stays free for this booking.'

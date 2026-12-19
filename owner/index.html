@@ -1588,6 +1588,7 @@ window.intelQuick = intelQuick;
         </select>
       </div>
     </div>
+    <div id="eb-schedule-note" style="display:none;font-size:0.75rem;color:var(--muted);margin-top:0.3rem"></div>
     <label class="modal-label">Service</label>
     <!-- Options are filled from the canonical catalog at load (see fillEditServiceOptions).
          The static entries below are only a no-JS fallback and are replaced. -->
@@ -5779,6 +5780,22 @@ window.intelQuick = intelQuick;
       }
       return '<button class="btn' + (btnClass ? ' ' + btnClass : '') + '" data-action="send-payment" data-id="' + b.id + '">' + (sentBefore ? 'Resend Secure Payment Link' : 'Email Secure Payment Link') + '</button>';
     }
+    // Move to a New Time (api/booking/reschedule.js, owner path), drawn
+    // wherever the server says b.owner_can_move (api/booking/list.js), for
+    // owner-created and website bookings alike. The Edit dialog's date lock
+    // sends the owner here, so the button must be on the screen it names.
+    function moveAppointmentButton() {
+      return '<button class="btn" data-action="move-appointment" data-id="' + b.id + '">Move to a New Time</button>';
+    }
+    // Schedule Return Visit, or Update Return Visit once one is open. The
+    // update is drawn wherever the server says b.owner_can_update_return_visit
+    // (api/owner/_schedule-edit-lock.js), which the Edit dialog's lock names.
+    function returnVisitButton() {
+      return '<button class="btn" data-action="schedule-return-visit" data-id="' + b.id + '">' + (b.return_visit_required ? 'Update Return Visit' : 'Schedule Return Visit') + '</button>';
+    }
+    function openReturnVisitNotice() {
+      return '<div style="flex-basis:100%;background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:0.65rem 0.8rem;color:#3730a3;font-size:0.78rem;line-height:1.5"><strong>Open return visit:</strong> ' + esc(formatDate(b.return_visit_date)) + (b.return_visit_time ? ' at ' + esc(b.return_visit_time) : '') + '. Remaining: ' + esc(b.return_visit_remaining_scope || 'documented work') + '. The payment is taken when the Easer completes the job.</div>';
+    }
     var thumbtackStripeFlow = b.external_platform === 'thumbtack' && !!b.stripe_payment_intent_id;
     var isOwnerManual = (b.source === 'owner_manual' || b.source === 'manual') && !thumbtackStripeFlow;
 
@@ -5821,11 +5838,9 @@ window.intelQuick = intelQuick;
           && ['confirmed','en_route','arrived','in_progress','completed'].includes(b.status)) {
         btns.push('<button class="btn btn-teal" data-action="record-manual-payment" data-id="' + b.id + '">Record Customer Payment</button>');
       }
-      if (['pending','confirmed'].includes(b.status) && !b.return_visit_required) {
-        btns.push('<button class="btn" data-action="move-appointment" data-id="' + b.id + '">Move to a New Time</button>');
-      }
-      if (['confirmed','en_route','arrived','in_progress'].includes(b.status)) {
-        btns.push('<button class="btn" data-action="schedule-return-visit" data-id="' + b.id + '">' + (b.return_visit_required ? 'Update Return Visit' : 'Schedule Return Visit') + '</button>');
+      if (b.owner_can_move) btns.push(moveAppointmentButton());
+      if (b.return_visit_required ? b.owner_can_update_return_visit : ['confirmed','en_route','arrived','in_progress'].includes(b.status)) {
+        btns.push(returnVisitButton());
       }
       if (b.return_visit_required) {
         if (!b.assembler_id || b.status === 'completed') {
@@ -5991,6 +6006,7 @@ window.intelQuick = intelQuick;
         } else {
           notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Payment state needs review:</strong> ' + esc(String(b.payment_status || 'unknown').replace(/_/g, ' ')) + '. Do not dispatch until reconciled.</div>');
         }
+        if (b.owner_can_move) btns.push(moveAppointmentButton());
         btns.push('<button class="btn" data-action="edit" data-id="' + b.id + '">Edit</button>');
         // One closing button, the one the server will accept: Decline while no
         // payment has touched the booking, Cancel once one has (AAE-SWYEKDE7TW
@@ -6061,6 +6077,13 @@ window.intelQuick = intelQuick;
         btns.push('<button class="btn btn-amber" data-action="resume-dispatch" data-id="' + b.id + '">Resume Auto-Dispatch</button>');
       }
       addChangeOrderAction(b, btns, notices);
+      if (b.owner_can_move) btns.push(moveAppointmentButton());
+      // A job put back to confirmed with its return visit still open (a
+      // reassignment): the return date is changed here, not in Edit.
+      if (b.owner_can_update_return_visit) {
+        notices.push(openReturnVisitNotice());
+        btns.push(returnVisitButton());
+      }
       btns.push('<button class="btn" data-action="edit" data-id="' + b.id + '">Edit</button>');
       btns.push('<button class="btn btn-amber" data-action="cancel" data-id="' + b.id + '">Cancel Booking</button>');
     }
@@ -6074,10 +6097,8 @@ window.intelQuick = intelQuick;
       // A card job that runs into another day. The server decides whether the
       // card hold covers the return date; this only offers the action.
       if (b.payment_status === 'authorized') {
-        if (b.return_visit_required) {
-          notices.push('<div style="flex-basis:100%;background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:0.65rem 0.8rem;color:#3730a3;font-size:0.78rem;line-height:1.5"><strong>Open return visit:</strong> ' + esc(formatDate(b.return_visit_date)) + (b.return_visit_time ? ' at ' + esc(b.return_visit_time) : '') + '. Remaining: ' + esc(b.return_visit_remaining_scope || 'documented work') + '. The payment is taken when the Easer completes the job.</div>');
-        }
-        btns.push('<button class="btn" data-action="schedule-return-visit" data-id="' + b.id + '">' + (b.return_visit_required ? 'Update Return Visit' : 'Schedule Return Visit') + '</button>');
+        if (b.return_visit_required) notices.push(openReturnVisitNotice());
+        if (!b.return_visit_required || b.owner_can_update_return_visit) btns.push(returnVisitButton());
       }
       if (b.status === 'in_progress' || b.job_started_at) {
         notices.push('<div style="flex-basis:100%;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;font-size:0.78rem;line-height:1.5"><strong>Work started:</strong> automatic cancellation fees are disabled. Best options: complete the job, or reassign it to another Easer (below). If something has gone wrong and you must stop the job, use Owner Override — no fee is charged, the hold is released or captured money refunded, and you settle any partial Easer pay manually.</div>');
@@ -6339,6 +6360,17 @@ window.intelQuick = intelQuick;
       document.getElementById('eb-id').value = id;
       document.getElementById('eb-date').value = bEdit.date || '';
       document.getElementById('eb-time').value = bEdit.time || '';
+      // A held payment covers one date. The server decides whether the date and
+      // time may change here and which button to use instead
+      // (api/owner/_schedule-edit-lock.js, sent as schedule_edit_lock).
+      var ebScheduleLock = bEdit.schedule_edit_lock || null;
+      document.getElementById('eb-date').disabled = !!ebScheduleLock;
+      document.getElementById('eb-time').disabled = !!ebScheduleLock;
+      var ebScheduleNote = document.getElementById('eb-schedule-note');
+      if (ebScheduleNote) {
+        ebScheduleNote.textContent = ebScheduleLock ? String(ebScheduleLock.message || '') : '';
+        ebScheduleNote.style.display = ebScheduleLock ? '' : 'none';
+      }
       fillEditServiceOptions(bEdit.service);
       document.getElementById('eb-service').value = bEdit.service || '';
       document.getElementById('eb-address').value = bEdit.address || '';

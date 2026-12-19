@@ -455,7 +455,7 @@ export default async function handler(req, res) {
     // Words come from the rule's reason (one source); only the facts
     // (what was captured, whether a hold existed) come from this path.
     const feeHtml = `${feeCaptured > 0 ? '<p style="margin:0 0 16px;font-size:14px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:12px 16px;color:#92400e">' : '<p style="margin:0 0 16px;font-size:14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:12px 16px;color:#166534">'}
-           ${esc(customerCancellationResult({ policy, feeCaptured, holdReleased: stripeMutationRequired }))}
+           ${esc(customerCancellationResult({ policy, feeCaptured, holdReleased: stripeMutationRequired, paymentMethod: booking.payment_method_type }))}
          </p>`;
 
     await sendEmail({
@@ -531,5 +531,5 @@ ${proTripCutCents > 0 ? '<p style="background:#eff6ff;border:1px solid #bfdbfe;b
   console.log(JSON.stringify({ audit: true, action: 'booking_cancel', actor: 'customer', customerId: user.id, bookingId: booking.id, ref: booking.ref, feeCaptured, withinWindow, timestamp: new Date().toISOString() }));
   // A lock-screen tracker for this booking ends.
   await notifyCustomerApp(sb, booking.id, 'cancelled');
-  return res.status(cancellationCredits.ok ? 200 : 202).json({ success: true, feeCaptured, withinWindow, tier: policy.tier, feePct: policy.feePct, reason: policy.reason, customerMessage: customerCancellationResult({ policy, feeCaptured, holdReleased: stripeMutationRequired }), proTripCutCents, rewardsReconciliationRequired: !cancellationCredits.ok, operationalFollowupRequired: !!dispatchCleanupError || !timelineResult.ok });
+  return res.status(cancellationCredits.ok ? 200 : 202).json({ success: true, feeCaptured, withinWindow, tier: policy.tier, feePct: policy.feePct, reason: policy.reason, customerMessage: customerCancellationResult({ policy, feeCaptured, holdReleased: stripeMutationRequired, paymentMethod: booking.payment_method_type }), proTripCutCents, rewardsReconciliationRequired: !cancellationCredits.ok, operationalFollowupRequired: !!dispatchCleanupError || !timelineResult.ok });
 }

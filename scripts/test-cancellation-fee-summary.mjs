@@ -101,6 +101,11 @@ assert.throws(() => cancellationFeeSummary({ policy: { tier: 'free', feeCents: 0
   assert.match(cancellationFeeSummaryHtml({ policy, feeCaptured: 0, hoursAway: 8 }), /Action needed/);
   // "hold released" is only said when there was a hold
   assert.doesNotMatch(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: false }), /hold/);
+  // A Klarna customer has a Klarna purchase, not a card hold, and is told so.
+  assert.equal(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: true, paymentMethod: 'klarna' }), 'Your booking is cancelled at no charge. Your Klarna purchase is cancelled in full.');
+  const klarnaFee = customerCancellationResult({ policy, feeCaptured: 2000, holdReleased: true, paymentMethod: 'klarna' });
+  assert.match(klarnaFee, /^A cancellation fee of \$20\.00 was charged through Klarna\. [\s\S]* The rest of your Klarna purchase is cancelled\.$/);
+  assert.doesNotMatch(klarnaFee, /card/, 'no card words on a Klarna booking');
 }
 
 // 6. Structure: one evaluation, rendered everywhere; no surface computes its own.
@@ -114,7 +119,7 @@ for (const f of ['api/booking/guest-cancel.js', 'api/booking/customer-cancel.js'
 for (const f of ['api/booking/guest-cancel.js', 'api/booking/customer-cancel.js']) {
   const src = read(f);
   assert.match(src, /cancellationFeeSummaryHtml\(\{ policy, feeCaptured, hoursAway \}\)/, `${f} owner email must use the shared summary`);
-  assert.match(src, /customerCancellationResult\(\{ policy, feeCaptured, holdReleased: stripeMutationRequired \}\)/, `${f} customer copy must use the shared result`);
+  assert.match(src, /customerCancellationResult\(\{ policy, feeCaptured, holdReleased: stripeMutationRequired, paymentMethod: booking\.payment_method_type \}\)/, `${f} customer copy must use the shared result, named for the payment method`);
   assert.doesNotMatch(src, /applies because this cancellation was within 24 hours|because this was within 24 hours/, `${f} still writes its own reason`);
 }
 const track = read('track.html');

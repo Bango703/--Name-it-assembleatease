@@ -4,24 +4,14 @@ import { logActivity } from '../booking/_activity.js';
 import { chicagoTodayIso, formatAppointmentDate } from '../booking/_appt-date.js';
 import { evaluateAuthorizationWindow, AUTHORIZATION_WINDOW } from '../booking/_authorization-window.js';
 import { sendPushToUser } from '../_push.js';
-import { usesThumbtackStripePayment } from '../_owner-easer.js';
+import { returnVisitPaymentLane } from './_schedule-edit-lock.js';
 import Stripe from 'stripe';
 import { inspectUnknownAuthorization, stripeLivemodeForSecret } from '../cron/reauth-payments.js';
 
-// Which bookings can be continued on another day, and on what payment terms.
-//   owner-created, paid offline: as before, no card involved.
-//   card booking: the card must be held (authorized) and that hold must still
-//   be good when the return visit ends. The re-hold cron only renews bookings
-//   that have not started, so a job already under way cannot outlive its hold;
-//   the date is refused instead of letting the payment expire unseen.
-//   Thumbtack jobs are owner-created but, once moved to an AAE Stripe hold, are
-//   card bookings on every other path (completion, ledger), so they count here too.
-export function returnVisitPaymentLane(booking = {}) {
-  if (booking.source === 'owner_manual' && booking.payment_status === 'offline_recorded') return 'offline';
-  if (booking.payment_status === 'authorized'
-      && (booking.source !== 'owner_manual' || usesThumbtackStripePayment(booking))) return 'card_hold';
-  return null;
-}
+// Which bookings can be continued on another day, and on what payment terms,
+// is decided once in ./_schedule-edit-lock.js, which also tells the dashboard
+// where to draw Update Return Visit. Re-exported for the existing tests.
+export { returnVisitPaymentLane };
 
 const holdDeadlineText = ms => new Date(ms).toLocaleString('en-US', {
   timeZone: 'America/Chicago', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -90,7 +80,7 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: booking, error: fetchError } = await sb
     .from('bookings')
-    .select('id, ref, source, status, payment_status, payment_method, external_platform, stripe_payment_intent_id, stripe_customer_id, total_price, customer_name, customer_email, service, assembler_id, assembler_name, date, time, authorization_capture_before, return_visit_required, return_visit_date, return_visit_time, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at')
+    .select('id, ref, source, status, payment_status, payment_method, payment_method_type, payment_authorized_at, external_platform, stripe_payment_intent_id, stripe_customer_id, total_price, customer_name, customer_email, service, assembler_id, assembler_name, date, time, authorization_capture_before, return_visit_required, return_visit_date, return_visit_time, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at')
     .eq('id', bookingId)
     .single();
   if (fetchError || !booking) return res.status(404).json({ error: 'Booking not found' });
@@ -116,10 +106,10 @@ export default async function handler(req, res) {
       const byDeadline = verdict.deadline != null && verdict.reason === AUTHORIZATION_WINDOW.EXPIRES_BEFORE_COMPLETION;
       return res.status(409).json({
         error: byDeadline
-          ? `The customer's card hold ends ${holdDeadlineText(verdict.deadline)}. Pick a return date that finishes before then.`
+          ? `The customer's payment ends ${holdDeadlineText(verdict.deadline)}. Pick a return date that finishes before then.`
           : verdict.reason === AUTHORIZATION_WINDOW.APPOINTMENT_UNREADABLE
             ? 'The return time could not be read. Enter it like 9:00 AM - 11:00 AM.'
-            : "The customer's card hold could not be confirmed for that date, so the return visit was not saved.",
+            : "The customer's payment could not be confirmed for that date, so the return visit was not saved.",
         code: byDeadline ? 'RETURN_VISIT_AFTER_CARD_HOLD' : 'RETURN_VISIT_HOLD_UNVERIFIED',
         holdEndsAt: verdict.deadline != null ? new Date(verdict.deadline).toISOString() : null,
         reason: verdict.reason,

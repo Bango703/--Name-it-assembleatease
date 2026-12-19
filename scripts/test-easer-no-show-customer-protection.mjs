@@ -68,6 +68,12 @@ console.log('PASS customer status: "finding you a new pro" until a new pro accep
   assert.deepEqual(rescheduleDateBounds({ ...held, payment_method_type: 'klarna' }, now), { minDate: w.firstDate, maxDate: w.immediateAuthorizationLastDate }, 'Klarna stays inside the hold window');
   assert.deepEqual(rescheduleDateBounds({ payment_status: 'card_saved' }, now), { minDate: addIsoDays(w.immediateAuthorizationLastDate, 1), maxDate: w.lastDate }, 'a saved card moves past the hold window');
   assert.deepEqual(rescheduleDateBounds({ payment_status: 'pending' }, now), { minDate: w.firstDate, maxDate: w.lastDate });
+  // A Klarna payment with its authorization time on record moves up to the last
+  // date that payment covers (00:00 UTC of authorization day + 27): authorized
+  // Nov 8 UTC, captured by Dec 5 00:00 UTC (Dec 4, 6 PM CST), so every arrival
+  // window on Dec 3 finishes in time.
+  assert.deepEqual(rescheduleDateBounds({ ...held, payment_method_type: 'klarna', payment_authorized_at: '2026-11-08T17:00:00Z' }, now), { minDate: w.firstDate, maxDate: '2026-12-03' }, 'a paid Klarna booking moves up to the date its payment covers');
+  assert.deepEqual(rescheduleDateBounds({ payment_status: 'pending', payment_method_type: 'klarna' }, now), { minDate: w.firstDate, maxDate: addIsoDays(w.firstDate, 6) }, 'an unfinished Klarna checkout stays inside the Klarna window');
 
   const page = read('track.html');
   assert.doesNotMatch(page, /savedCardWindow|\? 30 : 6|rsAddDays\(today, 7\)/, 'the page no longer keeps its own copy of the date rule');
@@ -75,7 +81,7 @@ console.log('PASS customer status: "finding you a new pro" until a new pro accep
   assert.match(page, /if \(note && currentBooking\.reschedule_note\) note\.textContent = currentBooking\.reschedule_note;/);
   const track = read('api/booking/track.js');
   assert.match(track, /const bounds = rescheduleDateBounds\(booking\);\n\s*return \{ slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds\.minDate, max_date: bounds\.maxDate \};/);
-  assert.match(track, /can_reschedule: RESCHEDULABLE_STATUSES\.includes\(booking\.status\) && \(rescheduleCount < MAX_RESCHEDULES \|\| easerMissedVisit\(booking\)\),/);
+  assert.match(track, /can_reschedule: RESCHEDULABLE_STATUSES\.includes\(booking\.status\)\s*&& \(rescheduleCount < MAX_RESCHEDULES \|\| easerMissedVisit\(booking\)\)\s*&&/);
   assert.match(track, /'Rescheduling is free and cancellation stays free for this booking\.'/);
 }
 console.log('PASS dates: the server decides which days a booking can move to; the page shows them and the no-show note');

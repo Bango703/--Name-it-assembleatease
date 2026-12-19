@@ -11,6 +11,9 @@
 // already exists instead of minting a new one. They are pure so the decision
 // can be tested without Supabase or Stripe.
 
+import { deriveGuestMutationToken } from '../_payment-security.js';
+import { normalizeBookingPaymentMethod } from './_payment-method.js';
+
 // How long after creation an unpaid booking is still considered the same
 // checkout attempt rather than a genuine second booking of the same slot.
 export const UNPAID_BOOKING_REUSE_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -63,6 +66,78 @@ export function isReusableBookingRow(row, { amountCents, giftCardId = null }) {
   if (Number(row.assemblecash_redeemed_cents || 0) > 0) return false;
   if (!row.stripe_payment_intent_id) return false;
   return true;
+}
+
+function phoneDigits(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);
+  return digits;
+}
+
+function itemKeys(rows) {
+  return rows
+    .map(row => [
+      String(row?.service_category || '').trim(),
+      String(row?.item_name || '').trim(),
+      Number(row?.quantity),
+      Number(row?.item_price),
+    ].join('\u0000'))
+    .sort();
+}
+
+/**
+ * May a card retry for a visit past the card window (the saved-card path in
+ * api/booking.js) take over this unfinished booking?
+ *
+ * isReusableBookingRow and the lookup already matched the email, slot,
+ * service, address and server total. The takeover keeps the stored row and
+ * its booking_items, while the confirmation, the texts and the owner email are
+ * built from THIS request. So everything else the customer could have changed
+ * between the two attempts must match as well, or the row would keep the
+ * first attempt's details under the second attempt's emails: the name, the
+ * phone (digits), the notes (trimmed), text-message consent, the service city
+ * and ZIP, and the item list (category, name, quantity, unit price; order does
+ * not matter). Anything different, or items that could not be read, answers
+ * false and the request becomes a new booking, as before the takeover existed.
+ *
+ * `rowItems` is the stored booking_items rows (null when they could not be
+ * read); `request.itemRows` is this request's rows as api/booking.js would
+ * insert them (buildBookingItemRows).
+ */
+export function savedCardRetryMatchesBooking(row, rowItems, request = {}) {
+  if (!row || !Array.isArray(rowItems) || !Array.isArray(request.itemRows)) return false;
+  if (String(row.customer_name || '').trim() !== String(request.name || '').trim()) return false;
+  const storedPhone = phoneDigits(row.customer_phone);
+  if (!storedPhone || storedPhone !== phoneDigits(request.phone)) return false;
+  if (String(row.details || '').trim() !== String(request.details || '').trim()) return false;
+  if (Boolean(row.sms_consent_at) !== (request.smsConsent === true)) return false;
+  if (String(row.service_city || '').trim().toLowerCase() !== String(request.city || '').trim().toLowerCase()) return false;
+  if (String(row.service_zip || '').trim() !== String(request.zip || '').trim()) return false;
+  const stored = itemKeys(rowItems);
+  const requested = itemKeys(request.itemRows);
+  return stored.length === requested.length && stored.every((key, index) => key === requested[index]);
+}
+
+/**
+ * The 409 for a retry whose booking's payment went through a moment ago (the
+ * Klarna app, or another tab) while the retry held the booking's financial
+ * lock. The Stripe webhook leaves a locked booking alone and Stripe does not
+ * send that event again, so nothing else would confirm it. The page confirms it
+ * through /api/booking-confirmed with this booking id and guest token, the same
+ * call a return from the payment page makes: Stripe is checked again there,
+ * the booking is confirmed, the confirmation is sent and the job is offered,
+ * once. The token is derived exactly as the normal booking response derives it.
+ */
+export function alreadyAuthorizedRetryBody(row, { email, message }) {
+  return {
+    error: message,
+    code: 'BOOKING_ALREADY_AUTHORIZED',
+    ref: row.ref,
+    bookingId: row.id,
+    paymentIntentId: row.stripe_payment_intent_id || null,
+    paymentMethodType: normalizeBookingPaymentMethod(row.payment_method_type),
+    guestMutationToken: deriveGuestMutationToken({ bookingId: row.id, ref: row.ref, email }),
+  };
 }
 
 /**

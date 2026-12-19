@@ -276,6 +276,7 @@ const commonDeps = (db) => ({
     TIME_SLOTS: reschedule.TIME_SLOTS,
     validatePublishedRescheduleSlot: reschedule.validatePublishedRescheduleSlot,
     reschedulePaymentConflict: () => null,
+    paymentOperationInFlight: (await import('../api/owner/_schedule-edit-lock.js')).paymentOperationInFlight,
     loadOpenProposal: proposals.loadOpenProposal,
     PROPOSAL_STATUS: proposals.PROPOSAL_STATUS,
   });

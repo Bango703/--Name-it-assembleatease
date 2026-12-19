@@ -6,6 +6,7 @@ import { appointmentTimestampMs, formatAppointmentDate } from '../booking/_appt-
 import { validateBookingWindowDate } from '../booking/_booking-window.js';
 import { parseServiceLocation } from '../_booking-location.js';
 import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
+import { ownerScheduleEditLock } from './_schedule-edit-lock.js';
 
 const SITE = process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com';
 
@@ -155,6 +156,15 @@ export default async function handler(req, res) {
     (date && date !== booking.date)
     || (time && time !== booking.time),
   );
+  // A held payment covers one date (a card hold ends, a Klarna payment ends).
+  // Move to a New Time (api/booking/reschedule.js) checks the new date against
+  // it and releases or keeps the hold; editing the fields here checked nothing.
+  // The rule and its sentence live in ./_schedule-edit-lock.js, which the Edit
+  // dialog renders from the bookings list, so the two cannot disagree.
+  const scheduleLock = scheduleChanged ? ownerScheduleEditLock(booking) : null;
+  if (scheduleLock) {
+    return res.status(409).json({ error: scheduleLock.message, code: scheduleLock.code });
+  }
   if (scheduleChanged && booking.rebooked_from_booking_id) {
     const nextDate = date || booking.date;
     const nextTime = time || booking.time;

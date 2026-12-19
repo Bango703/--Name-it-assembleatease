@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { formatAppointmentDate } from '../booking/_appt-date.js';
 import { getSupabase } from '../_supabase.js';
-import { captureBeforeFromIntent } from '../booking/_authorization-window.js';
+import { authorizationStamp, authorizedAtFromIntent, captureBeforeFromIntent } from '../booking/_authorization-window.js';
 import { buildStatusEmail, esc, ownerEmail, sendEmail, verifyOwner, formatAddress } from '../_email.js';
 import { validateBookingPaymentIntent } from '../booking/_pending-payment-recovery.js';
 import { dispatchBooking } from '../booking/_dispatch-internal.js';
@@ -49,7 +49,9 @@ export default async function handler(req, res) {
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
   let intent;
   try {
-    intent = await stripe.paymentIntents.retrieve(booking.stripe_payment_intent_id);
+    // latest_charge expanded: its capture_before and its creation time are
+    // what this repair records, not the time the owner pressed the button.
+    intent = await stripe.paymentIntents.retrieve(booking.stripe_payment_intent_id, { expand: ['latest_charge'] });
   } catch (stripeError) {
     console.error('[reconcile-payment-authorization] Stripe lookup failed:', stripeError?.message || stripeError);
     return res.status(502).json({ error: 'Stripe authorization could not be verified. No booking state changed.' });
@@ -70,7 +72,9 @@ export default async function handler(req, res) {
   const { data: repairedRows, error: repairError } = await sb.from('bookings').update({
     status: 'confirmed',
     payment_status: 'authorized',
-    payment_authorized_at: booking.payment_authorized_at || now,
+    // A Klarna deadline is derived from this stamp (_authorization-window.js),
+    // so a repair made days after the charge records the charge's own time.
+    payment_authorized_at: authorizationStamp(booking.payment_authorized_at, authorizedAtFromIntent(intent), now),
     authorization_capture_before: reconciledCaptureDeadline,
     confirmed_at: booking.confirmed_at || now,
     confirmed_by: 'owner_stripe_reconciliation',

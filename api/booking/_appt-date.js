@@ -152,6 +152,17 @@ export function formatSlotShort(timeStr) {
     .trim();
 }
 
+// "Wednesday, December 23": a nearby calendar date with no year, for a sentence
+// that names a last day (Klarna's window, a Klarna payment's last covered day).
+export function formatCalendarDayLong(dateStr) {
+  const parsed = parseIsoCalendarDate(dateStr);
+  if (!parsed) return String(dateStr || '');
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    weekday: 'long', month: 'long', day: 'numeric',
+  }).format(parsed);
+}
+
 export function formatAppointmentDate(dateStr) {
   const parsed = parseIsoCalendarDate(dateStr);
   if (!parsed) return String(dateStr || '');

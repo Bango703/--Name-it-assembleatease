@@ -199,8 +199,10 @@ await check('owner surfaces: a Houston booking is never called waiting for the o
   assert.match(releaseSrc, /const needsManualDispatch = !isAutomaticDispatchZip\(serviceZip, await loadAutomaticDispatchMarkets\(sb\)\);/, 'a released Houston job returns to automatic dispatch');
   const createSrc = read('api/owner/create-booking.js');
   assert.match(createSrc, /insertPayload\.needs_manual_dispatch = !isAutomaticDispatchZip\(serviceLocation\.zip, await loadAutomaticDispatchMarkets\(sb\)\);/, 'owner-created Houston jobs dispatch automatically');
-  const rebookSrc = read('api/booking/rebook-payment.js');
-  assert.match(rebookSrc, /const automaticDispatch = isAutomaticDispatchZip\(booking\.service_zip \|\| '', await loadAutomaticDispatchMarkets\(sb\)\);/);
+  // A rebooking (and any saved-card switch) decides dispatch in the one shared module.
+  assert.match(read('api/booking/rebook-payment.js'), /switchBookingToSavedCard\(/);
+  const savedCardSrc = read('api/booking/_saved-card-switch.js');
+  assert.match(savedCardSrc, /const automaticDispatch = isAutomaticDispatchZip\(booking\.service_zip \|\| '', await loadAutomaticDispatchMarkets\(sb\)\);/);
 });
 
 // ── 5. Austin and San Antonio zones and prices unchanged ────────────────────

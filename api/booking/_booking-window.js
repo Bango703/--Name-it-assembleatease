@@ -31,6 +31,31 @@ export const BOOKING_WINDOW_DAYS = 30;
 export const IMMEDIATE_AUTHORIZATION_DAYS = 2;
 export const SCHEDULED_AUTHORIZATION_LEAD_DAYS = 2;
 
+/**
+ * How far ahead Klarna is offered: today through today + this many days,
+ * counted in Chicago calendar dates. Klarna is authorized at checkout, so this
+ * is Klarna's own window and has nothing to do with the card rule above
+ * (needsScheduledAuthorization stays the CARD rule; the iOS app, setup-intent
+ * and rebook-payment read it that way).
+ *
+ * Stripe's rule: a Klarna manual-capture payment must be captured by midnight
+ * UTC of the 28th calendar day after the charge request, and it cannot be
+ * placed again without the customer. klarnaCaptureDeadlineMs in
+ * _authorization-window.js counts one day less than that, from the UTC date we
+ * recorded the payment.
+ *
+ * Headroom at 6: the latest booking is the 6-8 PM slot on today+6. Its expected
+ * completion (slot start + EXPECTED_COMPLETION_BUFFER_HOURS) is 06:00 Chicago on
+ * today+7, at most 12:00 UTC. The conservative deadline is 00:00 UTC on
+ * today+27 at the earliest. That leaves about 19.5 days for reschedules,
+ * Easer-proposed times, return visits and a late finish, none of which can
+ * place a Klarna payment again. scripts/test-klarna-payment-policy.mjs holds
+ * the arithmetic and prints the shortfall if this number rises past it.
+ *
+ * The browser gets this number only from /api/booking-config (klarna.windowDays).
+ */
+export const KLARNA_IMMEDIATE_AUTHORIZATION_DAYS = 6;
+
 export function addIsoDays(isoDate, days) {
   const parsed = parseIsoCalendarDate(isoDate);
   if (!parsed || !Number.isInteger(days)) return null;
@@ -68,4 +93,15 @@ export function needsScheduledAuthorization(date, now = new Date()) {
 
 export function scheduledAuthorizationDate(date) {
   return addIsoDays(date, -SCHEDULED_AUTHORIZATION_LEAD_DAYS);
+}
+
+/** The last Chicago date Klarna is offered for, from today. */
+export function klarnaWindowLastDate(now = new Date()) {
+  return addIsoDays(chicagoTodayIso(now), KLARNA_IMMEDIATE_AUTHORIZATION_DAYS);
+}
+
+/** True when a new Klarna payment may be taken for an appointment on this date. */
+export function klarnaDateEligible(date, now = new Date()) {
+  const result = validateBookingWindowDate(date, now);
+  return result.ok && result.requestedIso <= klarnaWindowLastDate(now);
 }

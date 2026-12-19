@@ -1,10 +1,13 @@
 import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
-import { esc } from '../_email.js';
+import { esc, ownerEmail, sendEmail } from '../_email.js';
 import { rateLimit } from '../_ratelimit.js';
 import { logActivity } from './_activity.js';
 import { sha256 } from '../_payment-security.js';
-import { BOOKING_PAYMENT_METHOD } from './_payment-method.js';
+import { BOOKING_PAYMENT_METHOD, getKlarnaEligibility } from './_payment-method.js';
+import { SCHEDULED_AUTHORIZATION_LEAD_DAYS } from './_booking-window.js';
+import { formatAppointmentDate, formatCalendarDayLong } from './_appt-date.js';
+import { prepareSavedCardSetup, savedCardSetupMatches, savesCardForRecovery, switchBookingToSavedCard } from './_saved-card-switch.js';
 import {
   buildCustomerConsentRecord,
   CUSTOMER_TERMS_VERSION,
@@ -21,7 +24,17 @@ import {
   validateBookingPaymentIntent,
 } from './_pending-payment-recovery.js';
 
-const BOOKING_SELECT = 'id, ref, source, service, date, time, amount_charged, status, payment_status, payment_method, external_platform, external_agreement_verified_at, external_payment_authorization_expires_at, dispatch_status, customer_name, customer_email, address, total_price, tax_amount, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at';
+const BOOKING_SELECT = 'id, ref, source, service, date, time, amount_charged, status, payment_status, payment_method, external_platform, external_agreement_verified_at, external_payment_authorization_expires_at, dispatch_status, customer_name, customer_email, address, total_price, tax_amount, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at, service_zip';
+
+// The SetupIntent type this page creates; savedCardSetupMatches checks it at
+// finalize, so a card saved for another flow can never finish this one.
+const RECOVERY_CARD_SETUP_TYPE = 'payment_recovery_setup';
+
+// When a saved card is checked, in the words /book uses (book.html, pinned by
+// test-hold-timing-copy against SCHEDULED_AUTHORIZATION_LEAD_DAYS). The secure
+// page and its confirmation email both say this sentence, so the customer is
+// promised one thing. test-saved-card-switch holds it to the same number.
+export const SAVED_CARD_TIMING_SENTENCE = 'We will verify it two days before your visit.';
 
 // What a customer holding a link to a booking that can no longer be paid is
 // told. Before this, a cancelled booking's link said "This page is busy for a
@@ -83,6 +96,9 @@ async function renderRecoveryPage(req, res) {
       const breakdown = formatThumbtackBreakdown(state.booking);
       return res.status(200).send(buildSimplePage('Card hold confirmed.', `Your card has a temporary hold for ${esc(breakdown.total)}. Nothing has been charged. AssembleAtEase will charge this amount after the job is marked complete.`));
     }
+    if (state.booking.payment_status === 'card_saved') {
+      return res.status(200).send(buildSimplePage('Your booking is confirmed.', `Your card is saved for booking ${esc(state.booking.ref)}. Nothing has been charged.`));
+    }
     return res.status(200).send(buildSimplePage('Your booking is already confirmed.', `Booking ${esc(state.booking.ref)} does not need another card hold.`));
   }
 
@@ -106,6 +122,8 @@ async function startRecovery(req, res) {
   if (state.alreadyConfirmed) return res.status(200).json({ confirmed: true, bookingRef: state.booking.ref });
 
   const { booking, intent, sb } = state;
+  // The card this page saved for a later visit: confirm the booking with it.
+  if (req.body?.action === 'finalize_card') return finalizeSavedCard(req, res, state);
   const thumbtackStripeFlow = booking.external_platform === 'thumbtack';
   if (thumbtackStripeFlow) {
     const consent = validateCustomerLegalConsent({
@@ -183,6 +201,7 @@ async function startRecovery(req, res) {
     });
   }
   if (intent.status === 'canceled') {
+    if (savesCardForRecovery(booking)) return sendSavedCardSetup(res, booking);
     const replacement = await createReplacementIntent({ sb, booking, deadIntent: intent });
     if (!replacement.ok) return res.status(replacement.status).json({ error: replacement.error });
     return res.status(200).json({
@@ -207,8 +226,18 @@ async function startRecovery(req, res) {
   // Stripe refuses on a Klarna payment). Klarna is offered again; a card, when
   // the customer asks for one, replaces the open payment under the lock.
   if (!paymentAcceptsCard(intent)) {
-    const wantsCard = req.body?.method === 'card' || !paymentOffersKlarna(intent);
+    // Klarna pays for visits inside its own window only (_booking-window.js).
+    // A booking moved past it, or left open until it was, finishes by card.
+    const klarnaDate = getKlarnaEligibility({ enabled: true, date: booking.date, amountCents: Number(booking.total_price) });
+    const klarnaPastWindow = paymentOffersKlarna(intent) && klarnaDate.reason === 'future_booking';
+    const notice = klarnaPastWindow
+      ? `Klarna is available for appointments through ${formatCalendarDayLong(klarnaDate.lastDate)}. Pay by card for this date.`
+      : null;
+    const wantsCard = req.body?.method === 'card' || !paymentOffersKlarna(intent) || klarnaPastWindow;
     if (wantsCard) {
+      // A visit past the card window: the card is saved now and the open
+      // payment is cancelled only when the save finishes (finalize_card).
+      if (savesCardForRecovery(booking)) return sendSavedCardSetup(res, booking, { notice });
       const switched = await createReplacementIntent({ sb, booking, deadIntent: intent, cancelOpenIntent: true });
       if (switched.alreadyAuthorized) {
         return res.status(200).json({ alreadyAuthorized: true, bookingId: booking.id, bookingRef: booking.ref });
@@ -218,6 +247,7 @@ async function startRecovery(req, res) {
         ready: true,
         replaced: true,
         method: 'card',
+        ...(notice ? { notice } : {}),
         activeJob: isActivePaymentRecoveryBooking(booking),
         publishableKey: process.env.STRIPE_PUBLISHABLE_KEY,
         clientSecret: switched.clientSecret,
@@ -242,6 +272,11 @@ async function startRecovery(req, res) {
       bookingRef: booking.ref,
     });
   }
+
+  // An open card payment for a visit past the card window is not confirmed
+  // here: the card is saved instead, and that payment is cancelled when the
+  // save finishes.
+  if (savesCardForRecovery(booking)) return sendSavedCardSetup(res, booking);
 
   return res.status(200).json({
     method: 'card',
@@ -276,7 +311,7 @@ async function loadRecoveryState({ bookingId, token, allowAlreadyConfirmed = fal
     }
   }
   if (booking.payment_recovery_token_hash) {
-    if (!hasValidPaymentRecoveryToken(booking, token)) return { ok: false, status: 410 };
+    if (!recoveryLinkTokenAccepted(booking, token)) return { ok: false, status: 410 };
   } else {
     if (!hasValidGuestPaymentToken(booking, token)) return { ok: false, status: 410 };
     const legacyHash = sha256(token);
@@ -310,7 +345,10 @@ async function loadRecoveryState({ bookingId, token, allowAlreadyConfirmed = fal
   }
 
   const fullyConfirmed = booking.status === 'confirmed' && booking.payment_status === 'authorized';
-  if (allowAlreadyConfirmed && fullyConfirmed) return { ok: true, alreadyConfirmed: true, booking, sb };
+  // A card this page (or checkout) saved for a later visit owes nothing here
+  // either; its hold is placed by the scheduled-payment job.
+  const savedCardConfirmed = booking.status === 'confirmed' && booking.payment_status === 'card_saved';
+  if (allowAlreadyConfirmed && (fullyConfirmed || savedCardConfirmed)) return { ok: true, alreadyConfirmed: true, booking, sb };
   // The shared gate deliberately excludes 'authorized', because Track and the
   // owner's send button must not offer payment on a booking that owes nothing.
   // Here we have the live intent, so we can allow the one case the gate cannot
@@ -362,6 +400,22 @@ async function loadRecoveryState({ bookingId, token, allowAlreadyConfirmed = fal
   return { ok: true, booking, intent, stripe, sb };
 }
 
+/**
+ * Does this token open the secure page for a booking that already has a
+ * recovery token? The current recovery token always does. The checkout's own
+ * guest token does too (not on a Thumbtack job, whose link is the only key):
+ * /book sends a customer back from an unfinished Klarna payment with it, and
+ * the checkout follow-up email (api/cron/checkout-followup.js, 15 minutes)
+ * replaces the recovery token. Without this, a customer who spent longer than
+ * that in Klarna came back to "This payment link is no longer available" on a
+ * booking that could still be paid. The guest token already lets her cancel
+ * or move this booking and confirm its payment (api/booking-confirmed.js).
+ */
+export function recoveryLinkTokenAccepted(booking = {}, token) {
+  if (hasValidPaymentRecoveryToken(booking, token)) return true;
+  return booking.external_platform !== 'thumbtack' && hasValidGuestPaymentToken(booking, token);
+}
+
 function isActiveWorkStatus(status) {
   return ['en_route', 'arrived', 'in_progress'].includes(String(status || ''));
 }
@@ -372,6 +426,105 @@ export function paymentAcceptsCard(intent) {
 
 export function paymentOffersKlarna(intent) {
   return (intent?.payment_method_types || []).includes('klarna');
+}
+
+async function sendSavedCardSetup(res, booking, { notice = null } = {}) {
+  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+  let setupIntent;
+  try {
+    ({ setupIntent } = await prepareSavedCardSetup(booking, {
+      stripe,
+      type: RECOVERY_CARD_SETUP_TYPE,
+      // One SetupIntent per open payment and appointment date, so a reload
+      // returns the same one instead of a second card form.
+      idempotencyKey: `recovery-card-setup-${booking.id}-${booking.stripe_payment_intent_id || 'none'}-${booking.date}`,
+      customerSource: 'payment_recovery',
+    }));
+  } catch (error) {
+    console.error('[payment-recovery] card setup could not be prepared:', error?.message || error);
+    return res.status(502).json({ error: 'We could not open the card form just now. Please try again in a moment.' });
+  }
+  return res.status(200).json({
+    ready: true,
+    method: 'card',
+    mode: 'save',
+    ...(notice ? { notice } : {}),
+    // A card saved earlier whose booking update did not finish goes straight
+    // to finalize; the customer never enters the card twice.
+    setupComplete: setupIntent.status === 'succeeded',
+    activeJob: false,
+    publishableKey: process.env.STRIPE_PUBLISHABLE_KEY,
+    clientSecret: setupIntent.client_secret,
+    setupIntentId: setupIntent.id,
+    bookingId: booking.id,
+    bookingRef: booking.ref,
+  });
+}
+
+/**
+ * The card is saved (the page confirmed the SetupIntent). Confirm the booking
+ * with it through the one saved-card switch: the open payment is cancelled
+ * under the booking's financial lock, the row becomes confirmed / card_saved,
+ * and the booking is offered to Easers. A payment the customer finished a
+ * moment ago is kept and reported back instead.
+ */
+async function finalizeSavedCard(req, res, { booking, stripe, sb }) {
+  if (booking.status !== 'pending' || booking.external_platform === 'thumbtack') {
+    return res.status(409).json({ error: 'This booking changed a moment ago. Reload this page.', code: 'SAVED_CARD_NOT_AVAILABLE' });
+  }
+  const setupIntentId = String(req.body?.setupIntentId || '').trim();
+  if (!setupIntentId.startsWith('seti_')) return res.status(400).json({ error: 'Your card was not saved. Reload this page and try again.' });
+  let setupIntent;
+  try {
+    setupIntent = await stripe.setupIntents.retrieve(setupIntentId);
+  } catch (error) {
+    console.error('[payment-recovery] SetupIntent lookup failed:', error?.message || error);
+    return res.status(502).json({ error: 'Your card could not be checked just now. Please try again in a moment.' });
+  }
+  if (!savedCardSetupMatches(setupIntent, booking, { type: RECOVERY_CARD_SETUP_TYPE })) {
+    return res.status(409).json({ error: 'This card does not match this booking. Reload this page and try again.', code: 'SAVED_CARD_SETUP_MISMATCH' });
+  }
+
+  const switched = await switchBookingToSavedCard({
+    sb,
+    stripe,
+    booking,
+    setupIntent,
+    confirmedBy: 'payment_recovery_card_setup',
+    actorName: booking.customer_name || 'Customer',
+    match: { payment_recovery_token_hash: booking.payment_recovery_token_hash },
+  });
+  if (switched.alreadyPaid) {
+    return res.status(200).json({ alreadyAuthorized: true, bookingId: booking.id, bookingRef: booking.ref });
+  }
+  if (!switched.ok) return res.status(switched.status || 409).json({ error: switched.error, code: switched.code });
+  if (!switched.alreadyFinalized) await sendSavedCardEmails(booking, switched);
+  return res.status(200).json({ confirmed: true, savedCard: true, bookingId: booking.id, bookingRef: booking.ref });
+}
+
+async function sendSavedCardEmails(booking, { automaticDispatch }) {
+  const firstName = String(booking.customer_name || '').trim().split(/\s+/)[0] || 'there';
+  const when = `${formatAppointmentDate(booking.date)}${booking.time ? `, ${booking.time}` : ''}`;
+  const total = formatMoney(booking.total_price);
+  const results = await Promise.all([
+    sendEmail({
+      to: booking.customer_email,
+      subject: `Your booking is confirmed - ${booking.ref}`,
+      replyTo: ownerEmail(),
+      html: `<p>Hi ${esc(firstName)},</p><p>Your ${esc(booking.service)} on <strong>${esc(when)}</strong> is confirmed.</p><p>Your card is saved. Nothing has been charged. ${esc(SAVED_CARD_TIMING_SENTENCE)} Payment is processed only after the job is complete.</p><p>Booking reference: <strong>${esc(booking.ref)}</strong></p>`,
+      meta: { bookingId: booking.id, notificationType: 'booking_confirmed', recipientType: 'customer' },
+    }),
+    sendEmail({
+      to: ownerEmail(),
+      subject: `Booking confirmed with a saved card - ${booking.ref}`,
+      replyTo: booking.customer_email,
+      html: `<p><strong>${esc(booking.ref)}</strong> (${esc(booking.service)}, ${esc(when)}) was finished on the secure payment page with a saved card. Any unfinished payment on it was cancelled.</p><p>The ${esc(total)} authorization runs ${SCHEDULED_AUTHORIZATION_LEAD_DAYS} days before the visit. ${automaticDispatch ? 'Offers went to Easers.' : 'Assign an Easer from the dashboard.'}</p>`,
+      meta: { bookingId: booking.id, notificationType: 'booking_confirmed', recipientType: 'owner' },
+    }),
+  ]).catch(error => [{ ok: false, error: error?.message || String(error) }]);
+  for (const result of results) {
+    if (!result?.ok) console.error('[payment-recovery] saved-card email failed:', result?.error || result?.reason || 'unknown');
+  }
 }
 
 async function createReplacementIntent({ sb, booking, deadIntent, cancelOpenIntent = false }) {
@@ -589,7 +742,7 @@ function buildRecoveryPage({ booking, token, thumbtack = false }) {
   const buttonLabel = thumbtack ? 'Authorize card hold' : 'Submit payment details';
   const title = thumbtack ? 'Secure your booking' : 'Continue your secure booking';
   const lead = thumbtack ? 'Payment is processed by AssembleAtEase. Your Easer does not collect payment.' : '';
-  const script = `<script>const bookingId=${bookingIdJson};const token=${tokenJson};const thumbtack=${thumbtack ? 'true' : 'false'};const button=document.getElementById('continue');const msg=document.getElementById('msg');const consent=document.getElementById('consent');const useCard=document.getElementById('use-card');let stripe;let card;let startData;let prepared=false;let preparing=false;let klarna=false;const query=new URLSearchParams(location.search);const returned=query.has('payment_intent')||query.has('redirect_status')?(query.get('redirect_status')||'unknown'):'';const pageUrl=location.origin+location.pathname+'?bookingId='+encodeURIComponent(bookingId)+'&token='+encodeURIComponent(token);function mountCard(){klarna=false;document.getElementById('card').style.display='';if(!card){card=stripe.elements().create('card');card.mount('#card');}prepared=true;useCard.style.display='none';button.textContent=thumbtack?'Authorize card hold':'Submit payment details';button.disabled=false;msg.textContent='Enter your card details.';}function klarnaMode(){klarna=true;prepared=true;document.getElementById('card').style.display='none';button.textContent='Continue with Klarna';button.disabled=false;useCard.style.display='';msg.textContent=startData.klarnaDeclined?'Klarna did not approve this payment. You can pay by card instead.':'Finish with Klarna, or pay by card instead.';}async function switchToCard(){useCard.disabled=true;button.disabled=true;msg.textContent='Preparing card payment...';try{const response=await fetch('/api/booking/payment-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId,token,method:'card'})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Card payment could not be prepared.');if(data.alreadyAuthorized){msg.textContent='Your payment is already in place. Checking the booking...';await finishConfirmation();return;}startData=data;mountCard();}catch(error){msg.textContent=error.message;button.disabled=false;}finally{useCard.disabled=false;}}useCard.onclick=switchToCard;const termsVersion='${CUSTOMER_TERMS_VERSION}';const privacyNoticeVersion='${PRIVACY_NOTICE_VERSION}';async function finishConfirmation(){const body={bookingId};body[thumbtack?'paymentRecoveryToken':'guestMutationToken']=token;const response=await fetch('/api/booking-confirmed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error||'Your payment went through, but the booking record could not be updated. Contact AssembleAtEase before trying again.');msg.textContent=thumbtack?'Card hold confirmed. Nothing was charged today. This amount will be charged after the job is marked complete.':'Booking confirmed. You will receive your booking confirmation by email.';button.style.display='none';if(card)document.getElementById('card').style.display='none';}async function start(){if(preparing||prepared)return;preparing=true;try{const payload={bookingId,token};if(thumbtack){payload.termsAccepted=true;payload.termsVersion=termsVersion;payload.privacyNoticeVersion=privacyNoticeVersion;}const response=await fetch('/api/booking/payment-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});startData=await response.json();if(!response.ok)throw new Error(startData.error||'Secure payment could not be loaded.');if(startData.alreadyAuthorized){msg.textContent='Your card hold is already in place. Checking the booking record...';await finishConfirmation();return;}if(!startData.clientSecret)throw new Error('Secure payment could not be prepared. Contact AssembleAtEase.');stripe=Stripe(startData.publishableKey);if(startData.method==='klarna'){klarnaMode();return;}mountCard();}catch(error){msg.textContent=error.message;button.disabled=true;}finally{preparing=false;}}if(thumbtack){button.disabled=true;consent.addEventListener('change',function(){if(consent.checked){if(!prepared&&!preparing){msg.textContent='Preparing secure card entry...';start();}else if(prepared){button.disabled=false;msg.textContent='Enter your card details.';}}else{button.disabled=true;msg.textContent='Review and accept the payment terms to continue.';}});}else if(returned&&returned!=='failed'){button.disabled=true;msg.textContent='Checking your payment...';finishConfirmation().catch(function(){start();});}else{start();}button.onclick=async()=>{if(klarna){button.disabled=true;msg.textContent='Opening Klarna...';const opened=await stripe.confirmKlarnaPayment(startData.clientSecret,{payment_method:{billing_details:startData.billing},return_url:pageUrl});if(opened.error){msg.textContent=opened.error.message;button.disabled=false;}return;}if(thumbtack&&!consent.checked){msg.textContent='Review and accept the payment terms to continue.';return;}button.disabled=true;msg.textContent=thumbtack?'Requesting a temporary card hold...':'Submitting securely...';try{const result=await stripe.confirmCardPayment(startData.clientSecret,{payment_method:{card}});if(result.error)throw new Error(result.error.message);if(!result.paymentIntent||result.paymentIntent.status!=='requires_capture')throw new Error('The card hold was not confirmed. Do not try again; contact AssembleAtEase at (979) 232-5139 so we can check the payment.');msg.textContent='Card hold confirmed. Updating the booking...';await finishConfirmation();}catch(error){msg.textContent=error.message;button.disabled=false;}};</script>`;
+  const script = `<script>const bookingId=${bookingIdJson};const token=${tokenJson};const thumbtack=${thumbtack ? 'true' : 'false'};const button=document.getElementById('continue');const msg=document.getElementById('msg');const consent=document.getElementById('consent');const useCard=document.getElementById('use-card');let stripe;let card;let startData;let prepared=false;let preparing=false;let klarna=false;let saveMode=false;const query=new URLSearchParams(location.search);const returned=query.has('payment_intent')||query.has('redirect_status')?(query.get('redirect_status')||'unknown'):'';const pageUrl=location.origin+location.pathname+'?bookingId='+encodeURIComponent(bookingId)+'&token='+encodeURIComponent(token);function mountCard(){klarna=false;saveMode=!!(startData&&startData.mode==='save');document.getElementById('card').style.display='';if(!card){card=stripe.elements().create('card');card.mount('#card');}prepared=true;useCard.style.display='none';button.textContent=saveMode?'Save card':(thumbtack?'Authorize card hold':'Submit payment details');button.disabled=false;msg.textContent=(startData&&startData.notice?startData.notice+' ':'')+(saveMode?${jsonForScript(`Save your card without a charge or temporary hold. ${SAVED_CARD_TIMING_SENTENCE}`)}:'Enter your card details.');}function showSavedDone(){msg.textContent='Booking confirmed. Nothing was charged. You will receive your booking confirmation by email.';button.style.display='none';useCard.style.display='none';document.getElementById('card').style.display='none';}async function finishSavedCard(){msg.textContent='Card saved. Updating your booking...';const response=await fetch('/api/booking/payment-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId,token,action:'finalize_card',setupIntentId:startData.setupIntentId})});const data=await response.json();if(data.alreadyAuthorized){msg.textContent='Your payment is already in place. Checking the booking...';await finishConfirmation();return;}if(!response.ok)throw new Error(data.error||'Your card is saved, but the booking could not be updated. Reload this page and do not enter the card again.');showSavedDone();}function klarnaMode(){klarna=true;prepared=true;document.getElementById('card').style.display='none';button.textContent='Continue with Klarna';button.disabled=false;useCard.style.display='';msg.textContent=startData.klarnaDeclined?'Klarna did not approve this payment. You can pay by card instead.':'Finish with Klarna, or pay by card instead.';}async function switchToCard(){useCard.disabled=true;button.disabled=true;msg.textContent='Preparing card payment...';try{const response=await fetch('/api/booking/payment-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId,token,method:'card'})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Card payment could not be prepared.');if(data.alreadyAuthorized){msg.textContent='Your payment is already in place. Checking the booking...';await finishConfirmation();return;}startData=data;if(data.mode==='save'&&data.setupComplete){useCard.style.display='none';await finishSavedCard();return;}mountCard();}catch(error){msg.textContent=error.message;button.disabled=false;}finally{useCard.disabled=false;}}useCard.onclick=switchToCard;const termsVersion='${CUSTOMER_TERMS_VERSION}';const privacyNoticeVersion='${PRIVACY_NOTICE_VERSION}';async function finishConfirmation(){const body={bookingId};body[thumbtack?'paymentRecoveryToken':'guestMutationToken']=token;const response=await fetch('/api/booking-confirmed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error||'Your payment is in place, but the booking record could not be updated. Contact AssembleAtEase before trying again.');msg.textContent=thumbtack?'Card hold confirmed. Nothing was charged today. This amount will be charged after the job is marked complete.':'Booking confirmed. You will receive your booking confirmation by email.';button.style.display='none';if(card)document.getElementById('card').style.display='none';}async function start(){if(preparing||prepared)return;preparing=true;try{const payload={bookingId,token};if(thumbtack){payload.termsAccepted=true;payload.termsVersion=termsVersion;payload.privacyNoticeVersion=privacyNoticeVersion;}const response=await fetch('/api/booking/payment-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});startData=await response.json();if(!response.ok)throw new Error(startData.error||'Secure payment could not be loaded.');if(startData.alreadyAuthorized){msg.textContent='Your card hold is already in place. Checking the booking record...';await finishConfirmation();return;}if(startData.confirmed){msg.textContent='Your booking is already confirmed.';button.style.display='none';return;}if(!startData.clientSecret)throw new Error('Secure payment could not be prepared. Contact AssembleAtEase.');stripe=Stripe(startData.publishableKey);if(startData.method==='klarna'){klarnaMode();return;}if(startData.mode==='save'&&startData.setupComplete){await finishSavedCard();return;}mountCard();}catch(error){msg.textContent=error.message;button.disabled=true;}finally{preparing=false;}}if(thumbtack){button.disabled=true;consent.addEventListener('change',function(){if(consent.checked){if(!prepared&&!preparing){msg.textContent='Preparing secure card entry...';start();}else if(prepared){button.disabled=false;msg.textContent='Enter your card details.';}}else{button.disabled=true;msg.textContent='Review and accept the payment terms to continue.';}});}else if(returned&&returned!=='failed'){button.disabled=true;msg.textContent='Checking your payment...';finishConfirmation().catch(function(){start();});}else{start();}button.onclick=async()=>{if(klarna){button.disabled=true;msg.textContent='Opening Klarna...';const opened=await stripe.confirmKlarnaPayment(startData.clientSecret,{payment_method:{billing_details:startData.billing},return_url:pageUrl});if(opened.error){msg.textContent=opened.error.message;button.disabled=false;}return;}if(thumbtack&&!consent.checked){msg.textContent='Review and accept the payment terms to continue.';return;}if(saveMode){button.disabled=true;msg.textContent='Saving your card...';try{const saved=await stripe.confirmCardSetup(startData.clientSecret,{payment_method:{card}});if(saved.error){const already=saved.error.setup_intent;if(already&&already.status==='succeeded'){await finishSavedCard();return;}throw new Error(saved.error.message);}if(!saved.setupIntent||saved.setupIntent.status!=='succeeded')throw new Error('Your card was not saved. Please try again.');await finishSavedCard();}catch(error){msg.textContent=error.message;button.disabled=false;}return;}button.disabled=true;msg.textContent=thumbtack?'Requesting a temporary card hold...':'Submitting securely...';try{const result=await stripe.confirmCardPayment(startData.clientSecret,{payment_method:{card}});if(result.error)throw new Error(result.error.message);if(!result.paymentIntent||result.paymentIntent.status!=='requires_capture')throw new Error('The card hold was not confirmed. Do not try again; contact AssembleAtEase at (979) 232-5139 so we can check the payment.');msg.textContent='Card hold confirmed. Updating the booking...';await finishConfirmation();}catch(error){msg.textContent=error.message;button.disabled=false;}};</script>`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} - AssembleAtEase</title><script src="https://js.stripe.com/v3/"></script><style>body{margin:0;background:#f4f4f5;color:#18181b;font-family:Arial,sans-serif}.card{max-width:560px;margin:40px auto;background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:28px}.summary{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 16px;margin:18px 0}.row{display:flex;justify-content:space-between;gap:16px;padding:5px 0}.total-row{border-top:1px solid #e2e8f0;margin-top:6px;padding-top:11px}.total{font-size:20px;font-weight:800}.terms{font-size:13px;line-height:1.6;color:#52525b;margin:18px 0}.terms p{margin:0 0 12px}.stripe-box{border:1px solid #d4d4d8;border-radius:8px;padding:14px}.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:8px;background:#00BFFF;color:#fff;font-size:16px;font-weight:800;cursor:pointer}.btn:disabled{opacity:.55}.btn-alt{background:#fff;color:#0099CC;border:1px solid #00BFFF}.msg{font-size:14px;line-height:1.6;margin-top:14px;color:#52525b}</style></head><body><main class="card"><h1>${title}</h1><p>Booking <strong>${esc(booking.ref)}</strong> for ${esc(booking.service)}</p>${lead ? `<p>${lead}</p>` : ''}<div class="summary">${summary}</div>${consentHtml}<div id="card" class="stripe-box"></div><button class="btn" id="continue" disabled>${buttonLabel}</button><button class="btn btn-alt" id="use-card" type="button" style="display:none">Pay by card instead</button><p class="msg" id="msg">${thumbtack ? 'Review the payment details and authorization terms to continue.' : 'Loading secure payment...'}</p></main>${script}</body></html>`;
 }
 

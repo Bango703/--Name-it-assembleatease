@@ -11,6 +11,7 @@ import {
 } from '../_source-of-truth.js';
 import { describeBookingStage } from './_booking-stage.js';
 import { bookingHasPaymentActivity } from './_cancellation-stripe-truth.js';
+import { ownerCanMoveAppointment, ownerCanUpdateReturnVisit, ownerScheduleEditLock } from '../owner/_schedule-edit-lock.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -380,6 +381,14 @@ export default async function handler(req, res) {
       });
     }
   }
+
+  // Whether Move to a New Time is offered, and the Edit dialog's date and time
+  // lock that names it, decided here (owner/index.html renders both).
+  (data || []).forEach(booking => {
+    booking.owner_can_move = ownerCanMoveAppointment(booking);
+    booking.owner_can_update_return_visit = ownerCanUpdateReturnVisit(booking);
+    booking.schedule_edit_lock = ownerScheduleEditLock(booking);
+  });
 
   return res.status(200).json({ bookings: data || [], count });
 }

@@ -5,11 +5,12 @@ import { sendSms } from '../_sms.js';
 import { guestManageUrl } from '../_payment-security.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { requireAssignedWorkEaser, respondWithEaserAccessError } from '../_easer-access.js';
-import { appointmentTimestampMs, formatAppointmentDate, formatAppointmentDateShort, formatSlotShort } from './_appt-date.js';
+import { appointmentTimestampMs, formatAppointmentDate, formatAppointmentDateShort, formatCalendarDayLong, formatSlotShort } from './_appt-date.js';
 import { validateBookingWindowDate, BOOKING_WINDOW_DAYS } from './_booking-window.js';
 import { customerBookingAccess, usesCustomerAccount } from './_customer-access.js';
 import { logActivity } from './_activity.js';
 import { TIME_SLOTS, validatePublishedRescheduleSlot, reschedulePaymentConflict } from './reschedule.js';
+import { paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
 import { loadOpenProposal, PROPOSAL_STATUS } from './_time-proposals.js';
 import { notifyCustomerApp } from '../_customer-push.js';
 
@@ -46,7 +47,7 @@ export default async function handler(req, res) {
   const user = access.user;
 
   const { data: booking, error } = await sb.from('bookings')
-    .select('id, ref, service, status, date, time, payment_status, payment_method_type, total_price, stripe_payment_intent_id, stripe_customer_id, stripe_payment_method_id, stripe_deposit_intent_id, assembler_id, assembler_name, assembler_accepted_at, customer_name, customer_email, customer_phone, sms_consent_at, sms_opted_out_at, guest_mutation_token_hash')
+    .select('id, ref, service, status, date, time, payment_status, payment_method_type, payment_authorized_at, authorization_capture_before, total_price, stripe_payment_intent_id, stripe_customer_id, stripe_payment_method_id, stripe_deposit_intent_id, assembler_id, assembler_name, assembler_accepted_at, customer_name, customer_email, customer_phone, sms_consent_at, sms_opted_out_at, guest_mutation_token_hash, financial_operation_key, financial_operation_type, financial_operation_started_at')
     .eq('id', bookingId).maybeSingle();
   if (error) return res.status(503).json({ error: 'The job could not be loaded. Try again.' });
   if (!booking || booking.assembler_id !== user.id || !booking.assembler_accepted_at) {
@@ -91,7 +92,15 @@ export default async function handler(req, res) {
   if (date === booking.date && slot.normalizedTime === String(booking.time || '').trim().replace(/\s*[-–—]\s*/g, ' - ')) {
     return res.status(400).json({ error: 'That is the time already booked.' });
   }
-  if (reschedulePaymentConflict(booking, date)) {
+  const paymentConflict = reschedulePaymentConflict(booking, date, slot.normalizedTime);
+  if (paymentConflict?.code === 'KLARNA_PAYMENT_ENDS_BEFORE_DATE' && paymentConflict.lastDate) {
+    return res.status(409).json({
+      error: `This customer's payment covers appointments through ${formatCalendarDayLong(paymentConflict.lastDate)}. Propose a time on or before then.`,
+      code: paymentConflict.code,
+      lastDate: paymentConflict.lastDate,
+    });
+  }
+  if (paymentConflict) {
     return res.status(409).json({ error: 'That date needs AssembleAtEase to move the payment. Use Get help on this job.', code: 'PAYMENT_RESCHEDULE_ASSISTANCE_REQUIRED' });
   }
   const note = String(req.body?.note || '').trim().slice(0, 300) || null;
@@ -159,6 +168,9 @@ export default async function handler(req, res) {
  */
 function proposalBlocked(booking) {
   if (booking.status !== BOOKING_STATUS.CONFIRMED) return 'The time can only change before you start travel.';
+  // The customer could not accept it: api/booking/reschedule.js refuses a
+  // move while a payment step is running.
+  if (paymentOperationInFlight(booking)) return 'A payment step on this job is still open. Contact us to change the time.';
   return null;
 }
 
