@@ -198,7 +198,7 @@ assert.match(completionApi, /Status today[\s\S]{0,240}Pending/);
 // And it must say WHEN. "Pending" with no timeframe was the Easer's first
 // question after every job; the hold is a real number, so quote it.
 assert.match(completionApi, /\$\{PAYOUT_HOLD_HOURS\} hours after completion/);
-assert.match(completionApi, /We email you when it is sent/);
+assert.match(completionApi, /We will email you as soon as it is sent/);
 // It is a fragment so it inherits the shared frame. A full document would skip
 // it, which is how this email ended up with no logo and no footer.
 {

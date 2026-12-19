@@ -61,7 +61,7 @@ for (const plain of [
   'Your Easer is on the way.',
   'We placed a hold on your card. Nothing has been taken.',
   'Cancelling now carries the reschedule cancellation fee.',
-  'We email you when it is sent.',
+  'We will email you as soon as it is sent.',
 ]) {
   assert.deepEqual(findJustifyingCopy(plain), [], `false positive on plain copy: ${plain}`);
 }

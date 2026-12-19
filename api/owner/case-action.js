@@ -1,6 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { buildStatusEmail, derivePreheader, esc, sendEmail, verifyOwner } from '../_email.js';
-import { normalizePersonName } from '../_person-name.js';
+import { greetingFirstName } from '../_person-name.js';
 import {
   appendOperationCaseEvent,
   availableOperationCaseActions,
@@ -311,9 +311,7 @@ export function caseMessageHtml(message) {
 }
 
 function greetingName(recipient) {
-  const first = normalizePersonName(recipient?.name).split(' ')[0] || '';
-  if (!/\p{L}/u.test(first) || /^(customer|easer)$/i.test(first) || first.includes('@')) return '';
-  return first;
+  return greetingFirstName(recipient?.name, '');
 }
 
 // A single booking link in the update becomes the email's button. With two or
