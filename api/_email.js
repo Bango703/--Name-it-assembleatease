@@ -464,7 +464,7 @@ const EMAIL_HEADER = `  <table width="100%" cellpadding="0" cellspacing="0" styl
 function emailFooter(recipientType, contactEmail = SUPPORT_EMAIL, hasOwnUnsubscribe = false) {
   const optOut = recipientType === 'owner' || hasOwnUnsubscribe
     ? ''
-    : `\n    <p style="margin:0;font-size:10px;color:#c4c4c4">This is a transactional email related to your booking. To opt out of non-essential emails, <a href="${SITE}/contact?subject=Email+Preferences" style="color:#a1a1aa;text-decoration:underline">contact us here</a>.</p>`;
+    : `\n    <p style="margin:0;font-size:10px;color:#c4c4c4">This is a transactional email from AssembleAtEase. To opt out of non-essential emails, <a href="${SITE}/contact?subject=Email+Preferences" style="color:#a1a1aa;text-decoration:underline">contact us here</a>.</p>`;
   return `  <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:20px 24px;text-align:center">
     <img src="${LOGO}" alt="AssembleAtEase" width="28" height="28" style="border-radius:50%;display:inline-block"/>
     <p style="margin:8px 0 4px;font-size:12px;font-weight:600;color:#71717a">AssembleAtEase</p>
@@ -505,6 +505,9 @@ export function htmlToText(html) {
   return String(html || '')
     .replace(/<head[\s\S]*?<\/head>/gi, '')
     .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '')
+    // The hidden inbox preview line is not part of the letter; left in, it
+    // repeats the first sentence at the top of the text copy.
+    .replace(/<div\b[^>]*display:none[^>]*>[\s\S]*?<\/div>/gi, '')
     .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
       const text = label.replace(/<[^>]+>/g, '').trim();
       const url = href.replace(/^mailto:/i, '');
@@ -512,6 +515,8 @@ export function htmlToText(html) {
       return text === url ? text : `${text} (${url})`;
     })
     .replace(/<br\s*\/?>/gi, '\n')
+    // Table cells side by side ("Reference" | "Status") stay apart.
+    .replace(/<\/t[dh]>/gi, '  ')
     .replace(/<\/(p|div|tr|h[1-6]|li|table)>/gi, '\n')
     .replace(/<li\b[^>]*>/gi, '- ')
     .replace(/<[^>]+>/g, '')
