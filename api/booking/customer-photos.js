@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { verifyOwner } from '../_email.js';
 import { requireAssignedWorkEaser, respondWithEaserAccessError } from '../_easer-access.js';
 import { customerBookingAccess, usesCustomerAccount } from './_customer-access.js';
@@ -61,8 +61,11 @@ async function signedPhotos(sb, bookingId) {
 
 export default async function handler(req, res) {
   if (!['GET', 'POST'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
-  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!(await rateLimit(ip, req.method === 'GET' ? 'booking_read' : 'booking'))) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+  const ip = clientIp(req);
+  const target = req.method === 'GET' ? null : String(req.body?.ref || '').trim().toUpperCase();
+  if (!(await limitOrRespond(req, res, [req.method === 'GET'
+    ? { type: 'booking_read', key: ip }
+    : { type: 'booking_change', key: `${ip}:${target}` }], { route: '/api/booking/customer-photos' }))) return;
   const sb = getSupabase();
 
   if (req.method === 'GET') {

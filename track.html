@@ -367,7 +367,7 @@
       <!-- Price -->
       <div class="booking-card-price">
         <div class="booking-total-row">
-          <span class="price-label" id="bPriceLabel">Booking Total</span>
+          <span class="price-label" id="bPriceLabel">Total</span>
           <span class="price-value" id="bPrice"></span>
         </div>
         <div id="priceBreakdown" class="price-breakdown" style="display:none"></div>
@@ -461,7 +461,7 @@ function formatUsdCents(value){
     var btn=el('acReqBtn'); btn.disabled=true; var old=btn.textContent; btn.textContent='Sending…';
     try{
       var r=await fetch('/api/assemblecash/request-code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email})});
-      if(r.status===429){ err.textContent='Too many requests. Please wait a few minutes and try again.'; }
+      if(!r.ok){ var d=await r.json().catch(function(){return null;}); err.textContent=(d && d.error) || (r.status === 429 ? 'Please try again in a few minutes.' : 'We could not send a code. Try again.'); }
       else { el('acStepEmail').style.display='none'; el('acStepCode').style.display=''; el('ac-code').focus(); }
     }catch(e){ err.textContent='Could not send a code right now. Please try again.'; }
     btn.disabled=false; btn.textContent=old;
@@ -754,7 +754,7 @@ async function tcRequestCode() {
   const btn = document.getElementById('tcReqBtn'); btn.disabled = true; const old = btn.textContent; btn.textContent = 'Sending…';
   try {
     const r = await fetch('/api/track/request-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email }) });
-    if (r.status === 429) { err.textContent = 'Too many requests. Please wait a few minutes and try again.'; }
+    if (!r.ok) { const d = await r.json().catch(() => null); err.textContent = (d && d.error) || (r.status === 429 ? 'Please try again in a few minutes.' : 'We could not send a code. Try again.'); }
     else {
       document.getElementById('tcStepEmail').style.display = 'none';
       document.getElementById('tcStepCode').style.display = '';
@@ -881,7 +881,7 @@ function renderBooking(b) {
   }
   // The price breakdown comes worked out from the server
   // (api/booking/_customer-payment-summary.js), the same one the app shows.
-  var summary = b.payment_summary || { total_label: 'Booking Total', total_cents: 0, rows: [], note: null };
+  var summary = b.payment_summary || { total_label: 'Total', total_cents: 0, rows: [], note: null };
   document.getElementById('bPriceLabel').textContent = summary.total_label;
   document.getElementById('bPrice').textContent    = summary.total_cents ? formatUsdCents(summary.total_cents) : '—';
   (function(){
@@ -1426,7 +1426,7 @@ async function confirmCancel() {
     document.getElementById('cancelResultDesc').textContent   =
       (data.customerMessage || (data.feeCaptured > 0
         ? 'A cancellation fee of ' + formatUsdCents(data.feeCaptured) + ' was charged.'
-        : 'Your booking is cancelled.')) + ' A confirmation email is on its way.';
+        : 'Nothing was charged.')) + ' A confirmation email is on its way.';
     resultEl.style.display = 'block';
 
     // Update booking card badge

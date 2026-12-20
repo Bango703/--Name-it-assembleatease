@@ -36,7 +36,7 @@ console.log('PASS fee rule: an owner-confirmed Easer no-show makes cancelling fr
   assert.equal(policy.feeCents, 0);
   assert.notEqual(evaluateCancellationPolicy(booking, { nowMs: Date.now() }).policy.feeCents, 0, 'the same booking without the no-show still has a fee');
   assert.ok(CANCELLATION_REASONS.includes('easer_no_show'));
-  assert.equal(customerCancellationMessage(policy), 'Cancellation is free for this booking.');
+  assert.equal(customerCancellationMessage(policy), 'Cancelling is free.');
   assert.equal(cancellationFeeSummary({ policy }).text, 'No fee charged: the assigned Easer did not show for this job.');
 }
 console.log('PASS policy: customer cancel, guest cancel and the tracking preview all see the waiver, in words for both');
@@ -80,7 +80,7 @@ console.log('PASS customer status: "finding you a new pro" until a new pro accep
   assert.match(page, /if \(options && options\.min_date && options\.max_date\) return \{ min: options\.min_date, max: options\.max_date \};/);
   assert.match(page, /if \(note && currentBooking\.reschedule_note\) note\.textContent = currentBooking\.reschedule_note;/);
   const track = read('api/booking/track.js');
-  assert.match(track, /const bounds = rescheduleDateBounds\(booking\);\n\s*return \{ slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds\.minDate, max_date: bounds\.maxDate \};/);
+  assert.match(track, /const bounds = rescheduleDateBounds\(booking\);\n\s*return \{ slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds\.minDate, max_date: bounds\.maxDate, \.\.\.todayRescheduleOptions\(\) \};/);
   assert.match(track, /can_reschedule: RESCHEDULABLE_STATUSES\.includes\(booking\.status\)\s*&& \(rescheduleCount < MAX_RESCHEDULES \|\| easerMissedVisit\(booking\)\)\s*&&/);
   assert.match(track, /'Rescheduling is free and cancellation stays free for this booking\.'/);
 }

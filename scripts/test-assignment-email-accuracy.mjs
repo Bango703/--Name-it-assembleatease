@@ -98,7 +98,8 @@ for (const rel of ['api/booking.js', 'api/booking-confirmed.js', 'api/assembler/
   const src = await read(rel);
   assert.doesNotMatch(src, /because a pro has already reserved the time|since a pro has reserved the time/,
     `${rel} must not assert a pro reserved the time — no fee applies until one accepts`);
-  assert.match(src, /CANCELLATION_POLICY\.freeWindowHours/,
+  // The terms come from the policy, through the one sentence builder since 2026-12-20.
+  assert.match(src, /CANCELLATION_POLICY\.freeWindowHours|customerCancellationTerms\(\)/,
     `${rel} must quote the cancellation window, not restate the number`);
   assert.doesNotMatch(src, /Cancel at least 24 hours/,
     `${rel} must not pin the window — it drifts the moment the policy changes`);

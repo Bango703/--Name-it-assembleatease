@@ -89,12 +89,12 @@ const req = (jwt) => ({ headers: jwt ? { authorization: 'Bearer ' + jwt } : {} }
   assert.doesNotMatch(list, /assembler_name: assemblerMap/, 'no full name before acceptance');
   assert.doesNotMatch(list, /\.\.\.b,/, 'the list returns named fields, not the whole row');
   assert.match(read('api/booking/track.js'), /const customerStatus = customerStatusLabel\(booking\);/, 'the booking page and the list share the words');
-  assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1' }).label, 'Matching you with a service pro');
+  assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1' }).label, 'Booked');
   assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1', assembler_accepted_at: 'x', assembler_name: 'Pat Doe', date: '2026-10-20', time: '10:00 AM - 12:00 PM' }).label, 'Pat is confirmed for your job');
   assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1', assembler_accepted_at: 'x', assembler_name: 'Pat Doe', date: '2026-10-20', time: '10:00 AM - 12:00 PM' }).detail, 'Arriving Tue, Oct 20, between 10:00 AM and 12:00 PM.', 'the whole booked window, never only its start');
   assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1', assembler_accepted_at: 'x', assembler_name: 'Pat Doe', date: '2026-10-20', time: '9:00 AM' }).detail, 'Arriving Tue, Oct 20 at 9:00 AM.');
   const track = read('api/booking/track.js');
-  assert.match(track, /reschedule_options: \(\(\) => \{\s*const bounds = rescheduleDateBounds\(booking\);\s*return \{ slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds\.minDate, max_date: bounds\.maxDate \};/, 'reschedule times and dates come from the rule reschedule.js enforces');
+  assert.match(track, /reschedule_options: \(\(\) => \{\s*const bounds = rescheduleDateBounds\(booking\);\s*return \{ slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds\.minDate, max_date: bounds\.maxDate, \.\.\.todayRescheduleOptions\(\) \};/, 'reschedule times and dates come from the rule reschedule.js enforces');
   assert.match(track, /loadBookingItems\(booking\.id, \{ sb, includePricing: true \}\)/, 'the customer sees what they booked, with their prices');
 }
 
@@ -105,7 +105,8 @@ const req = (jwt) => ({ headers: jwt ? { authorization: 'Bearer ' + jwt } : {} }
     .replace(/^import\s[\s\S]*?from\s+['"][^'"]+['"];\r?\n/gm, '')
     .replace(/export default async function/, 'async function')
     .replace(/export async function /g, 'async function ')
-    .replace(/export function /g, 'function ');
+    .replace(/export function /g, 'function ')
+    .replace(/export const /g, 'const ');
 
   const codes = new Map();
   const sentEmails = [];
@@ -133,12 +134,13 @@ const req = (jwt) => ({ headers: jwt ? { authorization: 'Bearer ' + jwt } : {} }
     ownerEmail: () => 'owner@example.com',
     esc: (s) => String(s),
     EMAIL_SIGN_OFF_SLOT,
-    rateLimit: async () => true,
-    rateLimitKey: async () => true,
+    limitCodeSend: async () => 'send',
+    limitCodeVerify: async () => true,
     isValidPromoEmail: (e) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(e),
     normalizeEmail: (e) => String(e || '').trim().toLowerCase(),
     generateAndStoreCode: async (_sb, email, purpose) => { codes.set(email + purpose, '123456'); return '123456'; },
-    verifyCode: async (_sb, email, code, purpose) => codes.get(email + purpose) === code,
+    checkCode: async (_sb, email, code, purpose) => (codes.get(email + purpose) === code ? { ok: true } : { ok: false, reason: 'mismatch' }),
+    CODE_PROBLEM: { mismatch: 'That code is not right. Check the email and enter it again.', expired: 'That code has expired. Request a new one.', locked: 'Request a new code.', none: 'Request a new code.' },
     ASSEMBLECASH: { CODE_TTL_MIN: 10 },
     fetch: async (_url, init) => {
       const body = JSON.parse(init.body);

@@ -159,7 +159,7 @@ const METRO_SERVICE_GUIDES = {
       // No customer identity, private media or association with gallery images.
       completedWork: 'Completed outdoor assembly work in the Houston area includes a Spring appointment.',
       summary: 'Plan a Houston outdoor assembly visit with the model, full package count, finished dimensions, and a photo of the intended work area. List each playset, swing set, or trampoline separately so the request describes the complete kit. Include the manufacturer clearances and base requirements before choosing the position.',
-      preparation: 'Share the gate opening, path from the delivered boxes, surface, and any unfinished site preparation. For a gazebo, shed, or outdoor furniture kit, include anchoring instructions and the location of the prepared base. Mention an existing structure, missing parts, or repair work in a custom-quote request. Appointment availability is confirmed for the service address and complete scope.',
+      preparation: 'Share the gate opening, path from the delivered boxes, surface, and any unfinished site preparation. For a gazebo, shed, or outdoor furniture kit, include anchoring instructions and the location of the prepared base. Mention an existing structure, missing parts, or repair work in a custom-quote request.',
       guide: { href: '/book?service=Other', label: 'Request a quote for a gazebo or custom outdoor setup' },
       faq: { q: 'What information is needed for a Houston gazebo assembly quote?', a: 'Send the model or product link, kit dimensions and package count, site photos, base type, and manufacturer anchoring requirements. Include delivery location and gate access. Describe any unfinished base work or existing structure so the requested work can be confirmed before scheduling.' },
     },
@@ -199,7 +199,7 @@ const METRO_SERVICE_GUIDES = {
     'furniture-assembly': {
       // Owner audit 2026-10-07: completed furniture job in San Antonio.
       completedWork: 'Completed work in San Antonio includes furniture assembly.',
-      summary: 'Book San Antonio furniture assembly for the exact bed, dresser, desk, table, or storage unit you need built. Share the brand, model or product link, item count, and final room. Include drawers, storage compartments, and wardrobe fittings so the request captures the complete piece.',
+      summary: 'Book San Antonio furniture assembly for the exact bed, dresser, desk, table, or storage unit you need built. Share the brand, model or product link, item count, and final room. Include drawers, storage compartments, and wardrobe fittings so the request covers the complete piece.',
       preparation: 'For a gated property or apartment, include entry, parking, stairs, and elevator details. Check the manufacturer instructions for furniture that needs wall anchoring, and mention the wall surface or rental restrictions. Keep all packages, instructions, and hardware together in a clear work area.',
       faq: { q: 'What should I include for a dresser or wardrobe assembly in San Antonio?', a: 'Share the model or product link, dimensions, drawer or door count, and the final room. Mention any required wall anchoring and the wall surface if known. If you rent, check permission for anchoring. Include stairs and where the boxes are located so the visit can be scoped accurately.' },
     },

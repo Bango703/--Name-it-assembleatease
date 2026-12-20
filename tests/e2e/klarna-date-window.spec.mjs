@@ -148,7 +148,6 @@ async function wire(page, opts = {}) {
     'GET /api/promo': () => ({ status: 200, json: { promo: null } }),
     'GET /api/gift-cards/checkout': () => ({ status: 200, json: { acceptingCodes: false } }),
     'POST /api/booking/promo-preview': () => ({ status: 200, json: {} }),
-    'GET /api/booking/area-coverage': () => ({ status: 200, json: { covered: true } }),
     'GET /api/address/autocomplete': () => ({ status: 200, json: { suggestions: [] } }),
     'GET /api/booking/payment-recovery': () => ({ status: 200, html: '<!DOCTYPE html><html><body><h1>Secure payment (test page)</h1></body></html>' }),
   };
@@ -270,7 +269,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
         expect(shown.noteShown).toBe(false);
         // Card stays selected by default; past the card window it is saved, not held.
         expect(shown.paymentMethod).toBe('card');
-        expect(shown.heading).toBe(offset > 2 ? 'Reserve your appointment' : 'Secure your booking');
+        expect(shown.heading).toBe(offset > 2 ? 'Add your card' : 'Secure your booking');
         expect(shown.progLabel).toBe(offset > 2 ? 'Card' : 'Payment');
         expect(log.some((e) => e.key === 'POST /api/booking/setup-intent'), 'a card is saved only past the card window').toBe(offset > 2);
         expect(unmocked(log)).toEqual([]);
@@ -285,7 +284,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       expect(shown.pickerShown).toBe(false);
       expect(shown.noteShown).toBe(true);
       expect(shown.note).toBe(LAST_KLARNA_DAY_NOTE);
-      expect(shown.heading).toBe('Reserve your appointment');
+      expect(shown.heading).toBe('Add your card');
       expect(shown.sub).toContain('We will verify it two days before your visit');
       expect(unmocked(log)).toEqual([]);
     });
@@ -313,7 +312,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       expect(booking.body.date).toBe(isoPlus(3));
       expect(await stripeConfirms(page)).toEqual(['confirmKlarnaPayment']);
       await expect(page.locator('#step-confirm')).toBeVisible();
-      await expect(page.locator('#confirm-payment-timing')).toHaveText('Only then does Klarna start your payment schedule.');
+      await expect(page.locator('#confirm-payment-timing')).toHaveText('Klarna starts your payment schedule once the work is done.');
       const recovery = await page.evaluate(() => JSON.parse(sessionStorage.getItem('aaePaymentRecovery') || 'null'));
       expect(recovery, 'the recovery record is cleared once the booking is confirmed').toBeNull();
       expect(unmocked(log)).toEqual([]);
@@ -326,8 +325,8 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       // Card (the default): the saved-card path, and its setup failed once.
       let shown = await readStep5(page);
       expect(shown.paymentMethod).toBe('card');
-      expect(shown.banner).toBe('Almost done - reserve your appointment');
-      expect(shown.heading).toBe('Reserve your appointment');
+      expect(shown.banner).toBe('Almost done');
+      expect(shown.heading).toBe('Add your card');
       expect(shown.sub).toContain('We will verify it two days before your visit');
       expect(shown.progLabel).toBe('Card');
       expect(shown.error).toBe(SETUP_FAILURE);
@@ -346,10 +345,10 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       shown = await readStep5(page);
       expect(log.filter((e) => e.key === 'POST /api/booking/setup-intent').length).toBe(2);
       expect(shown.error).toBe('');
-      expect(shown.heading).toBe('Reserve your appointment');
+      expect(shown.heading).toBe('Add your card');
       expect(shown.progLabel).toBe('Card');
       await completeCard(page);
-      await expect(page.locator('#s5-submit')).toContainText('Reserve Appointment');
+      await expect(page.locator('#s5-submit')).toContainText('Book now');
       if (SHOTS) await page.locator('#step-5').screenshot({ path: `${SHOTS}/step5-plus3-card-${label}.png` });
 
       await submitAndWait(page);
@@ -357,7 +356,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       expect(booking.body.paymentMethod).toBe('card');
       expect(booking.body.setupIntentId).toBe('seti_test_e2e');
       expect(await stripeConfirms(page)).toEqual(['confirmCardSetup']);
-      await expect(page.locator('#step-confirm .confirm-title')).toHaveText('Appointment reserved');
+      await expect(page.locator('#step-confirm .confirm-title')).toHaveText("You're booked");
       expect(unmocked(log)).toEqual([]);
     });
 
@@ -381,7 +380,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       expect(shown.pickerShown).toBe(false);
       expect(shown.note).toBe('Klarna is not available for this date. Pay by card.');
       expect(shown.note, 'no date is named that the server did not send').not.toMatch(/December/);
-      expect(shown.heading).toBe('Reserve your appointment');
+      expect(shown.heading).toBe('Add your card');
       expect(unmocked(log)).toEqual([]);
     });
 
@@ -416,7 +415,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       expect(shown.note).toBe(klarnaRefusal({ eligible: false, reason: 'disabled', lastDate: isoPlus(WINDOW_DAYS) }));
       expect(shown.error, 'the card setup error has its own line').toBe(SETUP_FAILURE);
       expect(shown.paymentMethod).toBe('card');
-      expect(shown.heading).toBe('Reserve your appointment');
+      expect(shown.heading).toBe('Add your card');
       expect(unmocked(log)).toEqual([]);
     });
 
@@ -429,9 +428,9 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
       await completeCard(page);
       await page.locator('#s5-submit').click();
       await expect(page.locator('#step-confirm')).toBeVisible();
-      await expect(page.locator('#step-confirm .confirm-title')).toHaveText("You're all set!");
+      await expect(page.locator('#step-confirm .confirm-title')).toHaveText("You're booked");
       await expect(page.locator('#confirm-ref')).toHaveText('Ref: AAE-E2E-PAID');
-      await expect(page.locator('#confirm-payment-timing'), 'the confirmation describes the Klarna payment that went through').toHaveText('Only then does Klarna start your payment schedule.');
+      await expect(page.locator('#confirm-payment-timing'), 'the confirmation describes the Klarna payment that went through').toHaveText('Klarna starts your payment schedule once the work is done.');
       await expect(page.locator('#step-5')).toBeHidden();
       const confirms = log.filter((e) => e.key === 'POST /api/booking-confirmed');
       expect(confirms.map((e) => e.body), 'the same body a return from the payment page sends').toEqual([{ bookingId: 'b-e2e-paid', guestMutationToken: 'tok-e2e-paid' }]);

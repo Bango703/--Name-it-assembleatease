@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { customerAccountUser } from '../booking/_customer-access.js';
 import { logActivity } from '../booking/_activity.js';
 import { getAvailableBalanceCents, issueRedemptionToken } from '../_assemblecash.js';
@@ -25,8 +25,7 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'GET') return accountSummary(req, res);
   if (req.method !== 'DELETE') return res.status(405).json({ error: 'Method not allowed' });
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!(await rateLimit(ip, 'booking'))) return res.status(429).json({ error: 'Too many tries. Wait a minute and try again.' });
+  if (!(await limitOrRespond(req, res, [{ type: 'account_write', key: `ip:${clientIp(req)}` }], { route: '/api/customer/account' }))) return;
 
   const sb = getSupabase();
   const user = await customerAccountUser(sb, req);

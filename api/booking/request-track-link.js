@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit, rateLimitKey } from '../_ratelimit.js';
+import { clientIp, limitCodeSend, limitOrRespond } from '../_ratelimit.js';
 import { sendEmail, esc, ownerEmail } from '../_email.js';
 import { randomToken, sha256, deriveGuestMutationToken, safeTokenHashMatch } from '../_payment-security.js';
 import { bookingEmailMatches } from './_guest-booking-auth.js';
@@ -8,17 +8,19 @@ const SITE = 'https://www.assembleatease.com';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!(await rateLimit(ip, 'booking'))) return res.status(429).json({ error: 'Too many requests. Please wait and try again.' });
+  const ip = clientIp(req);
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_read', key: ip }], { route: '/api/booking/request-track-link' }))) return;
 
   const email = String(req.body?.email || '').trim().toLowerCase();
   const ref = String(req.body?.ref || '').trim().toUpperCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^AAE-[A-Z0-9-]{6,32}$/.test(ref)) {
     return res.status(200).json({ ok: true, message: 'If those details match a booking, a secure link will be emailed.' });
   }
-  if (!(await rateLimitKey(`${ip}:${email}`, 'track_link'))) {
-    return res.status(429).json({ error: 'Too many requests. Please wait and try again.' });
-  }
+  // Same per-address limits as every emailed code. A link is only emailed
+  // when the ref and email match, and it is the same link each time, so there
+  // is no quiet answer here: a matching request is always sent.
+  const sendable = await limitCodeSend(req, res, { scope: 'track-link', email, route: '/api/booking/request-track-link' });
+  if (!sendable) return;
 
   const sb = getSupabase();
   const { data: booking } = await sb.from('bookings')

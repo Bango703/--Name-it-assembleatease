@@ -3587,9 +3587,8 @@
             </div>
 
             <div class="svc-area-ok" id="svc-area-ok">&#10003; Online booking is available in this Texas ZIP</div>
-            <div id="svc-area-limited" style="display:none;margin-top:0.4rem;font-size:0.8rem;color:var(--muted);line-height:1.45"></div>
 
-            <div class="svc-area-lead" id="svc-area-lead">We are not actively booking this ZIP yet. You can still submit a service request; no payment is collected and no appointment is guaranteed until coverage is available.</div>
+            <div class="svc-area-lead" id="svc-area-lead">Check the ZIP. We book Texas addresses online.</div>
 
           </div>
 
@@ -3751,7 +3750,7 @@
           var b=document.getElementById('s5-ac-reqbtn'); b.disabled=true; var o=b.textContent; b.textContent='Sending…';
           try{
             var r=await fetch('/api/assemblecash/request-code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email})});
-            if(r.status===429){ st.style.color='#b91c1c'; st.textContent='Too many requests. Please wait a few minutes.'; }
+            if(!r.ok){ var d=await r.json().catch(function(){return null;}); st.style.color='#b91c1c'; st.textContent=(d && d.error) || (r.status === 429 ? 'Please try again in a few minutes.' : 'We could not send a code. Try again.'); }
             else{ document.getElementById('s5-ac-step1').style.display='none'; document.getElementById('s5-ac-step2').style.display=''; st.style.color='#334155'; st.textContent='Code sent to '+email+'.'; document.getElementById('s5-ac-code').focus(); }
           }catch(e){ st.style.color='#b91c1c'; st.textContent='Could not send a code. Please try again.'; }
           b.disabled=false; b.textContent=o;
@@ -3853,7 +3852,7 @@
 
         <div class="auth-note" id="s5-cancel-note" style="margin-top:0.7rem;padding:0.5rem 0.7rem;gap:0.5rem;font-size:0.75rem;line-height:1.45;background:var(--bk-wash);border:1px solid var(--bk-wash)">
           <span class="auth-note-icon" style="margin-top:0"><svg viewBox="0 0 24 24" width="13" height="13" style="fill:var(--teal-dark)"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span>
-          <div><strong>Free cancellation</strong> up to 24 hours before your appointment; after that a small fee applies (10%, or 15% once a pro is on the way) on the service price only, never tax.</div>
+          <div data-cancellation-terms>Cancel free up to 24 hours before your visit. After your pro confirms, a later cancellation costs 10% of the service price, or 15% within 2 hours of the visit, once your pro is on the way, or if no one is home.</div>
         </div>
 
 
@@ -3902,7 +3901,7 @@
 
           <button class="btn-back-link" id="s5-back" onclick="goToStep(4)">&larr; Back</button>
 
-          <button class="btn-next" id="s5-submit" onclick="submitBooking()">Complete Booking <span>&#8594;</span></button>
+          <button class="btn-next" id="s5-submit" onclick="submitBooking()">Book now <span>&#8594;</span></button>
 
         </div>
 
@@ -3918,7 +3917,7 @@
 
           <div class="confirm-icon"><svg viewBox="0 0 24 24" width="36" height="36" style="fill:#16a34a"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg></div>
 
-          <div class="confirm-title">You're all set!</div>
+          <div class="confirm-title">You're booked</div>
 
           <div class="confirm-ref" id="confirm-ref"></div>
 
@@ -3950,7 +3949,7 @@
 
                 <div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">1</div>
 
-                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">After booking</strong> - we review your appointment and match you with a verified Pro.</div>
+                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Before your visit</strong> - we email you your pro's name when they confirm.</div>
 
               </div>
 
@@ -3958,7 +3957,7 @@
 
                 <div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">2</div>
 
-                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Day before</strong> - your Pro sends a reminder with their name and estimated arrival time.</div>
+                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Day before</strong> - we send a reminder with your arrival window.</div>
 
               </div>
 
@@ -3966,7 +3965,7 @@
 
                 <div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">3</div>
 
-                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">After the job</strong> - the Pro marks it complete when the work is done. <span id="confirm-payment-timing">Only then is your card charged.</span></div>
+                <div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">After the job</strong> - <span id="confirm-payment-timing">your card is charged once the work is done.</span></div>
 
               </div>
 
@@ -4118,7 +4117,7 @@ var SERVICE_CALL_ZONES = {
   texas_statewide: { label: 'Statewide Texas service', fee: 5, minPretax: 149 }
 };
 
-var ACTIVE_MARKET_LABEL = 'Statewide Texas booking coverage';
+var ACTIVE_MARKET_LABEL = 'Online booking across Texas';
 
 
 (function() {
@@ -4575,18 +4574,15 @@ function setPromoStatus(message, tone) {
   statusEl.className = 'promo-status' + (tone ? ' ' + tone : '');
 }
 
-function getPromoStatusMessage(reason, code) {
+function getPromoStatusMessage(reason, code, serverMessage) {
   if (!code) return getActivePromoCode() ? 'Enter ' + getActivePromoCode() + ' to apply your discount.' : 'Have a promo code? Add it here.';
   if (!reason) return 'Tap Apply to add your discount.';
-  if (reason === 'applied') return code + ' applied!';
-  if (reason === 'invalid_code') return 'That code was not found. Double-check the spelling.';
-  if (reason === 'email_required') return 'Add your email first to apply this offer.';
-  if (reason === 'quote_request_not_eligible') return 'This offer applies to instant-price bookings, not custom quotes.';
-  if (reason === 'no_eligible_items') return 'Add a standard priced item to use this offer.';
-  if (reason === 'not_first_booking') return 'This offer is only for a first booking with a new email.';
-  if (reason === 'minimum_not_met') return 'This thank-you offer requires a service subtotal of at least $100.';
-  if (reason === 'invalid_or_used_code') return 'That thank-you code is invalid, expired, or already used. Check the code and booking email.';
-  return 'This offer is not available for the current booking.';
+  // The words come from the server (api/_promotions.js promoMessage), shared with the app.
+  if (serverMessage) return serverMessage;
+  if (reason === 'applied') return 'Code applied.';
+  if (reason === 'email_required') return 'Enter your email to use this code.';
+  if (reason === 'quote_request_not_eligible') return "This code can't be used on a custom quote.";
+  return "This code can't be used on this order.";
 }
 
 function getLocalPricingPreview(snapshot) {
@@ -4841,7 +4837,7 @@ async function refreshPromoPreview(options) {
     var tone = data.promo && data.promo.applied
       ? 'success'
       : (data.promo && data.promo.reason === 'invalid_code' ? 'error' : 'warning');
-    setPromoStatus(getPromoStatusMessage(data.promo ? data.promo.reason : '', promoCode), tone);
+    setPromoStatus(getPromoStatusMessage(data.promo ? data.promo.reason : '', promoCode, data.promo && data.promo.message), tone);
   } catch (e) {
     BOOK._promoPreview = null;
     renderStep5OrderTotal();
@@ -4858,25 +4854,6 @@ async function applyPromoCode() {
   await refreshPromoPreview();
 }
 
-
-// Says so when no active Easer covers the ZIP (api/booking/area-coverage.js).
-// Booking stays open; an unknown answer shows nothing.
-var _areaCoverageZip = '';
-function checkAreaCoverage(zip) {
-  var el = document.getElementById('svc-area-limited');
-  if (!el) return;
-  if (!zip) { _areaCoverageZip = ''; el.style.display = 'none'; return; }
-  if (zip === _areaCoverageZip) return;
-  _areaCoverageZip = zip;
-  el.style.display = 'none';
-  fetch('/api/booking/area-coverage?zip=' + encodeURIComponent(zip))
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (d) {
-      if (_areaCoverageZip !== zip || !d) return;
-      if (d.covered === false && d.note) { el.textContent = d.note; el.style.display = 'block'; }
-    })
-    .catch(function () {});
-}
 
 function checkServiceZip(val) {
 
@@ -4895,7 +4872,6 @@ function checkServiceZip(val) {
   var active = isActiveServiceZip(zip);
 
   if (okEl) okEl.style.display = valid && active ? 'block' : 'none';
-  checkAreaCoverage(valid && active ? zip : '');
 
   if (leadEl) leadEl.style.display = valid && !active ? 'block' : 'none';
 
@@ -5377,7 +5353,7 @@ function renderBundleWelcome() {
       + '<div class="bundle-welcome-metrics">'
         + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Included items</span><strong>' + itemCount + '</strong><span>Across ' + serviceCount + ' service' + (serviceCount === 1 ? '' : 's') + '</span></div>'
         + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Starts at</span><strong>' + moneyDisplay(subtotal) + '</strong><span>Before service fee and tax</span></div>'
-        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>Final reward is 5% of the captured total</span></div>'
+        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>5% of the total you pay, after the job</span></div>'
       + '</div>'
       + (included ? '<div class="bundle-welcome-includes"><span>Included</span>' + included + '</div>' : '')
       + '<div class="bundle-welcome-actions">'
@@ -5399,7 +5375,7 @@ function renderBundleWelcome() {
       + '<div class="bundle-welcome-metrics">'
         + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">This room</span><strong>' + itemCount + ' core item' + (itemCount === 1 ? '' : 's') + '</strong><span>Ready to review and edit</span></div>'
         + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Starts at</span><strong>' + moneyDisplay(subtotal) + '</strong><span>Based on the loaded bundle items</span></div>'
-        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>Final reward is 5% of the captured total</span></div>'
+        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>5% of the total you pay, after the job</span></div>'
       + '</div>';
     itemBanner.classList.add('show');
   }
@@ -7269,29 +7245,27 @@ async function goToStep5Payment() {
     BOOK._isQuoteFlow = false;
     BOOK._promoPreview = null;
 
-    document.getElementById('s5-banner').textContent = 'Emerging market request';
+    document.getElementById('s5-banner').textContent = 'Request';
 
-    document.getElementById('s5-heading').textContent = 'Submit a service request';
+    document.getElementById('s5-heading').textContent = 'Send a service request';
 
-    document.getElementById('s5-sub').innerHTML = '<strong>No payment collected.</strong> We are collecting demand in your area and will reach out if coverage becomes available.';
+    document.getElementById('s5-sub').innerHTML = 'We book Texas addresses online. Send your request and we will contact you. <strong>Nothing is charged.</strong>';
 
     document.getElementById('s5-payment-section').style.display = 'none';
 
-    document.getElementById('s5-quote-section').style.display = 'block';
+    document.getElementById('s5-quote-section').style.display = 'none';
 
-    document.getElementById('s5-quote-section').innerHTML = '<div style="background:var(--bk-wash);border:1px solid var(--bk-wash);border-radius:var(--radius-md);padding:1rem 1.1rem;font-size:0.86rem;color:var(--ink);line-height:1.65"><strong>We will contact you first.</strong> ' + ACTIVE_MARKET_LABEL + ' is still limited. For ' + esc(BOOK.city) + ', ' + esc(BOOK.state) + ', we will save your request, check local coverage, and contact you before any scheduling or payment happens.</div>';
 
     document.getElementById('s5-charge-note').style.display = 'none';
 
     document.getElementById('s5-stripe-note').style.display = 'none';
 
     document.getElementById('s5-cancel-note').style.display = 'none';
-    document.getElementById('s5-confidence').innerHTML =
-      '<span>No payment</span><span>Demand tracked by market</span><span>We contact you before scheduling</span>';
+    document.getElementById('s5-confidence').style.display = 'none';
 
     document.getElementById('s5-submit').innerHTML = 'Submit Service Request <span>&#8594;</span>';
     document.getElementById('s5-submit').disabled = false;
-    setPromoStatus('This offer applies to instant-price online bookings in active service areas.', 'warning');
+    setPromoStatus('Offers apply to Texas bookings.', 'warning');
 
     var emergingProg4Label = document.querySelector('#prog-4 .progress-label');
     if (emergingProg4Label) emergingProg4Label.textContent = 'Request';
@@ -8082,10 +8056,8 @@ function syncPaymentSubmitState() {
     submitBtn.innerHTML = 'Continue with Klarna <span>&#8594;</span>';
   } else {
     submitBtn.innerHTML = BOOK._isQuoteFlow
-      ? 'Request Custom Quote <span>&#8594;</span>'
-      : (BOOK._scheduledAuthorization
-        ? 'Reserve Appointment <span>&#8594;</span>'
-        : 'Complete Booking <span>&#8594;</span>');
+      ? 'Send quote request <span>&#8594;</span>'
+      : 'Book now <span>&#8594;</span>';
   }
 
 }
@@ -8181,9 +8153,9 @@ function renderCheckoutPathCopy() {
   var progLabel = document.querySelector('#prog-4 .progress-label');
   var usesKlarna = BOOK.paymentMethod === 'klarna' && klarnaAvailableForCurrentBooking();
   if (BOOK._scheduledAuthorization) {
-    if (banner) banner.textContent = 'Almost done - reserve your appointment';
-    if (heading) heading.textContent = 'Reserve your appointment';
-    if (sub) sub.textContent = 'Save your card securely without a charge or temporary hold. We will verify it two days before your visit and process payment only after the job is complete.';
+    if (banner) banner.textContent = 'Almost done';
+    if (heading) heading.textContent = 'Add your card';
+    if (sub) sub.textContent = 'Nothing is charged to your card today. We will verify it two days before your visit. You pay after the job is done.';
     if (progLabel) progLabel.textContent = 'Card';
     return;
   }
@@ -8192,7 +8164,7 @@ function renderCheckoutPathCopy() {
   if (sub) {
     sub.textContent = usesKlarna
       ? 'Review the total, then continue.'
-      : 'Review the total, add your card, and confirm. Payment is only processed after the job is complete.';
+      : 'Review your total and add your card. You pay after the job is done.';
   }
   if (progLabel) progLabel.textContent = 'Payment';
 }
@@ -8219,6 +8191,10 @@ async function ensureFutureSetupIntent() {
   var inFlight = BOOK._setupIntentRequest;
   if (inFlight && inFlight.date === date && inFlight.email === email) return inFlight.promise;
   var request = { date: date, email: email, promise: null };
+  // The setup this page already opened goes back with the request: the server
+  // hands it back (re-dated if needed) instead of opening another, and never
+  // finds one by email alone.
+  var heldSecret = BOOK._setupIntentSecret || BOOK._setupIntentHeld || null;
   clearFutureSetupIntent();
   BOOK._setupIntentRequest = request;
   var name = BOOK.firstName + ' ' + BOOK.lastName;
@@ -8236,7 +8212,8 @@ async function ensureFutureSetupIntent() {
             name: name,
             email: rawEmail,
             purpose: isScheduledAuthorization ? 'future_booking' : 'quote_booking',
-            date: date
+            date: date,
+            setupClientSecret: heldSecret || undefined
           })
         });
         var siData = await siResp.json().catch(function() { return {}; });
@@ -8250,6 +8227,7 @@ async function ensureFutureSetupIntent() {
     BOOK._setupIntentRequest = null;
     if (secret) {
       BOOK._setupIntentSecret = secret;
+      BOOK._setupIntentHeld = secret;
       BOOK._setupIntentDate = date;
       BOOK._setupIntentEmail = email;
     } else if (stripeReady) {
@@ -8576,8 +8554,8 @@ async function submitBooking() {
       errEl.classList.add('show');
       submitBtn.disabled=false; backBtn.disabled=false;
       submitBtn.innerHTML = BOOK._isQuoteFlow
-        ? 'Request Custom Quote <span>&#8594;</span>'
-        : 'Reserve Appointment <span>&#8594;</span>';
+        ? 'Send quote request <span>&#8594;</span>'
+        : 'Book now <span>&#8594;</span>';
       return;
     }
 
@@ -8700,7 +8678,7 @@ async function submitBooking() {
           }
         };
         renderStep5OrderTotal();
-        setPromoStatus(getPromoStatusMessage(data.promo.reason, BOOK.promoCode || data.promo.enteredCode || ''), 'warning');
+        setPromoStatus(getPromoStatusMessage(data.promo.reason, BOOK.promoCode || data.promo.enteredCode || '', data.promo.message), 'warning');
       }
       if (resp.status === 409 && data.code === 'ASSEMBLECASH_CHANGED' && data.pricing) {
         BOOK._promoPreview = {
@@ -8734,7 +8712,7 @@ async function submitBooking() {
         BOOK._klarnaRefusedMessage = data.error || '';
         BOOK.paymentMethod = 'card';
         renderBookingPaymentMethods();
-        var klarnaRefusal = new Error(data.error || 'Server error. Please try again.');
+        var klarnaRefusal = new Error(data.error || 'We could not finish your booking. Tap Book now to try again. Nothing was charged.');
         klarnaRefusal.shownInNote = !!BOOK._klarnaRefusedMessage;
         throw klarnaRefusal;
       }
@@ -8747,7 +8725,7 @@ async function submitBooking() {
         await confirmAlreadyPaidBooking(data);
         return;
       }
-      throw new Error(data.error || 'Server error. Please try again.');
+      throw new Error(data.error || 'We could not finish your booking. Tap Book now to try again. Nothing was charged.');
     }
 
     BOOK._analytics = data.analytics || {};
@@ -8958,10 +8936,10 @@ function showMarketDemandConfirmation(ref) {
 
   var stepsEl = document.getElementById('confirm-next-steps');
   if (stepsEl) {
+    // The title already says the request was received; the steps say what comes next.
     stepsEl.innerHTML =
-      '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">1</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Demand recorded</strong> - your request is now counted for this market.</div></div>'
-      + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">2</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">No payment collected</strong> - this is not a confirmed booking or guaranteed appointment.</div></div>'
-      + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">3</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">We will reach out</strong> - if coverage becomes available, we will contact you before scheduling or charging anything.</div></div>';
+      '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">1</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">We contact you</strong> - by email or phone, before anything is scheduled.</div></div>'
+      + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">2</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Nothing is charged</strong> - this is a request, not a booking.</div></div>';
   }
 
   var portal = document.getElementById('confirm-portal-link');
@@ -9064,18 +9042,18 @@ function showConfirmation(ref, isQuote, isScheduledAuthorization) {
 
   var paymentTiming = document.getElementById('confirm-payment-timing');
   if (paymentTiming && !isQuote && BOOK.paymentMethod === 'klarna') {
-    paymentTiming.textContent = 'Only then does Klarna start your payment schedule.';
+    paymentTiming.textContent = 'Klarna starts your payment schedule once the work is done.';
   }
 
   if (isScheduledAuthorization && !isQuote) {
     var scheduledTitle = document.querySelector('#step-confirm .confirm-title');
     var scheduledSteps = document.getElementById('confirm-next-steps');
-    if (scheduledTitle) scheduledTitle.textContent = 'Appointment reserved';
+    if (scheduledTitle) scheduledTitle.textContent = "You're booked";
     if (scheduledSteps) {
       scheduledSteps.innerHTML =
-        '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">1</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Appointment reserved</strong> - your requested date and time are on our schedule.</div></div>'
-        + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">2</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Nothing charged today</strong> - you pay after the job is done.</div></div>'
-        + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">3</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Payment verified closer to the visit</strong> - we will contact you only if your bank needs another confirmation.</div></div>';
+        '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">1</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Before your visit</strong> - we email you your pro&#39;s name when they confirm.</div></div>'
+        + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">2</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">Day before</strong> - we send a reminder with your arrival window.</div></div>'
+        + '<div style="display:flex;align-items:flex-start;gap:0.75rem"><div style="width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;font-size:0.72rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px">3</div><div style="font-size:0.875rem;color:var(--ink-soft);line-height:1.5"><strong style="color:var(--ink)">After the job</strong> - nothing is charged today; you pay after the job is done.</div></div>';
     }
   }
 

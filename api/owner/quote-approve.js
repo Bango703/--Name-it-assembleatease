@@ -5,11 +5,11 @@ import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { guardCustomerFacing } from '../_customer-error-alert.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { dispatchBooking } from '../booking/_dispatch-internal.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { randomToken, sha256 } from '../_payment-security.js';
 import { validateBookingPaymentIntent } from '../booking/_pending-payment-recovery.js';
 import { logActivity } from '../booking/_activity.js';
-import { isQuoteAwaitingPrice, quoteNeedsCardAtApproval, normalizeQuoteSlot, quoteSlotStillOpen } from '../booking/_quote-state.js';
+import { CUSTOMER_DECLINED_QUOTE_PREFIX, isQuoteAwaitingPrice, quoteNeedsCardAtApproval, normalizeQuoteSlot, quoteSlotStillOpen } from '../booking/_quote-state.js';
 import { BOOKING_TIME_SLOTS } from '../booking/_booking-slots.js';
 import { validateBookingWindowDate } from '../booking/_booking-window.js';
 import { formatAppointmentDate } from '../booking/_appt-date.js';
@@ -54,10 +54,11 @@ export const QUOTE_DECLINE_REASONS = Object.freeze({
  *                   is never left behind or cancelled mid-approval.
  */
 async function respondToQuote(req, res) {
-  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
   const action = String(req.body.action);
   const tokenHash = sha256(String(req.body.token || ''));
+  // The customer answering their quote: per approval link, never on a bucket
+  // shared with everyone behind the same Wi-Fi (owner, 2026-12-20).
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${tokenHash.slice(0, 24)}` }], { route: '/api/owner/quote-approve' }))) return;
   const note = String(req.body?.note || '').trim().slice(0, 1000);
   const sb = getSupabase();
   const { data: booking } = await sb.from('bookings').select('*').eq('quote_token_hash', tokenHash).maybeSingle();
@@ -116,7 +117,7 @@ async function respondToQuote(req, res) {
   const { data: rows, error: updateErr } = await sb.from('bookings').update({
     status: 'declined',
     declined_at: new Date().toISOString(),
-    decline_reason: `Customer declined the quote: ${said}`,
+    decline_reason: `${CUSTOMER_DECLINED_QUOTE_PREFIX}${said}`,
     quote_token_hash: null,
   })
     .eq('id', booking.id)
@@ -424,11 +425,10 @@ async function renderQuoteApproval(req, res) {
 }
 
 async function authorizeCustomerApprovedQuote(req, res) {
-  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
-  if (!process.env.STRIPE_SECRET_KEY) return res.status(503).json({ error: 'Stripe is not configured.' });
-
   const token = String(req.body?.token || '');
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${sha256(token).slice(0, 24)}` }], { route: '/api/owner/quote-approve', note: 'Nothing was charged.' }))) return;
+  if (!process.env.STRIPE_SECRET_KEY) return res.status(503).json({ error: 'Card payments are not available right now. Try again in a minute.' });
+
   const action = String(req.body?.action || 'authorize');
   if (!token) return res.status(400).json({ error: 'Approval token required.' });
   if (!['authorize', 'finalize'].includes(action)) return res.status(400).json({ error: 'Invalid quote approval action.' });
@@ -444,7 +444,7 @@ async function authorizeCustomerApprovedQuote(req, res) {
   }
   if (hasActiveFinancialOperation(booking)) {
     return res.status(409).json({
-      error: 'Another payment or cancellation operation is in progress. Try this quote again later.',
+      error: "We're finishing an update to this quote. Try again in a few minutes.",
       code: 'FINANCIAL_OPERATION_IN_PROGRESS',
     });
   }
@@ -477,13 +477,15 @@ async function authorizeCustomerApprovedQuote(req, res) {
       const intentValidation = validateQuotePaymentIntent(booking, pi);
       if (!intentValidation.ok) {
         console.error('[quote-approve] Stored PaymentIntent mismatch:', intentValidation.errors);
-        return res.status(409).json({ error: 'Stripe authorization does not match this quote. Contact AssembleAtEase.' });
+        return res.status(409).json({ error: 'We could not finish approving this quote. Call (979) 232-5139 and we will finish it with you.', code: 'QUOTE_PAYMENT_MISMATCH' });
       }
       if (pi.status === 'requires_capture') {
         return finalizeQuote({ req, res, sb, stripe, booking, pi, tokenHash });
       }
       if (!['requires_payment_method', 'requires_confirmation', 'requires_action'].includes(pi.status)) {
-        return res.status(409).json({ error: `The quote authorization is in an unexpected state (${pi.status}). Contact AssembleAtEase.` });
+        // The payment's state is the owner's to read, in the log; never the customer's.
+        console.error(`[quote-approve] PaymentIntent ${pi.id} in state ${pi.status} for booking ${booking.id}`);
+        return res.status(409).json({ error: 'We could not finish approving this quote. Call (979) 232-5139 and we will finish it with you.', code: 'QUOTE_PAYMENT_STATE' });
       }
     } else {
       // A quote sent without a card gets its Stripe customer here; the card is
@@ -547,7 +549,7 @@ async function authorizeCustomerApprovedQuote(req, res) {
             metadata: { paymentIntentId: pi.id },
           }).catch(activityError => console.error('[quote-approve] Ambiguous linkage log failed:', activityError?.message || activityError));
           return res.status(503).json({
-            error: 'The authorization linkage could not be verified. Contact AssembleAtEase and do not authorize again.',
+            error: 'We could not finish approving this quote. Do not approve it again. Call (979) 232-5139 and we will finish it with you.',
             code: 'QUOTE_PAYMENT_LINKAGE_AMBIGUOUS',
           });
         }
@@ -590,7 +592,7 @@ async function authorizeCustomerApprovedQuote(req, res) {
               metadata: { paymentIntentId: pi.id, recoveryError: recoveryError?.message || null },
             }).catch(activityError => console.error('[quote-approve] Ambiguous recovery log failed:', activityError?.message || activityError));
             return res.status(recoveryError ? 503 : 409).json({
-              error: 'The authorization linkage is still being resolved. Reload this quote before trying again.',
+              error: "We're finishing your approval. Reload this page in a minute.",
               code: 'QUOTE_PAYMENT_LINKAGE_AMBIGUOUS',
             });
           }
@@ -610,7 +612,7 @@ async function authorizeCustomerApprovedQuote(req, res) {
             }
           }
           return res.status(linkErr ? 500 : 409).json({
-            error: 'Could not safely link the authorization attempt to the current quote. No booking confirmation was recorded.',
+            error: 'We could not finish approving this quote, so it is not booked yet. Call (979) 232-5139 and we will finish it with you.',
             code: 'QUOTE_PAYMENT_LINK_CONFLICT',
           });
         }
@@ -623,18 +625,18 @@ async function authorizeCustomerApprovedQuote(req, res) {
     const intentValidation = validateQuotePaymentIntent(booking, pi);
     if (!intentValidation.ok) {
       console.error('[quote-approve] PaymentIntent validation failed:', intentValidation.errors);
-      return res.status(409).json({ error: 'Stripe authorization does not match this quote. Contact AssembleAtEase.' });
+      return res.status(409).json({ error: 'We could not finish approving this quote. Call (979) 232-5139 and we will finish it with you.', code: 'QUOTE_PAYMENT_MISMATCH' });
     }
     if (!pi.client_secret) {
-      return res.status(409).json({ error: 'Stripe did not provide a confirmable authorization secret. Contact AssembleAtEase.' });
+      return res.status(409).json({ error: 'The card step could not open. Try again, or call (979) 232-5139.' });
     }
 
     const stillUnlocked = await quoteAuthorizationStillUnlocked({ sb, booking, paymentIntentId: pi.id, tokenHash });
     if (!stillUnlocked.ok) {
       return res.status(stillUnlocked.status).json({
         error: stillUnlocked.status >= 500
-          ? 'Quote authorization state could not be verified. Please try again.'
-          : 'The quote state changed or another financial operation started. Reload this secure link later.',
+          ? 'We could not finish approving this quote. Try again.'
+          : 'This quote changed. Reload this page.',
         code: stillUnlocked.status === 409 ? 'QUOTE_AUTHORIZATION_STATE_CONFLICT' : 'QUOTE_AUTHORIZATION_STATE_UNAVAILABLE',
       });
     }
@@ -646,7 +648,7 @@ async function authorizeCustomerApprovedQuote(req, res) {
     });
   }
 
-  if (!booking.stripe_payment_intent_id) return res.status(409).json({ error: 'Quote authorization has not started.' });
+  if (!booking.stripe_payment_intent_id) return res.status(409).json({ error: 'Tap Approve to continue.' });
   const pi = await stripe.paymentIntents.retrieve(booking.stripe_payment_intent_id);
   return finalizeQuote({ req, res, sb, stripe, booking, pi, tokenHash });
 }
@@ -657,7 +659,7 @@ async function finalizeQuote({ req, res, sb, booking, pi, tokenHash }) {
     return res.status(409).json({
       error: pi.status === 'requires_action'
         ? 'Card verification is not complete yet.'
-        : 'Stripe authorization does not match this quote. The booking was not confirmed.',
+        : 'We could not confirm this booking. Call (979) 232-5139 and we will finish it with you.',
     });
   }
 
@@ -709,8 +711,8 @@ async function finalizeQuote({ req, res, sb, booking, pi, tokenHash }) {
     }
     return res.status(updateErr && updateErr.code !== '40001' ? 500 : 409).json({
       error: updateErr && updateErr.code !== '40001'
-        ? 'Your card was authorized, but confirmation could not be saved. Please retry this page; you will not be authorized twice.'
-        : 'Your card was authorized, but the quote state changed before confirmation. Contact AssembleAtEase and do not authorize again.',
+        ? 'We could not save your approval. Reload this page and try again. Your card will not be charged twice.'
+        : 'This quote changed while we were confirming it. Do not approve it again. Call (979) 232-5139 and we will finish it with you.',
       code: updateErr ? 'QUOTE_CONFIRMATION_PERSIST_FAILED' : 'QUOTE_CONFIRMATION_STATE_CONFLICT',
     });
   }

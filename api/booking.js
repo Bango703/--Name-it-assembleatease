@@ -1,14 +1,16 @@
 ﻿import Stripe from 'stripe';
 import { getSupabase } from './_supabase.js';
 import { upsertContact, createDeal } from './_hubspot.js';
-import { rateLimit, rateLimitKey } from './_ratelimit.js';
-import { isLikelySpamQuote } from './booking/_quote-spam.js';
+import { checkLimits, clientIp, limitOrRespond, refundLimits, sendRateLimited } from './_ratelimit.js';
+import { quoteSpamReason } from './booking/_quote-spam.js';
+import { recordWaitLead, markWaitLeadConverted } from './booking/_wait-lead.js';
+import { bookingRequestProblem, unavailableItemsMessage } from './booking/_checkout.js';
 import { markQuoteLeadConverted } from './booking/quote-lead.js';
 import { sendEmail, ownerEmail, esc, formatAddress, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
 import { calculateBookingPricing, TX_TAX_RATE } from './_pricing.js';
 import { loadAutomaticDispatchMarkets } from './_dispatch-areas.js';
-import { getMinimumPretaxBookingCents, isActiveInstantBookingZip, isAutomaticDispatchZip, sameDayFeeForAppointment, SAME_DAY_EASER_BONUS_CENTS, SAME_DAY_MIN_LEAD_MINUTES, estimatedPlatformRevenueCents } from './_source-of-truth.js';
+import { getMinimumPretaxBookingCents, isActiveInstantBookingZip, isAutomaticDispatchZip, sameDayFeeForAppointment, SAME_DAY_EASER_BONUS_CENTS, estimatedPlatformRevenueCents } from './_source-of-truth.js';
 import {
   applyPromotionToPricing,
   isMissingColumnError,
@@ -16,7 +18,9 @@ import {
 } from './_promotions.js';
 import { logActivity } from './booking/_activity.js';
 import { dispatchBooking } from './booking/_dispatch-internal.js';
-import { appointmentTimestampMs, formatAppointmentDate } from './booking/_appt-date.js';
+import { formatAppointmentDate, formatAppointmentDateShort } from './booking/_appt-date.js';
+import { customerCancellationTerms } from './booking/_cancellation-fee-summary.js';
+import { PRO_NAME_PROMISE } from './booking/_customer-status.js';
 import { BOOKING_WINDOW_DAYS, needsScheduledAuthorization, validateBookingWindowDate } from './booking/_booking-window.js';
 import { SCHEDULED_AUTHORIZATION_LEAD_DAYS } from './booking/_booking-window.js';
 import { cleanAcquisitionAttribution } from './_attribution.js';
@@ -60,8 +64,17 @@ export default async function handler(req, res) {
   // Alert the owner in real time if a customer hits a server/config error here —
   // a blocked booking is a missed job, and it must never fail silently again.
   guardCustomerFacing(req, res, 'online booking');
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+  // Owner, 2026-12-20: one booking mistake in the app, then "Too many
+  // requests" and minutes before the next try worked. Every attempt counts
+  // only against an abuse ceiling per address; a booking is counted against
+  // the person (address + email) further down, once it has passed every
+  // check, and a retry that lands on a booking already made costs nothing.
+  // A refusal says the real wait and the person becomes a lead for the owner.
+  const ip = clientIp(req);
+  const lead = () => recordWaitLead(req.body || {}, { stage: 'booking' });
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_attempt', key: ip }], {
+    route: '/api/booking', note: 'Nothing was charged.', onRefused: lead,
+  }))) return;
 
   const {
     services,
@@ -106,17 +119,6 @@ export default async function handler(req, res) {
   const phone = normalizeUsPhone(rawPhone);
   const quoteRequested = isQuoteRequest === true;
 
-  // Custom quotes are sent without a card (owner, 2026-10-21). These checks
-  // stand where the card used to filter spam (api/booking/_quote-spam.js).
-  if (quoteRequested && !setupIntentId) {
-    if (isLikelySpamQuote({ company, formStartedAt, details, name, now: Date.now() })) {
-      return res.status(400).json({ error: 'This request could not be sent. Wait a moment and send it again.', code: 'QUOTE_REQUEST_REJECTED' });
-    }
-    if (!await rateLimitKey(`${ip}:${String(email || '').trim().toLowerCase()}`, 'quote_request')) {
-      return res.status(429).json({ error: 'Too many quote requests from this address. We will reply to the ones already sent.', code: 'QUOTE_REQUEST_RATE_LIMITED' });
-    }
-  }
-
   // Support both new multi-service payload (services=[]) and legacy single-service (service='')
   const serviceList = Array.isArray(services) && services.length > 0
     ? services
@@ -124,7 +126,7 @@ export default async function handler(req, res) {
   const service = serviceList.join(', ');
 
   if (!service || !name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !address || !zip || !date || !time) {
-    return res.status(400).json({ error: 'Missing required fields' });
+    return res.status(400).json({ error: 'Fill in your name, email, phone, address, date and time.', code: 'MISSING_FIELDS' });
   }
   if (!phone) {
     return res.status(400).json({ error: 'Enter a valid 10-digit US phone number.', code: 'INVALID_PHONE' });
@@ -148,7 +150,7 @@ export default async function handler(req, res) {
   const dateCheck = validateBookingWindowDate(date);
   const requestedDate = dateCheck.requestedDate;
   if (!requestedDate) {
-    return res.status(400).json({ error: 'Invalid appointment date.' });
+    return res.status(400).json({ error: 'Choose a date for your appointment.', code: 'INVALID_DATE' });
   }
   if (!dateCheck.ok) {
     // Say which: a date that has already passed (a page left open past
@@ -188,23 +190,29 @@ export default async function handler(req, res) {
   ];
   if (!allowedSlots.includes(time)) {
     return res.status(400).json({
-      error: 'Please choose a time within published service hours (every day, 8 AM–8 PM).',
+      error: 'Choose an arrival window between 8 AM and 8 PM.',
       code: 'INVALID_SERVICE_HOURS',
     });
   }
-  const appointmentMs = appointmentTimestampMs(date, time);
-  if (appointmentMs == null || appointmentMs <= Date.now()) {
-    return res.status(400).json({ error: 'That appointment time has already passed. Please choose a later time.' });
-  }
-  // Same-day bookings need real lead time so the job can actually be staffed —
-  // closes the "book a slot starting in 30 minutes" gap. Quote requests are exempt
-  // (owner-reviewed, not instantly dispatched).
-  if (sameDayFeeCentsForDate > 0 && !quoteRequested
-      && (appointmentMs - Date.now()) < SAME_DAY_MIN_LEAD_MINUTES * 60000) {
-    return res.status(400).json({
-      error: `Same-day appointments need at least ${Math.round(SAME_DAY_MIN_LEAD_MINUTES / 60)} hours' notice. Please pick a later time today or the next available day.`,
-      code: 'SAME_DAY_LEAD_TIME',
-    });
+  // A window that has started, and same-day lead time (quote requests are
+  // exempt): one rule with the price check (api/booking/_checkout.js), so the
+  // app and the page say it before any card step.
+  const timeProblem = bookingRequestProblem({ pricing: null, date, time, isQuoteRequest: quoteRequested });
+  if (timeProblem) return res.status(400).json({ error: timeProblem.error, code: timeProblem.code });
+
+  // Custom quotes are sent without a card (owner, 2026-10-21). These checks
+  // stand where the card used to filter spam (api/booking/_quote-spam.js).
+  if (quoteRequested && !setupIntentId) {
+    const spam = quoteSpamReason({ company, formStartedAt, details, name, now: Date.now() });
+    if (spam === 'links') {
+      // A real customer pasting product links: say what to change, and the
+      // owner still gets the person as a lead.
+      await recordWaitLead(req.body || {}, { stage: 'quote with many links' });
+      return res.status(400).json({ error: 'Remove some of the web links from your project notes, then send it again.', code: 'QUOTE_TOO_MANY_LINKS' });
+    }
+    if (spam) {
+      return res.status(400).json({ error: 'We could not send your request. Call or text (979) 232-5139 and we will take it from there.', code: 'QUOTE_REQUEST_REJECTED' });
+    }
   }
 
   const KEY = process.env.RESEND_API_KEY;
@@ -229,7 +237,8 @@ export default async function handler(req, res) {
   const pricing = calculateBookingPricing({ services: serviceList, itemsByService: items, zip, sameDayFeeCents: sameDayFeeCentsForDate });
   if (pricing.invalidItems.length) {
     return res.status(400).json({
-      error: 'Some selected services are no longer available. Please refresh and try again.',
+      error: unavailableItemsMessage(pricing.invalidItems),
+      code: 'ITEMS_UNAVAILABLE',
       invalidItems: pricing.invalidItems,
     });
   }
@@ -308,11 +317,13 @@ export default async function handler(req, res) {
         zip: String(zip).trim(),
       });
       if (reused?.conflict) {
-        return res.status(409).json({
-          error: 'This booking is already authorized on your card. Refresh the page to see its status instead of paying again.',
-          code: 'BOOKING_ALREADY_AUTHORIZED',
-          ref: reused.booking.ref,
-        });
+        // The same visit, already paid a moment ago: the page and the app
+        // confirm it with this id and token, the same call a return from the
+        // payment page makes, and show it as booked.
+        return res.status(409).json(alreadyAuthorizedRetryBody(reused.booking, {
+          email,
+          message: 'You already booked this visit. We are confirming it and will email you shortly.',
+        }));
       }
       if (reused?.booking) {
         const reusedRef = reused.booking.ref;
@@ -363,9 +374,8 @@ export default async function handler(req, res) {
   if (scheduledAuthorization || (quoteRequested && setupIntentId)) {
     if (!setupIntentId || !process.env.STRIPE_SECRET_KEY) {
       return res.status(409).json({
-        error: scheduledAuthorization
-          ? 'Secure card setup must be completed before confirming this future appointment.'
-          : 'Secure card setup must be completed before submitting a custom quote request.',
+        // The app and the page add the card and send again on this code.
+        error: 'Tap Book now again to finish booking.',
         code: scheduledAuthorization ? 'FUTURE_BOOKING_CARD_SETUP_REQUIRED' : 'QUOTE_CARD_SETUP_REQUIRED',
       });
     }
@@ -381,7 +391,7 @@ export default async function handler(req, res) {
           || typeof setupIntent.customer !== 'string'
           || typeof setupIntent.payment_method !== 'string') {
         return res.status(409).json({
-          error: 'Secure card setup does not match this booking request.',
+          error: 'Tap Book now again to finish booking.',
           code: scheduledAuthorization ? 'FUTURE_BOOKING_CARD_SETUP_MISMATCH' : 'QUOTE_CARD_SETUP_MISMATCH',
         });
       }
@@ -390,7 +400,7 @@ export default async function handler(req, res) {
       verifiedSetupIntent = setupIntent;
     } catch (setupErr) {
       console.error('Booking SetupIntent verification failed:', setupErr);
-      return res.status(502).json({ error: 'Could not verify secure card setup. Please retry the booking.' });
+      return res.status(502).json({ error: 'We could not finish booking just now. Nothing was charged. Tap Book now again.', code: 'CARD_SETUP_CHECK_FAILED' });
     }
   }
 
@@ -401,7 +411,7 @@ export default async function handler(req, res) {
       || (previewTotal != null && previewTotal !== amount);
     if (promoStateChanged) {
       return res.status(409).json({
-        error: 'This offer changed while you were booking. Review the updated total and confirm again.',
+        error: 'This offer changed. Check the new total, then tap Book now again.',
         code: 'PROMO_CHANGED',
         promo: {
           enteredCode: promo.enteredCode,
@@ -423,18 +433,15 @@ export default async function handler(req, res) {
 
   if (amount > 0 && !pricingWithPromo.callZone) {
     return res.status(400).json({
-      error: 'This ZIP is outside the active online booking area. Please submit a service request or email service@assembleatease.com.',
+      error: 'Online booking is for Texas addresses. Check the ZIP code.',
       code: 'OUTSIDE_ACTIVE_BOOKING_AREA',
       callZone: pricingWithPromo.callZone,
     });
   }
 
-  if (amount > 0 && !quoteRequested && pricingWithPromo.isAddonOnly) {
-    return res.status(400).json({
-      error: 'Add-ons can only be booked with a base service item. Please add a main service item or request a custom quote.',
-      code: 'ADDON_ONLY_NOT_ALLOWED',
-      callZone: pricingWithPromo.callZone,
-    });
+  const cartProblem = bookingRequestProblem({ pricing: { ...pricingWithPromo, totalCents: amount }, date, isQuoteRequest: quoteRequested });
+  if (cartProblem) {
+    return res.status(400).json({ error: cartProblem.error, code: cartProblem.code, callZone: pricingWithPromo.callZone });
   }
 
   // ── Saved-card retry guard: the scheduled card path ───────────────────────
@@ -494,7 +501,7 @@ export default async function handler(req, res) {
       }
       if (!switched.ok) {
         return res.status(switched.status === 503 ? 503 : 409).json({
-          error: 'We could not finish your booking just now. Wait a moment and submit again.',
+          error: 'We could not finish your booking just now. Tap Book now again. You will not need to enter your card again.',
           code: switched.code || 'SAVED_CARD_SWITCH_FAILED',
         });
       }
@@ -510,6 +517,32 @@ export default async function handler(req, res) {
       }).catch(() => {});
     }
   }
+
+  // ── Count the booking, now that it passed every check ──────────────────
+  // Only an attempt that would create a booking is counted, against the
+  // person (address + email) rather than everyone behind one connection. A
+  // reused booking costs nothing, and a refusal below gives the token back.
+  let createSpent = [];
+  if (!reusedScheduledBooking) {
+    const personKey = `${ip}:${String(email).trim().toLowerCase()}`;
+    const cardlessQuote = quoteRequested && !setupIntentId;
+    const counted = await checkLimits(cardlessQuote
+      ? [{ type: 'quote_request', key: personKey }, { type: 'quote_request_ip', key: ip }, { type: 'quote_request_ip_day', key: ip }]
+      : [{ type: 'booking_create', key: personKey }]);
+    if (!counted.ok) {
+      const alreadyAsked = cardlessQuote && await recentQuoteRequest(sb, email);
+      return sendRateLimited(req, res, {
+        ...counted,
+        route: '/api/booking',
+        note: cardlessQuote ? 'Your request details are still filled in.' : 'Nothing was charged.',
+        // Only say a quote was received when one was.
+        message: alreadyAsked ? () => 'We have your quote request and will reply by email.' : null,
+        onRefused: lead,
+      });
+    }
+    createSpent = counted.passed || [];
+  }
+  const refundCreate = () => refundLimits(createSpent);
 
   // No hard minimum BLOCK. The per-ZIP service-call fee already covers travel and
   // overhead on small jobs, so we take the booking instead of turning the customer
@@ -552,6 +585,7 @@ export default async function handler(req, res) {
           });
           const refreshedTax = refreshed.taxCents;
           const refreshedTotal = refreshed.totalCents;
+          await refundCreate();
           return res.status(409).json({
             error: 'Your AssembleCash balance changed while this booking was being prepared. We refreshed the total.',
             code: 'ASSEMBLECASH_CHANGED',
@@ -588,8 +622,10 @@ export default async function handler(req, res) {
       }
     } catch (e) {
       if (e?.code === 'AC_REDEMPTION_RPC_MISSING') {
+        await refundCreate();
+        // The app and the page drop AssembleCash from the order on this code.
         return res.status(503).json({
-          error: 'AssembleCash is temporarily unavailable while rewards are being updated. Please book without it or finish the rewards migration first.',
+          error: "AssembleCash can't be used right now. Your balance stays on your account. Tap Book now again to book without it.",
           code: 'ASSEMBLECASH_UNAVAILABLE',
         });
       }
@@ -624,10 +660,12 @@ export default async function handler(req, res) {
   } else if (enteredGiftCardCode) {
     if (!GIFT_CARD_REDEMPTION_READY) {
       await releaseHeldCredits('reverse:gift_card_not_ready');
+      await refundCreate();
       return res.status(409).json({ error: 'Gift cards cannot be used yet. Remove the code to continue.', code: 'GIFT_CARD_NOT_AVAILABLE' });
     }
     if (!pricedBooking) {
       await releaseHeldCredits('reverse:gift_card_on_quote');
+      await refundCreate();
       return res.status(409).json({ error: 'A gift card can be used on a priced booking. Remove the code to send your quote request.', code: 'GIFT_CARD_QUOTE' });
     }
     try {
@@ -640,6 +678,7 @@ export default async function handler(req, res) {
       });
       if (!giftResult.ok) {
         await releaseHeldCredits('reverse:gift_card_rejected');
+        await refundCreate();
         return res.status(giftResult.status).json({ error: giftResult.error, code: giftResult.code });
       }
       if (giftResult.appliedCents > 0) {
@@ -651,6 +690,7 @@ export default async function handler(req, res) {
       console.error('Gift card redemption failed:', giftError?.message || giftError);
       await releaseGiftCardReservation(sb, ref, 'reverse:gift_card_error');
       await releaseHeldCredits('reverse:gift_card_error');
+      await refundCreate();
       return res.status(503).json({ error: 'Gift cards are unavailable right now. Remove the code to book, or try again in a moment.', code: 'GIFT_CARD_UNAVAILABLE' });
     }
   }
@@ -741,11 +781,13 @@ export default async function handler(req, res) {
   if (insertErr && isMissingColumnError(insertErr) && /gift_card_/i.test(String(insertErr.message || ''))) {
     await releaseGiftCard('reverse:gift_card_schema_missing');
     await releaseHeldCredits('reverse:gift_card_schema_missing');
+    await refundCreate();
     return res.status(503).json({ error: 'Gift cards are being set up. Remove the code to book now, or try again later.', code: 'GIFT_CARD_UNAVAILABLE' });
   }
 
   if (insertErr && isMissingColumnError(insertErr) && /promo_|review_reward_discount_cents/i.test(String(insertErr.message || '')) && promo.reviewRewardId) {
-    return res.status(503).json({ error: 'Checkout is being updated for this thank-you offer. Please try again later or remove the code.' });
+    await refundCreate();
+    return res.status(503).json({ error: "This code can't be used right now. Remove it to book.", code: 'PROMO_UNAVAILABLE' });
   }
 
   if (insertErr && isMissingColumnError(insertErr) && /promo_|assemblecash|bundle_slug/i.test(String(insertErr.message || ''))) {
@@ -771,8 +813,9 @@ export default async function handler(req, res) {
     if (assemblecashRedeemedCents > 0) {
       await releasePendingRedemption(sb, { bookingRef: ref, customerEmail: email, reason: 'reverse:legal_consent_schema_missing' });
     }
+    await refundCreate();
     return res.status(503).json({
-      error: 'Booking consent records are being updated. No booking was created; please try again shortly.',
+      error: 'We could not finish booking just now. Nothing was charged. Tap Book now again.',
       code: 'LEGAL_CONSENT_MIGRATION_REQUIRED',
     });
   }
@@ -783,7 +826,8 @@ export default async function handler(req, res) {
       await releasePendingRedemption(sb, { bookingRef: ref, customerEmail: email, reason: 'reverse:booking_insert_failed' });
     }
     console.error('Booking insert error:', insertErr);
-    return res.status(500).json({ error: 'Failed to save booking. Please try again.' });
+    await refundCreate();
+    return res.status(500).json({ error: 'We could not finish booking just now. Nothing was charged. Tap Book now again.', code: 'BOOKING_NOT_SAVED' });
   }
 
   const bookingId = savedBooking.id;
@@ -795,12 +839,14 @@ export default async function handler(req, res) {
       console.error('Review reward reservation failed:', rewardError?.code, rewardError?.message);
       await sb.from('bookings').delete().eq('id', bookingId);
       await releaseGiftCard('reverse:review_reward_failed');
-      return res.status(503).json({ error: 'This thank-you offer is temporarily unavailable. Please try again or continue without the code.' });
+      await refundCreate();
+      return res.status(503).json({ error: "This code can't be used right now. Remove it to book.", code: 'PROMO_UNAVAILABLE' });
     }
     if (!reviewRewardReserved) {
       await sb.from('bookings').delete().eq('id', bookingId);
       await releaseGiftCard('reverse:review_reward_unavailable');
-      return res.status(409).json({ error: 'This offer has expired or was already used. Remove the code and review your total.' });
+      await refundCreate();
+      return res.status(409).json({ error: 'That code has expired or was already used. Remove it to book.', code: 'PROMO_USED' });
     }
   }
   await logActivity(sb, {
@@ -832,8 +878,9 @@ export default async function handler(req, res) {
     await sb.from('bookings').delete().eq('id', bookingId);
     await releaseGiftCard('reverse:guest_token_setup_failed');
     console.error('Booking guest-token setup failed:', guestTokenErr);
+    await refundCreate();
     return res.status(503).json({
-      error: 'Secure booking access is temporarily unavailable. Please try again shortly.',
+      error: 'We could not finish booking just now. Nothing was charged. Tap Book now again.',
       code: 'BOOKING_SECURITY_UNAVAILABLE',
     });
   }
@@ -865,6 +912,8 @@ export default async function handler(req, res) {
   }
 
   if (quoteRequested) await markQuoteLeadConverted(sb, email);
+  // Asked to wait earlier, booked now: no longer a lead to chase.
+  await markWaitLeadConverted(sb, email);
 
   // Quote booking with saved card: store the customer + payment method from SetupIntent
   if (quoteRequested && verifiedQuotePaymentMethodId && verifiedQuoteCustomerId) {
@@ -876,7 +925,8 @@ export default async function handler(req, res) {
     if (quoteCardLinkErr) {
       if (reviewRewardReserved) await releaseReviewReward(sb, bookingId).catch(() => {});
       await sb.from('bookings').delete().eq('id', bookingId);
-      return res.status(500).json({ error: 'Could not save secure quote payment setup. Please try again.' });
+      await refundCreate();
+      return res.status(500).json({ error: 'We could not send your quote request just now. Nothing was charged. Send it again.', code: 'QUOTE_NOT_SAVED' });
     }
   }
 
@@ -982,7 +1032,8 @@ export default async function handler(req, res) {
           metadata: { paymentIntentId: stripeErr.paymentIntentId || null },
         }).catch(activityError => console.error('Payment reconciliation activity log failed:', activityError?.message || activityError));
         return res.status(503).json({
-          error: `Payment setup needs review. Do not submit another booking. Contact (979) 232-5139 with reference ${ref}.`,
+          // Our failure, not the customer's: the owner alert fires on this 503.
+          error: `We could not finish booking ${ref}. We will contact you about it. There is no need to book again.`,
           code: 'PAYMENT_RECONCILIATION_REQUIRED',
           bookingRef: ref,
         });
@@ -1002,8 +1053,9 @@ export default async function handler(req, res) {
       } catch (delErr) {
         console.error('Failed to clean up booking after Stripe setup error:', delErr);
       }
+      await refundCreate();
       return res.status(502).json({
-        error: 'Payment setup failed. Please try again in a moment. Your card was not charged.',
+        error: 'We could not start the payment. Nothing was charged. Tap Book now again.',
         code: 'STRIPE_SETUP_FAILED',
       });
     }
@@ -1081,13 +1133,13 @@ export default async function handler(req, res) {
 
   <!-- Body -->
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:32px 24px 24px">
-    <p style="margin:0 0 6px;font-size:24px;font-weight:700;color:#1a1a1a">${quoteRequested ? `We received your quote request,&nbsp;${sName}.` : `We received your booking,&nbsp;${sName}.`}</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.7">${quoteRequested ? `We will review your project notes and follow up with the next step before anything is scheduled.` : (scheduledAuthorization ? `Your appointment is reserved. Nothing has been charged. You pay after the job is done.` : `Thank you for choosing AssembleAtEase. A member of our team will follow up to confirm your appointment details.`)}</p>
+    <p style="margin:0 0 6px;font-size:24px;font-weight:700;color:#1a1a1a">${quoteRequested ? `We received your quote request,&nbsp;${sName}.` : `You're booked,&nbsp;${esc(String(name || '').trim().split(/\s+/)[0] || 'there')}.`}</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.7">${quoteRequested ? 'We will review your project notes and email you a price to approve.' : `Your appointment is ${sDate}, ${sTime}.`}</p>
 
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px"><tr><td style="padding:18px 20px">
       <table width="100%" cellpadding="0" cellspacing="0">
-        <tr><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px">Booking Reference</td><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px;text-align:right">Status</td></tr>
-        <tr><td style="font-size:16px;font-weight:700;color:#1a1a1a">${ref}</td><td style="text-align:right"><span style="display:inline-block;background:#fef3c7;color:#92400e;font-size:11px;font-weight:700;padding:3px 10px;border-radius:99px">${quoteRequested ? 'QUOTE REQUEST' : (scheduledAuthorization ? 'SCHEDULED' : 'PENDING CONFIRMATION')}</span></td></tr>
+        <tr><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px">Booking reference</td></tr>
+        <tr><td style="font-size:16px;font-weight:700;color:#1a1a1a">${ref}</td></tr>
       </table>
     </td></tr></table>
 
@@ -1103,24 +1155,24 @@ export default async function handler(req, res) {
     <p style="margin:0 0 12px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">What Happens Next</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:20px">
       ${quoteRequested ? `
-      <tr><td style="width:28px;vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">1</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">We review the scope</strong> — A real person checks your notes before confirming availability.</td></tr>
-      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">2</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">We send the final price</strong> — No appointment is confirmed until the quote is approved.</td></tr>
-      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">3</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Then we schedule</strong> — ${verifiedQuotePaymentMethodId ? 'Nothing has been charged.' : 'You approve the price and add a card then. Nothing is charged until the work is done.'}</td></tr>
+      <tr><td style="width:28px;vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">1</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">We review your notes</strong> — A person on our team reads every request.</td></tr>
+      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">2</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">We email you a price</strong> — Nothing is booked until you approve it.</td></tr>
+      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">3</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">You approve it</strong> — ${verifiedQuotePaymentMethodId ? 'Nothing is charged until the work is done.' : 'You approve the price and add a card then. Nothing is charged until the work is done.'}</td></tr>
       ` : `
-      <tr><td style="width:28px;vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">1</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Email confirmation</strong> — We'll follow up to confirm date, time, and scope.</td></tr>
-      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">2</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Your technician arrives</strong> — On the scheduled date, a reviewed local pro arrives with the tools needed for the job.</td></tr>
-      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">3</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">${scheduledAuthorization ? 'Card saved for later' : (clientSecret ? 'Card safely on file' : 'Payment reviewed after confirmation')}</strong> &mdash; ${scheduledAuthorization ? `We will set up your card ${SCHEDULED_AUTHORIZATION_LEAD_DAYS} days before the appointment. If your bank needs anything else, we will send a secure link.` : (clientSecret ? 'Your card is safely on file — you are only charged after the job is complete.' : 'If payment is needed, we will send secure payment steps before the work is scheduled.')}</td></tr>
+      <tr><td style="width:28px;vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">1</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Your pro</strong> — ${PRO_NAME_PROMISE}</td></tr>
+      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">2</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Day before</strong> — We send a reminder with your arrival window.</td></tr>
+      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">3</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">After the job</strong> &mdash; ${scheduledAuthorization ? `Nothing is charged to your card today. We will verify it ${SCHEDULED_AUTHORIZATION_LEAD_DAYS} days before your visit. You pay after the job is done.` : (amount > 0 ? 'You pay after the job is done.' : 'There is nothing to pay for this booking.')}</td></tr>
       `}
     </table>
 
     ${quoteRequested ? `<table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:13px;color:#3f3f46;line-height:1.6">
       <strong>Need to change something?</strong> Reply to this email.
     </td></tr></table>` : `<table width="100%" cellpadding="0" cellspacing="0" style="background:#fef3c7;border:1px solid #fde68a;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:13px;color:#92400e;line-height:1.6">
-      <strong>Need to change plans?</strong> Reply to this email. Cancel at least ${CANCELLATION_POLICY.freeWindowHours} hours before your appointment for a full release of any hold. Inside ${CANCELLATION_POLICY.freeWindowHours} hours, a late-cancel fee may apply once a pro has accepted your job.
+      <strong>Need to change something?</strong> Reschedule or cancel from the button below. Rescheduling is free. ${customerCancellationTerms()}
     </td></tr></table>`}
 
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="text-align:center;padding:8px 0">
-      <a href="${esc(guestTrackUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600">Track or manage this request</a>
+      <a href="${esc(guestTrackUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600">${quoteRequested ? 'Track this request' : 'Track or manage this booking'}</a>
     </td></tr></table>
     ${EMAIL_SIGN_OFF_SLOT}
     ${appStoreBadgeEmailHtml('customer', 'Track your booking and message your pro in the app.')}
@@ -1136,6 +1188,39 @@ export default async function handler(req, res) {
     <p style="margin:6px 0 0;font-size:9px;color:#d4d4d8">${APPLE_TRADEMARK_CREDIT}</p>
   </td></tr></table>
 </div></body></html>`;
+
+  // The booking exists from here on. Notifications never fail it (Rule 7):
+  // a send that throws still answers with the booking, so nobody books twice.
+  const successBody = () => ({
+    success: true,
+    ref,
+    bookingId,
+    guestMutationToken,
+    clientSecret,
+    paymentMethodType: shouldAuthorizeNow ? requestedPaymentMethod : BOOKING_PAYMENT_METHOD.CARD,
+    scheduledAuthorization,
+    isDeposit,
+    depositAmountCents,
+    ...(reusedScheduledBooking ? { reusedExistingBooking: true } : {}),
+    conversionValueCents: conversionValueCentsFor({
+      giftCardAppliedCents,
+      assemblecashRedeemedCents,
+      reviewRewardDiscountCents: promo.reviewRewardId ? promoDiscountCents : 0,
+    }),
+    analytics: bookingAnalyticsContext(serviceLocation),
+    pricing: {
+      itemSubtotalCents: subtotalCents,
+      discountCents,
+      discountPct: pricing.discountPct,
+      serviceCallFeeCents,
+      taxableSubtotalCents,
+      taxCents,
+      giftCardAppliedCents,
+      giftCardLast4: giftCardApplied?.last4 || null,
+      totalCents: amount,
+      minimumPretaxCents: minBookingCents,
+    },
+  });
 
   try {
     // ── Owner notification email ──────────────────────────────
@@ -1160,7 +1245,7 @@ export default async function handler(req, res) {
       // Send customer email immediately too (no payment to wait for)
       await sendEmail({
         to: email,
-        subject: quoteRequested ? 'Quote request received - ' + ref : 'Booking Confirmed - We received your request!',
+        subject: quoteRequested ? `We received your quote request — ${ref}` : `You're booked: ${service}, ${formatAppointmentDateShort(date)} — ${ref}`,
         html: customerHtml,
         replyTo: TO,
         meta: { bookingId, notificationType: quoteRequested ? 'quote_request_customer' : 'booking_received_customer', recipientType: 'customer' },
@@ -1195,39 +1280,10 @@ export default async function handler(req, res) {
       } catch (err) { console.error('HubSpot booking error:', err); }
     }
 
-    return res.status(200).json({
-      success: true,
-      ref,
-      bookingId,
-      guestMutationToken,
-      clientSecret,
-      paymentMethodType: shouldAuthorizeNow ? requestedPaymentMethod : BOOKING_PAYMENT_METHOD.CARD,
-      scheduledAuthorization,
-      isDeposit,
-      depositAmountCents,
-      ...(reusedScheduledBooking ? { reusedExistingBooking: true } : {}),
-      conversionValueCents: conversionValueCentsFor({
-        giftCardAppliedCents,
-        assemblecashRedeemedCents,
-        reviewRewardDiscountCents: promo.reviewRewardId ? promoDiscountCents : 0,
-      }),
-      analytics: bookingAnalyticsContext(serviceLocation),
-      pricing: {
-        itemSubtotalCents: subtotalCents,
-        discountCents,
-        discountPct: pricing.discountPct,
-        serviceCallFeeCents,
-        taxableSubtotalCents,
-        taxCents,
-        giftCardAppliedCents,
-        giftCardLast4: giftCardApplied?.last4 || null,
-        totalCents: amount,
-        minimumPretaxCents: minBookingCents,
-      },
-    });
+    return res.status(200).json(successBody());
   } catch (e) {
-    console.error(e);
-    return res.status(500).json({ error: 'Failed' });
+    console.error('Booking saved; a notification step failed:', e?.message || e);
+    return res.status(200).json(successBody());
   }
 }
 
@@ -1269,6 +1325,20 @@ function buildBookingItemRows({ bookingId, itemsByService }) {
   }
 
   return rows;
+}
+
+/** A custom quote from this email in the last hour (cardless quotes are pending + not_required + card). */
+async function recentQuoteRequest(sb, email) {
+  try {
+    const since = new Date(Date.now() - 3600 * 1000).toISOString();
+    const { data } = await sb.from('bookings').select('id')
+      .ilike('customer_email', String(email || '').trim())
+      .eq('status', 'pending').eq('payment_status', 'not_required').eq('payment_method_type', 'card')
+      .gte('created_at', since).limit(1);
+    return !!data?.length;
+  } catch {
+    return false;
+  }
 }
 
 // Look for an unpaid booking this same customer just created for this same job,

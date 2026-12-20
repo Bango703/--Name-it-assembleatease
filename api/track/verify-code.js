@@ -1,8 +1,8 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { limitCodeVerify } from '../_ratelimit.js';
 import { ownerEmail, esc } from '../_email.js';
 import { randomToken, sha256 } from '../_payment-security.js';
-import { normalizeEmail, verifyCode } from '../_assemblecash.js';
+import { normalizeEmail, checkCode, CODE_PROBLEM } from '../_assemblecash.js';
 import { ACTIVE_BOOKING_STATUSES } from '../_source-of-truth.js';
 
 /**
@@ -27,26 +27,25 @@ const MAX_BOOKINGS = 8;
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
-
   const email = normalizeEmail((req.body || {}).email);
   const code = String((req.body || {}).code || '').trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^\d{6}$/.test(code)) {
     return res.status(400).json({ error: 'Enter your email and the 6-digit code from your email.' });
   }
+  if (!(await limitCodeVerify(req, res, { scope: 'track-code', email, route: '/api/track/verify-code' }))) return;
 
   const sb = getSupabase();
 
   let ok = false;
+  let reason = 'mismatch';
   try {
-    ok = await verifyCode(sb, email, code, 'track');
+    ({ ok, reason } = await checkCode(sb, email, code, 'track'));
   } catch (e) {
     console.error('Track verify-code error:', e && (e.message || e));
     return res.status(503).json({ error: 'We could not verify your code right now. Please try again shortly.' });
   }
   if (!ok) {
-    return res.status(400).json({ error: 'That code is invalid or expired. Request a new one.' });
+    return res.status(400).json({ error: CODE_PROBLEM[reason] || CODE_PROBLEM.none, code: `CODE_${String(reason || 'none').toUpperCase()}` });
   }
 
   // Code is valid + now consumed. Load this customer's current bookings.

@@ -319,11 +319,20 @@ export async function generateAndStoreCode(sb, email, purpose) {
   return code;
 }
 
-export async function verifyCode(sb, email, code, purpose) {
+/**
+ * Check a typed code and say why it failed: { ok, reason, attemptsLeft }.
+ * reason: 'mismatch' (wrong digits, tries left), 'expired', 'locked' (every
+ * try used) or 'none' (no open code). A customer with a typo is told to enter
+ * it again, not to send a new code (owner, 2026-12-20).
+ *
+ * Each try is spent before the digits are compared, with a compare-and-set
+ * on the count, so guesses sent in parallel cannot all pass the cap.
+ */
+export async function checkCode(sb, email, code, purpose) {
   const e = normalizeEmail(email);
   const p = purpose || 'assemblecash';
   const codeStr = String(code || '').trim();
-  if (!/^\d{6}$/.test(codeStr)) return false;
+  if (!/^\d{6}$/.test(codeStr)) return { ok: false, reason: 'mismatch', attemptsLeft: null };
   const { data: rows, error } = await sb
     .from('customer_verification_codes')
     .select('id, code_hash, attempts, expires_at, consumed_at')
@@ -333,15 +342,54 @@ export async function verifyCode(sb, email, code, purpose) {
     .limit(1);
   if (error) throw error;
   const row = rows && rows[0];
-  if (!row) return false;
-  if (new Date(row.expires_at).getTime() < Date.now()) return false;
-  if ((row.attempts || 0) >= ASSEMBLECASH.CODE_MAX_ATTEMPTS) return false;
+  if (!row) return { ok: false, reason: 'none', attemptsLeft: 0 };
+  if (new Date(row.expires_at).getTime() < Date.now()) return { ok: false, reason: 'expired', attemptsLeft: 0 };
+  const used = row.attempts || 0;
+  if (used >= ASSEMBLECASH.CODE_MAX_ATTEMPTS) return { ok: false, reason: 'locked', attemptsLeft: 0 };
+  const { data: spent, error: spendError } = await sb.from('customer_verification_codes')
+    .update({ attempts: used + 1 }).eq('id', row.id).eq('attempts', used).select('id');
+  if (spendError) throw spendError;
+  // Another try landed first: this one counts as used.
+  if (!spent?.length) return { ok: false, reason: 'mismatch', attemptsLeft: Math.max(0, ASSEMBLECASH.CODE_MAX_ATTEMPTS - used - 1) };
   if (row.code_hash !== hashCode(codeStr)) {
-    await sb.from('customer_verification_codes').update({ attempts: (row.attempts || 0) + 1 }).eq('id', row.id);
-    return false;
+    const left = Math.max(0, ASSEMBLECASH.CODE_MAX_ATTEMPTS - used - 1);
+    return { ok: false, reason: left > 0 ? 'mismatch' : 'locked', attemptsLeft: left };
   }
   await sb.from('customer_verification_codes').update({ consumed_at: new Date().toISOString() }).eq('id', row.id);
-  return true;
+  return { ok: true, reason: null, attemptsLeft: null };
+}
+
+/**
+ * True when the newest code for this email and purpose can still be entered:
+ * not used, not expired, tries left. The code-send limit
+ * (api/_ratelimit.js limitCodeSend) only stays quiet while this is true, so
+ * "a code was sent" is never said when there is no code to enter.
+ */
+export async function hasOpenCode(sb, email, purpose) {
+  const { data: rows, error } = await sb
+    .from('customer_verification_codes')
+    .select('id, attempts, expires_at, consumed_at')
+    .eq('email', normalizeEmail(email)).eq('purpose', purpose || 'assemblecash')
+    .is('consumed_at', null)
+    .order('created_at', { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  const row = rows && rows[0];
+  return !!row
+    && new Date(row.expires_at).getTime() > Date.now()
+    && (row.attempts || 0) < ASSEMBLECASH.CODE_MAX_ATTEMPTS;
+}
+
+/** What a customer reads when a typed code fails, by checkCode's reason. One wording for every code screen. */
+export const CODE_PROBLEM = Object.freeze({
+  mismatch: 'That code is not right. Check the email and enter it again.',
+  expired: 'That code has expired. Request a new one.',
+  locked: 'Request a new code.',
+  none: 'Request a new code.',
+});
+
+export async function verifyCode(sb, email, code, purpose) {
+  return (await checkCode(sb, email, code, purpose)).ok;
 }
 
 // ── Redemption token (proves email ownership through checkout) ───────────────

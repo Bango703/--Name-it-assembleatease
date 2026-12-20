@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { getSupabase } from './_supabase.js';
 import { upsertContact, addNote } from './_hubspot.js';
-import { rateLimit } from './_ratelimit.js';
+import { limitOrRespond } from './_ratelimit.js';
 import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { formatUsPhone, normalizeUsPhone } from './_phone.js';
 import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
@@ -31,9 +31,7 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!await rateLimit(ip, 'market-demand')) {
-    return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
-  }
+  if (!(await limitOrRespond(req, res, [{ type: 'default', key: ip }], { route: '/api/market-demand', note: 'Your request is still in the form.' }))) return;
 
   // Bot filter — runs before any DB write, email, or CRM contact.
   //  • Honeypot: a decoy field hidden from real users. If it has a value, a bot

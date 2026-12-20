@@ -5,6 +5,7 @@ import { notificationAppointmentTimestampMs, formatAppointmentDate, formatAppoin
 import { logCron } from './_cron-logger.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { activeEaserAreas, easersCovering } from '../_easer-coverage.js';
+import { guestManageUrl } from '../_payment-security.js';
 
 /**
  * GET /api/cron/unassigned-escalation — every 15 minutes.
@@ -103,7 +104,7 @@ export default async function handler(req, res) {
   try {
     const { data: candidates, error } = await sb
       .from('bookings')
-      .select('id, ref, created_at, service, date, time, address, service_zip, service_city, customer_name, customer_email, total_price, status, assembler_id, assembler_name, assembler_accepted_at, dispatch_status, needs_manual_dispatch, unassigned_escalated_at, unassigned_customer_notified_at, rescheduled_at, return_visit_required, is_test_booking')
+      .select('id, ref, created_at, service, date, time, address, service_zip, service_city, customer_name, customer_email, guest_mutation_token_hash, total_price, status, assembler_id, assembler_name, assembler_accepted_at, dispatch_status, needs_manual_dispatch, unassigned_escalated_at, unassigned_customer_notified_at, rescheduled_at, return_visit_required, is_test_booking')
       .eq('status', BOOKING_STATUS.CONFIRMED)
       // Assignment is not commitment. This booking was assigned three times and
       // accepted by nobody — acceptance is the only thing that means a pro is
@@ -169,21 +170,17 @@ export default async function handler(req, res) {
       // ── Stage 2: the cutoff. Tell the customer. ───────────────────────────
       if (hoursUntil <= CUSTOMER_CUTOFF_HOURS) {
         let customerSentAt = await verifiedNoticeAt(sb, b, 'unassigned_customer_notice', 'customer', b.unassigned_customer_notified_at);
-        const manageUrl = `https://www.assembleatease.com/track?ref=${encodeURIComponent(b.ref)}`;
+        // The signed link opens the booking without a second email step (MISS-07).
+        const manageUrl = guestManageUrl(b);
         const customerResult = customerSentAt ? { ok: true, suppressed: true } : !b.customer_email ? { ok: false, reason: 'missing_customer_email' } : await sendEmail({
           to: b.customer_email,
-          subject: `We haven't confirmed a pro for your ${esc(formatAppointmentDateShort(b.date))} appointment — ${esc(b.ref)}`,
+          subject: `No pro confirmed yet for your ${formatAppointmentDateShort(b.date)} appointment — ${b.ref}`,
           html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:2rem">
-            <h2 style="color:#00BFFF">Your appointment needs an update</h2>
-            <p>Hi ${esc((b.customer_name || '').split(' ')[0] || 'there')}, we have not been able to confirm a pro for your <strong>${esc(b.service || 'appointment')}</strong> on <strong>${esc(formatAppointmentDate(b.date))}</strong>${b.time ? ' at ' + esc(b.time) : ''}.</p>
-            <p>We would rather tell you now than let you wait. Two options, and <strong>neither costs you anything</strong>:</p>
-            <ul style="line-height:1.9;color:#3f3f46">
-              <li><strong>Pick a new time</strong> — we will prioritise finding you a pro for it.</li>
-              <li><strong>Cancel</strong> — no cancellation fee. Your booking will show the cancellation and any payment update.</li>
-            </ul>
-            <p style="margin-top:18px"><a href="${manageUrl}" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:600">Reschedule or cancel</a></p>
-            <p style="font-size:14px;color:#52525b;line-height:1.7">We are still trying to fill it. If a pro accepts before you decide, we will let you know straight away. Questions, or want us to keep trying? Call or text <a href="tel:+19792325139" style="color:#00BFFF;text-decoration:none">(979) 232-5139</a>.</p>
-            <p style="font-size:13px;color:#71717a">This is our shortfall, not yours. Sorry for the disruption.</p>
+            <p>Hi ${esc((b.customer_name || '').split(' ')[0] || 'there')},</p>
+            <p>Your pro for <strong>${esc(b.service || 'your appointment')}</strong> on <strong>${esc(formatAppointmentDate(b.date))}</strong>${b.time ? ', ' + esc(b.time) : ''} is not confirmed. Pick a new time or cancel. Neither costs anything.</p>
+            <p style="margin-top:18px"><a href="${esc(manageUrl)}" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:600">Reschedule or cancel</a></p>
+            <p style="font-size:14px;color:#52525b;line-height:1.7">If a pro confirms before you choose, we will email you right away. Questions? Call or text <a href="tel:+19792325139" style="color:#00BFFF;text-decoration:none">(979) 232-5139</a>.</p>
+            <p style="font-size:14px;color:#52525b">We are sorry for the change.</p>
           </div>`,
           replyTo: ownerEmail(),
           meta: { bookingId: b.id, notificationType: 'unassigned_customer_notice', recipientType: 'customer', notificationKey: `${eventKey}:customer`, routine: false },

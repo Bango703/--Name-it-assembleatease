@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { esc, ownerEmail, sendEmail } from '../_email.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { logActivity } from './_activity.js';
 import { sha256 } from '../_payment-security.js';
 import { BOOKING_PAYMENT_METHOD, getKlarnaEligibility } from './_payment-method.js';
@@ -106,14 +106,10 @@ async function renderRecoveryPage(req, res) {
 }
 
 async function startRecovery(req, res) {
-  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  try {
-    if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
-  } catch (rateError) {
-    console.error('[payment-recovery] Rate limiter unavailable:', rateError?.message || rateError);
-  }
-
   const bookingId = String(req.body?.bookingId || '').trim();
+  // Per booking, so the page's own calls never refuse each other (the limiter
+  // lets the request through when it cannot be reached).
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${bookingId}` }], { route: '/api/booking/payment-recovery', note: 'Nothing was charged.' }))) return;
   const token = String(req.body?.token || '').trim();
   if (!bookingId || !token) return res.status(400).json({ error: 'Secure booking credentials are required.' });
 
