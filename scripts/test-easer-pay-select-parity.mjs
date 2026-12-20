@@ -62,7 +62,8 @@ const ext = {
 };
 const bookingCols = name => columnsRead(ext[name] || functionBody(src, name), B);
 
-const OWED_REASON = union(...['owedReason', 'disputeOpen', 'connectPaymentReleasable', 'isPayoutPaused'].map(bookingCols));
+// payoutOperationLocked: release-payouts' own transfer lock is a hold (H4).
+const OWED_REASON = union(...['owedReason', 'disputeOpen', 'connectPaymentReleasable', 'isPayoutPaused', 'payoutOperationLocked'].map(bookingCols));
 const HOLD_RULE = union(OWED_REASON, ...['waitingRowEligible', 'payoutHoldReason', 'topupReach', 'notWaitingLabel', 'stillOwed', 'easerPayoutDueCents'].map(bookingCols));
 const WAITING = union(...['waitingForStripeFunds'].map(bookingCols));
 // The one completion-photo rule reads these off the booking it is handed.
@@ -73,21 +74,24 @@ const BOOKING_NEEDS = {
   payoutHoldReason: HOLD_RULE,
   topupReach: HOLD_RULE,
   ownerTopupRefusal: HOLD_RULE,
+  // The :30 run closes a row waiting for the owner's OK off these (H7).
+  waitingOkNoLongerNeeded: union(...['waitingOkNoLongerNeeded', 'connectPaymentReceived', 'easerPayoutDueCents'].map(bookingCols)),
   evidenceHoldActive: EVIDENCE,
   loadEvidenceVerdicts: union(EVIDENCE, bookingCols('loadEvidenceVerdicts')),
   fundingStatusForOwner: union(HOLD_RULE, WAITING, bookingCols('fundingStatusForOwner')),
   buildEaserPayAlerts: union(HOLD_RULE, WAITING, bookingCols('buildEaserPayAlerts')),
 };
 
-const F = ['row', 'r', 'latest', 'm', 'fundingRow', 'open'];
+const F = ['row', 'r', 'latest', 'm', 'fundingRow', 'open', 'returned'];
 // buildEaserPayAlerts also names a floor decision `row` and an aggregate row
 // `r`; these fields are theirs, not easer_pay_funding columns.
 const NOT_FUNDING = new Set(['owed_booking_ids', 'ref']);
 const fundingCols = name => columnsRead(functionBody(src, name), F).filter(c => !NOT_FUNDING.has(c));
-const RETRY_STATE = union(...['topupRetryState', 'latestFundingRow', 'topupRetryRunAt', 'refusalMayHaveMoved'].map(fundingCols));
-const NEXT_SENTENCE = union(RETRY_STATE, ...['topupNextSentence', 'topupOutcomeUnknown'].map(fundingCols));
+const RETRY_STATE = union(...['topupRetryState', 'latestFundingRow', 'returnedSinceLatest', 'topupRetryRunAt', 'refusalMayHaveMoved'].map(fundingCols));
+// An earlier bank transfer the bank returned is named by its amount (returnedBefore, bankReturnedWords).
+const NEXT_SENTENCE = union(RETRY_STATE, ...['topupNextSentence', 'topupOutcomeUnknown', 'returnedBefore', 'bankReturnedWords'].map(fundingCols));
 // The owner sentences for one bank transfer (alert and booking line alike).
-const OWNER_WORDS = union(NEXT_SENTENCE, ...['fundingRowWords', 'needsOkWords', 'retriableWords', 'unknownOutcomeWords', 'unansweredRequestWords', 'unansweredRequestPlan'].map(fundingCols));
+const OWNER_WORDS = union(NEXT_SENTENCE, ...['fundingRowWords', 'needsOkWords', 'retriableWords', 'arrivedWords', 'unknownOutcomeWords', 'unansweredRequestWords', 'unansweredRequestPlan'].map(fundingCols));
 const FUNDING_NEEDS = {
   topupRetryState: RETRY_STATE,
   topupNextSentence: NEXT_SENTENCE,
@@ -104,7 +108,7 @@ const PROVIDERS = {
 };
 
 // Sanity: the extraction found the columns this test exists for.
-for (const col of ['evidence_requested_at', 'payout_paused_at', 'financial_reconciliation_required_at', 'stripe_dispute_status', 'damage_review_status', 'payment_status', 'payout_review_status', 'payout_status', 'stripe_transfer_id', 'assembler_due']) {
+for (const col of ['evidence_requested_at', 'payout_paused_at', 'financial_reconciliation_required_at', 'financial_operation_key', 'financial_operation_type', 'financial_operation_started_at', 'stripe_dispute_status', 'damage_review_status', 'payment_status', 'payout_review_status', 'payout_status', 'stripe_transfer_id', 'assembler_due']) {
   assert.ok(HOLD_RULE.includes(col), `sanity: the hold rule reads ${col}`);
 }
 for (const col of ['seq', 'status', 'failure_code', 'failure_message', 'resolved_at', 'updated_at', 'created_at']) {

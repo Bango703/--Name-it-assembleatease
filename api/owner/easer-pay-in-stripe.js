@@ -22,7 +22,8 @@ import {
  *   The owner's OK to move a waiting payout's shortfall from the bank.
  * POST /api/owner/easer-pay-in-stripe { action: 'retry_topup', bookingId }
  *   Try again now: ask Stripe again after a bank transfer that moved no money
- *   (refused, failed, canceled or returned). Stripe's own list is checked
+ *   (refused, failed, canceled or returned), or for the rest after one that
+ *   arrived while the payout is still short. Stripe's own list is checked
  *   first; one it already made for the booking is recorded, not asked again.
  *   Both actions answer through topupActionResponse: { success, status,
  *   message } or { success: false, error } with the server's reason.

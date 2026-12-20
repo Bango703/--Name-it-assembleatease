@@ -13,7 +13,7 @@ import {
   approveTopup,
   autoTopupConfig,
   listRecentStripeTopups,
-  OPEN_FUNDING_STATUSES,
+  IN_FLIGHT_FUNDING_STATUSES,
   planAndCreateTopups,
   retryTopup,
   syncTopups,
@@ -41,9 +41,10 @@ function waiting(over = {}) {
     ...over,
   };
 }
-// The table's unique rules, as migration 141 writes them.
+// The table's unique rules, as migrations 141 and 142 write them: one request
+// in flight per booking (an arrived one no longer counts).
 const UNIQUE = {
-  easer_pay_funding: [['idempotency_key'], ['stripe_topup_id'], ['booking_id', 'seq'], { cols: ['booking_id'], where: r => OPEN_FUNDING_STATUSES.includes(r.status) }],
+  easer_pay_funding: [['idempotency_key'], ['stripe_topup_id'], ['booking_id', 'seq'], { cols: ['booking_id'], where: r => IN_FLIGHT_FUNDING_STATUSES.includes(r.status) }],
 };
 
 // The Stripe fake: balance, and top-ups as Stripe keeps them. Every top-up the
@@ -119,7 +120,7 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   assert.ok(!(disputed.id in amounts), 'nor one under a dispute');
   assert.equal(amounts[a.id], 35237 - 2000, 'the first waiting payout is funded net of available');
   assert.equal(amounts[b.id], 10000, 'the next one in full, because available is already spoken for');
-  assert.deepEqual(t.calls.create.map(c => c.params.metadata.bookingId), [a.id, b.id], 'oldest wait first');
+  assert.deepEqual(t.calls.create.map(c => c.params.metadata.bookingId), [a.id, b.id], 'in release order (oldest completion first)');
   console.log('PASS paused and held payouts are never funded; amounts follow FIFO cumulative need');
 }
 
@@ -128,7 +129,9 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   const a = waiting();
   const b = waiting({ assembler_due: 10000 });
   const open = { id: 'f-open', booking_id: a.id, seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 2000, status: 'pending', stripe_topup_id: 'tu_open', idempotency_key: `easer-pay-topup-${a.id}-1`, created_at: iso(NOW - H) };
-  const t = setup({ bookings: [a, b], funding: [open], available: 2000 });
+  // Stripe lists it too: coverage is read from Stripe, never from the table.
+  const listed = { id: 'tu_open', amount: 33237, currency: 'usd', status: 'pending', created: Math.floor((NOW - H) / 1000), metadata: { bookingId: a.id, seq: '1' } };
+  const t = setup({ bookings: [a, b], funding: [open], available: 2000, stripeTopups: [listed] });
   await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: NOW });
   assert.equal(t.calls.create.length, 1);
   assert.equal(t.calls.create[0].params.metadata.bookingId, b.id);
@@ -204,7 +207,11 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   const t2 = setup({ bookings: [b], available: 0, create: () => { tries++; if (tries === 1) throw Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' }); return { id: 'tu_late', status: 'pending' }; } });
   await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: NOW });
   assert.equal(t2.rows()[0].status, 'requested');
-  await syncTopups(t2.sb, t2.stripe, { now: NOW, enabled: true, floorActive: true });
+  // A sync in the same moment leaves it to the run still sending it.
+  await syncTopups(t2.sb, t2.stripe, { now: NOW + 60000, enabled: true, floorActive: true });
+  assert.equal(t2.calls.create.length, 1, 'a row just written is not resent under its writer');
+  // The next :30 run sends the same key again.
+  await syncTopups(t2.sb, t2.stripe, { now: NOW + H, enabled: true, floorActive: true });
   assert.equal(t2.calls.create.length, 2);
   assert.equal(t2.calls.create[1].opts.idempotencyKey, t2.calls.create[0].opts.idempotencyKey, 'same key on retry');
   assert.equal(t2.rows()[0].stripe_topup_id, 'tu_late');
@@ -477,7 +484,7 @@ function raceOnInsert(t) {
     const out = await retryTopup(t.sb, t.stripe, a.id, 'owner', { enabled: true, floorActive: true, now: NOW_T });
     assert.equal(out.ok, true, `${status}: ${out.error}`);
     assert.equal(out.status, 'pending');
-    assert.equal(out.message, 'Stripe is moving $332.37 from your bank. Luis is paid when it arrives.');
+    assert.equal(out.message, 'Stripe is moving $332.37 from your bank. Luis is paid when the money on its way arrives.');
     assert.equal(t.calls.create.length, 1);
     assert.equal(t.calls.create[0].opts.idempotencyKey, `easer-pay-topup-${a.id}-2`, 'a new row, seq 2, new key');
     assert.equal(t.calls.create[0].params.amount, 33237, 'the planner\'s amount');
@@ -562,9 +569,9 @@ function raceOnInsert(t) {
   const notWaiting = waiting({ connect_transfer_waiting_since: null });
   assert.equal(await run(notWaiting, [closedRow(notWaiting, 'refused')]), 'This payout no longer needs a bank transfer.');
   const fresh = waiting();
-  assert.equal(await run(fresh, []), 'There is no refused or failed bank transfer to try again on this booking.');
+  assert.equal(await run(fresh, []), 'There is no refused, failed or arrived bank transfer to try again on this booking.');
   const done = waiting();
-  assert.equal(await run(done, [{ ...closedRow(done, 'not_needed') }]), 'There is no refused or failed bank transfer to try again on this booking.');
+  assert.equal(await run(done, [{ ...closedRow(done, 'not_needed') }]), 'There is no refused, failed or arrived bank transfer to try again on this booking.');
   const t = setup({ bookings: [], funding: [] });
   assert.equal((await retryTopup(t.sb, t.stripe, 'missing', 'owner', { enabled: true, floorActive: true })).error, 'Booking not found');
   console.log('PASS Try again now is refused with the server\'s reason when the floor is off, the payout is paused, open, paid or never refused');
@@ -594,7 +601,7 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
   assert.equal(out.ok, true, out.error);
   assert.equal(out.adopted, true);
   assert.equal(out.status, 'pending');
-  assert.equal(out.message, 'Stripe is already moving $332.37 from your bank for this payout. It is recorded now and nothing new was asked. Luis is paid when it arrives.');
+  assert.equal(out.message, 'Stripe is already moving $332.37 from your bank for this payout. It is recorded now and nothing new was asked. Luis is paid when the money on its way arrives.');
   assert.deepEqual(topupActionResponse(out), { code: 200, body: { success: true, status: 'pending', message: out.message } }, 'the route answers 200');
   assert.equal(t.rows().length, 1, 'no new row');
   const row = t.rows()[0];
@@ -675,7 +682,7 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
 {
   const a = waiting();
   const dashboardPending = { id: 'tu_dash_p', amount: 20000, status: 'pending', created: Math.floor((NOW - H) / 1000), metadata: {} };
-  const dashboardDone = { id: 'tu_dash_s', amount: 50000, status: 'succeeded', created: Math.floor((NOW - 50 * H) / 1000), metadata: {} };
+  const dashboardDone = { id: 'tu_dash_s', amount: 50000, status: 'succeeded', created: Math.floor((NOW - 50 * H) / 1000), balance_transaction: { id: 'txn_dash_s', status: 'available' }, metadata: {} };
   const dashboardFailed = { id: 'tu_dash_f', amount: 50000, status: 'failed', created: Math.floor((NOW - 2 * H) / 1000), metadata: {} };
   const t = setup({ bookings: [a], available: 2000, stripeTopups: [dashboardPending, dashboardDone, dashboardFailed] });
   await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: NOW });
@@ -871,7 +878,7 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
     const { big, t } = await waitingForOk();
     t.stripe.store.push(dash(200000));
     const out = await approve(t, big);
-    assert.deepEqual([out.ok, out.status, out.message], [true, 'not_needed', `Nothing was moved. Stripe already has, or is receiving, enough to pay Luis for ${big.ref}.`]);
+    assert.deepEqual([out.ok, out.status, out.message], [true, 'not_needed', 'Nothing was moved. Stripe has $20.00 of it, and $1480.00 on its way from your bank covers the rest. Luis is paid when the money on its way arrives.']);
     assert.equal(t.calls.create.length, 0, 'no second pull');
     assert.equal(t.rows()[0].status, 'not_needed');
     const audit = t.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_not_needed');
@@ -887,7 +894,7 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
     assert.deepEqual(t.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[98000, `easer-pay-topup-${big.id}-1`]], '$1500.00 due - $20.00 available - $500.00 on its way');
     assert.equal(t.calls.create[0].rowsAtCall[0].amount_cents, 98000, 'the row holds the lower amount before Stripe is asked');
     assert.equal(t.rows()[0].amount_cents, 98000);
-    assert.equal(out.message, 'Stripe is moving $980.00 from your bank. Luis is paid when it arrives. Only $980.00 of the $1480.00 was still needed, so that is what Stripe was asked for.');
+    assert.equal(out.message, 'Stripe is moving $980.00 from your bank (first asked as $1480.00). Luis is paid when the money on its way arrives.');
   }
   // Stripe's list cannot be read: nothing moves and the row still waits.
   {
@@ -909,10 +916,13 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
   }
   // An amount changes only on a row that waits for the OK and never reached Stripe.
   const src = readFileSync(new URL('../api/_easer-pay-in-stripe.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  const lower = src.slice(src.indexOf('function lowerUnsentAmount'), src.indexOf('// The owedReason answers'));
-  assert.match(lower, /if \(row\?\.status !== 'needs_owner_ok' \|\| row\?\.stripe_topup_id\) \{\s*throw new Error/, 'the guard throws for any other row');
+  const guard = src.slice(src.indexOf('function setUnsentAmount'), src.indexOf('// The owedReason answers'));
+  assert.match(guard, /if \(row\?\.status !== 'needs_owner_ok' \|\| row\?\.stripe_topup_id\) \{\s*throw new Error/, 'the guard throws for any other row');
   const send = src.slice(src.indexOf('async function sendApprovedRow'), src.indexOf('export async function syncTopups'));
-  assert.match(send, /lowerUnsentAmount\(waitingOk, send\)[\s\S]*?\.eq\('status', 'needs_owner_ok'\)\s*\.is\('stripe_topup_id', null\)[\s\S]*?createTopupForRow/, 'lowered in the conditional write that claims the row, before the first send');
+  assert.match(send, /setUnsentAmount\(waitingOk, claimCents\)[\s\S]*?\.eq\('status', 'needs_owner_ok'\)\s*\.is\('stripe_topup_id', null\)[\s\S]*?raiseApprovedRow\([\s\S]*?createTopupForRow/, 'set in the conditional write that claims the row, raised after it, before the first send');
+  // The raise past the approved amount writes only the untouched claim (never a key that reached Stripe).
+  const raise = src.slice(src.indexOf('async function raiseApprovedRow'), src.indexOf('async function sendApprovedRow'));
+  assert.match(raise, /\.eq\('status', 'requested'\)\.is\('stripe_topup_id', null\)\.is\('failure_message', null\)\s*\.eq\('approved_at', row\.approved_at\)/, 'the raise is conditional on the untouched claim');
   console.log('PASS Approve reads Stripe first: covered closes the row, less needed lowers it before its first send, unreadable moves nothing');
 }
 

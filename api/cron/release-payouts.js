@@ -15,9 +15,11 @@ import { isPayoutPaused } from '../_payout-pause.js';
 import {
   CONNECT_NOT_READY_TEXT,
   connectPaymentReleasable,
+  inReleaseOrder,
   isDefinitiveStripeRefusal,
   money,
   ownerDayKey,
+  payoutOperationLocked,
   readPlatformBalance,
   resolveChargeSettlement,
 } from '../_easer-pay-in-stripe.js';
@@ -98,7 +100,9 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const cutoff = new Date(Date.now() - PAYOUT_HOLD_HOURS * 3600000).toISOString();
 
-  const selectPendingPayouts = columns => sb
+  // The one release order (inReleaseOrder): the planner's FIFO and every
+  // "paid at the start of the next hour" read it too.
+  const selectPendingPayouts = columns => inReleaseOrder(sb
     .from('bookings')
     .select(columns)
     .in('status', ['completed', 'cancelled'])
@@ -106,8 +110,7 @@ export default async function handler(req, res) {
     .eq('payout_mode_snapshot', 'stripe_connect')
     .is('financial_reconciliation_required_at', null)
     // An owner pause (api/_payout-pause.js) holds this Easer's money only.
-    .is('payout_paused_at', null)
-    .order('completed_at', { ascending: true, nullsFirst: true })
+    .is('payout_paused_at', null))
     .limit(100);
 
   // Payouts must never stop because migration 141 is missing. Without it the
@@ -731,12 +734,9 @@ async function holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout,
 
 
 export function classifyConnectPayoutLock(booking, operationKey, nowMs = Date.now()) {
-  const hasAnyLock = Boolean(
-    booking?.financial_operation_key
-    || booking?.financial_operation_type
-    || booking?.financial_operation_started_at,
-  );
-  if (!hasAnyLock) return 'unlocked';
+  // The one lock predicate (Article 3): the top-up planner reads it too, so no
+  // bank transfer is asked for a payout this cron holds a lock on.
+  if (!payoutOperationLocked(booking)) return 'unlocked';
   if (booking.financial_operation_key === operationKey
       && booking.financial_operation_type === 'payout_connect'
       && booking.financial_operation_started_at) {
