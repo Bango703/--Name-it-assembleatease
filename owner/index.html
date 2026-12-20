@@ -9243,7 +9243,7 @@ window.intelQuick = intelQuick;
     // The count above is the length of this list, never a separate figure.
     var alertsEl = document.getElementById('ops-alerts-bar');
     var alerts = d.alerts || [];
-    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer' };
+    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now' };
     var severityKind = { critical: 'bad', high: 'bad', medium: 'warn', low: 'info' };
     var severityLabel = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
     var alertRows = alerts.map(function(a) {
@@ -9553,6 +9553,25 @@ window.intelQuick = intelQuick;
         else toast(topupBody.message || 'Approved.', topupBody.success === false ? 'error' : 'success');
       } catch (e) {
         toast('The approval could not be sent. Nothing was moved.', 'error');
+      }
+      loadLiveOps();
+      return;
+    }
+    if (action === 'retry_easer_pay_topup') {
+      // Try again now, after a bank transfer that moved no money. The server
+      // checks the payout still needs it, works out the amount and asks Stripe.
+      if (!/^[0-9a-f-]{36}$/i.test(String(bookingId || ''))) { toast('No booking is attached to this alert.', 'error'); return; }
+      try {
+        var retryResp = await fetch('/api/owner/easer-pay-in-stripe', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+          body: JSON.stringify({ action: 'retry_topup', bookingId: bookingId })
+        });
+        var retryBody = await retryResp.json().catch(function(){ return {}; });
+        if (!retryResp.ok) toast(retryBody.error || 'Nothing was moved. The server did not say why.', 'error');
+        else toast(retryBody.message || 'The request was sent. The server did not say what happened.', retryBody.success === false ? 'error' : 'success');
+      } catch (e) {
+        toast('The request could not be sent. Nothing was moved.', 'error');
       }
       loadLiveOps();
       return;

@@ -6,7 +6,8 @@
 //      in Stripe (computeHeldPayFloor, applyHeldPayFloor).
 //   2. When a held payout is short because its charge was already paid out to
 //      the bank, the automatic top-up that brings the shortfall back
-//      (planAndCreateTopups, syncTopups, approveTopup).
+//      (planAndCreateTopups, syncTopups, approveTopup), and when one that did
+//      not move money is asked again (topupRetryState, retryTopup).
 //   3. Whether a Connect payment may be released at all
 //      (connectPaymentReleasable), read by api/cron/release-payouts.js.
 //
@@ -29,6 +30,7 @@
 //   EASER_PAY_AUTO_TOPUP_MAX_CENTS    100000 per top-up
 //   EASER_PAY_AUTO_TOPUP_WEEKLY_MAX_CENTS 200000 rolling 7 days
 //   EASER_PAY_AUTO_TOPUP_AFTER_HOURS  0
+//   EASER_PAY_TOPUP_RETRY_HOURS       24 (minimum 1) before a refused top-up is asked again
 import { easerPayoutDueCents } from './_source-of-truth.js';
 import { isPayoutPaused } from './_payout-pause.js';
 import Stripe from 'stripe';
@@ -44,8 +46,14 @@ export const FUNDING_STATUSES = Object.freeze(['requested', 'needs_owner_ok', 'p
 export const OPEN_FUNDING_STATUSES = Object.freeze(['requested', 'needs_owner_ok', 'pending', 'succeeded']);
 // A top-up Stripe has already moved, or is moving, counts toward the weekly cap.
 const CAP_COUNTED_FUNDING_STATUSES = Object.freeze(['requested', 'pending', 'succeeded', 'used']);
-// After one of these, the booking is not funded again automatically.
-const NO_AUTO_RETRY_FUNDING_STATUSES = Object.freeze(['refused', 'failed', 'canceled', 'reversed']);
+// Stripe refused the request and moved nothing: asked again automatically,
+// EASER_PAY_TOPUP_RETRY_HOURS after the refusal (topupRetryState).
+const AUTO_RETRY_FUNDING_STATUSES = Object.freeze(['refused']);
+// The top-up reached the bank and no money arrived: asked again only when the
+// owner presses Try again now (retryTopup).
+const NO_AUTO_RETRY_FUNDING_STATUSES = Object.freeze(['failed', 'canceled', 'reversed']);
+// A latest top-up in one of these can be tried again by the owner.
+export const RETRIABLE_FUNDING_STATUSES = Object.freeze([...AUTO_RETRY_FUNDING_STATUSES, ...NO_AUTO_RETRY_FUNDING_STATUSES]);
 
 export const TOPUP_STATEMENT_DESCRIPTOR = 'AAE EASER PAY';
 
@@ -99,6 +107,7 @@ export function autoTopupConfig() {
     maxCents: envInt('EASER_PAY_AUTO_TOPUP_MAX_CENTS', 100000),
     weeklyMaxCents: envInt('EASER_PAY_AUTO_TOPUP_WEEKLY_MAX_CENTS', 200000),
     afterHours: envInt('EASER_PAY_AUTO_TOPUP_AFTER_HOURS', 0),
+    retryHours: envInt('EASER_PAY_TOPUP_RETRY_HOURS', 24, { min: 1 }),
   };
 }
 
@@ -563,7 +572,7 @@ async function openFundingByBooking(sb, bookingIds) {
   const out = new Map();
   if (!bookingIds.length) return out;
   const { data, error } = await sb.from('easer_pay_funding')
-    .select('id, booking_id, seq, status, amount_cents, created_at')
+    .select('id, booking_id, seq, status, amount_cents, failure_message, created_at, updated_at, resolved_at')
     .in('booking_id', bookingIds);
   if (error) throw Object.assign(new Error(error.message || 'funding rows unreadable'), { cause: error });
   for (const row of data || []) {
@@ -572,6 +581,56 @@ async function openFundingByBooking(sb, bookingIds) {
     out.set(row.booking_id, list);
   }
   return out;
+}
+
+// A refusal for reusing a key with other parameters: the first request under
+// that key may have made a top-up, and a new key could pull the money twice.
+// Never repeated automatically.
+function refusalMayHaveMoved(row) {
+  return /idempoten/i.test(`${row?.failure_code || ''} ${row?.failure_message || ''}`);
+}
+
+/** A booking's latest bank transfer: the highest seq. */
+function latestFundingRow(rows) {
+  return (rows || []).reduce((m, r) => (!m || Number(r.seq) > Number(m.seq) ? r : m), null);
+}
+
+/**
+ * When a refused top-up is asked again: the first hourly floor run (:30 UTC)
+ * at least retryHours after Stripe refused it. On the run grid, so the time
+ * the owner is told is the run that asks. ISO string; null without a time.
+ */
+export function topupRetryRunAt(row, { retryHours } = {}) {
+  const at = new Date(row?.resolved_at || row?.updated_at || row?.created_at || '').getTime();
+  if (!Number.isFinite(at)) return null;
+  const n = retryHours == null ? autoTopupConfig().retryHours : Number(retryHours);
+  const hours = Math.max(1, Math.round(Number.isFinite(n) ? n : autoTopupConfig().retryHours));
+  return nextFloorRunAt(at + hours * HOUR_MS);
+}
+
+/**
+ * Whether a booking may get a new top-up without the owner, read from its
+ * bank-transfer history. The latest row (highest seq) decides:
+ *   open   one is open (requested, needs_owner_ok, pending, succeeded)
+ *   owner  the latest failed, was canceled or was returned: only the owner's
+ *          Try again now asks again
+ *   wait   Stripe refused the latest; asked again at retryAt
+ *   due    Stripe refused the latest and retryAt has come
+ *   new    nothing stops a top-up
+ * Returns { state, latest, retryAt }.
+ */
+export function topupRetryState(history, { now, retryHours } = {}) {
+  const rows = history || [];
+  const latest = latestFundingRow(rows);
+  if (rows.some(r => OPEN_FUNDING_STATUSES.includes(r.status))) return { state: 'open', latest, retryAt: null };
+  if (latest && NO_AUTO_RETRY_FUNDING_STATUSES.includes(latest.status)) return { state: 'owner', latest, retryAt: null };
+  if (latest && AUTO_RETRY_FUNDING_STATUSES.includes(latest.status) && refusalMayHaveMoved(latest)) return { state: 'owner', latest, retryAt: null };
+  if (latest && AUTO_RETRY_FUNDING_STATUSES.includes(latest.status)) {
+    const retryAt = topupRetryRunAt(latest, { retryHours });
+    const due = retryAt != null && toMs(now) >= Date.parse(retryAt);
+    return { state: due ? 'due' : 'wait', latest, retryAt };
+  }
+  return { state: 'new', latest, retryAt: null };
 }
 
 function topupFields(topup) {
@@ -638,20 +697,35 @@ function waitingRowEligible(b) {
     && easerPayoutDueCents(b) > 0;
 }
 
+const TOPUP_BOOKING_SELECT = 'id, ref, status, assembler_name, assembler_due, cancellation_easer_due_cents, easer_bonus_cents, easer_reimbursement_cents, payment_status, payout_status, payout_review_status, stripe_dispute_id, stripe_dispute_status, damage_review_status, financial_reconciliation_required_at, payout_paused_at, stripe_transfer_id, connect_transfer_waiting_since';
+
 /**
  * Pull a short Easer payout's shortfall back from the bank. Runs only when
- * EASER_PAY_AUTO_TOPUP_ENABLED is true. Returns { ok, created, needsOk, refused, skipped, error }.
+ * EASER_PAY_AUTO_TOPUP_ENABLED is true. A booking whose latest top-up Stripe
+ * refused is asked again once topupRetryState says it is due; one whose latest
+ * top-up failed, was canceled or was returned waits for the owner.
+ * Returns { ok, created, needsOk, refused, skipped, error }.
  */
 export async function planAndCreateTopups(sb, stripe, { enabled, now, config, balance, floorActive } = {}) {
   const nowMs = toMs(now);
   const cfg = { ...autoTopupConfig(), ...(config || {}) };
   const isEnabled = enabled == null ? cfg.enabled : Boolean(enabled);
-  const out = { ok: true, enabled: isEnabled, floorActive: null, created: [], needsOk: [], refused: [], skipped: [], error: null };
-  if (!isEnabled) return out;
+  if (!isEnabled) return { ok: true, enabled: false, floorActive: null, created: [], needsOk: [], refused: [], skipped: [], error: null };
+  return runTopupPlanner(sb, stripe, { nowMs, cfg, balance, floorActive });
+}
 
+/**
+ * The one top-up planner (Article 3): which waiting payouts get a top-up and
+ * for how much (FIFO coverage, caps). ownerRetry { bookingId, actor } plans
+ * that booking alone, for the owner's Try again now: every waiting payout still
+ * consumes coverage in order, and the history gate is "the latest top-up did
+ * not move money" instead of the automatic retry rule.
+ */
+async function runTopupPlanner(sb, stripe, { nowMs, cfg, balance, floorActive, ownerRetry = null }) {
+  const out = { ok: true, enabled: true, floorActive: null, created: [], needsOk: [], refused: [], skipped: [], error: null };
   try {
     const { data: waitingRows, error } = await sb.from('bookings')
-      .select('id, ref, status, assembler_name, assembler_due, cancellation_easer_due_cents, easer_bonus_cents, easer_reimbursement_cents, payment_status, payout_status, payout_review_status, stripe_dispute_id, stripe_dispute_status, damage_review_status, financial_reconciliation_required_at, payout_paused_at, stripe_transfer_id, connect_transfer_waiting_since')
+      .select(TOPUP_BOOKING_SELECT)
       .not('connect_transfer_waiting_since', 'is', null)
       .is('payout_paused_at', null)
       .eq('payout_status', 'pending')
@@ -666,7 +740,7 @@ export async function planAndCreateTopups(sb, stripe, { enabled, now, config, ba
     // Only while Stripe keeps owed Easer pay back from bank deposits.
     out.floorActive = floorActive == null ? await heldPayFloorActive(sb) : Boolean(floorActive);
     if (!out.floorActive) {
-      out.skipped = rows.map(b => ({ ref: b.ref, why: 'floor_not_active' }));
+      out.skipped = rows.filter(b => !ownerRetry || b.id === ownerRetry.bookingId).map(b => ({ ref: b.ref, why: 'floor_not_active' }));
       return out;
     }
 
@@ -692,9 +766,17 @@ export async function planAndCreateTopups(sb, stripe, { enabled, now, config, ba
       const due = easerPayoutDueCents(b);
       // Every waiting row consumes coverage in FIFO order, funded or not.
       cumulativeDue += due;
+      if (ownerRetry && b.id !== ownerRetry.bookingId) continue;
       const history = funding.get(b.id) || [];
-      if (history.some(r => OPEN_FUNDING_STATUSES.includes(r.status))) { out.skipped.push({ ref: b.ref, why: 'open' }); continue; }
-      if (history.some(r => NO_AUTO_RETRY_FUNDING_STATUSES.includes(r.status))) { out.skipped.push({ ref: b.ref, why: 'not_retried' }); continue; }
+      const retry = topupRetryState(history, { now: nowMs, retryHours: cfg.retryHours });
+      if (retry.state === 'open') { out.skipped.push({ ref: b.ref, why: 'open' }); continue; }
+      if (ownerRetry) {
+        if (!retry.latest || !RETRIABLE_FUNDING_STATUSES.includes(retry.latest.status)) { out.skipped.push({ ref: b.ref, why: 'not_retriable' }); continue; }
+      } else if (retry.state === 'owner') {
+        out.skipped.push({ ref: b.ref, why: 'not_retried' }); continue;
+      } else if (retry.state === 'wait') {
+        out.skipped.push({ ref: b.ref, why: 'retry_later', retryAt: retry.retryAt }); continue;
+      }
       const waitedMs = nowMs - new Date(b.connect_transfer_waiting_since).getTime();
       if (!(waitedMs >= cfg.afterHours * HOUR_MS)) { out.skipped.push({ ref: b.ref, why: 'too_soon' }); continue; }
       const need = Math.max(0, cumulativeDue - covered);
@@ -712,16 +794,23 @@ export async function planAndCreateTopups(sb, stripe, { enabled, now, config, ba
         status: overCap ? 'needs_owner_ok' : 'requested',
         idempotency_key: `easer-pay-topup-${b.id}-${seq}`,
       };
+      // The owner's Try again now is their OK for a transfer within the caps.
+      // Over a cap it still waits for Approve bank transfer, which records it.
+      if (ownerRetry && !overCap) {
+        row.approved_by = String(ownerRetry.actor || 'owner').slice(0, 200);
+        row.approved_at = isoAt(nowMs);
+      }
       const { data: inserted, error: insertErr } = await sb.from('easer_pay_funding').insert(row).select('id, booking_id, seq, amount_cents, idempotency_key').single();
       if (insertErr) {
         if (isUniqueViolation(insertErr)) { out.skipped.push({ ref: b.ref, why: 'raced' }); continue; }
         throw Object.assign(new Error(insertErr.message), { cause: insertErr });
       }
-      if (overCap) { out.needsOk.push({ ref: b.ref, bookingId: b.id, amountCents: amount }); continue; }
+      const entry = { ref: b.ref, bookingId: b.id, amountCents: amount, seq, idempotencyKey: row.idempotency_key };
+      if (overCap) { out.needsOk.push(entry); continue; }
       const created = await createTopupForRow(sb, stripe, { ...row, ...inserted }, { ref: b.ref, nowMs });
-      if (created.status === 'refused') out.refused.push({ ref: b.ref, bookingId: b.id, amountCents: amount, error: created.error });
-      else if (created.ok) { out.created.push({ ref: b.ref, bookingId: b.id, amountCents: amount, topupId: created.topupId }); weekCents += amount; }
-      else out.skipped.push({ ref: b.ref, why: 'stripe_no_answer', error: created.error });
+      if (created.status === 'refused') out.refused.push({ ...entry, error: created.error });
+      else if (created.ok) { out.created.push({ ...entry, topupId: created.topupId, status: created.status }); weekCents += amount; }
+      else out.skipped.push({ ...entry, why: 'stripe_no_answer', error: created.error });
     }
     return out;
   } catch (err) {
@@ -835,12 +924,15 @@ export async function syncTopups(sb, stripe, { now } = {}) {
   }
 }
 
+const FLOOR_NOT_ACTIVE_REFUSAL = 'Nothing was moved. Stripe is not keeping Easer pay back from your bank deposits yet: HELD_PAY_FLOOR_ENABLED is off, or the last minimum balance write did not go through. Live Ops shows which.';
+const NO_LONGER_NEEDED = 'This payout no longer needs a bank transfer.';
+
 /** The owner's OK for a top-up over a cap. */
 export async function approveTopup(sb, stripe, bookingId, actor, { now, floorActive } = {}) {
   const nowMs = toMs(now);
   const floorOk = floorActive == null ? await heldPayFloorActive(sb) : Boolean(floorActive);
   if (!floorOk) {
-    return { ok: false, error: 'Nothing was moved. Stripe is not keeping Easer pay back from your bank deposits yet: HELD_PAY_FLOOR_ENABLED is off, or the last minimum balance write did not go through. Live Ops shows which.' };
+    return { ok: false, error: FLOOR_NOT_ACTIVE_REFUSAL };
   }
   const { data: row, error } = await sb.from('easer_pay_funding')
     .select('id, booking_id, seq, status, amount_cents, idempotency_key')
@@ -858,7 +950,7 @@ export async function approveTopup(sb, stripe, bookingId, actor, { now, floorAct
   if (!waitingRowEligible(booking)) {
     await sb.from('easer_pay_funding').update({ status: 'not_needed', updated_at: isoAt(nowMs), resolved_at: isoAt(nowMs) })
       .eq('id', row.id).eq('status', 'needs_owner_ok');
-    return { ok: false, error: 'This payout no longer needs a bank transfer.' };
+    return { ok: false, error: NO_LONGER_NEEDED };
   }
   const { data: claimed, error: claimErr } = await sb.from('easer_pay_funding')
     .update({ status: 'requested', approved_by: String(actor || 'owner').slice(0, 200), approved_at: isoAt(nowMs), updated_at: isoAt(nowMs) })
@@ -871,6 +963,94 @@ export async function approveTopup(sb, stripe, bookingId, actor, { now, floorAct
   return created.ok
     ? { ok: true, status: created.status, topupId: created.topupId }
     : { ok: false, status: created.status, error: created.error };
+}
+
+/**
+ * The owner's Try again now, for a booking whose latest bank transfer moved no
+ * money: Stripe refused it, or it failed, was canceled or was returned. The
+ * planner works out the amount exactly as the hourly run would and makes a new
+ * row under a new key; over a cap that row waits for Approve bank transfer.
+ * Like every top-up it needs bank transfers on and the floor active.
+ * Returns { ok, status, message } or { ok: false, status?, error }.
+ */
+export async function retryTopup(sb, stripe, bookingId, actor, { now, floorActive, balance, enabled, config } = {}) {
+  const nowMs = toMs(now);
+  const cfg = { ...autoTopupConfig(), ...(config || {}) };
+  if (!(enabled == null ? cfg.enabled : Boolean(enabled))) {
+    return { ok: false, error: 'Nothing was moved. Bank transfers for Easer pay are off: EASER_PAY_AUTO_TOPUP_ENABLED is not true.' };
+  }
+  const floorOk = floorActive == null ? await heldPayFloorActive(sb) : Boolean(floorActive);
+  if (!floorOk) return { ok: false, error: FLOOR_NOT_ACTIVE_REFUSAL };
+
+  const unreadable = (err) => ({ ok: false, error: isSchemaMissingError(err) ? 'Migration 141 is not applied' : (err.message || String(err)) });
+  const { data: booking, error: bErr } = await sb.from('bookings').select(TOPUP_BOOKING_SELECT).eq('id', bookingId).maybeSingle();
+  if (bErr) return unreadable(bErr);
+  if (!booking) return { ok: false, error: 'Booking not found' };
+  if (isPayoutPaused(booking)) return { ok: false, error: 'Nothing was moved. This payout is paused; resume it from the booking first.' };
+  if (!booking.connect_transfer_waiting_since || !waitingRowEligible(booking)) return { ok: false, error: NO_LONGER_NEEDED };
+
+  const { data: history, error: hErr } = await sb.from('easer_pay_funding')
+    .select('id, booking_id, seq, status, amount_cents, failure_message, created_at, updated_at, resolved_at')
+    .eq('booking_id', bookingId);
+  if (hErr) return unreadable(hErr);
+  const before = topupRetryState(history, { now: nowMs, retryHours: cfg.retryHours });
+  if (before.state === 'open') {
+    const open = (history || []).find(r => OPEN_FUNDING_STATUSES.includes(r.status));
+    return { ok: false, error: open?.status === 'needs_owner_ok'
+      ? 'A bank transfer for this payout already waits for your OK. Press Approve bank transfer in Live Ops.'
+      : `A bank transfer for this payout is already open (${FUNDING_STATUS_LABELS[open?.status] || 'open'}). Nothing else was moved.` };
+  }
+  if (!before.latest || !RETRIABLE_FUNDING_STATUSES.includes(before.latest.status)) {
+    return { ok: false, error: 'There is no refused or failed bank transfer to try again on this booking.' };
+  }
+
+  const plan = await runTopupPlanner(sb, stripe, { nowMs, cfg, balance, floorActive: true, ownerRetry: { bookingId, actor } });
+  if (!plan.ok) return { ok: false, error: plan.error };
+  const who = booking.assembler_name || 'The Easer';
+  // A new row exists: record who asked, what it replaced and what Stripe said.
+  const record = (entry, outcome) => writeFinancialAudit(sb, {
+    eventType: 'easer_pay_topup_retry_requested', eventSource: 'owner_dashboard',
+    bookingId, idempotencyKey: `${entry.idempotencyKey}-retry-requested`, status: 'processed',
+    metadata: {
+      ref: booking.ref, seq: entry.seq, amount: entry.amountCents, outcome,
+      previousSeq: before.latest.seq, previousStatus: before.latest.status, actor: String(actor || 'owner').slice(0, 200),
+    },
+  });
+
+  const created = plan.created[0];
+  if (created) {
+    await record(created, created.status);
+    const amt = money(created.amountCents);
+    if (created.status === 'succeeded') return { ok: true, status: created.status, message: `${amt} arrived in Stripe. ${who} is paid at the start of the next hour.` };
+    if (created.status === 'pending') return { ok: true, status: created.status, message: `Stripe is moving ${amt} from your bank. ${who} is paid when it arrives.` };
+    return { ok: false, status: created.status, error: `Stripe did not move ${amt} from your bank. Stripe's answer: ${FUNDING_STATUS_LABELS[created.status] || created.status}. Live Ops shows it.` };
+  }
+  const waiting = plan.needsOk[0];
+  if (waiting) {
+    await record(waiting, 'needs_owner_ok');
+    return { ok: true, status: 'needs_owner_ok', message: `${money(waiting.amountCents)} is over the bank-transfer limit, so it now waits for your OK. Press Approve bank transfer in Live Ops.` };
+  }
+  const refused = plan.refused[0];
+  if (refused) {
+    await record(refused, 'refused');
+    const next = topupNextSentence({ status: 'refused', failure_message: refused.error, resolved_at: isoAt(nowMs) }, { now: nowMs, topupEnabled: true, retryHours: cfg.retryHours });
+    return { ok: false, status: 'refused', error: `Stripe did not move ${money(refused.amountCents)} from your bank: ${stripeReasonForOwner(refused.error)}.${next ? ` ${next}` : ''}` };
+  }
+  const skipped = plan.skipped[0];
+  if (!skipped) return { ok: false, error: NO_LONGER_NEEDED };
+  if (skipped.why === 'stripe_no_answer') {
+    await record(skipped, 'no_answer');
+    return { ok: false, status: 'requested', error: skipped.error, ambiguous: true };
+  }
+  const SKIPPED = {
+    raced: 'Another bank transfer for this payout was just requested. Nothing else was moved.',
+    covered: 'Nothing was moved. Stripe has, or is already receiving, enough to pay this Easer.',
+    too_soon: `Nothing was moved. A bank transfer starts once a payout has waited ${cfg.afterHours} hours.`,
+    open: 'A bank transfer for this payout is already open. Nothing else was moved.',
+    not_retriable: 'There is no refused or failed bank transfer to try again on this booking.',
+    floor_not_active: FLOOR_NOT_ACTIVE_REFUSAL,
+  };
+  return { ok: false, status: 'skipped', error: SKIPPED[skipped.why] || `Nothing was moved: ${String(skipped.why).replace(/_/g, ' ')}.` };
 }
 
 // ── 6. Owner reads ──────────────────────────────────────────────────────────
@@ -900,16 +1080,19 @@ export async function previewReleaseFunding(sb, stripe, booking, { now } = {}) {
 }
 
 // Whether planAndCreateTopups would move this shortfall by itself ('auto') or
-// stop for the owner's OK ('needs_ok'): over a cap, or after a top-up for this
-// booking was refused, failed, canceled or returned. Unknown reads 'needs_ok'.
+// stop for the owner ('needs_ok'): over a cap, a transfer already waiting for
+// the owner's OK, or a latest top-up that failed, was canceled or was returned
+// (topupRetryState 'owner'). A refused one is asked again by itself: 'auto'.
+// Unknown reads 'needs_ok'.
 async function previewTopupRoute(sb, booking, shortCents, nowMs) {
   const cfg = autoTopupConfig();
   if (shortCents > cfg.maxCents) return 'needs_ok';
   try {
     const { data: history, error } = await sb.from('easer_pay_funding')
-      .select('status').eq('booking_id', booking.id);
+      .select('seq, status, created_at, updated_at, resolved_at').eq('booking_id', booking.id);
     if (error) return 'needs_ok';
-    if ((history || []).some(r => NO_AUTO_RETRY_FUNDING_STATUSES.includes(r.status) || r.status === 'needs_owner_ok')) return 'needs_ok';
+    if ((history || []).some(r => r.status === 'needs_owner_ok')) return 'needs_ok';
+    if (topupRetryState(history, { now: nowMs, retryHours: cfg.retryHours }).state === 'owner') return 'needs_ok';
     const { data: week, error: weekErr } = await sb.from('easer_pay_funding')
       .select('amount_cents')
       .in('status', CAP_COUNTED_FUNDING_STATUSES)
@@ -924,7 +1107,9 @@ async function previewTopupRoute(sb, booking, shortCents, nowMs) {
 
 /**
  * The one owner sentence about a payout waiting on Stripe funds.
- * ctx: { availableCents }. Returns null when the payout is not waiting.
+ * ctx: { availableCents, stripeReason, now, topupEnabled, retryHours }.
+ * fundingRow is the booking's latest bank transfer (highest seq).
+ * Returns null when the payout is not waiting.
  */
 export function fundingStatusForOwner(booking, fundingRow, ctx = {}) {
   if (!booking || booking.stripe_transfer_id || booking.payout_status !== 'pending') return null;
@@ -950,8 +1135,11 @@ export function fundingStatusForOwner(booking, fundingRow, ctx = {}) {
     if (fundingRow.status === 'needs_owner_ok') parts.push(`Moving ${amt} from your bank needs your OK.`);
     else if (['requested', 'pending'].includes(fundingRow.status)) parts.push(`${amt} is on its way from your bank${expected ? `, expected ${expected}` : ''}.`);
     else if (fundingRow.status === 'succeeded') parts.push(`${amt} arrived from your bank. The Easer is paid at the next hourly run.`);
-    else if (['refused', 'failed'].includes(fundingRow.status)) parts.push(`Stripe did not move ${amt} from your bank${fundingRow.failure_message ? `: ${String(fundingRow.failure_message).slice(0, 200)}` : ''}.`);
+    else if (['refused', 'failed'].includes(fundingRow.status)) parts.push(`Stripe did not move ${amt} from your bank${fundingRow.failure_message ? `: ${stripeReasonForOwner(fundingRow.failure_message)}` : ''}.`);
+    else if (fundingRow.status === 'canceled') parts.push(`The ${amt} transfer from your bank was canceled.`);
     else if (fundingRow.status === 'reversed') parts.push(`Your bank returned the ${amt}.`);
+    const next = topupPlannerSees(booking) ? topupNextSentence(fundingRow, ctx) : null;
+    if (next) parts.push(next);
   }
   return parts.length ? parts.join(' ') : null;
 }
@@ -962,6 +1150,60 @@ export function stripeReasonForOwner(reason) {
   if (!text) return 'Stripe gave no reason';
   if (/^[a-z0-9_]+$/.test(text)) return text.replace(/_/g, ' ');
   return text.replace(/\.+$/, '').slice(0, 240);
+}
+
+// Stripe's answer to a top-up from a bank account it has not verified for
+// adding funds (2026-12-20, AAE-JMVJPSQXFJ).
+const UNVERIFIED_BANK_FOR_TOPUPS = /bank account has not been verified|verify your bank account/i;
+
+/**
+ * The step that fixes a refused top-up, read from Stripe's own message. One
+ * entry per message we know; an unknown message gets no step (Article 16).
+ */
+export function topupRefusalNextStep(failureMessage) {
+  const text = String(failureMessage || '');
+  if (UNVERIFIED_BANK_FOR_TOPUPS.test(text)) {
+    return 'Verify the bank in Stripe: open Balance > Add to balance. Stripe sends two small deposits marked ACCTVERIFY within 1-2 business days; enter both amounts under Balance and press Verify account. Then press Try again now in Live Ops.';
+  }
+  if (refusalMayHaveMoved({ failure_message: text })) {
+    return 'Check Stripe for a top-up already made for this booking (description "Easer pay" and the booking ref) before you press Try again now.';
+  }
+  return null;
+}
+
+/** "7:30 PM CT on Dec 20": a floor run in the owner's time zone. */
+function ownerRunTime(value) {
+  const d = new Date(value || '');
+  if (!Number.isFinite(d.getTime())) return null;
+  const time = new Intl.DateTimeFormat('en-US', { timeZone: OWNER_TIME_ZONE, hour: 'numeric', minute: '2-digit' })
+    .format(d).replace(/\u202f/g, ' ');
+  return `${time} CT on ${ownerDate(d)}`;
+}
+
+/** The hourly planner looks at this payout: waiting for funds and nothing else holds it. */
+function topupPlannerSees(b) {
+  return Boolean(b?.connect_transfer_waiting_since) && Boolean(waitingRowEligible(b));
+}
+
+/**
+ * What happens next after a bank transfer that moved no money, in the owner's
+ * words. Refused: the step that fixes a known cause, and when we ask Stripe
+ * again. Failed, canceled or returned: only Try again now asks again. Null
+ * when bank transfers are off (nothing is asked again) or for any other row.
+ * ctx: { now, topupEnabled, retryHours }.
+ */
+export function topupNextSentence(row, { now, topupEnabled = false, retryHours } = {}) {
+  if (!topupEnabled || !row || !RETRIABLE_FUNDING_STATUSES.includes(row.status)) return null;
+  // The planner's own rule decides what is promised (Rule 2).
+  const { state, retryAt } = topupRetryState([row], { now, retryHours });
+  const step = row.status === 'refused' ? topupRefusalNextStep(row.failure_message) : null;
+  if (state === 'owner') {
+    return [step, 'We do not retry it automatically; press Try again now in Live Ops to ask Stripe again.'].filter(Boolean).join(' ');
+  }
+  // Past its time (that run did not ask): the next run asks.
+  const nextRun = nextFloorRunAt(now);
+  const askAt = retryAt == null ? null : (Date.parse(retryAt) >= Date.parse(nextRun) ? retryAt : nextRun);
+  return [step, askAt ? `We ask Stripe again at ${ownerRunTime(askAt)}.` : null].filter(Boolean).join(' ') || null;
 }
 
 // ── 7. Owner summary and Live Ops alerts ────────────────────────────────────
@@ -1176,6 +1418,7 @@ function stillOwed(b) {
 export function buildEaserPayAlerts({
   now, bookings = [], funding = [], transferReasons = new Map(), availableCents = null,
   floorDecision = null, floorComputed = null, floorEnabled = false, floorMaxCents = 500000,
+  topupEnabled = false, topupRetryHours = null,
 } = {}) {
   const nowMs = toMs(now);
   const alerts = [];
@@ -1200,17 +1443,27 @@ export function buildEaserPayAlerts({
         message: `Move ${amt} from your bank to pay ${who(b)} for ${ref}?`,
         action: 'approve_easer_pay_topup',
       });
-    } else if (['refused', 'failed'].includes(row.status) && stillOwed(b) && !isPayoutPaused(b)) {
+    } else if (RETRIABLE_FUNDING_STATUSES.includes(row.status) && stillOwed(b) && !isPayoutPaused(b)) {
+      // The latest bank transfer moved no money. Refused: asked again by
+      // itself; failed, canceled or returned: only Try again now asks again.
       ownedByFundingAlert.add(row.booking_id);
+      const canRetry = topupEnabled && topupPlannerSees(b);
+      const next = canRetry ? topupNextSentence(row, { now: nowMs, topupEnabled, retryHours: topupRetryHours }) : null;
+      const what = {
+        canceled: `The ${amt} transfer from your bank for ${ref} was canceled.`,
+        reversed: `Your bank returned the ${amt} moved for ${ref}. Stripe will take it from your bank account.`,
+      }[row.status] || `Stripe did not move ${amt} from your bank for ${ref}: ${stripeReasonForOwner(row.failure_message || row.failure_code)}.`;
       alerts.push({
         type: `easer_pay_topup_${row.status}`, severity: 'critical', ref, bookingId: row.booking_id,
-        message: `Stripe did not move ${amt} from your bank for ${ref}: ${stripeReasonForOwner(row.failure_message || row.failure_code)}. ${who(b)} is paid when Stripe has the full amount.`,
-        action: 'review_timeline',
+        message: `${what}${next ? ` ${next}` : ''} ${who(b)} is paid when Stripe has the full amount.`,
+        action: canRetry ? 'retry_easer_pay_topup' : 'review_timeline',
       });
     }
   }
   for (const row of funding) {
     if (row.status !== 'reversed') continue;
+    // Already the booking's one alert above.
+    if (ownedByFundingAlert.has(row.booking_id) && latestFunding.get(row.booking_id) === row) continue;
     const at = new Date(row.resolved_at || row.updated_at || row.created_at).getTime();
     if (!(Number.isFinite(at) && nowMs - at <= 7 * DAY_MS)) continue;
     const b = byId.get(row.booking_id);
@@ -1329,9 +1582,10 @@ export async function loadEaserPayAlerts(sb, { now, stripe } = {}) {
         .eq('payout_status', 'pending')
         .is('stripe_transfer_id', null)
         .limit(100),
+      // Every status, so the latest row per booking is truly its latest.
       sb.from('easer_pay_funding')
         .select('id, booking_id, seq, status, amount_cents, expected_available_at, failure_code, failure_message, created_at, updated_at, resolved_at')
-        .in('status', ['requested', 'needs_owner_ok', 'pending', 'succeeded', 'refused', 'failed', 'reversed'])
+        .in('status', FUNDING_STATUSES)
         .order('created_at', { ascending: false })
         .limit(100),
       sb.from('platform_held_pay_floor')
@@ -1399,6 +1653,8 @@ export async function loadEaserPayAlerts(sb, { now, stripe } = {}) {
       floorComputed,
       floorEnabled: heldPayFloorEnabled(),
       floorMaxCents: heldPayFloorConfig().maxCents,
+      topupEnabled: autoTopupEnabled(),
+      topupRetryHours: autoTopupConfig().retryHours,
     });
     return { ok: true, enabled: true, alerts, error: null };
   } catch (err) {
@@ -1415,7 +1671,7 @@ export async function loadBookingFundingLine(sb, stripe, bookingId) {
   if (error) return { ok: false, line: null, error: isSchemaMissingError(error) ? 'Migration 141 is not applied' : (error.message || String(error)) };
   if (!booking) return { ok: false, line: null, error: 'Booking not found' };
   const { data: fundingRows } = await sb.from('easer_pay_funding')
-    .select('id, booking_id, seq, status, amount_cents, expected_available_at, failure_code, failure_message')
+    .select('id, booking_id, seq, status, amount_cents, expected_available_at, failure_code, failure_message, created_at, updated_at, resolved_at')
     .eq('booking_id', bookingId)
     .order('seq', { ascending: false })
     .limit(1);
@@ -1434,6 +1690,9 @@ export async function loadBookingFundingLine(sb, stripe, bookingId) {
       .limit(1);
     stripeReason = data?.[0]?.error || null;
   }
-  const line = fundingStatusForOwner(booking, (fundingRows || [])[0] || null, { availableCents, stripeReason });
+  const topCfg = autoTopupConfig();
+  const line = fundingStatusForOwner(booking, (fundingRows || [])[0] || null, {
+    availableCents, stripeReason, topupEnabled: topCfg.enabled, retryHours: topCfg.retryHours,
+  });
   return { ok: true, line, error: null };
 }

@@ -11,16 +11,19 @@ import { readFileSync } from 'node:fs';
 import { createFakeSupabase } from './lib/fake-supabase.mjs';
 import {
   approveTopup,
+  autoTopupConfig,
   OPEN_FUNDING_STATUSES,
   planAndCreateTopups,
+  retryTopup,
   syncTopups,
+  topupRetryState,
   TOPUP_STATEMENT_DESCRIPTOR,
 } from '../api/_easer-pay-in-stripe.js';
 
 const NOW = Date.now();
 const H = 3600000;
 const iso = ms => new Date(ms).toISOString();
-for (const k of ['HELD_PAY_FLOOR_ENABLED', 'EASER_PAY_AUTO_TOPUP_ENABLED', 'EASER_PAY_AUTO_TOPUP_MAX_CENTS', 'EASER_PAY_AUTO_TOPUP_WEEKLY_MAX_CENTS', 'EASER_PAY_AUTO_TOPUP_AFTER_HOURS']) delete process.env[k];
+for (const k of ['HELD_PAY_FLOOR_ENABLED', 'EASER_PAY_AUTO_TOPUP_ENABLED', 'EASER_PAY_AUTO_TOPUP_MAX_CENTS', 'EASER_PAY_AUTO_TOPUP_WEEKLY_MAX_CENTS', 'EASER_PAY_AUTO_TOPUP_AFTER_HOURS', 'EASER_PAY_TOPUP_RETRY_HOURS']) delete process.env[k];
 
 let n = 0;
 function waiting(over = {}) {
@@ -151,7 +154,7 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   console.log('PASS the row is written first, keyed per booking and sequence, with a valid descriptor');
 }
 
-// ── A refused top-up is not retried ─────────────────────────────────────────
+// ── A refused top-up is not asked again inside its window ──────────────────
 {
   const a = waiting();
   const refusal = Object.assign(new Error('Top-ups are not enabled for this account.'), { type: 'StripeInvalidRequestError', statusCode: 400, code: 'topups_not_enabled' });
@@ -162,7 +165,7 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   assert.equal(t.rows()[0].failure_code, 'topups_not_enabled');
   assert.match(t.rows()[0].failure_message, /not enabled/);
   await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: NOW });
-  assert.equal(t.calls.create.length, 1, 'a refused top-up is not retried automatically');
+  assert.equal(t.calls.create.length, 1, 'a refused top-up is not asked again before its retry time');
   assert.ok(t.sb.db.financial_event_audit.some(r => r.event_type === 'easer_pay_topup_refused' && r.status === 'failed'), 'the refusal is visible');
 
   // No answer at all: the same key is asked again, never a new one.
@@ -175,7 +178,7 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   assert.equal(t2.calls.create.length, 2);
   assert.equal(t2.calls.create[1].opts.idempotencyKey, t2.calls.create[0].opts.idempotencyKey, 'same key on retry');
   assert.equal(t2.rows()[0].stripe_topup_id, 'tu_late');
-  console.log('PASS a refusal is final and visible; an unanswered request is retried under the same key');
+  console.log('PASS a refusal waits for its retry time and is visible; an unanswered request is retried under the same key');
 }
 
 // ── Sync mirrors Stripe ─────────────────────────────────────────────────────
@@ -277,6 +280,272 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   const cron = readFileSync(new URL('../api/cron/held-pay-floor.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(cron, /why === 'floor_not_active'/, 'the cron logs partial when a top-up waits for the floor');
   console.log('PASS no top-up is made, automatically or on the owner\'s OK, unless the floor keeps it in Stripe');
+}
+
+// ── A refused top-up is asked again automatically, after its window ────────
+// AAE-JMVJPSQXFJ, 2026-12-20 00:30 UTC: Stripe refused the $332.37 top-up
+// because the bank was not verified for adding funds. Nothing moved, so once
+// the owner fixes it the planner asks again by itself, under a new key.
+const BANK_UNVERIFIED = 'Your default usd bank account has not been verified. Please follow https://stripe.com/docs/connect/top-ups to verify your bank account before retrying.';
+const stripeRefusal = (message = BANK_UNVERIFIED) => Object.assign(new Error(message), { type: 'StripeInvalidRequestError', statusCode: 400 });
+const REFUSED_AT = Date.parse('2026-12-20T00:30:07Z');
+const closedRow = (b, status, over = {}) => ({
+  id: `f-${b.id}-${over.seq || 1}`, booking_id: b.id, seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 2000,
+  status, stripe_topup_id: status === 'refused' ? null : `tu_${b.id}`, idempotency_key: `easer-pay-topup-${b.id}-${over.seq || 1}`,
+  failure_message: status === 'refused' ? BANK_UNVERIFIED : 'The bank declined.',
+  created_at: iso(REFUSED_AT), updated_at: iso(REFUSED_AT), resolved_at: iso(REFUSED_AT), ...over,
+});
+{
+  assert.equal(autoTopupConfig().retryHours, 24, 'EASER_PAY_TOPUP_RETRY_HOURS defaults to 24');
+  for (const [raw, hours] of [['6', 6], ['0', 1], ['-3', 1], ['abc', 24], ['', 24]]) {
+    process.env.EASER_PAY_TOPUP_RETRY_HOURS = raw;
+    assert.equal(autoTopupConfig().retryHours, hours, `EASER_PAY_TOPUP_RETRY_HOURS=${JSON.stringify(raw)} reads ${hours} (minimum 1)`);
+  }
+  delete process.env.EASER_PAY_TOPUP_RETRY_HOURS;
+
+  const a = waiting();
+  let refuse = true;
+  const t = setup({ bookings: [a], available: 2000, create: (params) => {
+    if (refuse) throw stripeRefusal();
+    return { id: `tu_${params.metadata.bookingId}_${params.metadata.seq}`, status: 'pending' };
+  } });
+  const first = await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: REFUSED_AT });
+  assert.equal(first.refused.length, 1);
+  assert.equal(t.rows()[0].status, 'refused');
+  assert.equal(t.rows()[0].resolved_at, iso(REFUSED_AT));
+
+  // Every hourly run up to and including the same :30 run the next day waits.
+  // The retry run is on the floor-run grid, so the time the owner is told is
+  // the run that asks: 01:30 UTC Dec 21 (7:30 PM CT Dec 20).
+  for (const at of ['2026-12-20T01:30:02Z', '2026-12-20T12:30:05Z', '2026-12-21T00:29:00Z', '2026-12-21T00:30:03Z']) {
+    const out = await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: Date.parse(at) });
+    assert.deepEqual(out.skipped, [{ ref: a.ref, why: 'retry_later', retryAt: '2026-12-21T01:30:00.000Z' }], `not asked again at ${at}`);
+  }
+  assert.equal(t.calls.create.length, 1, 'no Stripe call inside the window');
+  assert.deepEqual(topupRetryState(t.rows(), { now: Date.parse('2026-12-21T00:30:03Z'), retryHours: 24 }).state, 'wait');
+
+  refuse = false;
+  const retried = await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: Date.parse('2026-12-21T01:30:04Z') });
+  assert.equal(retried.ok, true, retried.error);
+  assert.equal(retried.created.length, 1, 'asked again after the window');
+  assert.equal(t.calls.create.length, 2);
+  const second = t.calls.create[1];
+  assert.equal(second.opts.idempotencyKey, `easer-pay-topup-${a.id}-2`, 'a new key, seq 2');
+  assert.notEqual(second.opts.idempotencyKey, t.calls.create[0].opts.idempotencyKey);
+  assert.equal(second.params.amount, 35237 - 2000, 'the same amount rule: the shortfall net of available');
+  assert.equal(second.params.metadata.seq, '2');
+  const seq2 = t.rows().find(r => r.seq === 2);
+  assert.equal(seq2.status, 'pending');
+  assert.equal(seq2.approved_by, undefined, 'an automatic retry is not recorded as an owner approval');
+  assert.equal(t.rows().find(r => r.seq === 1).status, 'refused', 'the refused row stays as it was');
+  await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: Date.parse('2026-12-21T02:30:04Z') });
+  assert.equal(t.calls.create.length, 2, 'the open retry is not doubled');
+
+  // A shorter window from the env, and a refusal again restarts the clock.
+  process.env.EASER_PAY_TOPUP_RETRY_HOURS = '2';
+  const b = waiting();
+  const t2 = setup({ bookings: [b], available: 0, create: () => { throw stripeRefusal('Top-ups are not enabled for this account.'); } });
+  await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: REFUSED_AT });
+  await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: Date.parse('2026-12-20T02:30:05Z') });
+  assert.equal(t2.calls.create.length, 1, 'two hours after a refusal at 00:30:07 is the 03:30 run, not 02:30');
+  await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: Date.parse('2026-12-20T03:30:05Z') });
+  assert.equal(t2.calls.create.length, 2);
+  assert.deepEqual(t2.rows().map(r => [r.seq, r.status]), [[1, 'refused'], [2, 'refused']]);
+  const again = await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: Date.parse('2026-12-20T04:30:05Z') });
+  assert.deepEqual(again.skipped.map(s => [s.why, s.retryAt]), [['retry_later', '2026-12-20T06:30:00.000Z']], 'the clock restarts from the latest refusal');
+  delete process.env.EASER_PAY_TOPUP_RETRY_HOURS;
+
+  // Every existing gate still applies: over a cap, the retry waits for the owner.
+  const big = waiting({ assembler_due: 150000 });
+  const t3 = setup({ bookings: [big], funding: [closedRow(big, 'refused')], available: 0 });
+  const capped = await planAndCreateTopups(t3.sb, t3.stripe, { enabled: true, floorActive: true, now: REFUSED_AT + 26 * H });
+  assert.equal(t3.calls.create.length, 0, 'over the per-top-up cap: no Stripe call');
+  assert.deepEqual(capped.needsOk.map(r => [r.ref, r.seq]), [[big.ref, 2]]);
+  assert.equal(t3.rows().find(r => r.seq === 2).status, 'needs_owner_ok');
+  // Floor off: no retry either.
+  const t4 = setup({ bookings: [waiting()], funding: [], available: 0 });
+  t4.sb.db.easer_pay_funding.push(closedRow(t4.sb.db.bookings[0], 'refused'));
+  const noFloor = await planAndCreateTopups(t4.sb, t4.stripe, { enabled: true, floorActive: false, now: REFUSED_AT + 26 * H });
+  assert.equal(t4.calls.create.length, 0);
+  assert.equal(noFloor.skipped[0].why, 'floor_not_active');
+  // Covered by then: nothing is asked.
+  const t5 = setup({ bookings: [waiting()], funding: [], available: 50000 });
+  t5.sb.db.easer_pay_funding.push(closedRow(t5.sb.db.bookings[0], 'refused'));
+  const covered = await planAndCreateTopups(t5.sb, t5.stripe, { enabled: true, floorActive: true, now: REFUSED_AT + 26 * H });
+  assert.equal(t5.calls.create.length, 0);
+  assert.equal(covered.skipped[0].why, 'covered');
+  console.log('PASS a refused top-up is asked again after EASER_PAY_TOPUP_RETRY_HOURS, as seq 2 under a new key, inside every cap');
+}
+
+// ── Failed, canceled or returned top-ups are never asked again automatically
+{
+  for (const status of ['failed', 'canceled', 'reversed']) {
+    const a = waiting();
+    const t = setup({ bookings: [a], funding: [closedRow(a, status, { resolved_at: iso(REFUSED_AT - 30 * 24 * H) })], available: 0 });
+    const out = await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: REFUSED_AT + 60 * 24 * H });
+    assert.equal(t.calls.create.length, 0, `${status}: the bank was reached, so no automatic repeat`);
+    assert.deepEqual(out.skipped, [{ ref: a.ref, why: 'not_retried' }]);
+    assert.equal(topupRetryState(t.rows(), { now: REFUSED_AT + 60 * 24 * H }).state, 'owner');
+  }
+  // A refusal for a reused key may sit on a top-up Stripe already made: a new
+  // key could pull the money twice, so it is never repeated automatically.
+  const idem = waiting();
+  const ti = setup({ bookings: [idem], funding: [closedRow(idem, 'refused', { failure_code: 'StripeIdempotencyError', failure_message: 'Keys for idempotent requests can only be used with the same parameters they were first used with.' })], available: 0 });
+  const idemOut = await planAndCreateTopups(ti.sb, ti.stripe, { enabled: true, floorActive: true, now: REFUSED_AT + 30 * 24 * H });
+  assert.equal(ti.calls.create.length, 0, 'an idempotency refusal is not repeated under a new key');
+  assert.deepEqual(idemOut.skipped, [{ ref: idem.ref, why: 'not_retried' }]);
+  // The latest row decides: a refusal of the owner's own Try again is asked again.
+  const a = waiting();
+  const t = setup({ bookings: [a], funding: [closedRow(a, 'failed'), closedRow(a, 'refused', { seq: 2, id: 'f-2', idempotency_key: `easer-pay-topup-${a.id}-2` })], available: 0 });
+  await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: REFUSED_AT + 26 * H });
+  assert.equal(t.calls.create.length, 1);
+  assert.equal(t.calls.create[0].opts.idempotencyKey, `easer-pay-topup-${a.id}-3`);
+  console.log('PASS failed, canceled and returned top-ups wait for the owner; the latest row decides');
+}
+
+// ── A lost insert race is skipped, never an error ──────────────────────────
+function raceOnInsert(t) {
+  const realFrom = t.sb.from;
+  t.sb.from = (table) => {
+    const q = realFrom(table);
+    if (table !== 'easer_pay_funding') return q;
+    const realInsert = q.insert;
+    q.insert = (payload) => {
+      // Another run inserted the same seq between our read and our write.
+      t.sb.db.easer_pay_funding.push({ ...payload, id: 'f-racer', status: 'requested' });
+      return realInsert(payload);
+    };
+    return q;
+  };
+}
+{
+  const a = waiting();
+  const t = setup({ bookings: [a], funding: [closedRow(a, 'refused')], available: 0 });
+  raceOnInsert(t);
+  const out = await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: REFUSED_AT + 26 * H });
+  assert.equal(out.ok, true, 'the run does not fail');
+  assert.deepEqual(out.skipped.map(s => s.why), ['raced']);
+  assert.equal(t.calls.create.length, 0, 'the loser never calls Stripe');
+
+  const b = waiting();
+  const t2 = setup({ bookings: [b], funding: [closedRow(b, 'failed')], available: 0 });
+  raceOnInsert(t2);
+  const owner = await retryTopup(t2.sb, t2.stripe, b.id, 'owner', { enabled: true, floorActive: true, now: REFUSED_AT });
+  assert.equal(owner.ok, false);
+  assert.equal(owner.status, 'skipped');
+  assert.equal(owner.error, 'Another bank transfer for this payout was just requested. Nothing else was moved.');
+  assert.equal(t2.calls.create.length, 0);
+  console.log('PASS a lost insert race is skipped by the hourly run and by Try again now');
+}
+
+// ── The owner's Try again now ───────────────────────────────────────────────
+{
+  const NOW_T = REFUSED_AT + 2 * H;
+  for (const status of ['refused', 'failed', 'canceled', 'reversed']) {
+    const a = waiting();
+    const t = setup({ bookings: [a], funding: [closedRow(a, status)], available: 2000 });
+    const out = await retryTopup(t.sb, t.stripe, a.id, 'owner', { enabled: true, floorActive: true, now: NOW_T });
+    assert.equal(out.ok, true, `${status}: ${out.error}`);
+    assert.equal(out.status, 'pending');
+    assert.equal(out.message, 'Stripe is moving $332.37 from your bank. Luis is paid when it arrives.');
+    assert.equal(t.calls.create.length, 1);
+    assert.equal(t.calls.create[0].opts.idempotencyKey, `easer-pay-topup-${a.id}-2`, 'a new row, seq 2, new key');
+    assert.equal(t.calls.create[0].params.amount, 33237, 'the planner\'s amount');
+    const row = t.rows().find(r => r.seq === 2);
+    assert.equal(row.approved_by, 'owner', 'the press is recorded on the row');
+    assert.equal(row.approved_at, iso(NOW_T));
+    const audit = t.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_retry_requested');
+    assert.ok(audit, `${status}: the press is audited`);
+    assert.equal(audit.event_source, 'owner_dashboard');
+    assert.equal(audit.idempotency_key, `easer-pay-topup-${a.id}-2-retry-requested`);
+    assert.deepEqual([audit.metadata.previousStatus, audit.metadata.previousSeq, audit.metadata.seq, audit.metadata.outcome, audit.metadata.amount], [status, 1, 2, 'pending', 33237]);
+  }
+
+  // The amount is the planner's: FIFO coverage counts an older waiting payout first.
+  const older = waiting();
+  const target = waiting({ assembler_due: 10000 });
+  const fifo = setup({ bookings: [older, target], funding: [closedRow(older, 'failed'), closedRow(target, 'failed')], available: 2000 });
+  const fifoOut = await retryTopup(fifo.sb, fifo.stripe, target.id, 'owner', { enabled: true, floorActive: true, now: NOW_T });
+  assert.equal(fifoOut.ok, true, fifoOut.error);
+  assert.equal(fifo.calls.create.length, 1, 'only the booking the owner pressed');
+  assert.equal(fifo.calls.create[0].params.metadata.bookingId, target.id);
+  assert.equal(fifo.calls.create[0].params.amount, 10000, 'available is spoken for by the older payout');
+
+  // Over a cap: the new row waits for Approve bank transfer, no Stripe call.
+  const big = waiting({ assembler_due: 150000 });
+  const t = setup({ bookings: [big], funding: [closedRow(big, 'refused')], available: 0 });
+  const capped = await retryTopup(t.sb, t.stripe, big.id, 'owner', { enabled: true, floorActive: true, now: NOW_T });
+  assert.equal(capped.ok, true, capped.error);
+  assert.equal(capped.status, 'needs_owner_ok');
+  assert.equal(capped.message, '$1500.00 is over the bank-transfer limit, so it now waits for your OK. Press Approve bank transfer in Live Ops.');
+  assert.equal(t.calls.create.length, 0);
+  const waitingRow = t.rows().find(r => r.seq === 2);
+  assert.equal(waitingRow.status, 'needs_owner_ok');
+  assert.equal(waitingRow.approved_by, undefined, 'not approved until Approve bank transfer');
+  assert.equal(t.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_retry_requested').metadata.outcome, 'needs_owner_ok');
+  const approved = await approveTopup(t.sb, t.stripe, big.id, 'owner', { now: NOW_T, floorActive: true });
+  assert.equal(approved.ok, true, approved.error);
+  assert.equal(t.calls.create.length, 1, 'the existing Approve action moves it');
+
+  // Stripe refuses the owner's retry too: Stripe's words, the step, the next ask.
+  const c = waiting();
+  const t2 = setup({ bookings: [c], funding: [closedRow(c, 'refused')], available: 2000, create: () => { throw stripeRefusal(); } });
+  const refused = await retryTopup(t2.sb, t2.stripe, c.id, 'owner', { enabled: true, floorActive: true, now: Date.parse('2026-12-20T15:47:00Z') });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.status, 'refused');
+  assert.equal(refused.error, 'Stripe did not move $332.37 from your bank: Your default usd bank account has not been verified. Please follow https://stripe.com/docs/connect/top-ups to verify your bank account before retrying. Verify the bank in Stripe: open Balance > Add to balance. Stripe sends two small deposits marked ACCTVERIFY within 1-2 business days; enter both amounts under Balance and press Verify account. Then press Try again now in Live Ops. We ask Stripe again at 10:30 AM CT on Dec 21.');
+  assert.deepEqual(t2.rows().map(r => [r.seq, r.status]), [[1, 'refused'], [2, 'refused']]);
+  console.log('PASS Try again now makes a new row from the planner, records the press, and respects every cap');
+}
+
+// ── Try again now is refused, with the reason, when it cannot help ─────────
+{
+  const run = async (booking, funding, opts = {}) => {
+    const t = setup({ bookings: [booking], funding, available: 0 });
+    const out = await retryTopup(t.sb, t.stripe, booking.id, 'owner', { enabled: true, floorActive: true, now: REFUSED_AT + H, ...opts });
+    assert.equal(t.calls.create.length, 0, 'nothing reaches Stripe');
+    assert.equal(t.rows().length, funding.length, 'no row is written');
+    assert.equal(out.ok, false);
+    return out.error;
+  };
+  const a = waiting();
+  assert.equal(await run(a, [closedRow(a, 'refused')], { enabled: false }), 'Nothing was moved. Bank transfers for Easer pay are off: EASER_PAY_AUTO_TOPUP_ENABLED is not true.');
+  const floorText = await run(a, [closedRow(a, 'refused')], { floorActive: false });
+  const t0 = setup({ bookings: [a], funding: [{ ...closedRow(a, 'needs_owner_ok'), status: 'needs_owner_ok' }], available: 0 });
+  assert.equal(floorText, (await approveTopup(t0.sb, t0.stripe, a.id, 'owner', { floorActive: false })).error, 'the same refusal as Approve when the floor is off');
+  assert.match(floorText, /^Nothing was moved\. Stripe is not keeping Easer pay back/);
+  const paused = waiting({ payout_paused_at: iso(REFUSED_AT) });
+  assert.equal(await run(paused, [closedRow(paused, 'refused')]), 'Nothing was moved. This payout is paused; resume it from the booking first.');
+  const open = waiting();
+  assert.equal(await run(open, [closedRow(open, 'refused'), { ...closedRow(open, 'pending', { seq: 2, id: 'f-o2', idempotency_key: 'k-o2' }) }]),
+    'A bank transfer for this payout is already open (On its way from your bank). Nothing else was moved.');
+  const needs = waiting();
+  assert.equal(await run(needs, [closedRow(needs, 'refused'), { ...closedRow(needs, 'needs_owner_ok', { seq: 2, id: 'f-n2', idempotency_key: 'k-n2' }) }]),
+    'A bank transfer for this payout already waits for your OK. Press Approve bank transfer in Live Ops.');
+  const paid = waiting({ payout_status: 'transferred', stripe_transfer_id: 'tr_paid' });
+  assert.equal(await run(paid, [closedRow(paid, 'refused')]), 'This payout no longer needs a bank transfer.');
+  const disputed = waiting({ stripe_dispute_id: 'dp_1', stripe_dispute_status: 'needs_response' });
+  assert.equal(await run(disputed, [closedRow(disputed, 'failed')]), 'This payout no longer needs a bank transfer.');
+  const notWaiting = waiting({ connect_transfer_waiting_since: null });
+  assert.equal(await run(notWaiting, [closedRow(notWaiting, 'refused')]), 'This payout no longer needs a bank transfer.');
+  const fresh = waiting();
+  assert.equal(await run(fresh, []), 'There is no refused or failed bank transfer to try again on this booking.');
+  const done = waiting();
+  assert.equal(await run(done, [{ ...closedRow(done, 'not_needed') }]), 'There is no refused or failed bank transfer to try again on this booking.');
+  const t = setup({ bookings: [], funding: [] });
+  assert.equal((await retryTopup(t.sb, t.stripe, 'missing', 'owner', { enabled: true, floorActive: true })).error, 'Booking not found');
+  console.log('PASS Try again now is refused with the server\'s reason when the floor is off, the payout is paused, open, paid or never refused');
+}
+
+// ── The owner route ─────────────────────────────────────────────────────────
+{
+  const route = readFileSync(new URL('../api/owner/easer-pay-in-stripe.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(route, /if \(!verifyOwner\(req\)\) return res\.status\(401\)/, 'owner only');
+  assert.match(route, /\['approve_topup', 'retry_topup'\]\.includes\(action\)/, 'the route accepts retry_topup');
+  assert.match(route, /await retryTopup\(sb, stripe, bookingId, 'owner'\)/);
+  assert.match(route, /retried\.status === 'refused' \? 502 : 409\)\.json\(\{\s*success: false,[\s\S]{0,80}error: retried\.error \|\|/, 'a refusal carries the server\'s reason');
+  assert.match(route, /success: true, status: retried\.status, message: retried\.message/);
+  console.log('PASS the owner route takes retry_topup and returns the server\'s sentence');
 }
 
 console.log('\nEaser pay top-up tests passed.');
