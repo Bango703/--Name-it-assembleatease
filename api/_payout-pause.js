@@ -133,8 +133,10 @@ export function payoutPauseHoldReason(booking) {
  * When a resumed payout would leave, in the owner's words.
  * funding is previewReleaseFunding's answer (api/_easer-pay-in-stripe.js),
  * read by the route after the resume: { state, availableCents, dueCents,
- * floorActive, topup }. floorActive: Stripe is keeping Easer pay back from
- * bank deposits now. topup: 'auto' (moved from the bank without asking),
+ * floorActive, topup, topupNext }. floorActive: Stripe is keeping Easer pay
+ * back from bank deposits now. topup: 'auto' (moved from the bank without
+ * asking), 'retry_later' (Stripe refused the last bank transfer; topupNext is
+ * the server's sentence: the step, if known, and when we ask again),
  * 'needs_ok' (waits for the owner in Live Ops) or 'off'. It only matters once
  * the hold window is over.
  */
@@ -160,6 +162,7 @@ function releaseNowTiming(funding) {
     const has = `Stripe has ${signedMoney(funding.availableCents)} of the ${money(funding.dueCents)}.`;
     // A top-up is only made while the floor keeps it in Stripe.
     if (funding.floorActive && funding.topup === 'auto') return `${has} We move the rest from your bank automatically, and the Easer is paid when it arrives.`;
+    if (funding.floorActive && funding.topup === 'retry_later') return `${has} Stripe refused the last bank transfer.${funding.topupNext ? ` ${funding.topupNext}` : ''}`;
     if (funding.floorActive && funding.topup === 'needs_ok') return `${has} Moving the rest from your bank needs your OK in Live Ops.`;
     if (funding.floorActive) return `${has} Your Stripe deposits to the bank wait until it is covered, then the Easer is paid automatically.`;
     return `${has} It cannot be sent until Stripe has the full amount. Live Ops shows it.`;

@@ -64,6 +64,9 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
   if (topups.needsOk?.length) problems.push(`top-up needs owner OK: ${topups.needsOk.map(r => r.ref).join(', ')}`);
   const heldForFloor = (topups.skipped || []).filter(r => r.why === 'floor_not_active');
   if (heldForFloor.length) problems.push(`top-up not made, minimum balance not on: ${heldForFloor.map(r => r.ref).join(', ')}`);
+  const unreadable = (topups.skipped || []).filter(r => r.why === 'stripe_unreadable');
+  if (unreadable.length) problems.push(`top-up not made, Stripe top-ups could not be read (${unreadable[0].error || 'no reason'}): ${unreadable.map(r => r.ref).join(', ')}`);
+  if (topups.adopted?.length) problems.push(`top-up found in Stripe and recorded: ${topups.adopted.map(r => `${r.ref} (${r.topupId})`).join(', ')}`);
   if (['refused', 'capped', 'skipped_read_error', 'error'].includes(floor.status)) {
     problems.push(`floor ${floor.status}${floor.error ? `: ${floor.error}` : ''}`);
   }
@@ -84,6 +87,7 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
       created: topups.created || [],
       needsOk: topups.needsOk || [],
       refused: topups.refused || [],
+      adopted: topups.adopted || [],
     },
     synced: sync.updated || [],
   };

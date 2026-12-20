@@ -9549,10 +9549,11 @@ window.intelQuick = intelQuick;
           body: JSON.stringify({ action: 'approve_topup', bookingId: bookingId })
         });
         var topupBody = await topupResp.json().catch(function(){ return {}; });
-        if (!topupResp.ok) { toast(topupBody.error || 'Stripe did not move the money. The server did not say why.', 'error'); }
+        // No body (a timeout page) says nothing about Stripe: never claim an outcome.
+        if (!topupResp.ok) { toast(topupBody.error || 'No answer from the server. Live Ops below shows whether a bank transfer started.', 'error'); }
         else toast(topupBody.message || 'Approved.', topupBody.success === false ? 'error' : 'success');
       } catch (e) {
-        toast('The approval could not be sent. Nothing was moved.', 'error');
+        toast('No answer from the server. Live Ops below shows whether a bank transfer started.', 'error');
       }
       loadLiveOps();
       return;
@@ -9568,10 +9569,11 @@ window.intelQuick = intelQuick;
           body: JSON.stringify({ action: 'retry_topup', bookingId: bookingId })
         });
         var retryBody = await retryResp.json().catch(function(){ return {}; });
-        if (!retryResp.ok) toast(retryBody.error || 'Nothing was moved. The server did not say why.', 'error');
+        // No body (a timeout page) says nothing about Stripe: never claim an outcome.
+        if (!retryResp.ok) toast(retryBody.error || 'No answer from the server. Live Ops below shows whether a bank transfer started.', 'error');
         else toast(retryBody.message || 'The request was sent. The server did not say what happened.', retryBody.success === false ? 'error' : 'success');
       } catch (e) {
-        toast('The request could not be sent. Nothing was moved.', 'error');
+        toast('No answer from the server. Live Ops below shows whether a bank transfer started.', 'error');
       }
       loadLiveOps();
       return;

@@ -142,11 +142,23 @@ const LUIS = {
   for (const status of ['canceled', 'reversed']) {
     assert.equal((await previewReleaseFunding(sbWith([applied], [{ ...failedBefore[0], status }]), stripe, LUIS, { now: NOW })).topup, 'needs_ok', `${status}: waits for the owner`);
   }
-  // Stripe refused before moving anything: the planner asks again by itself.
-  const refusedBefore = [{ ...failedBefore[0], status: 'refused', resolved_at: iso(NOW - H) }];
-  assert.equal((await previewReleaseFunding(sbWith([applied], refusedBefore), stripe, LUIS, { now: NOW })).topup, 'auto', 'a refused top-up is asked again automatically');
+  // Stripe refused before moving anything: the planner asks again by itself,
+  // at its retry time. Inside the window the preview says so, and when.
+  const BANK = 'Your default usd bank account has not been verified. Please follow https://stripe.com/docs/connect/top-ups to verify your bank account before retrying.';
+  const refusedBefore = [{ ...failedBefore[0], status: 'refused', failure_message: BANK, resolved_at: iso(NOW - H) }];
+  const later = await previewReleaseFunding(sbWith([applied], refusedBefore), stripe, LUIS, { now: NOW });
+  assert.deepEqual([later.topup, later.topupRetryAt], ['retry_later', '2026-12-20T14:30:00.000Z'], 'a refused top-up inside its window is asked again later, not now');
+  assert.equal(later.topupNext, 'Verify the bank in Stripe: open Balance > Add to balance. Stripe sends two small deposits marked ACCTVERIFY within 1-2 business days; enter both amounts under Balance and press Verify account. Then press Try again now in Live Ops. We ask Stripe again at 8:30 AM CT on Dec 20.');
+  assert.equal(resumeTiming(past, { now, funding: later }),
+    `Stripe has $20.00 of the $352.37. Stripe refused the last bank transfer. ${later.topupNext}`, 'the Resume message: refused, the step, when we ask again');
+  assert.doesNotMatch(resumeTiming(past, { now, funding: later }), /We move the rest from your bank automatically/);
+  // An unknown refusal: no invented step, still the time.
+  const unknownLater = await previewReleaseFunding(sbWith([applied], [{ ...refusedBefore[0], failure_message: 'Top-ups are not enabled for this account.' }]), stripe, LUIS, { now: NOW });
+  assert.equal(resumeTiming(past, { now, funding: unknownLater }), 'Stripe has $20.00 of the $352.37. Stripe refused the last bank transfer. We ask Stripe again at 8:30 AM CT on Dec 20.');
+  // Past its retry time: the next run asks, so it is automatic again.
+  assert.equal((await previewReleaseFunding(sbWith([applied], [{ ...refusedBefore[0], resolved_at: iso(NOW - 30 * H) }]), stripe, LUIS, { now: NOW })).topup, 'auto');
   // The owner's retry of a failed one was refused: the latest row decides.
-  assert.equal((await previewReleaseFunding(sbWith([applied], [...failedBefore, { ...refusedBefore[0], seq: 2 }]), stripe, LUIS, { now: NOW })).topup, 'auto');
+  assert.equal((await previewReleaseFunding(sbWith([applied], [...failedBefore, { ...refusedBefore[0], seq: 2 }]), stripe, LUIS, { now: NOW })).topup, 'retry_later');
   assert.equal((await previewReleaseFunding(sbWith([applied], [...refusedBefore, { ...failedBefore[0], seq: 2 }]), stripe, LUIS, { now: NOW })).topup, 'needs_ok');
   const week = [{ id: 'w', booking_id: 'other', seq: 1, status: 'used', amount_cents: 190000, created_at: iso(NOW - 24 * H) }];
   assert.equal((await previewReleaseFunding(sbWith([applied], week), stripe, LUIS, { now: NOW })).topup, 'needs_ok', 'over the weekly limit');
@@ -155,6 +167,9 @@ const LUIS = {
   assert.equal(resumeTiming(past, { now, funding: refused }), 'Stripe has $20.00 of the $352.37. It cannot be sent until Stripe has the full amount. Live Ops shows it.');
   delete process.env.HELD_PAY_FLOOR_ENABLED;
   delete process.env.EASER_PAY_AUTO_TOPUP_ENABLED;
+  // Every reader of the preview's routes knows the new one.
+  const pause = read('api/_payout-pause.js');
+  assert.match(pause, /funding\.topup === 'retry_later'\) return `\$\{has\} Stripe refused the last bank transfer\./, 'resumeTiming reads retry_later');
   console.log('PASS the Resume preview promises an automatic bank transfer only when one will be made');
 }
 
@@ -181,6 +196,7 @@ const LUIS = {
   const alerts = buildEaserPayAlerts({
     now: NOW, bookings, funding, availableCents: 2000,
     transferReasons: new Map([['r1', 'The destination account is closed.']]),
+    topupEnabled: true, floorActive: true,
   });
   for (const a of alerts) {
     assert.ok(a.ref && a.bookingId, `${a.type} names its booking`);
@@ -198,6 +214,18 @@ const LUIS = {
   assert.equal(ok.length, 1);
   assert.equal(ok[0].message, 'Move $1500.00 from your bank to pay Di for AAE-W4?');
   assert.equal(ok[0].action, 'approve_easer_pay_topup');
+  // Approve only where approveTopup would move the money.
+  const needsOnly = (over, opts) => buildEaserPayAlerts({ now: NOW, bookings: [{ ...needsOk, ...over }], funding: [funding[1]], ...opts })[0];
+  const flagOff = needsOnly({}, { topupEnabled: false, floorActive: true });
+  assert.deepEqual([flagOff.action, flagOff.message], ['review_timeline',
+    'Moving $1500.00 from your bank to pay Di for AAE-W4 needs your OK, and automatic bank transfers are off (EASER_PAY_AUTO_TOPUP_ENABLED), so nothing is moved.'],
+    'transfers off (the rollback): no Approve button, and the alert says so');
+  const floorDown = needsOnly({}, { topupEnabled: true, floorActive: false });
+  assert.deepEqual([floorDown.action, floorDown.message], ['review_timeline',
+    'Moving $1500.00 from your bank to pay Di for AAE-W4 needs your OK. The bank transfer waits until Stripe keeps Easer pay back from your bank deposits.']);
+  const photoHeld = needsOnly({ evidence_requested_at: iso(NOW - H) }, { topupEnabled: true, floorActive: true });
+  assert.deepEqual([photoHeld.action, photoHeld.message], ['review_timeline',
+    'Moving $1500.00 from your bank to pay Di for AAE-W4 needs your OK once this hold ends: Completion photo requested.']);
   assert.equal(byType('easer_pay_topup_refused')[0].message, 'Stripe did not move $332.37 from your bank for AAE-W5: Top-ups are not enabled on this account. Ed is paid when Stripe has the full amount.');
   assert.equal(byType('easer_pay_topup_reversed')[0].message, 'Your bank returned the $332.37 moved for AAE-V1. Stripe will take it from your bank account.');
   const failed = byType('connect_transfer_failed');
@@ -437,10 +465,14 @@ const LUIS = {
   assert.equal(topupRefusalNextStep(null), null);
   // A reused-key refusal is never repeated by itself, and the owner checks Stripe first.
   const IDEM = 'Keys for idempotent requests can only be used with the same parameters they were first used with.';
+  // What the planner reads, as loadEaserPayAlerts passes it.
+  const LIVE = { topupEnabled: true, topupRetryHours: 24, floorActive: true, topupMaxCents: 100000, topupWeeklyMaxCents: 200000, topupWeekCents: 0 };
+  const CHECK = 'We check Stripe for an earlier bank transfer for this booking before asking again; press Try again now in Live Ops.';
   const idemAlert = buildEaserPayAlerts({ now: AFTER, bookings: [{ ...LUIS, id: 'wi', ref: 'AAE-WI', assembler_name: 'Jo' }],
-    funding: [{ booking_id: 'wi', seq: 1, status: 'refused', amount_cents: 33237, failure_code: 'StripeIdempotencyError', failure_message: IDEM, resolved_at: iso(AT) }], topupEnabled: true, topupRetryHours: 24 });
+    funding: [{ booking_id: 'wi', seq: 1, status: 'refused', amount_cents: 33237, failure_code: 'StripeIdempotencyError', failure_message: IDEM, resolved_at: iso(AT) }], ...LIVE });
   assert.equal(idemAlert[0].action, 'retry_easer_pay_topup');
-  assert.equal(idemAlert[0].message, `Stripe did not move $332.37 from your bank for AAE-WI: ${IDEM.replace(/\.$/, '')}. Check Stripe for a top-up already made for this booking (description "Easer pay" and the booking ref) before you press Try again now. We do not retry it automatically; press Try again now in Live Ops to ask Stripe again. Jo is paid when Stripe has the full amount.`);
+  assert.equal(idemAlert[0].message, `Stripe did not move $332.37 from your bank for AAE-WI: ${IDEM.replace(/\.$/, '')}. ${CHECK} Jo is paid when Stripe has the full amount.`,
+    'Try again now checks Stripe itself: the owner is not sent to look');
 
   const b = (over) => ({ ...LUIS, ...over });
   const row = (bookingId, status, over = {}) => ({ booking_id: bookingId, seq: 1, status, amount_cents: 33237, failure_message: null, created_at: iso(AT), updated_at: iso(AT), resolved_at: iso(AT), ...over });
@@ -451,12 +483,12 @@ const LUIS = {
   const disputed = b({ id: 'w9', ref: 'AAE-W9', assembler_name: 'Ida', stripe_dispute_id: 'dp_9', stripe_dispute_status: 'needs_response' });
   const funding = [
     row('w5', 'refused', { failure_message: BANK }),
-    row('w6', 'failed', { failure_message: 'The bank account is closed.' }),
-    row('w7', 'canceled'),
-    row('w8', 'reversed'),
+    row('w6', 'failed', { stripe_topup_id: 'tu_w6', failure_message: 'The bank account is closed.' }),
+    row('w7', 'canceled', { stripe_topup_id: 'tu_w7' }),
+    row('w8', 'reversed', { stripe_topup_id: 'tu_w8' }),
     row('w9', 'refused', { failure_message: BANK }),
   ];
-  const on = buildEaserPayAlerts({ now: AFTER, bookings: [ed, fay, gil, hal, disputed], funding, availableCents: 2000, topupEnabled: true, topupRetryHours: 24 });
+  const on = buildEaserPayAlerts({ now: AFTER, bookings: [ed, fay, gil, hal, disputed], funding, availableCents: 2000, ...LIVE });
   for (const a of on) assert.doesNotMatch(a.message, OWNER_BANNED, `${a.type} uses owner words`);
   const byRef = ref => on.filter(a => a.ref === ref);
   for (const ref of ['AAE-W5', 'AAE-W6', 'AAE-W7', 'AAE-W8', 'AAE-W9']) assert.equal(byRef(ref).length, 1, `${ref} is in Needs you now once`);
@@ -479,27 +511,63 @@ const LUIS = {
   assert.doesNotMatch(held.message, /We ask Stripe again|Try again now/, 'and nothing is promised for it');
 
   // An unknown refusal: when we ask again, no invented step.
-  const unknown = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' })], topupEnabled: true, topupRetryHours: 24 });
+  const unknown = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' })], ...LIVE });
   assert.equal(unknown[0].message, 'Stripe did not move $332.37 from your bank for AAE-W5: Top-ups are not enabled for this account. We ask Stripe again at 7:30 PM CT on Dec 20. Ed is paid when Stripe has the full amount.');
   // Past its time (that run did not ask): the next run is named, never a past one.
-  const late = buildEaserPayAlerts({ now: Date.parse('2026-12-21T05:10:00Z'), bookings: [ed], funding: [row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' })], topupEnabled: true, topupRetryHours: 24 });
+  const late = buildEaserPayAlerts({ now: Date.parse('2026-12-21T05:10:00Z'), bookings: [ed], funding: [row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' })], ...LIVE });
   assert.match(late[0].message, /We ask Stripe again at 11:30 PM CT on Dec 20\./);
   // Bank transfers off: nothing is promised and no button that would be refused.
   const off = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [row('w5', 'refused', { failure_message: BANK })] });
   assert.equal(off[0].action, 'review_timeline');
   assert.equal(off[0].message, `Stripe did not move $332.37 from your bank for AAE-W5: ${BANK.replace(/\.$/, '')}. Ed is paid when Stripe has the full amount.`);
 
+  // Stripe never answered (marked failed after 23 hours, no top-up id):
+  // whether money moved is not known, and Try again now checks Stripe first.
+  const unanswered = row('w6', 'failed', { stripe_topup_id: null, failure_message: 'Stripe did not answer the request within 23 hours' });
+  const ghost = buildEaserPayAlerts({ now: AFTER, bookings: [fay], funding: [unanswered], ...LIVE })[0];
+  assert.deepEqual([ghost.type, ghost.action], ['easer_pay_topup_failed', 'retry_easer_pay_topup']);
+  assert.equal(ghost.message, `Stripe never answered the request to move $332.37 from your bank for AAE-W6, so whether money moved is not known. ${CHECK} Fay is paid when Stripe has the full amount.`);
+  assert.doesNotMatch(ghost.message, /Stripe did not move/, 'never claims Stripe moved nothing');
+  assert.equal(fundingStatusForOwner({ ...LUIS, connect_transfer_waiting_since: '2026-12-19T15:00:00Z' }, { ...unanswered, booking_id: LUIS.id }, { availableCents: 2000, now: AFTER, topupEnabled: true, retryHours: 24, floorActive: true, maxCents: 100000, weeklyMaxCents: 200000, weekCents: 0 }),
+    `Waiting for Stripe funds: $20.00 of $352.37 since Dec 19, 9:00 AM. Stripe never answered the request to move $332.37 from your bank, so whether money moved is not known. ${CHECK}`);
+  // Stripe said failed (it has the top-up): the existing words.
+  assert.match(byRef('AAE-W6')[0].message, /^Stripe did not move \$332\.37 from your bank for AAE-W6: The bank account is closed\./);
+
+  // The floor not active: no time, no button; the floor alert says why.
+  const floorDown = buildEaserPayAlerts({ now: AFTER, bookings: [ed, fay], funding: [row('w5', 'refused', { failure_message: BANK }), unanswered], ...LIVE, floorActive: false });
+  for (const a of floorDown) {
+    assert.equal(a.action, 'review_timeline', `${a.ref}: no Try again now the server would refuse`);
+    assert.doesNotMatch(a.message, /We ask Stripe again|Try again now|Verify the bank/, `${a.ref}: nothing promised`);
+    assert.match(a.message, / The bank transfer waits until Stripe keeps Easer pay back from your bank deposits\. /);
+  }
+  // Over a cap the retry comes back for the owner's OK; Stripe is not asked.
+  const bigRow = row('w5', 'refused', { amount_cents: 150000, failure_message: 'Top-ups are not enabled for this account.' });
+  const capped = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [bigRow], ...LIVE })[0];
+  assert.equal(capped.message, 'Stripe did not move $1500.00 from your bank for AAE-W5: Top-ups are not enabled for this account. $1500.00 is over the bank-transfer limit, so at 7:30 PM CT on Dec 20 it comes back to Live Ops for your OK. Ed is paid when Stripe has the full amount.');
+  assert.doesNotMatch(capped.message, /We ask Stripe again/);
+  const weekly = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' })], ...LIVE, topupWeekCents: 190000 })[0];
+  assert.match(weekly.message, /\$332\.37 is over the bank-transfer limit, so at 7:30 PM CT on Dec 20 it comes back to Live Ops for your OK\./, 'the rolling 7-day cap too');
+  const cappedOwner = buildEaserPayAlerts({ now: AFTER, bookings: [gil], funding: [row('w7', 'canceled', { stripe_topup_id: 'tu_w7', amount_cents: 150000 })], ...LIVE })[0];
+  assert.equal(cappedOwner.message, `The $1500.00 transfer from your bank for AAE-W7 was canceled. ${MANUAL} $1500.00 is over the bank-transfer limit, so it comes back for your OK before Stripe is asked. Gil is paid when Stripe has the full amount.`);
+  // The 7-day total unknown: no time is promised.
+  const unread = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' })], ...LIVE, topupWeekCents: null })[0];
+  assert.doesNotMatch(unread.message, /We ask Stripe again|comes back/);
+  // A completion-photo hold: no button, nothing promised (the planner skips it).
+  const photo = buildEaserPayAlerts({ now: AFTER, bookings: [{ ...ed, evidence_requested_at: iso(AT) }], funding: [row('w5', 'refused', { failure_message: BANK })], ...LIVE })[0];
+  assert.equal(photo.action, 'review_timeline');
+  assert.doesNotMatch(photo.message, /We ask Stripe again|Try again now/);
+
   // The booking line says the same thing.
   const waitingLuis = { ...LUIS, connect_transfer_waiting_since: '2026-12-19T15:00:00Z' };
-  const ctx = { availableCents: 2000, now: AFTER, topupEnabled: true, retryHours: 24 };
+  const ctx = { availableCents: 2000, now: AFTER, topupEnabled: true, retryHours: 24, floorActive: true, maxCents: 100000, weeklyMaxCents: 200000, weekCents: 0 };
   const head = 'Waiting for Stripe funds: $20.00 of $352.37 since Dec 19, 9:00 AM.';
   assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'refused', { failure_message: BANK }), ctx),
     `${head} Stripe did not move $332.37 from your bank: ${BANK.replace(/\.$/, '')}. ${STEP} We ask Stripe again at 7:30 PM CT on Dec 20.`);
-  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'failed', { failure_message: 'The bank account is closed.' }), ctx),
+  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'failed', { stripe_topup_id: 'tu_l', failure_message: 'The bank account is closed.' }), ctx),
     `${head} Stripe did not move $332.37 from your bank: The bank account is closed. ${MANUAL}`);
-  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'canceled'), ctx), `${head} The $332.37 transfer from your bank was canceled. ${MANUAL}`);
-  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'reversed'), ctx), `${head} Your bank returned the $332.37. ${MANUAL}`);
-  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'failed', { failure_message: 'The bank account is closed.' }), { availableCents: 2000 }),
+  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'canceled', { stripe_topup_id: 'tu_l' }), ctx), `${head} The $332.37 transfer from your bank was canceled. ${MANUAL}`);
+  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'reversed', { stripe_topup_id: 'tu_l' }), ctx), `${head} Your bank returned the $332.37. ${MANUAL}`);
+  assert.equal(fundingStatusForOwner(waitingLuis, row(LUIS.id, 'failed', { stripe_topup_id: 'tu_l', failure_message: 'The bank account is closed.' }), { availableCents: 2000 }),
     `${head} Stripe did not move $332.37 from your bank: The bank account is closed.`, 'bank transfers off: no promise, one period');
   assert.equal(fundingStatusForOwner({ ...waitingLuis, payout_paused_at: iso(AT) }, row(LUIS.id, 'refused', { failure_message: BANK }), ctx),
     `Stripe did not move $332.37 from your bank: ${BANK.replace(/\.$/, '')}.`, 'a paused payout is not asked again, so nothing is promised');
@@ -507,13 +575,14 @@ const LUIS = {
   // The loader reads every status, so the latest row is the latest.
   process.env.STRIPE_CONNECT_ENABLED = 'true';
   process.env.EASER_PAY_AUTO_TOPUP_ENABLED = 'true';
+  process.env.HELD_PAY_FLOOR_ENABLED = 'true';
   const tables = {
     bookings: [LUIS],
     easer_pay_funding: [
       { id: 'e1', booking_id: LUIS.id, seq: 1, status: 'refused', amount_cents: 33237, failure_message: BANK, created_at: iso(NOW - 48 * H), updated_at: iso(NOW - 48 * H), resolved_at: iso(NOW - 48 * H) },
-      { id: 'e2', booking_id: LUIS.id, seq: 2, status: 'canceled', amount_cents: 33237, created_at: iso(NOW - 2 * H), updated_at: iso(NOW - H), resolved_at: iso(NOW - H) },
+      { id: 'e2', booking_id: LUIS.id, seq: 2, status: 'canceled', amount_cents: 33237, stripe_topup_id: 'tu_e2', created_at: iso(NOW - 2 * H), updated_at: iso(NOW - H), resolved_at: iso(NOW - H) },
     ],
-    platform_held_pay_floor: [],
+    platform_held_pay_floor: [{ id: 'fl-on', created_at: new Date(Date.now() - 0.5 * H).toISOString(), status: 'applied', floor_cents: 37237, base_cents: 2000, owed_cents: 35237, owed_booking_ids: [] }],
     financial_event_audit: [],
   };
   const stripe = { balance: { async retrieve() { return { available: [{ currency: 'usd', amount: 2000 }], pending: [] }; } } };
@@ -524,8 +593,17 @@ const LUIS = {
   const line = await loadBookingFundingLine(createFakeSupabase({ tables: { ...tables, easer_pay_funding: [{ ...tables.easer_pay_funding[0], resolved_at: new Date().toISOString() }] } }), stripe, LUIS.id);
   assert.equal(line.ok, true, line.error);
   assert.match(line.line, /We ask Stripe again at \d{1,2}:30 (AM|PM) CT on [A-Z][a-z]{2} \d{1,2}\.$/, 'the booking panel line names the next ask');
+  // The floor not active: the loaders read it, and nothing is promised.
+  const floorOff = { ...tables, platform_held_pay_floor: [{ ...tables.platform_held_pay_floor[0], status: 'refused' }] };
+  const offLoaded = await loadEaserPayAlerts(createFakeSupabase({ tables: floorOff }), { now: NOW, stripe });
+  assert.deepEqual(offLoaded.alerts.map(a => [a.type, a.action]), [['easer_pay_topup_canceled', 'review_timeline']], 'no button the server would refuse');
+  assert.match(offLoaded.alerts[0].message, /The bank transfer waits until Stripe keeps Easer pay back from your bank deposits\./);
+  const offLine = await loadBookingFundingLine(createFakeSupabase({ tables: { ...floorOff, easer_pay_funding: [{ ...tables.easer_pay_funding[0], resolved_at: new Date().toISOString() }] } }), stripe, LUIS.id);
+  assert.doesNotMatch(offLine.line, /We ask Stripe again|Try again now/);
+  assert.match(offLine.line, /The bank transfer waits until Stripe keeps Easer pay back from your bank deposits\.$/);
   delete process.env.STRIPE_CONNECT_ENABLED;
   delete process.env.EASER_PAY_AUTO_TOPUP_ENABLED;
+  delete process.env.HELD_PAY_FLOOR_ENABLED;
 
   // The owner page: the button and what it posts.
   const ui = read('owner/index.html');
@@ -535,7 +613,14 @@ const LUIS = {
   const body = handler.slice(0, handler.indexOf('return;\n    }') + 1);
   assert.match(body, /fetch\('\/api\/owner\/easer-pay-in-stripe', \{\s*method: 'POST'/);
   assert.match(body, /body: JSON\.stringify\(\{ action: 'retry_topup', bookingId: bookingId \}\)/, 'it posts retry_topup with the booking');
-  assert.match(body, /toast\(retryBody\.error \|\| 'Nothing was moved\. The server did not say why\.', 'error'\)/, 'a refusal shows the server\'s reason');
+  const NEUTRAL = 'No answer from the server. Live Ops below shows whether a bank transfer started.';
+  assert.ok(body.includes(`toast(retryBody.error || '${NEUTRAL}', 'error')`), 'a refusal shows the server\'s reason; no body claims no outcome');
+  assert.ok(body.includes(`} catch (e) {\n        toast('${NEUTRAL}', 'error');`), 'a lost answer claims no outcome');
+  const approveHandler = ui.slice(ui.indexOf("if (action === 'approve_easer_pay_topup')"));
+  const approveBody = approveHandler.slice(0, approveHandler.indexOf('return;\n    }') + 1);
+  assert.ok(approveBody.includes(`toast(topupBody.error || '${NEUTRAL}', 'error')`), 'Approve: the same outcome-neutral fallback');
+  assert.ok(approveBody.includes(`} catch (e) {\n        toast('${NEUTRAL}', 'error');`), 'Approve: a lost answer claims no outcome');
+  for (const h of [body, approveBody]) assert.doesNotMatch(h, /Nothing was moved/, 'the page never claims nothing moved; only the server can say');
   assert.match(body, /toast\(retryBody\.message \|\| /, 'a success shows the server\'s sentence');
   assert.match(body, /loadLiveOps\(\);/, 'and Live Ops refreshes');
   console.log('PASS a bank transfer that moved no money says what the owner does next, and Try again now posts it');
