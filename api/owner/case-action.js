@@ -349,8 +349,8 @@ export function buildCaseUpdateEmail(operationCase, recipient, publicMessage) {
       button: bookingButton(publicMessage),
       bodyHtml: `<p style="${CASE_TEXT_STYLE}">${name ? `Hello ${esc(name)},` : 'Hello,'}</p>
 ${caseMessageHtml(publicMessage)}`,
-      closingHtml: `<p style="${CASE_TEXT_STYLE}">If you have any questions, reply to this email and we will be glad to help.</p>
-<p style="margin:0;font-size:15px;color:#3f3f46;line-height:1.7">Best regards,<br/>The AssembleAtEase Team</p>`,
+      // sendEmail adds the team sign-off after this line (api/_email.js).
+      closingHtml: `<p style="${CASE_TEXT_STYLE}">If you have any questions, reply to this email and we will be glad to help.</p>`,
     }),
   };
 }

@@ -1,4 +1,4 @@
-import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, renderEmail } from '../_email.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -44,10 +44,14 @@ export default async function handler(req, res) {
 
   const subject = `${firstName}, book your next job in two minutes`;
 
-  // Preview mode: hand back the exact subject + HTML the customer would receive, so the
-  // owner can review it in the dashboard before anything is sent. Nothing leaves here.
+  const meta = { notificationType: 'customer_rebook_invite', recipientType: 'customer', disableDedupe: true };
+
+  // Preview mode: hand back the exact subject + HTML the customer would receive (frame,
+  // sign-off and footer included, rendered the way sendEmail renders it), so the owner
+  // can review it in the dashboard before anything is sent. Nothing leaves here.
   if (preview) {
-    return res.status(200).json({ ok: true, preview: true, to: email, subject, html });
+    const rendered = renderEmail({ html, recipientType: meta.recipientType, recipientEmail: email, notificationType: meta.notificationType });
+    return res.status(200).json({ ok: true, preview: true, to: email, subject, html: rendered.html });
   }
 
   const result = await sendEmail({
@@ -55,7 +59,7 @@ export default async function handler(req, res) {
     subject,
     html,
     replyTo: ownerEmail(),
-    meta: { notificationType: 'customer_rebook_invite', recipientType: 'customer', disableDedupe: true },
+    meta,
   });
 
   if (!result?.ok || result.suppressed === true) {

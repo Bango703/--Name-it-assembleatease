@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { rateLimitKey } from '../_ratelimit.js';
 import { logActivity } from '../booking/_activity.js';
 import {
@@ -145,5 +145,5 @@ function buildEmail({ firstName, onboardingUrl }) {
 <div style="padding:28px 24px"><h1 style="font-size:22px;margin:0 0 12px">Continue your Easer onboarding</h1><p style="font-size:14px;line-height:1.7;color:#52525b">Hi ${esc(firstName)}, AssembleAtEase issued a new time-limited link for your pending Easer application. The previous onboarding link is no longer valid.</p>
 <p style="font-size:14px;line-height:1.7;color:#52525b">Use this link to complete any missing contractor-agreement or identity verification steps. Approval is still required before you can receive jobs.</p>
 <table cellpadding="0" cellspacing="0" style="margin:20px 0"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(onboardingUrl)}" style="display:inline-block;padding:13px 24px;color:#002b3a;text-decoration:none;font-weight:700">Continue Secure Onboarding</a></td></tr></table>
-<p style="font-size:12px;line-height:1.6;color:#71717a">If you did not request this link or need help, contact service@assembleatease.com. Do not forward this email.</p></div></div></div></body></html>`;
+<p style="font-size:12px;line-height:1.6;color:#71717a">If you did not request this link or need help, contact service@assembleatease.com. Do not forward this email.</p>${EMAIL_SIGN_OFF_SLOT}</div></div></div></body></html>`;
 }

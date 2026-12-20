@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { buildStatusEmail, ensureEmailShell, isFullEmailDocument, htmlToText, derivePreheader } from '../api/_email.js';
+import { buildStatusEmail, ensureEmailShell, isFullEmailDocument, htmlToText, derivePreheader, EMAIL_SIGN_OFF_SLOT, EMAIL_SIGN_OFF_HTML } from '../api/_email.js';
 
 const read = rel => readFile(new URL(`../${rel}`, import.meta.url), 'utf8');
 
@@ -25,8 +25,12 @@ const fullDoc = buildStatusEmail({
   headline: 'Your booking is confirmed', bodyHtml: '<p>Body</p>',
 });
 assert.ok(isFullEmailDocument(fullDoc), 'buildStatusEmail returns a full document');
-assert.equal(ensureEmailShell(fullDoc, 'customer'), fullDoc,
-  'an email that already has a shell must pass through byte-for-byte');
+// The one change the frame makes is the shared sign-off filling its slot
+// (api/_email.js, guarded by scripts/test-email-signoff.mjs).
+assert.equal(ensureEmailShell(fullDoc, 'customer'), fullDoc.replace(EMAIL_SIGN_OFF_SLOT, EMAIL_SIGN_OFF_HTML),
+  'an email that already has a shell must pass through byte-for-byte, apart from the sign-off in its slot');
+assert.equal(ensureEmailShell(fullDoc, 'owner'), fullDoc.replace(EMAIL_SIGN_OFF_SLOT, ''),
+  'an owner copy passes through byte-for-byte with no sign-off');
 
 // ── A bespoke full document still owes the reader a footer ────────────────
 // Six hand-rolled customer/Easer emails shipped with no phone number, no
@@ -52,8 +56,10 @@ const emailSrc = await read('api/_email.js');
 // Assert the behaviour, not the identifier. Pinning the exact variable name
 // broke this test the moment a CAN-SPAM footer had to be appended before
 // framing, which was a correct change failing on a cosmetic assertion.
-assert.match(emailSrc, /html: ensureEmailShell\(\w+, recipientType, meta\.preheader(?:, [^)]+)?\)/,
+assert.match(emailSrc, /html: ensureEmailShell\(\w+, recipientType, preheader(?:, [^)]+)?\)/,
   'sendEmail must frame the html it sends — per-caller discipline is what failed');
+assert.match(emailSrc, /export async function sendEmail[\s\S]*?const rendered = renderEmail\(\{ html, recipientType, recipientEmail, notificationType, preheader: meta\.preheader[^\n]*\n[\s\S]*?html: rendered\.html, text: rendered\.text/,
+  'sendEmail sends what renderEmail builds, so the frame a test renders is the frame a reader gets');
 assert.match(emailSrc, /text: htmlToText\(\w+\)/,
   'every email needs a text/plain alternative; HTML-only mail scores worse and reads badly on watches and screen readers');
 

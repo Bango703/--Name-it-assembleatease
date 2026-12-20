@@ -1,7 +1,7 @@
 import { getSupabase } from './_supabase.js';
 import { upsertContact, addNote } from './_hubspot.js';
 import { rateLimit } from './_ratelimit.js';
-import { sendEmail, ownerEmail, esc } from './_email.js';
+import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 import {
   OPERATION_CASE_SOURCES,
@@ -221,7 +221,7 @@ function emailShell(content) {
         <img src="${LOGO}" alt="AssembleAtEase" width="40" height="40" style="border-radius:50%;display:inline-block"/>
         <div style="font-size:16px;font-weight:800;margin-top:7px">AssembleAtEase</div>
       </div>
-      <div style="padding:28px 24px">${content}</div>
+      <div style="padding:28px 24px">${content}${EMAIL_SIGN_OFF_SLOT}</div>
       <div style="padding:16px 24px;background:#fafafa;border-top:1px solid #e5e7eb;text-align:center;font-size:11px;color:#9ca3af">
         AssembleAtEase &bull; Serving customers across Texas &bull; service@assembleatease.com
       </div>

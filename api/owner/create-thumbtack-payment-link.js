@@ -260,8 +260,7 @@ function buildAuthorizationEmail({ booking, paymentUrl }) {
       <a href="${esc(paymentUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:14px 32px;border-radius:6px;text-decoration:none;font-size:15px;font-weight:700">Review and confirm card</a>
     </td></tr></table>
     <p style="margin:0 0 10px;font-size:13px;color:#52525b;line-height:1.6">Your card will not be charged when you authorize it. A temporary hold may appear on your account; the agreed total is charged after the job is completed.</p>
-    <p style="margin:0 0 14px;font-size:13px;color:#71717a;line-height:1.6">This secure link expires in 48 hours. If you have questions, reply to this email or call (979) 232-5139.</p>
-    <p style="margin:0;font-size:12px;color:#71717a">AssembleAtEase</p>`;
+    <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">This secure link expires in 48 hours. If you have questions, reply to this email or call (979) 232-5139.</p>`;
 }
 
 function hasFinancialHold(booking) {

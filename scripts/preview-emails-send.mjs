@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildStatusEmail, esc } from '../api/_email.js';
+import { buildStatusEmail, esc, renderEmail } from '../api/_email.js';
 import { buildAssignmentEmail } from '../api/booking/assign.js';
 import { buildPayoutEmail } from '../api/booking/payout.js';
 
@@ -61,7 +61,8 @@ async function send(e) {
   const resp = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: FROM, to: TO, subject: `[PREVIEW] ${e.subject}`, html: e.html, reply_to: 'service@assembleatease.com' }),
+    // Rendered the way sendEmail renders it, so the preview carries the sign-off and footer the reader gets.
+    body: JSON.stringify({ from: FROM, to: TO, subject: `[PREVIEW] ${e.subject}`, html: renderEmail({ html: e.html, recipientType: e.who === 'Easer' ? 'easer' : 'customer' }).html, reply_to: 'service@assembleatease.com' }),
   });
   return { ok: resp.ok, status: resp.status, body: (await resp.text()).slice(0, 160) };
 }

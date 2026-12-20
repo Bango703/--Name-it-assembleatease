@@ -11,11 +11,9 @@ import { greetingFirstName } from './_person-name.js';
 
 const money = (cents) => `$${(Math.max(0, Number(cents) || 0) / 100).toFixed(2)}`;
 
-const SIGN_OFF = '<p>Best regards,<br>The AssembleAtEase Team</p>';
-
 // The words of the three notices, kept apart from sending so a test can read
-// them. Every one is a short letter: greeting, the fact, the one next step,
-// and the team sign-off (every AssembleAtEase email reads this way).
+// them. Every one is a short letter: greeting, the fact, the one next step.
+// sendEmail adds the team sign-off (api/_email.js), as on every Easer email.
 export function buildPayoutPauseNotice({ paused, category = null, dueCents = 0, stillHeld = false, firstName = '', service = '', ref = '' }) {
   const first = esc(greetingFirstName(firstName));
   const job = service
@@ -31,8 +29,7 @@ export function buildPayoutPauseNotice({ paused, category = null, dueCents = 0, 
       html: `<p>Hi ${first},</p>
 <p>${esc(category.easerReason)} Your payout of <strong>${amount}</strong> for ${job} is on hold ${esc(category.holdUntil)}.</p>
 <p>Please reply to this email with any photos or notes about the work, or use Contact Support on the job.</p>
-<p>We will email you as soon as the hold is lifted.</p>
-${SIGN_OFF}`,
+<p>We will email you as soon as the hold is lifted.</p>`,
       preheader: `Your ${money(dueCents)} payout for ${ref} is on hold ${category.holdUntil}.`,
       push: { title: 'Payout on hold', body: category.easerReason },
     };
@@ -42,8 +39,7 @@ ${SIGN_OFF}`,
       subject: `Payout update: ${ref}`,
       html: `<p>Hi ${first},</p>
 <p>The hold on your payout of <strong>${amount}</strong> for ${job} has been lifted. The payout cannot be sent yet for another reason.</p>
-<p>We will email you as soon as it is sent.</p>
-${SIGN_OFF}`,
+<p>We will email you as soon as it is sent.</p>`,
       preheader: lifted,
       push: { title: 'Payout update', body: 'The hold on your payout has been lifted. It cannot be sent yet for another reason.' },
     };
@@ -52,8 +48,7 @@ ${SIGN_OFF}`,
     subject: `Payout hold lifted: ${ref}`,
     html: `<p>Hi ${first},</p>
 <p>The hold on your payout of <strong>${amount}</strong> for ${job} has been lifted.</p>
-<p>We will email you as soon as it is sent.</p>
-${SIGN_OFF}`,
+<p>We will email you as soon as it is sent.</p>`,
     preheader: lifted,
     push: { title: 'Payout hold lifted', body: `Your ${money(dueCents)} payout is no longer on hold.` },
   };

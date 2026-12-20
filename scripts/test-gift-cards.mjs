@@ -12,6 +12,7 @@ const SECRET = 'x'.repeat(40);
 const ENV = { GIFT_CARD_CODE_SECRET: SECRET, STRIPE_SECRET_KEY: 'sk_test_fake', GIFT_CARDS_ENABLED: 'true', CRON_SECRET: 'cron' };
 
 const gc = await import('../api/_gift-cards.js');
+const { renderEmail } = await import('../api/_email.js');
 const { createGiftCardCheckoutHandler } = await import('../api/gift-cards/checkout.js');
 const { createGiftCardConfirmHandler } = await import('../api/gift-cards/confirm.js');
 const { createGiftCardBalanceHandler } = await import('../api/gift-cards/balance.js');
@@ -252,7 +253,10 @@ function fakeSb() {
   for (const html of [pass.html, gift.html, receipt.html]) {
     assert.doesNotMatch(html, /Travis|\bI will\b|\bI would\b|\bI\b'm/, 'business voice, not the founder');
     assert.doesNotMatch(html, /Stripe|PaymentIntent|ledger|checkout session|stored value|metadata/i, 'no payment mechanics in front of a customer');
-    assert.match(html, /The AssembleAtEase Team/);
+    // sendEmail adds the one shared team sign-off (api/_email.js).
+    assert.doesNotMatch(html, /AssembleAtEase Team/, 'the template writes no sign-off of its own');
+    const sent = renderEmail({ html, recipientType: 'customer', notificationType: 'gift_card_delivery' });
+    assert.equal((sent.html.match(/Best regards,<br\/>The AssembleAtEase Team/g) || []).length, 1, 'the customer gets the team sign-off once');
   }
 }
 

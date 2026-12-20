@@ -36,6 +36,7 @@ import { prepareNotification, settleNotification } from '../api/_notification-po
 import { createContactBlocksHandler } from '../api/owner/contact-blocks.js';
 import { createQuoteLeadHandler } from '../api/booking/quote-lead.js';
 import { handleInbound } from '../api/cron/partner-inbox.js';
+import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
 
 const root = new URL('..', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8').replace(/\r\n/g, '\n');
@@ -303,6 +304,7 @@ await check('contact form: a blocked sender opens no case, gets no email, reache
     sendEmail: async (m) => { calls.emails.push(m); return { ok: true, providerId: 'p' }; },
     ownerEmail: () => OWNER,
     esc: (v) => String(v ?? ''),
+    EMAIL_SIGN_OFF_SLOT,
     checkContactBlock, recordBlockedAttempt,
     OPERATION_CASE_SOURCES: operationCases.OPERATION_CASE_SOURCES,
     OPERATION_CASE_TYPES: operationCases.OPERATION_CASE_TYPES,

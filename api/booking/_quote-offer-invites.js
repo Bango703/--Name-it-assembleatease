@@ -215,7 +215,7 @@ export function priceApprovedNotice(booking = {}, offer = {}, fullName = '') {
         <p>Your price of <strong>${esc(amount)}</strong> for ${esc(service)}${day ? ' on ' + esc(day) : ''} was approved. We sent the customer the quote.</p>
         <p>When the customer approves, the job is offered to you first. Accept it in the app.</p>
         <p><a href="${PRICE_REQUESTS_URL}" style="display:inline-block;background:#00BFFF;color:#001f2b;padding:0.7rem 1.2rem;border-radius:8px;font-weight:700;text-decoration:none">View the request</a></p>
-        <p style="font-size:13px;color:#71717a">Ref ${esc(booking.ref)}<br>The AssembleAtEase Team</p>
+        <p style="font-size:13px;color:#71717a">Ref ${esc(booking.ref)}</p>
       </div>`,
   };
 }
@@ -290,7 +290,6 @@ async function notifyEaserOfPriceRequest(easer, booking, offer, groups) {
         ${request.details ? `<p style="color:#52525b">${esc(request.details.slice(0, 600))}</p>` : ''}
         <p>Enter what you want to earn, the hours and your crew by <strong>${esc(respondBy)}</strong>. Your price is private.</p>
         <p><a href="${PRICE_REQUESTS_URL}" style="display:inline-block;background:#00BFFF;color:#001f2b;padding:0.7rem 1.2rem;border-radius:8px;font-weight:700;text-decoration:none">Enter your price</a></p>
-        <p style="font-size:13px;color:#71717a">The AssembleAtEase Team</p>
       </div>`,
       replyTo: 'service@assembleatease.com',
       meta,

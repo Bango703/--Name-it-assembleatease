@@ -106,8 +106,7 @@ export function buildIdentityFollowupEmail({ fullName, stage, url, esc }) {
     <table cellpadding="0" cellspacing="0" style="margin:0 0 18px"><tr><td style="background:#00BFFF;border-radius:8px">
       <a href="${esc(url)}" style="display:inline-block;padding:13px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none">${started ? 'Finish ID verification' : 'Verify my ID'}</a>
     </td></tr></table>
-    <p style="margin:0 0 6px;font-size:13px;color:#52606d">This link works for 72 hours.</p>
-    <p style="margin:18px 0 0;font-size:14px;color:#1f2933">The AssembleAtEase Team</p>`;
+    <p style="margin:0 0 6px;font-size:13px;color:#52606d">This link works for 72 hours.</p>`;
   return { subject, html };
 }
 

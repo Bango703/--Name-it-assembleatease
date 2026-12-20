@@ -12,10 +12,22 @@ import { buildPayoutPauseNotice } from '../api/_payout-pause-notice.js';
 import { PAYOUT_PAUSE_CATEGORIES } from '../api/_payout-pause.js';
 import { findJustifyingCopy } from '../api/_customer-language.js';
 import { greetingFirstName } from '../api/_person-name.js';
+import { renderEmail, EMAIL_SIGN_OFF_TEXT } from '../api/_email.js';
 
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const text = (html) => html.replace(/<br\s*\/?>/g, '\n').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').trim();
-const SIGN_OFF = /<p>Best regards,<br>The AssembleAtEase Team<\/p>\s*$/;
+// The notice ends on its one promise and writes no sign-off of its own:
+// sendEmail adds the shared team sign-off after it (api/_email.js), as on
+// every Easer email. What the Easer receives is checked here, once.
+function assertSignsOffOnce(n, label) {
+  assert.match(n.html, /<p>We will email you as soon as (?:it is sent|the hold is lifted)\.<\/p>\s*$/, `${label}: the letter ends on its one promise`);
+  assert.doesNotMatch(n.html, /AssembleAtEase Team/, `${label}: no sign-off of its own`);
+  const sent = renderEmail({ html: n.html, recipientType: 'easer', notificationType: 'easer_payout_hold_lifted', preheader: n.preheader });
+  assert.equal((sent.html.match(/Best regards,<br\/>The AssembleAtEase Team/g) || []).length, 1, `${label}: one team sign-off`);
+  assert.ok(sent.html.indexOf('We will email you') < sent.html.indexOf('Best regards'), `${label}: the sign-off follows the letter`);
+  assert.ok(sent.html.indexOf('Best regards') < sent.html.indexOf('Professional Assembly'), `${label}: the sign-off sits above the footer`);
+  assert.ok(sent.text.endsWith(EMAIL_SIGN_OFF_TEXT), `${label}: the text copy ends with the sign-off`);
+}
 const workProblem = PAYOUT_PAUSE_CATEGORIES.find(c => c.key === 'work_problem');
 const LUIS = { firstName: 'LUIS MUNOZ', service: 'Fitness Equipment', ref: 'AAE-JMVJPSQXFJ', dueCents: 35237 };
 
@@ -26,7 +38,7 @@ const LUIS = { firstName: 'LUIS MUNOZ', service: 'Fitness Equipment', ref: 'AAE-
   assert.match(n.html, /^<p>Hi Luis,<\/p>/, 'greets by first name, in ordinary capitals');
   assert.match(n.html, /The hold on your payout of <strong>\$352\.37<\/strong> for the Fitness Equipment job \(AAE-JMVJPSQXFJ\) has been lifted\./);
   assert.match(n.html, /<p>We will email you as soon as it is sent\.<\/p>/);
-  assert.match(n.html, SIGN_OFF, 'ends with the team sign-off');
+  assertSignsOffOnce(n, 'lifted');
   assert.doesNotMatch(n.html, /We email you|is lifted\./, 'the clipped wording is gone');
   assert.equal(n.preheader, 'The hold on your $352.37 payout for AAE-JMVJPSQXFJ has been lifted.', 'the inbox preview is the news, not the greeting');
   assert.equal(n.push.title, 'Payout hold lifted');
@@ -41,11 +53,11 @@ console.log('PASS hold lifted: greeting, amount, the job, one promise, sign-off'
   assert.match(n.html, new RegExp(`<p>${workProblem.easerReason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} Your payout of <strong>\\$352\\.37</strong> for the Fitness Equipment job \\(AAE-JMVJPSQXFJ\\) is on hold while we review it\\.</p>`));
   assert.match(n.html, /<p>Please reply to this email with any photos or notes about the work, or use Contact Support on the job\.<\/p>/);
   assert.match(n.html, /<p>We will email you as soon as the hold is lifted\.<\/p>/);
-  assert.match(n.html, SIGN_OFF);
+  assertSignsOffOnce(n, 'placed');
   assert.equal(n.preheader, 'Your $352.37 payout for AAE-JMVJPSQXFJ is on hold while we review it.');
   for (const category of PAYOUT_PAUSE_CATEGORIES) {
     const each = buildPayoutPauseNotice({ ...LUIS, paused: true, category });
-    assert.match(each.html, SIGN_OFF, `${category.key}: sign-off`);
+    assertSignsOffOnce(each, category.key);
     assert.ok(each.html.includes(category.holdUntil), `${category.key}: says how long`);
     assert.ok(each.preheader.endsWith(`${category.holdUntil}.`), `${category.key}: preview says how long`);
   }
@@ -61,7 +73,7 @@ console.log('PASS hold placed: the ground, the amount, how long, one next step, 
   // Earnings lists only completed jobs (no open return visit) and cancellations
   // with pay owed, and a pause can be lifted mid-job, so no screen is promised.
   assert.doesNotMatch(n.html, /Payouts|Earnings|finished reviewing/, 'names no screen that may not list the job, claims no review');
-  assert.match(n.html, SIGN_OFF);
+  assertSignsOffOnce(n, 'still held');
   assert.ok(n.preheader && !/^Hi /.test(n.preheader));
 }
 console.log('PASS still held: the amount, the hold lifted, no screen or review claimed, sign-off');

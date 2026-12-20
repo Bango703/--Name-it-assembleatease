@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildCaseUpdateEmail, caseMessageBody, caseMessageHtml } from '../api/owner/case-action.js';
-import { buildStatusEmail, htmlToText } from '../api/_email.js';
+import { buildStatusEmail, htmlToText, renderEmail, EMAIL_SIGN_OFF_TEXT } from '../api/_email.js';
 
 const operationCase = { id: 'c1', case_ref: 'AAE-CS-TEST-0001', booking_id: null };
 const bookUrl = 'https://www.assembleatease.com/book?add=Outdoor+%26+Playsets%7CSandbox+%2F+outdoor+playhouse%7C1';
@@ -21,6 +21,9 @@ const message = [
 
 const email = buildCaseUpdateEmail(operationCase, { type: 'customer', name: 'mark smith', email: 'm@example.com' }, message);
 const text = htmlToText(email.html);
+// What the reader gets: the email after sendEmail's frame and sign-off.
+const sent = renderEmail({ html: email.html, recipientType: 'customer', notificationType: 'case_update_customer' });
+const signOffs = html => (html.match(/Best regards,<br\/>The AssembleAtEase Team/g) || []).length;
 
 // Paragraphs and line breaks survive.
 const body = caseMessageHtml(message);
@@ -30,7 +33,11 @@ assert.match(text, /Outdoor playhouse assembly: \$199\.00\nService-call fee: \$5
 
 // Greeting and sign-off.
 assert.match(email.html, />Hello Mark,</, 'greets the recipient by first name, capitalized');
-assert.match(email.html, /Best regards,<br\/>The AssembleAtEase Team/, 'signs off as the business');
+assert.equal(signOffs(email.html), 0, 'the template writes no sign-off of its own; sendEmail adds the shared one');
+assert.equal(signOffs(sent.html), 1, 'signs off as the business, once');
+assert.ok(sent.text.includes(EMAIL_SIGN_OFF_TEXT), 'the plain-text copy signs off too');
+const toEaser = buildCaseUpdateEmail(operationCase, { type: 'easer', name: 'Luis' }, 'Your payout was sent.');
+assert.equal(signOffs(renderEmail({ html: toEaser.html, recipientType: 'easer', notificationType: 'case_update_easer' }).html), 1, 'an Easer case update signs off once');
 assert.doesNotMatch(email.html, /Travis/, 'never signs as the founder');
 const generic = buildCaseUpdateEmail(operationCase, { type: 'customer', name: 'Customer' }, 'We have checked your request.');
 assert.match(generic.html, />Hello,</, 'no "Hello Customer," when the name is unknown');
@@ -50,8 +57,9 @@ assert.doesNotMatch(hostile, /href="[^"]*"onmouseover/, 'a quote cannot break ou
 assert.doesNotMatch(caseMessageHtml('javascript:alert(1)'), /<a /, 'only http and https addresses become links');
 
 // The letter ends with the sign-off: the button comes before it.
-assert.ok(email.html.indexOf('>Book now<') < email.html.indexOf('Best regards'), 'the button sits above the sign-off');
-assert.ok(email.html.indexOf('Best regards') < email.html.indexOf('Professional Assembly'), 'the sign-off stays above the footer');
+assert.ok(sent.html.indexOf('>Book now<') < sent.html.indexOf('Best regards'), 'the button sits above the sign-off');
+assert.ok(sent.html.indexOf('If you have any questions') < sent.html.indexOf('Best regards'), 'the closing line sits above the sign-off');
+assert.ok(sent.html.indexOf('Best regards') < sent.html.indexOf('Professional Assembly'), 'the sign-off stays above the footer');
 assert.doesNotMatch(other0(), /<div style="margin-top:24px">/, 'emails without a closing get no empty block');
 
 // Reference label and headline.
@@ -124,6 +132,7 @@ assert.doesNotMatch(linkFirst.html, /display:none[^>]*>[^<]*assembleatease\.com\
 const typed = buildCaseUpdateEmail(operationCase, { name: 'Mark' }, 'Hi Mark,\n\nYour quote is $199.\n\nThanks,\nAssembleAtEase');
 assert.equal((typed.html.match(/Hi Mark,|Hello Mark,/g) || []).length, 1, 'one greeting');
 assert.doesNotMatch(typed.html, /Thanks,<br\/>AssembleAtEase/, 'the typed sign-off is dropped');
+assert.equal(signOffs(renderEmail({ html: typed.html, recipientType: 'customer' }).html), 1, 'the shared sign-off replaces it, once');
 assert.match(typed.html, /Your quote is \$199\./);
 assert.match(caseMessageBody('Thank you for your patience.\nWe will call tomorrow.'), /Thank you for your patience\./, 'a sentence starting with Thank you is kept');
 assert.equal(caseMessageBody('Hello'), 'Hello', 'a one-line message is never emptied');

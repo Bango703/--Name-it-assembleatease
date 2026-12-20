@@ -4,7 +4,7 @@ import { upsertContact, createDeal } from './_hubspot.js';
 import { rateLimit, rateLimitKey } from './_ratelimit.js';
 import { isLikelySpamQuote } from './booking/_quote-spam.js';
 import { markQuoteLeadConverted } from './booking/quote-lead.js';
-import { sendEmail, ownerEmail, esc, formatAddress } from './_email.js';
+import { sendEmail, ownerEmail, esc, formatAddress, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
 import { calculateBookingPricing, TX_TAX_RATE } from './_pricing.js';
 import { loadAutomaticDispatchMarkets } from './_dispatch-areas.js';
@@ -1122,6 +1122,7 @@ export default async function handler(req, res) {
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="text-align:center;padding:8px 0">
       <a href="${esc(guestTrackUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600">Track or manage this request</a>
     </td></tr></table>
+    ${EMAIL_SIGN_OFF_SLOT}
     ${appStoreBadgeEmailHtml('customer', 'Track your booking and message your pro in the app.')}
   </td></tr></table>
 
