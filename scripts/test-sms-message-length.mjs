@@ -72,7 +72,7 @@ const MESSAGES = {
   easer_day_of_reminder:
     buildDayOfReminderSms({ ref, time: longestSlot }, 'easer'),
   booking_confirmed:
-    `AssembleAtEase: ${service} booked for ${date} ${time}. We'll text when your Easer is on the way. Ref ${ref}`,
+    `AssembleAtEase: ${service} booked for ${date} ${time}. We'll text when your pro is on the way. Ref ${ref}`,
   en_route:
     `${easerFirstName} is on the way to your AssembleAtEase appointment. Arrival window: ${time}. Ref ${ref}`,
   arrived:

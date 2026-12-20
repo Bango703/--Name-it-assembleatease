@@ -22,6 +22,8 @@ const ALLOWED_REASON_CODES = new Set([
   'db_write_failed',
   'notification_failure_nonfatal',
   'runtime_exception',
+  // A customer asked to wait by api/_ratelimit.js sendRateLimited.
+  'rate_limited',
 ]);
 
 const SENSITIVE_KEYS = new Set([

@@ -47,13 +47,18 @@ console.log('PASS customer: quote step has no card, no Stripe setup, saves the l
   assert.equal(isLikelySpamQuote({ details: 'no timing signal sent', now }), false, 'a missing signal never blocks');
   assert.equal(isLikelySpamQuote({ company: 'Acme', now }), true, 'the decoy field');
   assert.equal(isLikelySpamQuote({ formStartedAt: now - (MIN_HUMAN_FILL_MS - 1000), now }), true, 'faster than a person can fill the form');
-  assert.equal(isLikelySpamQuote({ details: 'see http://a.example and www.b.example', now }), true, 'link spam');
+  // A customer pasting an IKEA and an Amazon link is a customer (owner, 2026-12-20).
+  assert.equal(isLikelySpamQuote({ details: 'desk https://ikea.com/x and chair https://amazon.com/y', now }), false, 'two product links are normal');
+  assert.equal(isLikelySpamQuote({ details: 'see http://a.example and www.b.example http://c.example http://d.example http://e.example', now }), true, 'link spam');
+  assert.equal(isLikelySpamQuote({ details: 'https://ikea.com/x https://ikea.com/x https://ikea.com/x https://ikea.com/x https://ikea.com/x', now }), false, 'one link pasted five times is one link');
   assert.equal(isLikelySpamQuote({ details: 'the product is at https://ikea.com/x', now }), false, 'one product link is normal');
   assert.equal(isLikelySpamQuote({ name: 'cheap www.spam.example', now }), true);
   const booking = read('api/booking.js');
-  assert.match(booking, /if \(quoteRequested && !setupIntentId\) \{\n    if \(isLikelySpamQuote\(\{ company, formStartedAt, details, name, now: Date\.now\(\) \}\)\)/, 'the server checks every cardless quote');
-  assert.match(booking, /rateLimitKey\(`\$\{ip\}:\$\{String\(email \|\| ''\)\.trim\(\)\.toLowerCase\(\)\}`, 'quote_request'\)/, 'per address and email');
-  assert.match(read('api/_ratelimit.js'), /quote_request: buildLimiter\('rl:quote_request', 3, '3600 s'\)/);
+  assert.match(booking, /if \(quoteRequested && !setupIntentId\) \{\n    const spam = quoteSpamReason\(\{ company, formStartedAt, details, name, now: Date\.now\(\) \}\);/, 'the server checks every cardless quote');
+  assert.match(booking, /if \(spam === 'links'\) \{[\s\S]*?code: 'QUOTE_TOO_MANY_LINKS'/, 'too many links says what to change');
+  // Counted only once the request passed every check, per address and email.
+  assert.match(booking, /\[\{ type: 'quote_request', key: personKey \}, \{ type: 'quote_request_ip', key: ip \}, \{ type: 'quote_request_ip_day', key: ip \}\]/, 'per address and email');
+  assert.match(read('api/_ratelimit.js'), /quote_request: \{ count: 5, seconds: 3600,/);
 }
 console.log('PASS spam: decoy, timing, link and rate checks; a real person is never blocked');
 
@@ -68,7 +73,7 @@ console.log('PASS spam: decoy, timing, link and rate checks; a real person is ne
 }
 {
   const booking = read('api/booking.js');
-  const box = booking.indexOf('<strong>Need to change plans?</strong>');
+  const box = booking.indexOf('<strong>Need to change something?</strong> Reschedule or cancel');
   assert.ok(box > 0);
   assert.ok(booking.lastIndexOf('${quoteRequested ? `', box) > booking.lastIndexOf('What Happens Next', box), 'the cancellation box sits behind the quote check');
   assert.match(booking, /\$\{quoteRequested \? `<table[^`]*<strong>Need to change something\?<\/strong> Reply to this email\.\n    <\/td><\/tr><\/table>` : `<table/, 'a quote email shows no hold or late-cancel terms');
@@ -181,7 +186,8 @@ console.log('PASS decline: a quote without a card is never told about a card');
   // Daily alert: leads older than two hours, once each, recorded after the email.
   const leadRows = [{ id: 1, customer_name: 'Lindsay Phillips', customer_email: 'l@example.com', requested_service: 'Office Assembly', details: 'Six desks', city: 'Austin', zip_code: '78701' }, { id: 2, customer_name: 'Told Before', customer_email: 't@example.com' }];
   const alertSb = { from: (t) => {
-    const q = { select: () => q, eq: () => q, lt: () => q, order: () => q, in: async () => ({ data: [{ reason_detail: '2' }] }), limit: async () => ({ data: leadRows, error: null }) };
+    // .in() narrows the lead sources and, awaited, answers which leads were told before.
+    const q = { select: () => q, eq: () => q, lt: () => q, order: () => q, in: () => q, then: (resolve) => resolve({ data: [{ reason_detail: '2' }] }), limit: async () => ({ data: leadRows, error: null }) };
     return q;
   } };
   const sent = []; const recorded = [];
@@ -197,6 +203,11 @@ console.log('PASS decline: a quote without a card is never told about a card');
   await createQuoteLeadAlert({ getSb: () => alertSb, send: async () => ({ ok: false }), log: async () => {}, record: async (sb, rows) => { recorded.push(...rows); return { ok: true }; } })({ headers: { authorization: 'Bearer cron' } }, res());
   assert.equal(recorded.length, 0, 'a failed email is not marked as told, so it is retried tomorrow');
   assert.match(buildQuoteLeadEmail([leadRows[0]]), /Reply with a price or a question/);
+  // A customer asked to wait while booking, who never booked, is a lead in the same email.
+  const waitEmail = buildQuoteLeadEmail([{ ...leadRows[0], source: 'booking_wait' }]);
+  assert.match(waitEmail, /1 booking not finished after a wait/);
+  assert.doesNotMatch(waitEmail, /quote started/);
+  assert.match(read('api/cron/quote-lead-alert.js'), /\.in\('source', \[QUOTE_LEAD_SOURCE, WAIT_LEAD_SOURCE\]\)/);
   assert.match(read('vercel.json'), /"path": "\/api\/cron\/quote-lead-alert",\s*"schedule": "30 12 \* \* \*"/);
 }
 console.log('PASS leads: saved on the quote step, one per person per day, alerted once after two hours');

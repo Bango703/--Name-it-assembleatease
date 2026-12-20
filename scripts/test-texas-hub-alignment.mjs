@@ -15,7 +15,9 @@ assert.match(locations, /<link rel="canonical" href="https:\/\/www\.assembleatea
 assert.doesNotMatch(locations, /<meta\s+name="robots"[^>]*\bnoindex\b/i);
 assert.match(sitemap, /<loc>https:\/\/www\.assembleatease\.com\/locations<\/loc><lastmod>2026-10-27<\/lastmod>/);
 assert.match(locations, /Online booking remains open across Texas/);
-assert.match(locations, /an eligible local Easer is confirmed before the visit is assigned/);
+assert.match(locations, /Enter the service address to see open appointment times/);
+// How a visit gets its pro is not the customer's step (owner, 2026-12-20).
+assert.doesNotMatch(locations, /eligible local Easer|before the visit is assigned/);
 
 const hubLinks = locations.match(/<p class="city-tier">Major Texas booking hubs<\/p>[\s\S]*?<\/div>/)?.[0];
 assert.ok(hubLinks, 'The four metro links must appear in the visible major-hub section.');

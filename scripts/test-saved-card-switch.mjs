@@ -242,7 +242,7 @@ console.log('PASS paid already: a Klarna payment that went through is kept; the 
   assert.match(confirmedApi, /: completionUpdate\.in\('status', \['pending', 'confirmed'\]\);/, 'it promotes a pending row');
   assert.match(confirmedApi, /\.in\('payment_status', \['pending', 'failed', 'authorized'\]\)/);
   assert.match(confirmedApi, /return res\.status\(200\)\.json\(\{ success: true, alreadyConfirmed: true \}\);/, 'and is idempotent if the webhook got there first');
-  assert.match(confirmedApi, /subject: `Booking request received — \$\{ref\}`/, 'it sends the confirmation');
+  assert.match(confirmedApi, /subject: `You're booked: \$\{service\}, \$\{formatAppointmentDateShort\(date\)\} — \$\{ref\}`/, 'it sends the confirmation');
   assert.match(confirmedApi, /await ensureDispatch\(\);/, 'and offers the job');
 
   // api/booking.js answers with it, and /book confirms with it.

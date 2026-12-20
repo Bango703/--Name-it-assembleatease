@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { formatAppointmentDate } from './_appt-date.js';
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { sendEmail, buildStatusEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, computeBookingSplitAtFeePct } from '../_source-of-truth.js';
@@ -87,12 +87,10 @@ async function holdGuestCancellation(sb, booking, operationKey, metadata = {}) {
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  // Stricter limit for cancel actions
-  const ok = await rateLimit(ip, 'booking');
-  if (!ok) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
-
   const { email, ref, token } = req.body || {};
+  // Counted per booking, so a household's other bookings and app reads never
+  // share it (owner, 2026-12-20).
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(ref || '').trim().toUpperCase()}` }], { route: '/api/booking/guest-cancel', ref }))) return;
   const viaAccount = usesCustomerAccount(req, { token });
   if (!ref || (!viaAccount && (!email || !token))) return res.status(400).json({ error: 'A secure booking link, email, and booking reference are required.' });
 
@@ -437,7 +435,7 @@ export default async function handler(req, res) {
         statusBg: '#f4f4f5',
         headline: 'Your booking has been cancelled.',
         bodyHtml: `
-          <p style="margin:0 0 16px;font-size:15px;color:#52525b;line-height:1.7">Your booking for <strong>${esc(booking.service)}</strong> on <strong>${esc(formatAppointmentDate(booking.date))}</strong> has been cancelled as requested.</p>
+          <p style="margin:0 0 16px;font-size:15px;color:#52525b;line-height:1.7"><strong>${esc(booking.service)}</strong>, <strong>${esc(formatAppointmentDate(booking.date))}</strong></p>
           ${feeHtml}
           <p style="margin:0;font-size:14px;color:#52525b">Ready to rebook? <a href="https://www.assembleatease.com/book" style="color:#00BFFF;font-weight:600">Schedule a new appointment</a> anytime.</p>`,
       }),

@@ -258,9 +258,34 @@ export function applyPromotionToPricing(pricing, promo) {
   };
 }
 
+/**
+ * What a customer reads about the code they entered, one wording for the
+ * website and the app (it lived only in book.html, and the app said "This code
+ * does not apply to this booking." for every reason).
+ */
+export function promoMessage(reason, code = '', { wait = '' } = {}) {
+  const entered = String(code || '').trim();
+  if (!entered) return '';
+  switch (reason) {
+    // Too many new codes from one connection: the code was not looked up.
+    case 'try_later': return wait ? `Try this code again in ${wait}.` : 'Try this code again in a few minutes.';
+    case 'applied': return 'Code applied.';
+    case 'invalid_code': return 'That code was not found. Check the spelling.';
+    case 'not_first_booking': return 'This code is for a first booking.';
+    case 'minimum_not_met': return `This code needs a service subtotal of $${Math.round(REVIEW_REWARD_MINIMUM_CENTS / 100)} or more.`;
+    case 'email_required': return 'Enter your email to use this code.';
+    case 'no_eligible_items': return 'Add a priced item to use this code.';
+    case 'quote_request_not_eligible': return "This code can't be used on a custom quote.";
+    case 'invalid_or_used_code': return 'That code has expired or was already used.';
+    case 'no_discount_available': return 'This code takes nothing off this order.';
+    default: return "This code can't be used on this order.";
+  }
+}
+
 export function buildPromotionPreviewPayload(pricingWithPromo, promo) {
   return {
     promo: {
+      message: promoMessage(promo?.reason, promo?.enteredCode, { wait: promo?.retryWait || '' }),
       enteredCode: promo?.enteredCode || '',
       applied: !!promo?.applied,
       appliedCode: promo?.appliedCode || '',

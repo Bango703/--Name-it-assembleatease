@@ -1,28 +1,32 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, checkCodeGuess, limitOrRespond, settleCodeGuess, waitPhrase } from '../_ratelimit.js';
 import { calculateBookingPricing } from '../_pricing.js';
 import {
   applyPromotionToPricing,
   buildPromotionPreviewPayload,
+  normalizePromoCode,
   resolveBookingPromotion,
 } from '../_promotions.js';
 import { sameDayFeeForAppointment } from '../_source-of-truth.js';
 import { parseIsoCalendarDate } from './_appt-date.js';
-import { checkoutPlan, checkoutSummary } from './_checkout.js';
-import { activeEaserAreas, easersCovering, UNCOVERED_AREA_NOTE } from '../_easer-coverage.js';
+import { bookingRequestProblem, checkoutPlan, checkoutSummary, unavailableItemsMessage } from './_checkout.js';
 import { getAvailableBalanceCents, maxRedeemableCents, totalsAfterAssembleCash, verifyRedemptionToken } from '../_assemblecash.js';
 import { getMinimumPretaxBookingCents, CANCELLATION_POLICY } from '../_source-of-truth.js';
 import { GIFT_CARD_REDEMPTION_READY, previewGiftCard } from '../_gift-cards.js';
 
-export default async function handler(req, res) {
+export default async function handler(req, res, deps = {}) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!await rateLimit(ip, 'default')) {
-    return res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
-  }
+  // The price box refreshes on every edit, code and screen, so it has its own
+  // limit sized for that. A typed code is counted against code guessing only
+  // the first time this address tries it, and given back when it matched
+  // (checkCodeGuess). Past that limit a new code is not looked up: the box
+  // still shows the price, without the code, and says when to try it.
+  // It never answers 429, so Book now is never held back by a code.
+  const ip = clientIp(req);
+  if (!(await limitOrRespond(req, res, [{ type: 'price_preview', key: ip }], { route: '/api/booking/promo-preview' }))) return;
 
-  const { services, items, zip, email, promoCode, isQuoteRequest, date, assemblecashToken, giftCardCode } = req.body || {};
+  const { services, items, zip, email, promoCode, isQuoteRequest, date, time, assemblecashToken, giftCardCode } = req.body || {};
   const serviceList = Array.isArray(services) ? services : [];
   // A date makes the preview the booking's own price (same-day fee included) and
   // adds how it is paid. Without one it stays the website's promo check.
@@ -32,25 +36,31 @@ export default async function handler(req, res) {
 
   if (pricing.invalidItems.length) {
     return res.status(400).json({
-      error: 'Some selected services are no longer available. Please refresh and try again.',
+      error: unavailableItemsMessage(pricing.invalidItems),
+      code: 'ITEMS_UNAVAILABLE',
       invalidItems: pricing.invalidItems,
     });
   }
 
-  const sb = getSupabase();
-  // Whether an active Easer covers this ZIP (api/_easer-coverage.js). Unknown
-  // stays unknown (null): no note is added on a guess.
-  let areaCovered = null;
-  if (/^\d{5}$/.test(String(zip || '').trim())) {
-    try { areaCovered = easersCovering(await activeEaserAreas(sb), zip) > 0; } catch { areaCovered = null; }
+  // How many Easers cover the ZIP is never part of the price box: it is the
+  // owner's signal (unassigned-escalation, Market Demand), not the customer's
+  // (owner, 2026-12-20).
+  const sb = deps.sb || getSupabase();
+  const promoGuess = normalizePromoCode(promoCode) ? await checkCodeGuess(ip, promoCode, { kind: 'promo' }) : null;
+  let promo;
+  if (promoGuess && !promoGuess.ok) {
+    const base = await resolveBookingPromotion({ promoCode: '', email, pricing, isQuoteRequest: isQuoteRequest === true, sb });
+    promo = { ...base, enteredCode: normalizePromoCode(promoCode), reason: 'try_later', retryWait: waitPhrase(promoGuess.retryAfterSeconds) };
+  } else {
+    promo = await resolveBookingPromotion({
+      promoCode,
+      email,
+      pricing,
+      isQuoteRequest: isQuoteRequest === true,
+      sb,
+    });
+    if (promoGuess) await settleCodeGuess(promoGuess, { matched: !['invalid_code', 'invalid_or_used_code'].includes(promo.reason) });
   }
-  const promo = await resolveBookingPromotion({
-    promoCode,
-    email,
-    pricing,
-    isQuoteRequest: isQuoteRequest === true,
-    sb,
-  });
   const pricingWithPromo = applyPromotionToPricing(pricing, promo);
 
   // AssembleCash the booking would apply: the same balance, cap and floor as
@@ -91,22 +101,43 @@ export default async function handler(req, res) {
     } else if (isQuoteRequest === true || pricingWithPromo.hasCustomQuote || !(totalBeforeGiftCents > 0)) {
       giftCardError = { code: 'GIFT_CARD_QUOTE', error: 'A gift card can be used on a priced booking.' };
     } else {
-      try {
-        const preview = await previewGiftCard(sb, {
-          code: giftCardCode,
-          totalCents: totalBeforeGiftCents,
-          serviceSubtotalCents: totalBeforeGiftCents - taxBeforeGiftCents - pricingWithPromo.serviceCallFeeCents,
-          maxCancellationFeePct: Math.max(CANCELLATION_POLICY.lateFeePct, CANCELLATION_POLICY.imminentFeePct),
-        });
-        if (preview.ok) giftCard = preview;
-        else giftCardError = { code: preview.code, error: preview.error };
-      } catch (error) {
-        console.error('Gift card preview failed:', error?.message || error);
-        giftCardError = { code: 'GIFT_CARD_UNAVAILABLE', error: 'Gift cards are unavailable right now. Try again in a moment.' };
+      const giftGuess = await checkCodeGuess(ip, giftCardCode, { kind: 'gift' });
+      if (!giftGuess.ok) {
+        giftCardError = { code: 'GIFT_CARD_TRY_LATER', error: `Try this gift card again in ${waitPhrase(giftGuess.retryAfterSeconds)}.` };
+      } else {
+        try {
+          const preview = await previewGiftCard(sb, {
+            code: giftCardCode,
+            totalCents: totalBeforeGiftCents,
+            serviceSubtotalCents: totalBeforeGiftCents - taxBeforeGiftCents - pricingWithPromo.serviceCallFeeCents,
+            maxCancellationFeePct: Math.max(CANCELLATION_POLICY.lateFeePct, CANCELLATION_POLICY.imminentFeePct),
+          });
+          if (preview.ok) giftCard = preview;
+          else giftCardError = { code: preview.code, error: preview.error };
+          await settleCodeGuess(giftGuess, { matched: preview.ok || !/NOT_FOUND|INVALID/i.test(String(preview.code || '')) });
+        } catch (error) {
+          console.error('Gift card preview failed:', error?.message || error);
+          giftCardError = { code: 'GIFT_CARD_UNAVAILABLE', error: 'Gift cards are unavailable right now. Try again in a minute.' };
+        }
       }
     }
   }
   const giftCents = giftCard ? giftCard.appliedCents : 0;
+
+  const plan = checkoutPlan({
+    totalCents: totalBeforeGiftCents - giftCents,
+    hasCustomQuote: pricingWithPromo.hasCustomQuote,
+    date: appointmentDate,
+    mixedQuote: pricingWithPromo.hasCustomQuote && Number(pricingWithPromo.itemSubtotalCents) > 0,
+  });
+  // What api/booking.js would refuse for this cart and time, said now, before
+  // any card step (owner, 2026-12-20).
+  const problem = bookingRequestProblem({
+    pricing: pricingWithPromo,
+    date: appointmentDate,
+    time: typeof time === 'string' && time ? time : null,
+    isQuoteRequest: isQuoteRequest === true,
+  });
 
   return res.status(200).json({
     success: true,
@@ -120,12 +151,6 @@ export default async function handler(req, res) {
       priority: giftCard.priority,
     } : null,
     gift_card_error: giftCardError,
-    plan: withAreaNote(checkoutPlan({ totalCents: totalBeforeGiftCents - giftCents, hasCustomQuote: pricingWithPromo.hasCustomQuote, date: appointmentDate }), areaCovered),
-    area: { covered: areaCovered },
+    plan: problem ? { ...plan, problem: problem.error, problemCode: problem.code } : plan,
   });
-}
-
-function withAreaNote(plan, areaCovered) {
-  if (areaCovered !== false || !plan) return plan;
-  return { ...plan, note: [plan.note, UNCOVERED_AREA_NOTE].filter(Boolean).join(' ') };
 }

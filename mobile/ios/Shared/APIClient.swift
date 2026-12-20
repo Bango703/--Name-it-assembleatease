@@ -7,6 +7,8 @@ import Foundation
 struct AppError: LocalizedError {
     let message: String
     let status: Int
+    /// The server's machine-readable code ("RATE_LIMITED", "BOOKING_SETUP_INCOMPLETE"), when it sent one.
+    var code: String? = nil
     var errorDescription: String? { message }
 
     static let offline = AppError(message: String(localized: "No connection. Check your signal and try again."), status: 0)
@@ -157,7 +159,7 @@ class APIClient {
                 token = try await refreshSession().accessToken
                 continue
             }
-            try Self.check(data: data, status: response.statusCode)
+            try Self.check(data: data, status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
             return data
         }
         throw AppError.signedOut
@@ -174,7 +176,7 @@ class APIClient {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await send(request)
-        try Self.check(data: data, status: response.statusCode)
+        try Self.check(data: data, status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
         return data
     }
 
@@ -229,7 +231,7 @@ class APIClient {
                 token = try await refreshSession().accessToken
                 continue
             }
-            try Self.check(data: data, status: response.statusCode)
+            try Self.check(data: data, status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
             return data
         }
         throw AppError.signedOut
@@ -261,15 +263,20 @@ class APIClient {
 
     /// Same rule as the web dashboard: a non-2xx status, or a body carrying an
     /// "error", is a failure, described by the server's own words.
-    private static func check(data: Data, status: Int) throws {
+    private static func check(data: Data, status: Int, retryAfter: String? = nil) throws {
         if (200..<300).contains(status) {
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let error = json["error"] as? String,
                   !error.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-            throw AppError(message: error, status: status)
+            throw AppError(message: error, status: status, code: json["code"] as? String)
         }
         if status == 401 { throw AppError.signedOut }
-        throw AppError(message: reason(in: data) ?? fallback(for: status), status: status)
+        throw AppError(message: reason(in: data) ?? fallback(for: status, retryAfter: retryAfter), status: status, code: code(in: data))
+    }
+
+    static func code(in data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return json["code"] as? String
     }
 
     static func reason(in data: Data) -> String? {
@@ -280,12 +287,25 @@ class APIClient {
         return nil
     }
 
-    private static func fallback(for status: Int) -> String {
+    private static func fallback(for status: Int, retryAfter: String? = nil) -> String {
         switch status {
         case 403: return String(localized: "Your account can't do that.")
         case 404: return String(localized: "That is no longer available. Pull down to refresh.")
         case 409: return String(localized: "That changed a moment ago. Pull down to see the latest.")
-        case 429: return String(localized: "Too many tries. Wait a minute and try again.")
+        case 429:
+            // The server's own sentence normally arrives; this is only for a reply
+            // without one. The wait comes from Retry-After, in whole minutes.
+            let minutes = max(1, ((Int(retryAfter ?? "") ?? 60) + 59) / 60)
+            if minutes > 60 {
+                // Past an hour the wait is said in hours, as the server says it.
+                let hours = (minutes + 59) / 60
+                return hours == 1
+                    ? String(localized: "Please try again in 1 hour.")
+                    : String(localized: "Please try again in \(hours) hours.")
+            }
+            return minutes == 1
+                ? String(localized: "Please try again in 1 minute.")
+                : String(localized: "Please try again in \(minutes) minutes.")
         case 500...599: return String(localized: "AssembleAtEase is not responding right now. Try again in a minute.")
         default: return String(localized: "That did not go through. Try again.")
         }

@@ -176,10 +176,12 @@ final class CustomerAPI: APIClient {
     }
 
     /// A card saved for later: future appointments and custom quotes.
-    func cardSetup(name: String, email: String, purpose: String, date: String) async throws -> String {
-        let data = try await publicCall("POST", "/api/booking/setup-intent", body: [
-            "name": name, "email": email, "purpose": purpose, "date": date,
-        ])
+    /// `reuse` is a card setup this app opened earlier and did not finish; the
+    /// server hands it back instead of opening another.
+    func cardSetup(name: String, email: String, purpose: String, date: String, reuse: String? = nil) async throws -> String {
+        var body: [String: Any] = ["name": name, "email": email, "purpose": purpose, "date": date]
+        if let reuse { body["setupClientSecret"] = reuse }
+        let data = try await publicCall("POST", "/api/booking/setup-intent", body: body)
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let secret = object["clientSecret"] as? String, !secret.isEmpty else {
             throw AppError(message: String(localized: "The card screen could not open. Try again."), status: 0)

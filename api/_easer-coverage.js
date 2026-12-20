@@ -1,6 +1,8 @@
 // Which areas have an active Easer (owner, 2026-11-11). One definition, read by
-// the booking page and the app before booking, by the early owner alert for an
-// unaccepted booking, and by the per-hub Easer application fee.
+// the early owner alert for an unaccepted booking and by the per-hub Easer
+// application fee. It is the owner's and recruiting's signal only: customers
+// are never told how many pros cover their ZIP (owner, 2026-12-20: "saying pros
+// are limited is none of the customer's business"), and booking never waits on it.
 //
 // An Easer covers a ZIP when they are active, approved and not the App Review
 // demo account, and the ZIP is within their travel distance of their home ZIP:
@@ -55,6 +57,3 @@ export function sameCoverageArea(customerZip, easer) {
 export function easersCovering(easers, customerZip) {
   return (easers || []).filter(easer => sameCoverageArea(customerZip, easer)).length;
 }
-
-// Shown before booking where no active Easer covers the ZIP. Booking stays open.
-export const UNCOVERED_AREA_NOTE = 'Pros are limited near this ZIP. We confirm your pro before your visit, and you pay only when the job is done.';

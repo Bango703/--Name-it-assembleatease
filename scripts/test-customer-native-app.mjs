@@ -108,7 +108,7 @@ const app = Object.values(customer).join('\n');
 
   // The price breakdown (api/booking/_customer-payment-summary.js) adds up.
   const paid = customerPaymentSummary({ total_price: 15400, amount_charged: 16671, tax_amount: 1271, service_call_fee: 500, payment_status: 'captured' });
-  assert.equal(paid.total_label, 'Total Charged');
+  assert.equal(paid.total_label, 'Total charged');
   assert.deepEqual(paid.rows.map(r => r.cents), [14900, 500, 1271]);
   assert.equal(paid.rows.reduce((s, r) => s + r.cents, 0), paid.total_cents, 'the rows add up to the total');
   const refunded = customerPaymentSummary({ amount_charged: 10000, tax_amount: 0, refund_amount: 2500, payment_status: 'partially_refunded' });
@@ -166,7 +166,9 @@ const app = Object.values(customer).join('\n');
 
   // The total and the plan come from the server; the website's call is unchanged without a date.
   assert.match(preview, /summary: checkoutSummary\(pricingWithPromo, promo, assemblecash, giftCard\)/);
-  assert.match(preview, /plan: withAreaNote\(checkoutPlan\(/);
+  assert.match(preview, /const plan = checkoutPlan\(\{/);
+  // How many pros cover a ZIP is never told to a customer (owner, 2026-12-20).
+  assert.doesNotMatch(preview, /withAreaNote|activeEaserAreas|easersCovering|UNCOVERED_AREA_NOTE/);
   assert.match(preview, /appointmentDate \? sameDayFeeForAppointment\(appointmentDate\) : 0/, 'no date, no same-day fee: the website preview behaves as before');
   const { checkoutSummary, checkoutPlan } = await import('../api/booking/_checkout.js');
   const { calculateBookingPricing } = await import('../api/_pricing.js');
@@ -326,7 +328,7 @@ const app = Object.values(customer).join('\n');
   assert.equal(customerCheckoutUnfinished({ status: 'confirmed', payment_status: 'card_saved' }), false, 'a future booking with a saved card is real');
   const list = read('api/booking/customer-bookings.js');
   assert.match(list, /owned\.filter\(b => !customerCheckoutUnfinished\(b\)\)/, 'the customer list leaves unfinished checkouts out');
-  assert.match(list, /stripe_payment_intent_id'/, 'and reads the field the rule needs');
+  assert.match(list, /const select = '[^']*\bstripe_payment_intent_id\b/, 'and reads the field the rule needs');
 
   // One real job photo per service, each used once, each file present.
   const catalogSource = read('api/booking/catalog.js');

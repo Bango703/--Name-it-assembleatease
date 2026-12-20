@@ -488,7 +488,7 @@ const contentBySlug = {
   },
   'same-day-handyman-austin': {
     published: '2026-04-20',
-    quickAnswer: 'You can request the earliest available appointment, but same-day service is not guaranteed. Availability depends on the address, job scope, booking time, and a qualified professional accepting the work.',
+    quickAnswer: 'The booking page shows every open arrival window, today included when one is still open. Pick the earliest one that works. We email your pro\'s name when they confirm.',
     sections: [
       {
         title: 'Jobs that are easier to review quickly',
@@ -496,11 +496,11 @@ const contentBySlug = {
       },
       {
         title: 'Send the details that prevent delays',
-        bullets: ['Complete service address and preferred time window.', 'Product name, link, dimensions, and quantity.', 'Photos of the boxes, wall, device, or work area.', 'Parking, gate, elevator, stairs, and building-access rules.', 'Missing parts, damaged packaging, disassembly, or special hardware.', 'A phone number that can receive assignment updates.'],
+        bullets: ['Complete service address and preferred time window.', 'Product name, link, dimensions, and quantity.', 'Photos of the boxes, wall, device, or work area.', 'Parking, gate, elevator, stairs, and building-access rules.', 'Missing parts, damaged packaging, disassembly, or special hardware.', 'A phone number for appointment texts.'],
       },
       {
-        title: 'Wait for confirmation before relying on the visit',
-        paragraphs: ['A booking request is not the same as a professional being assigned. Use the booking status and assignment messages as the source of truth. Do not dispose of packaging, take apart essential furniture, or rearrange a move-in schedule until the appointment is confirmed.'],
+        title: 'Before your visit',
+        paragraphs: ['Keep the packaging, leave essential furniture in place, and keep your move-in plan as it is until the work is done.'],
       },
     ],
   },
@@ -694,7 +694,7 @@ ${nav('/blog')}<main id="main-content">
     <div class="page-hero-inner">
       <a href="/" class="page-back">Back to Home</a>
       <h1 class="page-title">Home Setup Guides</h1>
-      <p class="page-desc">Clear answers for planning assembly, mounting, smart-home, move-in, and custom projects. Service availability is confirmed for the address before assignment.</p>
+      <p class="page-desc">Clear answers for planning assembly, mounting, smart-home, move-in, and custom projects.</p>
     </div>
   </section>
   <section class="guides-section">

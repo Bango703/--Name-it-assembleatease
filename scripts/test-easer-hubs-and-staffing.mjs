@@ -2,7 +2,9 @@
 // Owner, 2026-11-11: "I need real Easers in the Texas major hubs." Three parts:
 //   1. No Easer application fee in a hub until it has five active Easers
 //      (six until 2026-11-22, owner: "each hub needs at least 5 people").
-//   2. Before booking, the customer is told when no active Easer covers their ZIP.
+//   2. Coverage is the owner's signal. Since 2026-12-20 the customer is never
+//      told how many pros cover their ZIP (owner: "saying pros are limited is
+//      none of the customer's business"); booking never waits on it.
 //   3. A booking nobody has accepted reaches the owner three hours after it was
 //      made, not six hours before the appointment.
 // Production data that day: 10 of 21 bookings cancelled, 6 of the 7 real
@@ -10,7 +12,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { marketForZip, SERVICE_MARKETS, isSameServiceMarket } from '../api/_source-of-truth.js';
-import { sameCoverageArea, easersCovering, activeEaserZips, UNCOVERED_AREA_NOTE } from '../api/_easer-coverage.js';
+import { sameCoverageArea, easersCovering, activeEaserZips } from '../api/_easer-coverage.js';
+import * as coverageModule from '../api/_easer-coverage.js';
 import { applicationFeeDecision, easerFeeHubForZip, EASER_FEE_HUBS, FREE_UNTIL_ACTIVE_EASERS_PER_HUB } from '../api/_easer-application-fee.js';
 import coverageHandler from '../api/booking/area-coverage.js';
 import { earlyAlertDue } from '../api/cron/unassigned-escalation.js';
@@ -74,26 +77,21 @@ console.log('PASS fee: free in a hub until five active Easers, free outside the 
   assert.equal(easersCovering(zips, '78745'), 1);
   assert.equal(easersCovering(zips, '77002'), 0);
 
-  const call = async (zip, sb) => {
-    const res = { code: 0, body: null, headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
-    const realFrom = sb;
-    await coverageHandler({ method: 'GET', headers: {}, query: { zip } }, res, realFrom);
-    return res;
-  };
-  // The handler reads the real client; exercise the parts that need none.
-  const bad = await call('7870');
-  assert.equal(bad.code, 400);
-  assert.equal(UNCOVERED_AREA_NOTE, 'Pros are limited near this ZIP. We confirm your pro before your visit, and you pay only when the job is done.');
-  assert.doesNotMatch(UNCOVERED_AREA_NOTE, /hold|authoriz|dispatch|Easer/i, 'customer words only');
+  // The retired endpoint answers a page still cached in a browser with the
+  // shape it always read and nothing to show, without reading any data.
+  const res = { code: 0, body: null, headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+  await coverageHandler({ method: 'GET', headers: {}, query: { zip: '77002' } }, res);
+  assert.equal(res.code, 200);
+  assert.deepEqual(res.body, { covered: null, note: null });
+  assert.equal('UNCOVERED_AREA_NOTE' in coverageModule, false, 'no customer note about coverage exists');
   const preview = read('api/booking/promo-preview.js');
-  assert.match(preview, /plan: withAreaNote\(checkoutPlan\(/, 'the app review step carries the note');
-  assert.match(preview, /if \(areaCovered !== false \|\| !plan\) return plan;/, 'unknown coverage adds nothing');
+  assert.doesNotMatch(preview, /withAreaNote|activeEaserAreas|easersCovering|area:/, 'the price box carries no coverage');
   const book = read('book.html');
-  assert.match(book, /checkAreaCoverage\(valid && active \? zip : ''\);/);
-  assert.match(book, /fetch\('\/api\/booking\/area-coverage\?zip=' \+ encodeURIComponent\(zip\)\)/);
-  assert.match(book, /if \(d\.covered === false && d\.note\) \{ el\.textContent = d\.note;/);
+  assert.doesNotMatch(book, /checkAreaCoverage|svc-area-limited|\/api\/booking\/area-coverage/, 'the booking page never asks');
+  // The owner still sees it: the early alert counts the Easers who cover the area.
+  assert.match(read('api/cron/unassigned-escalation.js'), /easersCovering\(/);
 }
-console.log('PASS coverage: one rule, the same note on the website and in the app, nothing shown on a guess');
+console.log('PASS coverage: one rule for the owner and recruiting; customers are never told how many pros cover their ZIP');
 
 // 3. The early owner alert.
 {

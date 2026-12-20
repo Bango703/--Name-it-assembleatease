@@ -1,12 +1,20 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { CHANGE_ORDER_STATUS } from './_change-orders.js';
 import { canRecoverPaymentNow } from './_pending-payment-recovery.js';
 import { customerBookingAccess, usesCustomerAccount } from './_customer-access.js';
 import { loadCustomerFacingCompletionPhoto } from './_completion-evidence.js';
 import { evaluateCancellationPolicy } from './_cancellation-policy-truth.js';
-import { cancellationPreview } from './_cancellation-fee-summary.js';
+import { cancellationPreview, rescheduleCancellationNote } from './_cancellation-fee-summary.js';
+import { todayOpenBookingSlots } from './_booking-slots.js';
+
+// The windows still bookable today, so a reschedule picker never offers a time
+// the server refuses (owner, 2026-12-20).
+function todayRescheduleOptions(now = new Date()) {
+  const { today, slots } = todayOpenBookingSlots(now);
+  return { today, today_open_slots: slots };
+}
 import { customerMessageRecipient } from './_message-routing.js';
 import { loadOpenProposal } from './_time-proposals.js';
 import { customerProgress, customerStatusLabel } from './_customer-status.js';
@@ -30,9 +38,9 @@ import { BOOKING_WINDOW_DAYS } from './_booking-window.js';
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  const ok = await rateLimit(ip, 'default');
-  if (!ok) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+  // The tracking page refreshes every 25 seconds and the app on every pull, so
+  // reading a booking has the read limit, not the shared form limit.
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_read', key: clientIp(req) }], { route: '/api/booking/track' }))) return;
 
   const { email, ref, token } = req.body || {};
   const viaAccount = usesCustomerAccount(req, { token });
@@ -52,8 +60,11 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Unable to look up booking. Please try again.' });
   }
   if (!booking || !(await customerBookingAccess(sb, req, booking, { email, token })).ok) {
+    // The app has no link: it is signed in to the wrong email (owner, 2026-12-20).
     return res.status(404).json({
-      error: 'This secure booking link is invalid or expired. Request a new link and try again.',
+      error: viaAccount
+        ? "This booking isn't on this account. Sign in with the email you booked with."
+        : 'This secure booking link is invalid or expired. Request a new link and try again.',
     });
   }
 
@@ -70,7 +81,7 @@ export default async function handler(req, res) {
     if (paymentEventsError) {
       console.error('Customer owner-manual payment balance lookup failed:', paymentEventsError);
       return res.status(503).json({
-        error: 'Your payment balance is temporarily unavailable. Please contact support before making another payment.',
+        error: "This booking can't be shown right now. Call (979) 232-5139.",
         code: 'PAYMENT_BALANCE_UNAVAILABLE',
       });
     }
@@ -98,7 +109,7 @@ export default async function handler(req, res) {
   const rescheduleCount = Number(booking.reschedule_count);
   if (!Number.isInteger(rescheduleCount) || rescheduleCount < 0) {
     return res.status(503).json({
-      error: 'Booking cancellation terms are temporarily unavailable. Please contact support before changing this appointment.',
+      error: "This booking can't be shown right now. Call (979) 232-5139.",
       code: 'CANCELLATION_POLICY_TRUTH_UNAVAILABLE',
     });
   }
@@ -240,17 +251,19 @@ export default async function handler(req, res) {
     // The times a reschedule may choose, from the rule reschedule.js enforces.
     reschedule_options: (() => {
       const bounds = rescheduleDateBounds(booking);
-      return { slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds.minDate, max_date: bounds.maxDate };
+      return { slots: TIME_SLOTS, window_days: BOOKING_WINDOW_DAYS, min_date: bounds.minDate, max_date: bounds.maxDate, ...todayRescheduleOptions() };
     })(),
     // The same gates api/booking/reschedule.js applies first (status, the
     // limit, then a payment step still running).
     can_reschedule: RESCHEDULABLE_STATUSES.includes(booking.status)
       && (rescheduleCount < MAX_RESCHEDULES || easerMissedVisit(booking))
       && !paymentOperationInFlight(booking),
-    // The terms shown in the reschedule box, from the same rules the server applies.
+    // The terms shown in the reschedule box before a new time is confirmed,
+    // from the same policy the cancel endpoints charge with (one field for the
+    // page and the app).
     reschedule_note: easerMissedVisit(booking)
       ? 'Rescheduling is free and cancellation stays free for this booking.'
-      : null,
+      : rescheduleCancellationNote(),
   };
   // The price breakdown, worked out once here for the page and the app.
   safe.payment_summary = customerPaymentSummary(safe);

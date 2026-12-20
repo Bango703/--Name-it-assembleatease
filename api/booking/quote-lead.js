@@ -70,8 +70,9 @@ export function createQuoteLeadHandler({
         source: QUOTE_LEAD_SOURCE,
         customer_name: lead.name,
         customer_email: lead.email,
-        customer_phone: lead.phone,
-        city: lead.city || null,
+        // market_requests requires both (migration 017); an empty value keeps the lead.
+        customer_phone: lead.phone || '',
+        city: lead.city || '',
         state: lead.state,
         zip_code: lead.zip,
         address: lead.address,

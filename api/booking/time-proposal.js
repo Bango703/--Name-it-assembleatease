@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { sendSms } from '../_sms.js';
 import { guestManageUrl } from '../_payment-security.js';
@@ -175,9 +175,8 @@ function proposalBlocked(booking) {
 }
 
 async function customerDecline(req, res, sb) {
-  const ip = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!(await rateLimit(ip, 'booking'))) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
   const { ref, email, token, proposalId } = req.body || {};
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(ref || '').trim().toUpperCase()}` }], { route: '/api/booking/time-proposal', ref }))) return;
   const viaAccount = usesCustomerAccount(req, { token });
   if (!ref || !proposalId || (!viaAccount && (!email || !token))) return res.status(400).json({ error: 'Open the latest link to your booking and try again.' });
   const { data: booking } = await sb.from('bookings')

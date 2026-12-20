@@ -1,18 +1,19 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { checkLimit, clientIp, sendRateLimited, RATE_LIMITS } from '../_ratelimit.js';
 import { lookupBalance } from '../_gift-cards.js';
 
 /**
  * POST /api/gift-cards/balance  { code }
  * What is left on a card. Shows no names or email addresses.
  */
-export function createGiftCardBalanceHandler({ getSb = getSupabase, limit = rateLimit, lookup = lookupBalance } = {}) {
+export function createGiftCardBalanceHandler({ getSb = getSupabase, limit = (key, type) => checkLimit(type, key), lookup = lookupBalance } = {}) {
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-    if (!(await limit(`balance:${ip}`, 'gift_card'))) {
-      return res.status(429).json({ error: 'Too many attempts. Wait a few minutes and try again.' });
+    const key = `balance:${clientIp(req)}`;
+    const checked = await limit(key, 'gift_card');
+    if (checked === false || checked?.ok === false) {
+      return sendRateLimited(req, res, { retryAfterSeconds: checked?.retryAfterSeconds || RATE_LIMITS.gift_card.seconds, type: 'gift_card', key, route: '/api/gift-cards/balance' });
     }
     try {
       const result = await lookup(getSb(), req.body?.code);

@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import Stripe from 'stripe';
 import { formatAppointmentDate, formatAppointmentDateShort, formatCalendarDayLong } from './_appt-date.js';
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { sendEmail, buildStatusEmail, ownerEmail, esc, verifyOwner } from '../_email.js';
 import { randomToken, sha256 } from '../_payment-security.js';
 import { logActivity } from './_activity.js';
@@ -92,7 +92,7 @@ export function reschedulePaymentConflict(booking, date, time = TIME_SLOTS[TIME_
   // move (api/booking/_held-card-reschedule.js), so nobody is sent to support.
   if (booking.payment_status === 'authorized' && movingToScheduledAuthorization && !heldCardCanWait(booking)) {
     return {
-      error: 'This date is outside the current card-authorization window. Contact support so we can move the appointment without leaving an expired hold.',
+      error: "This booking can't be moved to that date online. Please call (979) 232-5139 to change it.",
       code: 'PAYMENT_RESCHEDULE_ASSISTANCE_REQUIRED',
     };
   }
@@ -209,10 +209,8 @@ export default async function handler(req, res) {
   if (req.method === 'GET' && byOwner) return ownerMoveOptions(req, res);
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
-
   const { email, ref, token, date, time, proposalId } = req.body || {};
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(ref || '').trim().toUpperCase()}` }], { route: '/api/booking/reschedule', ref }))) return;
   const viaAccount = usesCustomerAccount(req, { token });
   if (!ref || !date || !time || (!byOwner && !viaAccount && (!email || !token))) {
     return res.status(400).json({ error: 'Booking access token, email, reference, new date, and new time are required.' });
@@ -281,10 +279,12 @@ export default async function handler(req, res) {
 
   const priorReschedules = Number(booking.reschedule_count);
   if (!Number.isInteger(priorReschedules) || priorReschedules < 0) {
+    console.error(`[reschedule] booking ${booking.id} has no reschedule_count; the limit cannot be checked until it is set.`);
     return res.status(503).json({
       // reschedule_count being null on an older booking is not a missing
       // migration — 037 is applied. Say what is actually wrong with THIS booking.
-      error: 'This booking has no reschedule history recorded, so the limit cannot be checked. Reconcile it before changing the appointment.',
+      // The missing count is the owner's to fix; the log says which booking.
+      error: "This booking can't be moved online right now. Please call (979) 232-5139 to change it.",
       code: 'RESCHEDULE_TRUTH_UNAVAILABLE',
     });
   }

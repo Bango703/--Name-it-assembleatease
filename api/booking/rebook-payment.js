@@ -2,7 +2,7 @@ import Stripe from 'stripe';
 import { formatAppointmentDate } from './_appt-date.js';
 import { getSupabase } from '../_supabase.js';
 import { esc, ownerEmail, sendEmail } from '../_email.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { safeTokenHashMatch } from '../_payment-security.js';
 import { needsScheduledAuthorization, validateBookingWindowDate } from './_booking-window.js';
 import { logActivity } from './_activity.js';
@@ -56,15 +56,9 @@ async function renderPage(req, res) {
 }
 
 async function handleAction(req, res) {
-  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  try {
-    if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
-  } catch (error) {
-    console.error('[rebook-payment] Rate limiter unavailable:', error?.message || error);
-  }
-
   const action = String(req.body?.action || 'prepare').trim();
   const bookingId = String(req.body?.bookingId || '').trim();
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${bookingId}` }], { route: '/api/booking/rebook-payment', note: 'Nothing was charged.' }))) return;
   const token = String(req.body?.token || '').trim();
   if (!bookingId || !token) return res.status(400).json({ error: 'Secure booking credentials are required.' });
   if (!['prepare', 'finalize_card'].includes(action)) return res.status(400).json({ error: 'Invalid payment action.' });
