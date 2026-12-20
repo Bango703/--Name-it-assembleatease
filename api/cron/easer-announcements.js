@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { sendEmail, ownerEmail, esc } from '../_email.js';
+import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { sendPushToUser } from '../_push.js';
 import { logCron } from './_cron-logger.js';
 import { loadActiveAnnouncements, ruleFor, isReminderDue } from '../_announcements.js';
@@ -39,6 +39,7 @@ function buildEmailHtml(a) {
       <p style="margin:22px 0">
         <a href="${esc(url)}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">${esc(a.action_label || 'Open AssembleAtEase')}</a>
       </p>
+      ${EMAIL_SIGN_OFF_SLOT}
       <p style="font-size:12px;color:#64748b">You're receiving this because it needs your attention on your AssembleAtEase Easer account.</p>
     </div>`;
 }

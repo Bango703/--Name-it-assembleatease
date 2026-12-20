@@ -11,6 +11,7 @@ import {
   isAwaitingIdentity,
   nextIdentityFollowup,
 } from '../api/_identity-followup.js';
+import { renderEmail } from '../api/_email.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 let passed = 0;
@@ -70,7 +71,9 @@ check('applicant copy names no processor, session or system term (seat 15)', () 
     for (const text of [subject, html, sms]) {
       assert.doesNotMatch(text, /stripe|session|webhook|requires_input|abandoned|pending|status/i, text);
     }
-    assert.match(html, /The AssembleAtEase Team/);
+    // sendEmail adds the one shared team sign-off (api/_email.js).
+    assert.doesNotMatch(html, /AssembleAtEase Team/, 'the template writes no sign-off of its own');
+    assert.equal((renderEmail({ html, recipientType: 'easer' }).html.match(/Best regards,<br\/>The AssembleAtEase Team/g) || []).length, 1, 'the applicant gets the team sign-off once');
     assert.doesNotMatch(html, /Travis/);
     assert.ok(sms.length <= 160, `sms is ${sms.length} characters`);
   }

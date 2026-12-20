@@ -19,7 +19,7 @@ import { readFile } from 'node:fs/promises';
 
 process.env.UNSUBSCRIBE_SECRET = process.env.UNSUBSCRIBE_SECRET || 'test-secret-for-review-email';
 const { buildReviewEmail, ratingUrl, finishedOn, GOOGLE_REVIEW_URL } = await import('../api/_review-email.js');
-const { ensureEmailShell } = await import('../api/_email.js');
+const { ensureEmailShell, renderEmail, EMAIL_SIGN_OFF_TEXT } = await import('../api/_email.js');
 const { broadcastFooter } = await import('../api/_broadcast.js');
 
 const read = rel => readFile(new URL(`../${rel}`, import.meta.url), 'utf8').then(s => s.replace(/\r\n/g, '\n'));
@@ -72,7 +72,8 @@ const url = 'https://www.assembleatease.com/review?ref=AAE-TEST1&email=customer%
   assert.doesNotMatch(html, /<img|\$10|discount|thank-you offer|% off/i, 'no photo and no offer in the email');
   assert.match(html, /If anything is not right, reply to this email and we will take care of it\./);
   assert.match(html, /Did your pro offer to work with you directly, outside AssembleAtEase\? Reply to this email and tell us\./);
-  assert.match(html, /The AssembleAtEase Team/);
+  // sendEmail adds the one shared team sign-off (api/_email.js) at the slot.
+  assert.doesNotMatch(html, /AssembleAtEase Team/, 'the template writes no sign-off of its own');
   console.log('PASS Google offered to everyone; no photo, no offer; both reply lines kept');
 }
 
@@ -102,6 +103,14 @@ const url = 'https://www.assembleatease.com/review?ref=AAE-TEST1&email=customer%
   assert.doesNotMatch(sent, /This is a transactional email/,
     'a marketing email is not also called transactional under its own Unsubscribe');
   assert.equal(count(sent, /Serving customers across Texas/g), 1, 'the service area once, in the footer');
+  assert.equal(count(sent, /Best regards,<br\/>The AssembleAtEase Team/g), 1, 'one team sign-off');
+  assert.ok(sent.indexOf('Reply to this email and tell us') < sent.indexOf('Best regards'), 'the sign-off ends the letter');
+  assert.ok(sent.indexOf('Best regards') < sent.indexOf('/api/unsubscribe'), 'and comes before the unsubscribe block');
+  // The owner's manual send: sendEmail appends the unsubscribe block itself.
+  const manual = renderEmail({ html, recipientType: 'customer', recipientEmail: booking.customer_email, notificationType: 'review_request', preheader });
+  assert.equal(count(manual.html, /Best regards,<br\/>The AssembleAtEase Team/g), 1, 'the manual send signs off once');
+  assert.ok(manual.html.indexOf('Best regards') < manual.html.indexOf('/api/unsubscribe'), 'above its unsubscribe block');
+  assert.ok(manual.text.indexOf(EMAIL_SIGN_OFF_TEXT) !== -1 && manual.text.indexOf(EMAIL_SIGN_OFF_TEXT) < manual.text.indexOf('Unsubscribe'), 'the text copy signs off above the unsubscribe line');
   assert.match(sent, /Tap a star to rate your Mounting &amp; Hanging job\./, 'the inbox preview line');
   // Booking mail without its own Unsubscribe still gets the footer opt-out line.
   assert.match(ensureEmailShell('<p>Your booking is confirmed.</p>', 'customer'), /This is a transactional email/);

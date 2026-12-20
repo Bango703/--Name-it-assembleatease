@@ -23,6 +23,7 @@ import {
   bearerToken,
 } from '../api/booking/_customer-access.js';
 import { customerStatusLabel } from '../api/booking/_customer-status.js';
+import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
 
 const read = (f) => readFileSync(f, 'utf8').replace(/^﻿/, '');
 const sha = (v) => createHash('sha256').update(v).digest('hex');
@@ -131,6 +132,7 @@ const req = (jwt) => ({ headers: jwt ? { authorization: 'Bearer ' + jwt } : {} }
     sendEmail: async (m) => { sentEmails.push(m); return { ok: true }; },
     ownerEmail: () => 'owner@example.com',
     esc: (s) => String(s),
+    EMAIL_SIGN_OFF_SLOT,
     rateLimit: async () => true,
     rateLimitKey: async () => true,
     isValidPromoEmail: (e) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(e),

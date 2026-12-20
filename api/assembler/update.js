@@ -2,7 +2,7 @@
 import { APPLE_TRADEMARK_CREDIT, appStoreBadgeEmailHtml } from '../_app-store.js';
 import { getSupabase } from '../_supabase.js';
 import { randomUUID } from 'crypto';
-import { verifyOwner, sendEmail, ownerEmail, esc, TRUST_EMAIL } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, TRUST_EMAIL, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { buildWaitlistEmail, WAITLIST_EMAIL_VARIANT } from '../_waitlist-email.js';
 import {
   ACTIVE_EASER_TIERS,
@@ -81,6 +81,7 @@ function buildEaserAccountEmail({ heading, firstName, bodyHtml, ctaText, ctaUrl 
       <p style="font-size:1rem;font-weight:700;margin:0 0 12px">Hi ${esc(firstName)},</p>
       ${bodyHtml}
       ${cta}
+      ${EMAIL_SIGN_OFF_SLOT}
     </div>
   </div>
   <p style="font-size:12px;color:#94a3b8;text-align:center;margin-top:14px">AssembleAtEase &bull; Serving Easers across Texas</p>
@@ -2079,6 +2080,7 @@ function buildApprovalEmail(firstName, email, resetUrl, readiness = {}) {
 
       <p style="font-size:0.85rem;color:#71717a;margin:0"><strong>Your login:</strong> ${esc(email)}${alreadyOnboarded ? ` &mdash; <a href="${SITE}/auth/forgot-password" style="color:#00BFFF">forgot password?</a>` : ''}</p>
       <p style="font-size:0.82rem;color:#71717a;margin:8px 0 0">Questions? Email <a href="mailto:service@assembleatease.com" style="color:#00BFFF">service@assembleatease.com</a></p>
+      ${EMAIL_SIGN_OFF_SLOT}
       ${appStoreBadgeEmailHtml('easer', 'On iPhone, work your jobs in the Easer app.')}
       <p style="font-size:0.62rem;color:#a1a1aa;margin:8px 0 0;text-align:center">${APPLE_TRADEMARK_CREDIT}</p>
     </div>
@@ -2151,6 +2153,7 @@ function buildPromotionEmail(firstName, tierLabel, tier) {
         Questions or feedback? Reply to this email or reach us at
         <a href="mailto:service@assembleatease.com" style="color:#00BFFF">service@assembleatease.com</a>.
       </p>
+      ${EMAIL_SIGN_OFF_SLOT}
     </div>
 
     <!-- Footer -->

@@ -1,5 +1,5 @@
 ﻿import { getSupabase } from '../_supabase.js';
-import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { normalizeUsPhone } from '../_phone.js';
 
 const SITE = 'https://www.assembleatease.com';
@@ -50,6 +50,7 @@ export default async function handler(req, res) {
       <a href="${SITE}/assembler/profile" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:1rem;font-weight:700">Update My Profile →</a>
     </td></tr></table>
     <p style="margin:1.5rem 0 0;font-size:0.82rem;color:#9ca3af;text-align:center">Questions? Email <a href="mailto:service@assembleatease.com" style="color:#00BFFF;text-decoration:none">service@assembleatease.com</a></p>
+    ${EMAIL_SIGN_OFF_SLOT}
   </div>
 </div></body></html>`,
       });

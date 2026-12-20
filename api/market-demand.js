@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { getSupabase } from './_supabase.js';
 import { upsertContact, addNote } from './_hubspot.js';
 import { rateLimit } from './_ratelimit.js';
-import { sendEmail, ownerEmail, esc } from './_email.js';
+import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { formatUsPhone, normalizeUsPhone } from './_phone.js';
 import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 
@@ -251,6 +251,7 @@ function buildCustomerEmail(row) {
       <div style="padding:14px 16px;border:1px solid #dbeafe;background:#eff6ff;border-radius:8px;color:#1e3a8a;font-size:13px;line-height:1.6">
         If service becomes available in your area, we will reach out with next steps before collecting payment or confirming an appointment.
       </div>
+      ${EMAIL_SIGN_OFF_SLOT}
     </div>
   </div>
 </div></body></html>`;

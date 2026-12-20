@@ -4,6 +4,7 @@ import { notificationRetryEligibility } from '../api/_notification-retry-eligibi
 import { ASSEMBLECASH } from '../api/_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from '../api/_source-of-truth.js';
 import { loadConfirmedNoShows, tallyConfirmedNoShows } from '../api/_easer-reliability.js';
+import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
 
 // Real handler/eligibility code, isolated persistence and provider doubles.
 // No environment file, network, live database, or outbound message is used.
@@ -55,7 +56,7 @@ async function fixture(overrides = {}, noShows = 0, extraLogs = []) {
   const sb = database({ profiles: [profile(overrides)], activity_logs: [...Array.from({ length: noShows }, (_, i) => confirmedNoShow(i)), ...extraLogs] });
   const messages = [], logs = [];
   let outcome = { ok: false, error: 'provider rejected' }, beforeSend;
-  const deps = { getSupabase: () => sb, loadConfirmedNoShows, Date: Clock, console: { log() {}, error() {} }, esc: value => String(value || ''),
+  const deps = { getSupabase: () => sb, loadConfirmedNoShows, Date: Clock, console: { log() {}, error() {} }, esc: value => String(value || ''), EMAIL_SIGN_OFF_SLOT,
     ownerEmail: () => 'owner@example.com', logCron: async (_name, result) => logs.push(result),
     sendEmail: async message => { messages.push(message); beforeSend?.(); if (outcome instanceof Error) throw outcome; return outcome; } };
   const { handler, deservedTier } = await new AsyncFunction(...Object.keys(deps), `${source}\nreturn {handler,deservedTier};`)(...Object.values(deps));

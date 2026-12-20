@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getSupabase } from '../_supabase.js';
-import { sendEmail, ownerEmail, esc } from '../_email.js';
+import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { rateLimit, rateLimitKey } from '../_ratelimit.js';
 import { isValidPromoEmail } from '../_promotions.js';
 import { normalizeEmail, generateAndStoreCode, verifyCode, ASSEMBLECASH } from '../_assemblecash.js';
@@ -82,6 +82,7 @@ export default async function handler(req, res) {
     <p style="margin:0 0 18px;font-size:15px;color:#5b6b73">Enter this code in the app:</p>
     <div style="font-size:34px;font-weight:800;letter-spacing:7px;color:#0d2430;background:#f6fafb;border:1px solid #e5edf0;border-radius:10px;padding:14px 0">${esc(code)}</div>
     <p style="margin:18px 0 0;font-size:13px;color:#73828a">The code expires in ${ASSEMBLECASH.CODE_TTL_MIN} minutes. If you did not ask for it, ignore this email.</p>
+    ${EMAIL_SIGN_OFF_SLOT}
   </div>
   <p style="text-align:center;margin:14px 0 0;font-size:12px;color:#9aa7ad">AssembleAtEase &middot; (979) 232-5139</p>
 </div></body></html>`,

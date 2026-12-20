@@ -166,7 +166,6 @@ export default async function handler(req, res) {
             <span style="display:inline-block;margin-top:10px;padding-top:10px;border-top:1px solid #e4e4e7;width:100%">Reimbursement <strong style="color:#1a1a1a;float:right">${esc(money(amount))}</strong></span>
           </td></tr></table>
           <p style="font-size:14px;color:#52525b;line-height:1.7">It is paid with this job's payout and is not part of your earnings. Keep the receipt.</p>
-          <p style="font-size:13px;color:#71717a;margin-top:20px">AssembleAtEase</p>
         </div>`,
         replyTo: ownerEmail(),
         meta: {

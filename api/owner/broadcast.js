@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { normalizeEmail, unsubscribeUrl, broadcastFooter } from '../_broadcast.js';
 import { governedSend, describeGovernedRun, remainingDailyBudget } from '../_send-governor.js';
 import { createHash } from 'node:crypto';
@@ -26,6 +26,7 @@ function buildBroadcastHtml(bodyHtml, email) {
       <p style="margin:8px 0 0;font-size:17px;font-weight:700;color:#1a1a1a">AssembleAtEase</p>
     </div>
     <div style="font-size:15px;color:#1a1a1a;line-height:1.7">${bodyHtml}</div>
+    ${EMAIL_SIGN_OFF_SLOT}
     ${broadcastFooter(email)}
   </td></tr></table>
 </div></body></html>`;
