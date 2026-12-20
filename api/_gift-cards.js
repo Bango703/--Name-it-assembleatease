@@ -330,7 +330,6 @@ export function buildRecipientEmail(card, code) {
   }
   lines.push(`<p style="text-align:center;margin:24px 0"><a href="${SITE}/book" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:15px;font-weight:600">Book a setup</a></p>`);
   lines.push(`<p style="margin:0 0 4px;font-size:13px;color:#52525b">Check your balance any time at <a href="${SITE}/gift-cards#balance" style="color:#0369a1">assembleatease.com/gift-cards</a>. The credit is not cash and cannot be withdrawn.</p>`);
-  lines.push(`<p style="margin:16px 0 0">Thanks,<br>The AssembleAtEase Team</p>`);
   return { subject, html: lines.join('\n') };
 }
 
@@ -347,7 +346,6 @@ export function buildPurchaserReceipt(card) {
       Card ending in ${esc(card.code_last4)}
     </td></tr></table>`,
     `<p style="margin:0 0 16px;font-size:13px;color:#52525b">Questions? Reply to this email.</p>`,
-    `<p style="margin:0">Thanks,<br>The AssembleAtEase Team</p>`,
   ].join('\n');
   return { subject, html };
 }

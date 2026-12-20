@@ -34,7 +34,8 @@ assert.doesNotMatch(email, /\$10|thank-you offer|<img/, 'the request email carri
 assert.doesNotMatch(email, /<img|background-image/, 'the stars are text links, never images');
 // Owner, 2026-10-23: customer email speaks as the business, never as one person.
 assert.doesNotMatch(email, /Travis|I will|I would/, 'the review email speaks as the business');
-assert.match(email, /The AssembleAtEase Team/);
+// The sign-off is the shared one sendEmail adds at the slot (api/_email.js).
+assert.match(email, /EMAIL_SIGN_OFF_SLOT/, 'the request email ends with the shared team sign-off');
 assert.doesNotMatch(await read('api/_email.js'), /Travis at AssembleAtEase/, 'no founder-name sender');
 const reviewApi = await read('api/review.js');
 assert.doesNotMatch(reviewApi, /rating\s*>=\s*4[\s\S]{0,200}issueReviewReward/, 'issuing the reward is not gated on a high rating');

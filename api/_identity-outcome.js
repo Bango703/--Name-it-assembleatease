@@ -113,7 +113,7 @@ export async function recordIdentityHeldForReview(sb, { userId, profile, referen
     await sendEmail({
       to: profile.email,
       subject: 'About your ID check',
-      html: `<p>Hi ${esc(String(profile.full_name || '').split(' ')[0] || 'there')},</p><p>${esc(copy.applicant)}</p><p>The AssembleAtEase Team</p>`,
+      html: `<p>Hi ${esc(String(profile.full_name || '').split(' ')[0] || 'there')},</p><p>${esc(copy.applicant)}</p>`,
       replyTo: ownerEmail(),
       meta: { notificationType: 'identity_held_applicant', recipientType: 'easer', recipientUserId: userId, ...(notificationKey ? { notificationKey: `${notificationKey}:applicant` } : {}) },
     });

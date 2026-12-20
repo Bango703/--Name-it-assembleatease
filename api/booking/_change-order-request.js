@@ -1,4 +1,4 @@
-import { sendEmail, ownerEmail, esc } from '../_email.js';
+import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { randomToken, sha256 } from '../_payment-security.js';
 import { logActivity } from './_activity.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
@@ -134,6 +134,7 @@ export function buildApprovalEmail({ booking, description, priced, approvalUrl, 
 
       <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">If this does not look right, reply to this email and we will sort it out — do not approve it. This link expires on ${esc(expires)}.</p>
       <p style="margin:14px 0 0;font-size:13px;color:#71717a">Booking ${esc(booking.ref)}</p>
+      ${EMAIL_SIGN_OFF_SLOT}
     </div>
   </div>
 </div></body></html>`;

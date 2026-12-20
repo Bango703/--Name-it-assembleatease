@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { loadActiveAnnouncements, ruleFor } from '../_announcements.js';
 import { acquireNotificationLease, releaseNotificationLease } from '../_notification-policy.js';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +36,7 @@ export default async function handler(req, res) {
         to: easer.email,
         subject: 'Turn on AssembleAtEase job texts',
         replyTo: ownerEmail(),
-        html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#0a1628"><h2 style="color:#0a1628">Turn on job texts, ${esc(firstName)}</h2><p style="font-size:15px;line-height:1.6;color:#334155">Job offers and arrival reminders are sent by text. Open your profile and turn on job texts so you can receive new offers.</p><p style="margin:22px 0"><a href="${esc(actionUrl(ann))}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:8px">Turn on job texts</a></p><p style="font-size:12px;color:#64748b">Message and data rates may apply. Reply STOP to any text to turn messages off.</p></div>`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#0a1628"><h2 style="color:#0a1628">Turn on job texts, ${esc(firstName)}</h2><p style="font-size:15px;line-height:1.6;color:#334155">Job offers and arrival reminders are sent by text. Open your profile and turn on job texts so you can receive new offers.</p><p style="margin:22px 0"><a href="${esc(actionUrl(ann))}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:8px">Turn on job texts</a></p>${EMAIL_SIGN_OFF_SLOT}<p style="font-size:12px;color:#64748b">Message and data rates may apply. Reply STOP to any text to turn messages off.</p></div>`,
         meta: { notificationType: 'easer_required_action_sms_job_texts', recipientType: 'easer', recipientUserId: easer.id, disableDedupe: true },
       });
       if (!emailResult?.ok || emailResult?.suppressed) return res.status(503).json({ error: 'The opt-in email could not be sent.' });

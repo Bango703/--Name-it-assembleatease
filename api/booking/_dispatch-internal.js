@@ -2,7 +2,7 @@
 import { formatAppointmentDate, formatAppointmentDateShort, formatSlotShort } from './_appt-date.js';
 import { getSupabase } from '../_supabase.js';
 import { parseServiceLocation } from '../_booking-location.js';
-import { sendEmail, esc, ownerEmail } from '../_email.js';
+import { sendEmail, esc, ownerEmail, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { sendPushToUser } from '../_push.js';
 import { sendSms } from '../_sms.js';
 import { BOOKING_STATUS, ACTIVE_BOOKING_STATUSES, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, isBookingPaymentReadyForStaffing, serviceAreaCheck, EASER_RELIABILITY_POLICY, TRAVEL_RADIUS_MILES, easerBonusCents } from '../_source-of-truth.js';
@@ -43,6 +43,7 @@ function buildWorkAvailableNudge(firstName) {
       <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 12px">You didn’t get this one because your account isn’t set to receive offers yet — but jobs like it are coming into your area. Get ready and you’ll be matched automatically.</p>
       <p style="font-size:14px;line-height:1.7;color:#334155;margin:0 0 4px"><strong>To start receiving offers:</strong> open the app, come <strong>Online</strong>, and finish any remaining setup (like accepting the current agreement).</p>
       <p style="margin:22px 0 4px"><a href="${SITE}/assembler/" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 24px;border-radius:999px">Open the app &amp; go Online</a></p>
+      ${EMAIL_SIGN_OFF_SLOT}
     </div>
   </div>
   <p style="font-size:12px;color:#94a3b8;text-align:center;margin-top:14px">You’re receiving this because you’re registered as an AssembleAtEase Easer.</p>
@@ -754,6 +755,7 @@ function buildOfferEmail(easer, booking, city, offerUrl, expiresAt) {
       </div>
       <a href="${esc(offerUrl)}" style="display:block;text-align:center;background:#00BFFF;color:#fff;padding:14px 20px;border-radius:8px;text-decoration:none;font-size:0.95rem;font-weight:700">View Job &amp; Respond →</a>
       <p style="margin:10px 0 0;text-align:center;font-size:11px;color:#9ca3af">Opens your dashboard — review the details and tap Accept there.</p>
+      ${EMAIL_SIGN_OFF_SLOT}
     </div>
     <div style="padding:0.875rem 1.5rem;border-top:1px solid #f0f0f0;text-align:center;font-size:11px;color:#9ca3af">
       View all your assignments at <a href="${SITE}/assembler/my-assignments" style="color:#00BFFF">AssembleAtEase</a>

@@ -1,6 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { logCron } from './_cron-logger.js';
-import { sendEmail, ownerEmail, esc } from '../_email.js';
+import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { loadAcceptanceTallies, acceptanceWindowStart, acceptanceRateFor } from '../_easer-acceptance.js';
 import { loadConfirmedNoShows } from '../_easer-reliability.js';
 
@@ -94,7 +94,7 @@ function benefitList(tier) {
 function tierEmail(kind, name, tier) {
   const first = esc(String(name || 'there').split(' ')[0] || 'there');
   const label = esc(TIER_LABEL[tier] || tier);
-  const cta = `<p style="margin:22px 0 4px"><a href="${JOBS_URL}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">Open your Easer app</a></p>`;
+  const cta = `<p style="margin:22px 0 4px"><a href="${JOBS_URL}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">Open your Easer app</a></p>${EMAIL_SIGN_OFF_SLOT}`;
 
   if (kind === 'promoted') {
     return {
@@ -219,6 +219,7 @@ async function sendCoachingEmail(p, acceptance) {
           <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 10px">Acceptance rate is one of the things that decides who gets the best jobs first — and it counts toward moving up to <strong>Professional</strong> and <strong>Elite Pro</strong>. Yours has dipped a bit.</p>
           <p style="font-size:14px;line-height:1.6;color:#334155;margin:0">You don't have to take every job — just accept the ones you can genuinely make, and try not to let offers expire without a tap. That's all it takes to bring it back up.</p>
           <p style="margin:22px 0 4px"><a href="${JOBS_URL}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">See your jobs</a></p>
+          ${EMAIL_SIGN_OFF_SLOT}
         </div>`),
       replyTo: ownerEmail(),
       meta: { notificationType: 'easer_coaching', recipientType: 'easer', recipientUserId: p.id, notificationKey: `coaching:${p.id}:${p.coaching_email_at || 'initial'}`, routine: true },

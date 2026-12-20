@@ -7,6 +7,7 @@ import { governedSend, describeGovernedRun } from '../api/_send-governor.js';
 import { normalizeEmail } from '../api/_broadcast.js';
 import { cleanAcquisitionAttribution } from '../api/_attribution.js';
 import { matchContactBlock } from '../api/_contact-blocks.js';
+import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
 
 // Execute the real cron/handler bodies with isolated in-memory persistence and
 // provider doubles. No environment file, network, live DB, or message is used.
@@ -80,7 +81,7 @@ process.env.EMAIL_MIN_SEND_INTERVAL_MS = '1';
 const response = () => ({ statusCode: null, body: null, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } });
 const esc = value => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 const dependencies = sb => ({
-  getSupabase: () => sb, ownerEmail: () => 'owner@example.com', esc,
+  getSupabase: () => sb, ownerEmail: () => 'owner@example.com', esc, EMAIL_SIGN_OFF_SLOT,
   issueReviewToken: () => 'offline-token',
   buildReviewEmail: step => ({ subject: `Review ${step}`, html: '<body>Review</body>' }),
   completionPhotoUrl: async () => null,

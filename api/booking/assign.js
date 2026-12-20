@@ -1,6 +1,6 @@
 ﻿import { getSupabase } from '../_supabase.js';
 import { formatAppointmentDate, formatAppointmentDateShort, formatSlotShort, appointmentTimestampMs, chicagoTodayIso } from './_appt-date.js';
-import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
+import { verifyOwner, sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { sendPushToUser } from '../_push.js';
 import { sendSms } from '../_sms.js';
 import { adjustActiveJobs } from './_active-jobs.js';
@@ -628,6 +628,7 @@ export function buildAssignmentEmail({ firstName, service, date, time, estimated
       <a href="${declineUrl}" style="display:inline-block;background:#f4f4f5;color:#71717a;font-size:14px;font-weight:600;padding:12px 36px;border-radius:6px;text-decoration:none;border:1px solid #e4e4e7">Decline</a>
     </div>
     <p style="margin:0;font-size:12px;color:#a1a1aa;text-align:center">${urgencyLine}</p>
+    ${EMAIL_SIGN_OFF_SLOT}
   </td></tr></table>
   <p style="text-align:center;font-size:11px;color:#a1a1aa;margin-top:16px">AssembleAtEase &bull; Texas Professional Network</p>
 </div></body></html>`;

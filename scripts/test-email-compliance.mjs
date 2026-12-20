@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { ensureEmailShell } from '../api/_email.js';
+import { ensureEmailShell, EMAIL_SIGN_OFF_HTML } from '../api/_email.js';
 import { broadcastFooter, unsubscribeUrl, businessPostalAddress } from '../api/_broadcast.js';
 
 const read = name => readFile(new URL('../' + name, import.meta.url), 'utf8');
@@ -84,8 +84,10 @@ assert.equal(ensureEmailShell(bespoke, 'owner'), bespoke,
   'owner alerts keep byte-for-byte pass-through');
 // It must not staple a second footer onto a document that already has one.
 const withFooter = '<!DOCTYPE html><html><body><p>Call (979) 232-5139.</p></body></html>';
-assert.equal(ensureEmailShell(withFooter, 'customer'), withFooter,
-  'a document that already carries contact details is left alone');
+const kept = ensureEmailShell(withFooter, 'customer');
+assert.doesNotMatch(kept, /Professional Assembly/, 'a document that already carries contact details gets no second footer');
+assert.equal(kept.replace(`${EMAIL_SIGN_OFF_HTML}\n`, ''), withFooter,
+  'a document that already carries contact details is left alone, apart from the shared sign-off');
 
 // ── 5. The marketing senders still route through sendEmail ──────────────────
 // Reaching the provider directly would skip every rule above.

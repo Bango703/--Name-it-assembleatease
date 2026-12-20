@@ -172,6 +172,31 @@ export function senderFor({ recipientType, notificationType } = {}) {
   return EMAIL_SENDERS.customer;
 }
 
+function isMarketingEmail(notificationType, recipientType) {
+  return MARKETING_NOTIFICATION_TYPES.has(notificationType) && recipientType !== 'owner';
+}
+
+/** The html and plain text sendEmail hands the provider, built without
+ * sending, so a test reads exactly what a reader receives. The sign-off is
+ * placed first, so the text copy and the html carry it in the same spot. */
+export function renderEmail({ html, recipientType, recipientEmail = '', notificationType = '', preheader, signOff } = {}) {
+  const signed = applySignOff(html, recipientType, { signOff });
+  // Marketing mail carries the two CAN-SPAM must-haves: a physical postal
+  // address and a one-click unsubscribe that opts out this address alone.
+  // The broadcast tool and the follow-up cron already append it themselves, so
+  // only add it when genuinely absent: two unsubscribe links in one email looks
+  // broken and invites the reader to distrust both.
+  const alreadyHasOptOut = /\/api\/unsubscribe/.test(signed);
+  const bodyHtml = isMarketingEmail(notificationType, recipientType) && !alreadyHasOptOut
+    ? `${signed}${broadcastFooter(recipientEmail)}`
+    : signed;
+  const contact = isTrustEmail({ recipientType, notificationType }) ? TRUST_EMAIL : SUPPORT_EMAIL;
+  return {
+    html: ensureEmailShell(bodyHtml, recipientType, preheader, contact, { signOff }),
+    text: htmlToText(bodyHtml),
+  };
+}
+
 /** One shared, durable delivery path. An accepted send is not proof of inbox
  * delivery. A deferred/failed send is never reported as a successful duplicate. */
 export async function sendEmail({ to, subject, html, replyTo, meta = {} }) {
@@ -187,7 +212,7 @@ export async function sendEmail({ to, subject, html, replyTo, meta = {} }) {
     : recipientEmail === normalizeEmail(ownerEmail()) ? 'owner' : 'unknown';
   const context = { ...meta, notificationType, recipientType,
     dedupeWindowMin: meta.dedupeWindowMin ?? DEDUPE_WINDOWS_MIN[priority] };
-  const isMarketing = MARKETING_NOTIFICATION_TYPES.has(notificationType) && recipientType !== 'owner';
+  const isMarketing = isMarketingEmail(notificationType, recipientType);
   const sb = getSupabase();
 
   // The owner's block list (api/_contact-blocks.js) is honoured HERE, for every
@@ -225,20 +250,12 @@ export async function sendEmail({ to, subject, html, replyTo, meta = {} }) {
     if (suppressed) return { ok: true, suppressed: true, reason: 'unsubscribed', notificationType };
   }
 
-  // Marketing mail carries the two CAN-SPAM must-haves: a physical postal
-  // address and a one-click unsubscribe that opts out this address alone.
-  // The broadcast tool and the follow-up cron already append it themselves, so
-  // only add it when genuinely absent: two unsubscribe links in one email looks
-  // broken and invites the reader to distrust both.
-  const alreadyHasOptOut = /\/api\/unsubscribe/.test(String(html || ''));
-  const bodyHtml = isMarketing && !alreadyHasOptOut
-    ? `${html}${broadcastFooter(recipientEmail)}`
-    : html;
   const trust = isTrustEmail({ recipientType, notificationType });
   const replyAddress = trust ? TRUST_EMAIL : replyTo;
+  // The frame, the sign-off, the CAN-SPAM block and the text copy.
+  const rendered = renderEmail({ html, recipientType, recipientEmail, notificationType, preheader: meta.preheader, signOff: meta.signOff });
   const from = senderFor({ recipientType, notificationType });
-  const body = { from, to: [recipientEmail], subject,
-    html: ensureEmailShell(bodyHtml, recipientType, meta.preheader, trust ? TRUST_EMAIL : SUPPORT_EMAIL), text: htmlToText(bodyHtml) };
+  const body = { from, to: [recipientEmail], subject, html: rendered.html, text: rendered.text };
   if (replyAddress) body.reply_to = replyAddress;
   const oneClick = typeof meta.listUnsubscribe === 'string' && /^https:\/\//.test(meta.listUnsubscribe)
     ? meta.listUnsubscribe
@@ -533,8 +550,98 @@ export function isFullEmailDocument(html) {
   return /<!DOCTYPE|<html[\s>]/i.test(String(html || ''));
 }
 
-export function ensureEmailShell(html, recipientType, preheader, contactEmail = SUPPORT_EMAIL) {
+/* ── The one sign-off ──────────────────────────────────────────────────────
+ * Owner, 2026-12-19: every email sent on behalf of AssembleAtEase ends with
+ * the team sign-off. It is written here once, and every customer and Easer
+ * email gets it exactly once: after the body and any button, before the
+ * footer. Owner alerts never carry it. Templates never write their own;
+ * scripts/test-email-signoff.mjs fails if one does.
+ *
+ * Where it goes:
+ *  - a fragment: at the end of the body, inside the frame (inside the wrapper
+ *    when the fragment is one <div>, so it lines up with the text);
+ *  - a full document: at EMAIL_SIGN_OFF_SLOT, which a bespoke template puts
+ *    where its letter ends (buildStatusEmail puts it after the button). A
+ *    document without a slot gets it at the end of its content card.
+ * meta.signOff === false leaves it off. Nothing uses it today: a relayed
+ * message is signed too, because the sign-off lands under our own closing
+ * note, not under the other person's words. scripts/test-email-signoff.mjs
+ * names every use.
+ */
+export const EMAIL_SIGN_OFF_SLOT = '<!--aae:sign-off-->';
+export const EMAIL_SIGN_OFF_TEXT = 'Best regards,\nThe AssembleAtEase Team';
+export const EMAIL_SIGN_OFF_HTML = `<p style="margin:24px 0 0;font-size:15px;line-height:1.7;color:#3f3f46">${EMAIL_SIGN_OFF_TEXT.replace('\n', '<br/>')}</p>`;
+const SIGNED_RECIPIENTS = new Set(['customer', 'easer']);
+// A sign-off already in the html (an email queued before this existed, or one
+// the owner typed into a broadcast or a job message) counts, so a reader never
+// gets two: "The AssembleAtEase Team" in any case, or a closing word followed
+// by the brand ("Thanks,<br>AssembleAtEase").
+const EXISTING_SIGN_OFF = /The AssembleAtEase Team\s*(?:<\/|$)|\b(?:thanks|thank you|many thanks|best|best regards|kind regards|warm regards|regards|sincerely|cheers)\s*[,.!]?\s*(?:<[^>]+>\s*)+(?:the\s+)?AssembleAtEase(?:\s+team)?\s*(?:<|$)/i;
+const OWN_FOOTER_TABLE = /<table\b[^>]*border-top:none;border-radius:0 0 8px 8px[^>]*>/gi;
+const CELL_CLOSE = /<\/td>\s*<\/tr>\s*<\/table>/gi;
+
+export function emailSignsOff(recipientType, signOff) {
+  return signOff !== false && SIGNED_RECIPIENTS.has(String(recipientType || '').toLowerCase());
+}
+
+// The index of the closing </div> when the whole fragment is one wrapper
+// <div>, else -1.
+function wrapperDivClose(fragment) {
+  const end = fragment.trimEnd();
+  if (!/^\s*<div\b/i.test(fragment) || !/<\/div>$/i.test(end)) return -1;
+  const tags = /<div\b|<\/div>/gi;
+  let depth = 0;
+  let tag;
+  while ((tag = tags.exec(fragment))) {
+    depth += tag[0][1] === '/' ? -1 : 1;
+    if (depth === 0) return tag.index === end.length - 6 ? tag.index : -1;
+  }
+  return -1;
+}
+
+// A document without a slot: the end of its content card. A house-style
+// document closes the card right before its own footer table; a one-card
+// document closes it last; anything else gets it at the end of its column.
+function signOffIndexInDocument(doc) {
+  const cells = [...doc.matchAll(CELL_CLOSE)].map(m => ({ at: m.index, end: m.index + m[0].length }));
+  const footers = [...doc.matchAll(OWN_FOOTER_TABLE)];
+  if (footers.length) {
+    const footerAt = footers[footers.length - 1].index;
+    const card = cells.filter(cell => cell.end <= footerAt).pop();
+    if (card) return card.at;
+  }
+  const last = cells[cells.length - 1];
+  if (last && /^\s*(?:<\/div>\s*)*(?:<\/body>\s*)?(?:<\/html>\s*)?$/i.test(doc.slice(last.end))) return last.at;
+  const column = doc.search(/<\/div>\s*<\/body>/i);
+  if (column !== -1) return column;
+  const close = doc.lastIndexOf('</body>');
+  return close === -1 ? doc.length : close;
+}
+
+/** Puts the one sign-off into an email for a customer or an Easer, exactly
+ * once. Owner email, and email whose meta.signOff is false, only lose the slot. */
+export function applySignOff(html, recipientType, { signOff } = {}) {
   const raw = String(html || '');
+  const slot = raw.indexOf(EMAIL_SIGN_OFF_SLOT);
+  const unslotted = raw.split(EMAIL_SIGN_OFF_SLOT).join('');
+  const add = emailSignsOff(recipientType, signOff) && !EXISTING_SIGN_OFF.test(unslotted);
+  if (slot !== -1) {
+    const before = raw.slice(0, slot);
+    const after = raw.slice(slot + EMAIL_SIGN_OFF_SLOT.length).split(EMAIL_SIGN_OFF_SLOT).join('');
+    return `${before}${add ? EMAIL_SIGN_OFF_HTML : ''}${after}`;
+  }
+  if (!add) return raw;
+  if (isFullEmailDocument(raw)) {
+    const at = signOffIndexInDocument(raw);
+    return `${raw.slice(0, at)}${EMAIL_SIGN_OFF_HTML}\n${raw.slice(at)}`;
+  }
+  const wrapper = wrapperDivClose(raw);
+  if (wrapper !== -1) return `${raw.slice(0, wrapper)}${EMAIL_SIGN_OFF_HTML}\n${raw.slice(wrapper)}`;
+  return `${raw}\n${EMAIL_SIGN_OFF_HTML}`;
+}
+
+export function ensureEmailShell(html, recipientType, preheader, contactEmail = SUPPORT_EMAIL, { signOff } = {}) {
+  const raw = applySignOff(html, recipientType, { signOff });
   // A hand-rolled full document keeps its own layout, but it may not keep
   // its own idea of a footer. Six of them shipped to customers and Easers
   // with no phone number, no contact address and no opt-out line, because
@@ -563,7 +670,8 @@ ${emailFooter(recipientType, contactEmail, hasOwnUnsubscribe)}
 // email with its own action shows one button, not two stacked (owner, 2026-11-23).
 // refLabel: what the reference box calls the ref. Case updates carry a case
 // number, not a booking number, so they pass 'Reference'.
-// closingHtml: rendered after the button, so a sign-off ends the letter.
+// closingHtml: a closing sentence rendered after the button. The sign-off
+// itself is never passed in: sendEmail fills EMAIL_SIGN_OFF_SLOT after it.
 export function buildStatusEmail({ customerName, ref, refLabel = 'Booking Reference', status, statusColor, statusBg, headline, bodyHtml, preheader, button, closingHtml = '' }) {
   const sName = esc(customerName);
   const preview = preheader === undefined ? derivePreheader(bodyHtml) : preheader;
@@ -586,6 +694,7 @@ ${EMAIL_HEADER}
       <a href="${action.href}" style="display:inline-block;background:#00BFFF;color:#ffffff;padding:12px 32px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600">${action.label}</a>
     </td></tr></table>${closingHtml ? `
     <div style="margin-top:24px">${closingHtml}</div>` : ''}
+    ${EMAIL_SIGN_OFF_SLOT}
   </td></tr></table>
 ${emailFooter('customer')}
 </div></body></html>`;

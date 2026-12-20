@@ -1,4 +1,4 @@
-import { esc } from './_email.js';
+import { esc, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { normalizePersonName } from './_person-name.js';
 import { loadCustomerFacingCompletionPhoto } from './booking/_completion-evidence.js';
 
@@ -89,7 +89,7 @@ ${ratingStars(url)}
   <p style="margin:0 0 6px">If anything is not right, reply to this email and we will take care of it.</p>
   <p style="margin:0">Did your pro offer to work with you directly, outside AssembleAtEase? Reply to this email and tell us.</p>
 </td></tr></table>
-<p style="margin:22px 0 0;font-size:15px;line-height:1.6;color:#3f3f46">Thanks,<br/>The AssembleAtEase Team</p>`;
+${EMAIL_SIGN_OFF_SLOT}`;
   const preheader = `Tap a star to rate your ${b.service} job.`;
   return { subject: c.subject(b, first), html, preheader };
 }

@@ -67,8 +67,7 @@ export default async function handler(req, res) {
               to: referrer.email,
               subject: `You earned a ${amount} referral reward`,
               html: `<p style="font-size:15px;color:#1f2933">Hi ${esc(refereeDisplayName(referrer.full_name))},</p>
-                <p style="font-size:15px;color:#1f2933;line-height:1.6">${esc(refereeDisplayName(referee.full_name))} completed ${completedJobs} jobs, so you earned a ${esc(amount)} referral reward. We will send it to you.</p>
-                <p style="margin:18px 0 0;font-size:14px;color:#1f2933">The AssembleAtEase Team</p>`,
+                <p style="font-size:15px;color:#1f2933;line-height:1.6">${esc(refereeDisplayName(referee.full_name))} completed ${completedJobs} jobs, so you earned a ${esc(amount)} referral reward. We will send it to you.</p>`,
               replyTo: ownerEmail(),
               meta: { notificationType: 'referral_reward_earned_easer', recipientType: 'easer', recipientUserId: reward.referrer_id, notificationKey: `referral-earned:${reward.id}:easer` },
             });
