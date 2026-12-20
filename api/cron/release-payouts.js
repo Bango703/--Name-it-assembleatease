@@ -10,7 +10,7 @@ import {
   releaseBookingFinancialOperation,
   reserveBookingFinancialOperation,
 } from '../booking/_financial-operation.js';
-import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
+import { evidenceHoldActive } from '../booking/_completion-evidence.js';
 import { isPayoutPaused } from '../_payout-pause.js';
 import {
   CONNECT_NOT_READY_TEXT,
@@ -192,15 +192,12 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
   // Earnings + owner-funded bonus + approved reimbursement, decided once in
   // _source-of-truth.js. A cancellation payout has neither: there was no job.
   const dueCents = easerPayoutDueCents(b);
+  // The one completion-photo rule (api/booking/_completion-evidence.js), also
+  // read by the bank top-up planner, so a top-up never funds a held payout.
   if (!cancellationPayout && b.evidence_requested_at) {
-    const evidenceResult = await loadCurrentCompletionEvidence(sb, b, {
-      select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
-      acceptSuppliedOnBehalf: true,
-      requireAllPhotos: true,
-    });
-    if (evidenceResult.error
-        || !evidenceResult.satisfied) {
-      console.error(`release-payouts evidence hold remains for ${b.ref}:`, evidenceResult.error?.message || evidenceResult.reason);
+    const evidence = await evidenceHoldActive(sb, b);
+    if (evidence.held) {
+      console.error(`release-payouts evidence hold remains for ${b.ref}:`, evidence.error?.message || evidence.reason);
       return 'evidence_hold';
     }
   }
@@ -851,13 +848,9 @@ export async function verifyConnectPayoutReleaseState(sb, expected, operationKey
       return { ok: false, reason: 'payout_review_truth_incomplete' };
     }
     if (current.evidence_requested_at) {
-      const evidenceResult = await loadCurrentCompletionEvidence(sb, current, {
-        select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
-        acceptSuppliedOnBehalf: true,
-        requireAllPhotos: true,
-      });
-      if (evidenceResult.error || !evidenceResult.satisfied) {
-        return { ok: false, reason: evidenceResult.error?.message || evidenceResult.reason || 'evidence_hold' };
+      const evidence = await evidenceHoldActive(sb, current);
+      if (evidence.held) {
+        return { ok: false, reason: evidence.error?.message || evidence.reason || 'evidence_hold' };
       }
     }
   }

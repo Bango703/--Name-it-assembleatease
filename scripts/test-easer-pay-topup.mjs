@@ -12,6 +12,7 @@ import { createFakeSupabase } from './lib/fake-supabase.mjs';
 import {
   approveTopup,
   autoTopupConfig,
+  listRecentStripeTopups,
   OPEN_FUNDING_STATUSES,
   planAndCreateTopups,
   retryTopup,
@@ -20,6 +21,7 @@ import {
   TOPUP_STATEMENT_DESCRIPTOR,
 } from '../api/_easer-pay-in-stripe.js';
 import { topupActionResponse } from '../api/owner/easer-pay-in-stripe.js';
+import { evidenceHoldActive } from '../api/booking/_completion-evidence.js';
 
 const NOW = Date.now();
 const H = 3600000;
@@ -50,9 +52,11 @@ const UNIQUE = {
 // with limit / starting_after / has_more. stripeTopups seeds the store (a
 // top-up we never heard about, the owner's Dashboard Add funds); listFails
 // makes every list call throw it.
-function setup({ bookings = [], funding = [], available = 2000, create, topups = {}, stripeTopups = [], listFails = null } = {}) {
+// tables, rpc and failOn reach the fake Supabase (completion photos, the
+// photo-count RPC, a read that fails).
+function setup({ bookings = [], funding = [], available = 2000, create, topups = {}, stripeTopups = [], listFails = null, tables = {}, rpc = {}, failOn = {} } = {}) {
   const calls = { create: [], retrieve: [], list: [] };
-  const sb = createFakeSupabase({ tables: { bookings, easer_pay_funding: funding, financial_event_audit: [] }, unique: UNIQUE });
+  const sb = createFakeSupabase({ tables: { bookings, easer_pay_funding: funding, financial_event_audit: [], ...tables }, unique: UNIQUE, rpc, failOn });
   const store = stripeTopups.map(t => ({ ...t }));
   const stripe = {
     calls,
@@ -200,7 +204,7 @@ function setup({ bookings = [], funding = [], available = 2000, create, topups =
   const t2 = setup({ bookings: [b], available: 0, create: () => { tries++; if (tries === 1) throw Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' }); return { id: 'tu_late', status: 'pending' }; } });
   await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: NOW });
   assert.equal(t2.rows()[0].status, 'requested');
-  await syncTopups(t2.sb, t2.stripe, { now: NOW });
+  await syncTopups(t2.sb, t2.stripe, { now: NOW, enabled: true, floorActive: true });
   assert.equal(t2.calls.create.length, 2);
   assert.equal(t2.calls.create[1].opts.idempotencyKey, t2.calls.create[0].opts.idempotencyKey, 'same key on retry');
   assert.equal(t2.rows()[0].stripe_topup_id, 'tu_late');
@@ -513,14 +517,17 @@ function raceOnInsert(t) {
   assert.equal(approved.ok, true, approved.error);
   assert.equal(t.calls.create.length, 1, 'the existing Approve action moves it');
 
-  // Stripe refuses the owner's retry too: Stripe's words, the step, the next ask.
+  // Stripe refuses the owner's retry too: the short cause (Stripe's text stays
+  // in the row and the audit), the step, the next ask.
   const c = waiting();
   const t2 = setup({ bookings: [c], funding: [closedRow(c, 'refused')], available: 2000, create: () => { throw stripeRefusal(); } });
   const refused = await retryTopup(t2.sb, t2.stripe, c.id, 'owner', { enabled: true, floorActive: true, now: Date.parse('2026-12-20T15:47:00Z') });
   assert.equal(refused.ok, false);
   assert.equal(refused.status, 'refused');
-  assert.equal(refused.error, 'Stripe did not move $332.37 from your bank: Your default usd bank account has not been verified. Please follow https://stripe.com/docs/connect/top-ups to verify your bank account before retrying. Verify the bank in Stripe: open Balance > Add to balance. Stripe sends two small deposits marked ACCTVERIFY within 1-2 business days; enter both amounts under Balance and press Verify account. Then press Try again now in Live Ops. We ask Stripe again at 10:30 AM CT on Dec 21.');
+  assert.equal(refused.error, 'Stripe did not move $332.37 from your bank: Stripe has not verified your bank for adding funds. Verify the bank in Stripe: open Balance > Add to balance. Stripe sends two small deposits marked ACCTVERIFY within 1-2 business days; enter both amounts under Balance and press Verify account. Then press Try again now in Live Ops. We ask Stripe again at 10:30 AM CT on Dec 21.');
   assert.deepEqual(t2.rows().map(r => [r.seq, r.status]), [[1, 'refused'], [2, 'refused']]);
+  assert.match(t2.rows()[1].failure_message, /Your default usd bank account has not been verified/, 'Stripe\'s own text stays in the row');
+  assert.match(t2.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_refused').error, /Your default usd bank account has not been verified/, 'and in the audit');
   console.log('PASS Try again now makes a new row from the planner, records the press, and respects every cap');
 }
 
@@ -717,7 +724,7 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
   const c = waiting();
   const requested = { id: 'f-req', booking_id: c.id, seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 0, status: 'requested', stripe_topup_id: null, idempotency_key: `easer-pay-topup-${c.id}-1`, created_at: iso(NOW - 2 * H), updated_at: iso(NOW - 2 * H) };
   const t3 = setup({ bookings: [c], funding: [requested], available: 0, listFails: listDown });
-  await syncTopups(t3.sb, t3.stripe, { now: NOW });
+  await syncTopups(t3.sb, t3.stripe, { now: NOW, enabled: true, floorActive: true });
   assert.deepEqual(t3.calls.create.map(x => x.opts.idempotencyKey), [`easer-pay-topup-${c.id}-1`], 'asked again under its own key');
   assert.equal(t3.rows()[0].status, 'pending');
   console.log('PASS an unreadable Stripe list makes no new top-up, refuses Try again now with the reason, and leaves same-key resends alone');
@@ -729,17 +736,17 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
   const a = waiting();
   const row = (over) => ({ id: 'f-a', booking_id: a.id, seq: 1, due_cents: 150000, amount_cents: 150000, available_cents_at_request: 0, status: 'requested', stripe_topup_id: null, idempotency_key: `easer-pay-topup-${a.id}-1`, created_at: iso(NOW - 5 * 24 * H), updated_at: iso(NOW - 2 * H), ...over });
   const t = setup({ bookings: [a], funding: [row({ approved_at: iso(NOW - 2 * H), approved_by: 'owner' })], available: 0, create: () => { throw Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' }); } });
-  const out = await syncTopups(t.sb, t.stripe, { now: NOW });
+  const out = await syncTopups(t.sb, t.stripe, { now: NOW, enabled: true, floorActive: true });
   assert.equal(t.calls.create.length, 1, 'approved two hours ago: still inside the window, so the same key is sent again');
   assert.equal(t.calls.create[0].opts.idempotencyKey, `easer-pay-topup-${a.id}-1`);
   assert.equal(t.rows()[0].status, 'requested', 'not marked failed though the row is five days old');
   assert.deepEqual(out.updated.map(u => u.status), ['requested']);
   const t2 = setup({ bookings: [a], funding: [row({ approved_at: iso(NOW - 24 * H), approved_by: 'owner' })], available: 0 });
-  await syncTopups(t2.sb, t2.stripe, { now: NOW });
+  await syncTopups(t2.sb, t2.stripe, { now: NOW, enabled: true, floorActive: true });
   assert.equal(t2.calls.create.length, 0, 'past 23 hours from the approval: never resent');
   assert.deepEqual([t2.rows()[0].status, t2.rows()[0].failure_message], ['failed', UNANSWERED]);
   const t3 = setup({ bookings: [a], funding: [row({ created_at: iso(NOW - 2 * H) })], available: 0 });
-  await syncTopups(t3.sb, t3.stripe, { now: NOW });
+  await syncTopups(t3.sb, t3.stripe, { now: NOW, enabled: true, floorActive: true });
   assert.equal(t3.calls.create.length, 1, 'no approval: the window starts at the row');
   console.log('PASS the same-key window is measured from the approval when there is one');
 }
@@ -789,7 +796,9 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
   const t2 = setup({ bookings: [b], funding: [closedRow(b, 'failed')], available: 2000, create: () => { throw Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' }); } });
   const noAnswer = await retryTopup(t2.sb, t2.stripe, b.id, 'owner', { enabled: true, floorActive: true, now: REFUSED_AT });
   assert.equal(topupActionResponse(noAnswer).code, 202, 'no answer: 202, asked again under the same key');
-  assert.deepEqual(topupActionResponse(noAnswer).body, { success: false, status: 'requested', message: 'Stripe did not answer. It is asked again within the hour.' });
+  // G4: what the owner reads right after a Try again that timed out. No
+  // "on its way": Stripe has not said money moved.
+  assert.deepEqual(topupActionResponse(noAnswer).body, { success: false, status: 'requested', message: 'Stripe has not answered the request to move $332.37 from your bank yet. We send the same request again at 7:30 PM CT on Dec 19; nothing new is asked.' });
   const pressNo = t2.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_retry_requested');
   assert.deepEqual([pressNo.status, pressNo.metadata.outcome], ['failed', 'no_answer']);
 
@@ -830,6 +839,231 @@ const unansweredRow = (b, over = {}) => closedRow(b, 'failed', { stripe_topup_id
   await planAndCreateTopups(t6.sb, t6.stripe, { enabled: true, floorActive: true, now: NOW });
   assert.equal(t6.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_refused').event_source, 'cron_held_pay_floor');
   console.log('PASS the audit names who asked and what happened; Approve is refused while bank transfers are off');
+}
+
+// ── G1. Approve runs the planner's pre-pass: Stripe's list, then the need ──
+// The row waiting for the owner's OK was priced when it was written. Before
+// it is sent, Stripe's list is read and the need worked out again, so money
+// the owner added in Stripe meanwhile is never pulled a second time.
+{
+  const STORED = 148000;
+  const dash = (amount) => ({ id: `tu_dash_${amount}`, object: 'topup', amount, currency: 'usd', status: 'pending', created: Math.floor((NOW - H) / 1000), metadata: {} });
+  const waitingForOk = async () => {
+    const big = waiting({ assembler_due: 150000 });
+    const t = setup({ bookings: [big], available: 2000 });
+    await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: NOW });
+    assert.deepEqual([t.rows()[0].status, t.rows()[0].amount_cents], ['needs_owner_ok', STORED]);
+    return { big, t };
+  };
+  const approve = (t, b) => approveTopup(t.sb, t.stripe, b.id, 'owner', { now: NOW, floorActive: true, enabled: true });
+
+  // Nothing added since, still over a cap: Approve is the owner's OK.
+  {
+    const { big, t } = await waitingForOk();
+    const listsBefore = t.calls.list.length;
+    const out = await approve(t, big);
+    assert.equal(out.ok, true, out.error);
+    assert.equal(t.calls.list.length, listsBefore + 1, 'Approve reads Stripe\'s list first');
+    assert.deepEqual(t.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[STORED, `easer-pay-topup-${big.id}-1`]], 'over a cap, the owner\'s OK sends it under its own key');
+  }
+  // The owner added enough in Stripe: nothing moves and the row closes.
+  {
+    const { big, t } = await waitingForOk();
+    t.stripe.store.push(dash(200000));
+    const out = await approve(t, big);
+    assert.deepEqual([out.ok, out.status, out.message], [true, 'not_needed', `Nothing was moved. Stripe already has, or is receiving, enough to pay Luis for ${big.ref}.`]);
+    assert.equal(t.calls.create.length, 0, 'no second pull');
+    assert.equal(t.rows()[0].status, 'not_needed');
+    const audit = t.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_not_needed');
+    assert.deepEqual([audit?.event_source, audit?.metadata?.why, audit?.metadata?.previousStatus], ['owner_dashboard', 'covered', 'needs_owner_ok']);
+    assert.deepEqual(topupActionResponse(out), { code: 200, body: { success: true, status: 'not_needed', message: out.message } });
+  }
+  // Less is needed now: the amount is lowered before its first send.
+  {
+    const { big, t } = await waitingForOk();
+    t.stripe.store.push(dash(50000));
+    const out = await approve(t, big);
+    assert.equal(out.ok, true, out.error);
+    assert.deepEqual(t.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[98000, `easer-pay-topup-${big.id}-1`]], '$1500.00 due - $20.00 available - $500.00 on its way');
+    assert.equal(t.calls.create[0].rowsAtCall[0].amount_cents, 98000, 'the row holds the lower amount before Stripe is asked');
+    assert.equal(t.rows()[0].amount_cents, 98000);
+    assert.equal(out.message, 'Stripe is moving $980.00 from your bank. Luis is paid when it arrives. Only $980.00 of the $1480.00 was still needed, so that is what Stripe was asked for.');
+  }
+  // Stripe's list cannot be read: nothing moves and the row still waits.
+  {
+    const { big, t } = await waitingForOk();
+    t.stripe.topups.list = async () => { throw new Error('connection reset'); };
+    const out = await approve(t, big);
+    assert.deepEqual([out.ok, out.error], [false, 'Nothing was moved. Stripe could not be checked for an earlier bank transfer for this booking. Try again in a minute.']);
+    assert.equal(t.calls.create.length, 0);
+    assert.equal(t.rows()[0].status, 'needs_owner_ok');
+  }
+  // Stripe already has a top-up tagged for this row: recorded, nothing new asked.
+  {
+    const { big, t } = await waitingForOk();
+    t.stripe.store.push({ ...dash(STORED), id: 'tu_tagged', metadata: { type: 'easer_pay_funding', bookingId: big.id, bookingRef: big.ref, seq: '1' } });
+    const out = await approve(t, big);
+    assert.deepEqual([out.ok, out.adopted, out.status], [true, true, 'pending'], out.error);
+    assert.equal(t.calls.create.length, 0);
+    assert.deepEqual([t.rows()[0].stripe_topup_id, t.rows()[0].status], ['tu_tagged', 'pending']);
+  }
+  // An amount changes only on a row that waits for the OK and never reached Stripe.
+  const src = readFileSync(new URL('../api/_easer-pay-in-stripe.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const lower = src.slice(src.indexOf('function lowerUnsentAmount'), src.indexOf('// The owedReason answers'));
+  assert.match(lower, /if \(row\?\.status !== 'needs_owner_ok' \|\| row\?\.stripe_topup_id\) \{\s*throw new Error/, 'the guard throws for any other row');
+  const send = src.slice(src.indexOf('async function sendApprovedRow'), src.indexOf('export async function syncTopups'));
+  assert.match(send, /lowerUnsentAmount\(waitingOk, send\)[\s\S]*?\.eq\('status', 'needs_owner_ok'\)\s*\.is\('stripe_topup_id', null\)[\s\S]*?createTopupForRow/, 'lowered in the conditional write that claims the row, before the first send');
+  console.log('PASS Approve reads Stripe first: covered closes the row, less needed lowers it before its first send, unreadable moves nothing');
+}
+
+// ── G2. One completion-photo rule for the release, the planner and the owner
+{
+  const photoBooking = (over = {}) => waiting({ assembler_id: 'e-1', job_started_at: iso(NOW - 20 * H), evidence_requested_at: iso(NOW - 10 * H), ...over });
+  const photo = (b, over = {}) => ({ id: `ev-${b.id}`, booking_id: b.id, evidence_type: 'completion_photo', uploaded_by: 'e-1', uploaded_on_behalf_of: null, created_at: iso(NOW - 5 * H), ...over });
+  const rpc = { booking_required_completion_photo_counts: ({ p_booking_ids }) => ({ data: p_booking_ids.map(id => ({ booking_id: id, required_photo_count: 1 })), error: null }) };
+  const withPhotos = (b, photos, extra = {}) => setup({ bookings: [b], available: 0, tables: { booking_evidence: photos }, rpc, ...extra });
+  const plan = t => planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: NOW });
+
+  // Requested and supplied: funded, as the release would send it.
+  const supplied = photoBooking();
+  const t1 = withPhotos(supplied, [photo(supplied)]);
+  assert.deepEqual(await evidenceHoldActive(t1.sb, supplied), { held: false, reason: null, error: null });
+  await plan(t1);
+  assert.equal(t1.calls.create.length, 1, 'the requested photo is on file: the bank transfer is made');
+  // Supplied by the owner for this Easer: the same rule counts it.
+  const onBehalf = photoBooking();
+  const t2 = withPhotos(onBehalf, [photo(onBehalf, { uploaded_by: 'owner-1', uploaded_on_behalf_of: 'e-1' })]);
+  assert.equal((await evidenceHoldActive(t2.sb, onBehalf)).held, false);
+  await plan(t2);
+  assert.equal(t2.calls.create.length, 1);
+
+  // Requested and missing: held, with the hold's own words.
+  const missing = photoBooking();
+  const t3 = withPhotos(missing, [], { funding: [closedRow(missing, 'refused')] });
+  const v3 = await evidenceHoldActive(t3.sb, missing);
+  assert.deepEqual([v3.held, v3.error], [true, null], 'held, and the check itself worked');
+  await plan(t3);
+  assert.equal(t3.calls.create.length, 0, 'a missing photo holds the bank transfer, as it holds the payout');
+  const r3 = await retryTopup(t3.sb, t3.stripe, missing.id, 'owner', { enabled: true, floorActive: true, now: NOW });
+  assert.equal(r3.error, 'Nothing was moved. This payout is on hold: Completion photo requested.');
+
+  // The photo check cannot be read: held, and the owner is told the check failed.
+  const unread = photoBooking();
+  const waitingOk = { ...closedRow(unread, 'needs_owner_ok'), stripe_topup_id: null, failure_message: null, resolved_at: null };
+  const t4 = withPhotos(unread, [photo(unread)], { funding: [waitingOk], failOn: { booking_evidence: { select: { message: 'connection reset' } } } });
+  const v4 = await evidenceHoldActive(t4.sb, unread);
+  assert.deepEqual([v4.held, v4.reason, v4.error?.message], [true, 'evidence_lookup_failed', 'connection reset']);
+  await plan(t4);
+  assert.equal(t4.calls.create.length, 0, 'an unknown never moves money');
+  const a4 = await approveTopup(t4.sb, t4.stripe, unread.id, 'owner', { enabled: true, floorActive: true, now: NOW });
+  assert.equal(a4.error, 'Nothing was moved. This payout is on hold: Completion photos could not be checked.');
+  assert.equal(t4.rows()[0].status, 'needs_owner_ok', 'a failed check does not close the transfer waiting for the owner');
+  const r4 = await retryTopup(t4.sb, t4.stripe, unread.id, 'owner', { enabled: true, floorActive: true, now: NOW });
+  assert.equal(r4.error, 'Nothing was moved. This payout is on hold: Completion photos could not be checked.');
+  // A cancellation payout pays for no job: no photo holds it.
+  assert.equal((await evidenceHoldActive(t4.sb, { ...unread, status: 'cancelled' })).held, false);
+  console.log('PASS one photo rule: supplied photos fund the payout, a missing one holds it, a failed check holds it and says so');
+}
+
+// ── G5. Two presses in the same moment cannot pass the weekly limit together
+{
+  const used = { id: 'f-used', booking_id: 'other', seq: 1, due_cents: 150000, amount_cents: 150000, available_cents_at_request: 0, status: 'used', idempotency_key: 'easer-pay-topup-other-1', created_at: iso(NOW - 24 * H) };
+  const a = waiting();
+  const b = waiting();
+  const t = setup({ bookings: [a, b], funding: [used, closedRow(a, 'failed'), closedRow(b, 'failed')], available: 2000 });
+  // $1500.00 used this week: $332.37 fits under $2000.00, and so does $352.37, but not both.
+  const results = await Promise.all([a, b].map(x => retryTopup(t.sb, t.stripe, x.id, 'owner', { enabled: true, floorActive: true, now: NOW })));
+  const sent = t.calls.create.reduce((sum, c) => sum + c.params.amount, 0);
+  assert.ok(150000 + sent <= 200000, `the 7-day limit holds across both presses (Stripe was asked for ${sent} cents)`);
+  assert.ok(t.rows().some(r => r.seq === 2 && r.status === 'needs_owner_ok'), 'the press that would pass it waits for the owner');
+  assert.ok(results.some(r => r.status === 'needs_owner_ok'), 'and says so');
+  for (const r of t.rows().filter(x => x.seq === 2 && x.status === 'needs_owner_ok')) {
+    assert.deepEqual([r.approved_by ?? null, r.approved_at ?? null], [null, null], 'not approved: Approve bank transfer records the OK');
+  }
+
+  // No answer from Stripe: it may exist, so it counts toward the limit in the same run.
+  const c = waiting();
+  const d = waiting();
+  const t2 = setup({ bookings: [c, d], available: 2000, create: () => { throw Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' }); } });
+  const out = await planAndCreateTopups(t2.sb, t2.stripe, { enabled: true, floorActive: true, now: NOW, config: { weeklyMaxCents: 50000 } });
+  assert.equal(t2.calls.create.length, 1, 'only the first is asked');
+  assert.deepEqual(out.needsOk.map(r => [r.ref, r.weeklyCapRecheck]), [[d.ref, undefined]], 'the second is over the limit with the unanswered one counted');
+  console.log('PASS the weekly limit is read again after the row is written, and an unanswered request counts toward it');
+}
+
+// ── G6. Stripe's list is complete, or it is not read at all ────────────────
+{
+  const page = (n, from) => Array.from({ length: n }, (_, i) => ({ id: `tu_${from + i}`, status: 'succeeded', amount: 100, created: 1 }));
+  let served = 0;
+  const endless = { topups: { async list(p) { const data = page(p.limit, served); served += data.length; return { data, has_more: true }; } } };
+  const bounded = await listRecentStripeTopups(endless, { now: NOW });
+  assert.deepEqual([bounded.ok, bounded.topups], [false, []], 'stopped at its bound with more to read: not a list');
+  assert.match(bounded.error, /not read to the end/);
+  const empty = await listRecentStripeTopups({ topups: { async list() { return { data: [], has_more: true }; } } }, { now: NOW });
+  assert.deepEqual([empty.ok, empty.topups], [false, []], 'an empty page that says more follow is not a complete list');
+  let pages = 0;
+  const exact = await listRecentStripeTopups({ topups: { async list(p) { pages++; return { data: page(p.limit, pages * 1000), has_more: pages < 3 }; } } }, { now: NOW });
+  assert.deepEqual([exact.ok, exact.topups.length], [true, 300], 'read to its end at exactly the bound: complete');
+  const a = waiting();
+  const t = setup({ bookings: [a], available: 0 });
+  t.stripe.topups.list = async () => ({ data: [], has_more: true });
+  const out = await planAndCreateTopups(t.sb, t.stripe, { enabled: true, floorActive: true, now: NOW });
+  assert.equal(t.calls.create.length, 0, 'the planner makes no new key from part of a list');
+  assert.deepEqual(out.skipped.map(r => r.why), ['stripe_unreadable']);
+  console.log('PASS a Stripe list cut short by its bound or an empty page is treated as unreadable');
+}
+
+// ── G7. A request Stripe never answered is resent only while it qualifies ──
+{
+  const reqRow = (b, over = {}) => ({ id: `f-req-${b.id}`, booking_id: b.id, seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 0, status: 'requested', stripe_topup_id: null, idempotency_key: `easer-pay-topup-${b.id}-1`, created_at: iso(NOW - 2 * H), updated_at: iso(NOW - 2 * H), ...over });
+  const notNeeded = t => t.sb.db.financial_event_audit.find(r => r.event_type === 'easer_pay_topup_not_needed');
+
+  // Bank transfers turned off since: not resent; Stripe's list has none, so it closes.
+  const a = waiting();
+  const t1 = setup({ bookings: [a], funding: [reqRow(a)] });
+  const o1 = await syncTopups(t1.sb, t1.stripe, { now: NOW, enabled: false });
+  assert.equal(t1.calls.create.length, 0, 'the rollback flag stops a resend too');
+  assert.equal(t1.calls.list.length, 1, 'Stripe\'s own list is read instead');
+  assert.equal(t1.rows()[0].status, 'not_needed');
+  assert.deepEqual([notNeeded(t1)?.metadata?.why, notNeeded(t1)?.metadata?.previousStatus], ['topups_off', 'requested']);
+  assert.deepEqual(o1.updated.map(u => [u.status, u.why]), [['not_needed', 'topups_off']]);
+  // The floor not active: the same.
+  const t1b = setup({ bookings: [a], funding: [reqRow(a)] });
+  await syncTopups(t1b.sb, t1b.stripe, { now: NOW, enabled: true, floorActive: false });
+  assert.deepEqual([t1b.calls.create.length, t1b.rows()[0].status, notNeeded(t1b)?.metadata?.why], [0, 'not_needed', 'floor_not_active']);
+
+  // A dispute opened since, and Stripe made it under the key: Stripe's own status.
+  const d = waiting({ stripe_dispute_id: 'dp_7', stripe_dispute_status: 'needs_response' });
+  const made = { id: 'tu_made', object: 'topup', amount: 33237, currency: 'usd', status: 'succeeded', created: Math.floor((NOW - 2 * H) / 1000), metadata: { type: 'easer_pay_funding', bookingId: d.id, bookingRef: d.ref, seq: '1' } };
+  const t2 = setup({ bookings: [d], funding: [reqRow(d)], stripeTopups: [made] });
+  await syncTopups(t2.sb, t2.stripe, { now: NOW, enabled: true, floorActive: true });
+  assert.equal(t2.calls.create.length, 0, 'a held payout is not asked for again');
+  assert.deepEqual([t2.rows()[0].stripe_topup_id, t2.rows()[0].status], ['tu_made', 'succeeded'], 'the top-up Stripe made is recorded with Stripe\'s status');
+  assert.equal(notNeeded(t2), undefined);
+
+  // A missing completion photo: the planner's own rule, so not resent.
+  const p = waiting({ assembler_id: 'e-1', job_started_at: iso(NOW - 20 * H), evidence_requested_at: iso(NOW - 10 * H) });
+  const rpc = { booking_required_completion_photo_counts: ({ p_booking_ids }) => ({ data: p_booking_ids.map(id => ({ booking_id: id, required_photo_count: 1 })), error: null }) };
+  const t3 = setup({ bookings: [p], funding: [reqRow(p)], tables: { booking_evidence: [] }, rpc });
+  await syncTopups(t3.sb, t3.stripe, { now: NOW, enabled: true, floorActive: true });
+  assert.deepEqual([t3.calls.create.length, t3.rows()[0].status, notNeeded(t3)?.metadata?.why], [0, 'not_needed', 'evidence']);
+
+  // Stripe's list cannot be read: the row is left for the next run, and the run says so.
+  const u = waiting();
+  const t4 = setup({ bookings: [u], funding: [reqRow(u)], listFails: new Error('connection reset') });
+  const o4 = await syncTopups(t4.sb, t4.stripe, { now: NOW, enabled: false });
+  assert.equal(t4.rows()[0].status, 'requested');
+  assert.deepEqual(o4.unchecked.map(x => [x.ref, x.error]), [[u.ref, 'connection reset']]);
+  const cron = readFileSync(new URL('../api/cron/held-pay-floor.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(cron, /if \(sync\.unchecked\?\.length\) problems\.push\(`top-up request not resent, Stripe top-ups could not be read/, 'the cron log names it');
+
+  // Still qualifying: the same key goes again.
+  const q = waiting();
+  const t5 = setup({ bookings: [q], funding: [reqRow(q)] });
+  await syncTopups(t5.sb, t5.stripe, { now: NOW, enabled: true, floorActive: true });
+  assert.deepEqual(t5.calls.create.map(x => x.opts.idempotencyKey), [`easer-pay-topup-${q.id}-1`]);
+  assert.equal(t5.calls.list.length, 0, 'no list read is needed for a resend');
+  console.log('PASS an unanswered request is resent only while it qualifies; otherwise Stripe\'s list decides, and an unreadable list leaves it');
 }
 
 // ── The owner route: one status mapping, every branch ──────────────────────

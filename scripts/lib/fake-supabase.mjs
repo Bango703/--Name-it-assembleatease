@@ -1,7 +1,8 @@
 // A small in-memory stand-in for the Supabase query builder, for tests that
 // drive server modules without a database. Supports the chain the payout code
 // uses: select / insert / update with eq, neq, is, not(col,'is',null), in, gte,
-// lt, lte, order, limit, single, maybeSingle. Records every write in `log`.
+// lt, lte, or('col.eq.val,col.is.null'), order, limit, single, maybeSingle.
+// Records every write in `log`.
 //
 // Options:
 //   tables:  { name: [rows] }
@@ -59,6 +60,18 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
         return q;
       },
       in(col, vals) { state.filters.push(r => vals.includes(r[col])); return q; },
+      // PostgREST's or filter, for the eq and is.null terms the server code uses.
+      or(expr) {
+        const terms = String(expr).split(',').map(t => t.trim()).filter(Boolean).map(term => {
+          const [col, op, ...rest] = term.split('.');
+          const val = rest.join('.');
+          if (op === 'eq') return r => r[col] != null && String(r[col]) === val;
+          if (op === 'is' && val === 'null') return r => r[col] == null;
+          throw new Error(`fake-supabase: or term not supported: ${term}`);
+        });
+        state.filters.push(r => terms.some(f => f(r)));
+        return q;
+      },
       gte(col, val) { state.filters.push(r => r[col] != null && String(r[col]) >= String(val)); return q; },
       lt(col, val) { state.filters.push(r => r[col] != null && String(r[col]) < String(val)); return q; },
       lte(col, val) { state.filters.push(r => r[col] != null && String(r[col]) <= String(val)); return q; },

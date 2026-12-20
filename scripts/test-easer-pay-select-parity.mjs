@@ -4,7 +4,9 @@
 // The rules in api/_easer-pay-in-stripe.js read their fields off the row they
 // are handed and never refetch:
 //   - "does anything else hold this payout?" (owedReason, waitingRowEligible,
-//     payoutHoldReason, topupPlannerSees) on a booking row;
+//     payoutHoldReason, topupReach) on a booking row, and the completion-photo
+//     verdict (evidenceHoldActive, api/booking/_completion-evidence.js) on the
+//     same row;
 //   - "may this booking's bank transfer be asked again, and what is the owner
 //     told?" (topupRetryState, topupNextSentence, adoption) on funding rows.
 // A select that forgets a column does not fail: the rule reads undefined. A
@@ -16,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { EVIDENCE_HOLD_BOOKING_COLUMNS } from '../api/booking/_completion-evidence.js';
 
 const ROOT = new URL('../', import.meta.url);
 const read = rel => readFileSync(new URL(rel, ROOT), 'utf8').replace(/\r\n/g, '\n');
@@ -60,15 +63,20 @@ const ext = {
 const bookingCols = name => columnsRead(ext[name] || functionBody(src, name), B);
 
 const OWED_REASON = union(...['owedReason', 'disputeOpen', 'connectPaymentReleasable', 'isPayoutPaused'].map(bookingCols));
-const HOLD_RULE = union(OWED_REASON, ...['waitingRowEligible', 'payoutHoldReason', 'topupPlannerSees', 'easerPayoutDueCents'].map(bookingCols));
+const HOLD_RULE = union(OWED_REASON, ...['waitingRowEligible', 'payoutHoldReason', 'topupReach', 'notWaitingLabel', 'stillOwed', 'easerPayoutDueCents'].map(bookingCols));
 const WAITING = union(...['waitingForStripeFunds'].map(bookingCols));
+// The one completion-photo rule reads these off the booking it is handed.
+const EVIDENCE = [...EVIDENCE_HOLD_BOOKING_COLUMNS].sort();
 const BOOKING_NEEDS = {
   owedReason: OWED_REASON,
   waitingRowEligible: HOLD_RULE,
   payoutHoldReason: HOLD_RULE,
-  topupPlannerSees: HOLD_RULE,
+  topupReach: HOLD_RULE,
+  ownerTopupRefusal: HOLD_RULE,
+  evidenceHoldActive: EVIDENCE,
+  loadEvidenceVerdicts: union(EVIDENCE, bookingCols('loadEvidenceVerdicts')),
   fundingStatusForOwner: union(HOLD_RULE, WAITING, bookingCols('fundingStatusForOwner')),
-  buildEaserPayAlerts: union(HOLD_RULE, WAITING, bookingCols('buildEaserPayAlerts'), bookingCols('stillOwed')),
+  buildEaserPayAlerts: union(HOLD_RULE, WAITING, bookingCols('buildEaserPayAlerts')),
 };
 
 const F = ['row', 'r', 'latest', 'm', 'fundingRow', 'open'];
@@ -78,14 +86,22 @@ const NOT_FUNDING = new Set(['owed_booking_ids', 'ref']);
 const fundingCols = name => columnsRead(functionBody(src, name), F).filter(c => !NOT_FUNDING.has(c));
 const RETRY_STATE = union(...['topupRetryState', 'latestFundingRow', 'topupRetryRunAt', 'refusalMayHaveMoved'].map(fundingCols));
 const NEXT_SENTENCE = union(RETRY_STATE, ...['topupNextSentence', 'topupOutcomeUnknown'].map(fundingCols));
+// The owner sentences for one bank transfer (alert and booking line alike).
+const OWNER_WORDS = union(NEXT_SENTENCE, ...['fundingRowWords', 'needsOkWords', 'retriableWords', 'unknownOutcomeWords', 'unansweredRequestWords', 'unansweredRequestPlan'].map(fundingCols));
 const FUNDING_NEEDS = {
   topupRetryState: RETRY_STATE,
   topupNextSentence: NEXT_SENTENCE,
-  fundingStatusForOwner: union(NEXT_SENTENCE, fundingCols('fundingStatusForOwner')),
-  buildEaserPayAlerts: union(NEXT_SENTENCE, fundingCols('buildEaserPayAlerts')),
+  fundingStatusForOwner: union(OWNER_WORDS, fundingCols('fundingStatusForOwner')),
+  buildEaserPayAlerts: union(OWNER_WORDS, fundingCols('buildEaserPayAlerts')),
 };
-// openFundingByBooking hands its rows to the planner: retry state and adoption.
-const PROVIDERS = { openFundingByBooking: union(RETRY_STATE, fundingCols('adoptStripeTopup')) };
+// Readers that hand their rows on: openFundingByBooking to the planner (retry
+// state and adoption), syncTopups to the resend, adoption and close, and
+// approveTopup to the close of a row that waits for the owner's OK.
+const PROVIDERS = {
+  openFundingByBooking: union(RETRY_STATE, fundingCols('adoptStripeTopup')),
+  syncTopups: union(...['syncTopups', 'unansweredRequestPlan', 'createTopupForRow', 'adoptStripeTopup', 'closeUnsentRow'].map(fundingCols)),
+  approveTopup: union(...['approveTopup', 'closeUnsentRow'].map(fundingCols)),
+};
 
 // Sanity: the extraction found the columns this test exists for.
 for (const col of ['evidence_requested_at', 'payout_paused_at', 'financial_reconciliation_required_at', 'stripe_dispute_status', 'damage_review_status', 'payment_status', 'payout_review_status', 'payout_status', 'stripe_transfer_id', 'assembler_due']) {
@@ -142,13 +158,14 @@ for (const { name, text } of chunks) {
 assert.deepEqual(failures, [], `Selects narrower than the rules they feed:\n${failures.join('\n')}`);
 
 // The checks above really ran over the readers this test was written for.
-for (const fn of ['loadEaserPayInStripe', 'runTopupPlanner', 'approveTopup', 'retryTopup', 'loadEaserPayAlerts', 'loadBookingFundingLine']) {
+for (const fn of ['loadEaserPayInStripe', 'loadPlannerPayouts', 'syncTopups', 'approveTopup', 'retryTopup', 'loadEaserPayAlerts', 'loadBookingFundingLine']) {
   assert.ok(checked.bookings.includes(fn), `${fn}'s booking select is checked`);
 }
-for (const fn of ['openFundingByBooking', 'retryTopup', 'previewTopupRoute', 'loadEaserPayAlerts', 'loadBookingFundingLine']) {
+for (const col of EVIDENCE) assert.ok(BOOKING_NEEDS.loadEvidenceVerdicts.includes(col), `sanity: the photo rule needs ${col}`);
+for (const fn of ['openFundingByBooking', 'syncTopups', 'approveTopup', 'retryTopup', 'previewTopupRoute', 'loadEaserPayAlerts', 'loadBookingFundingLine']) {
   assert.ok(checked.easer_pay_funding.includes(fn), `${fn}'s bank-transfer select is checked`);
 }
-console.log(`PASS ${checked.bookings.length} booking selects carry every column the hold rule reads (${HOLD_RULE.length} columns, evidence_requested_at among them)`);
+console.log(`PASS ${checked.bookings.length} booking selects carry every column the hold rule and the photo rule read (${union(HOLD_RULE, EVIDENCE).length} columns, evidence_requested_at and job_started_at among them)`);
 console.log(`PASS ${checked.easer_pay_funding.length} bank-transfer selects carry every column topupRetryState and the owner words read`);
 
 // ── No reader outside the module ────────────────────────────────────────────

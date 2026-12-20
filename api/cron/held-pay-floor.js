@@ -59,6 +59,7 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
   const problems = [];
   if (!sync.ok) problems.push(`top-up sync: ${sync.error}`);
   if (sync.reversed?.length) problems.push(`top-up reversed: ${sync.reversed.map(r => r.ref).join(', ')}`);
+  if (sync.unchecked?.length) problems.push(`top-up request not resent, Stripe top-ups could not be read (${sync.unchecked[0].error || 'no reason'}): ${sync.unchecked.map(r => r.ref).join(', ')}`);
   if (!topups.ok) problems.push(`top-ups: ${topups.error}`);
   if (topups.refused?.length) problems.push(`top-up refused: ${topups.refused.map(r => `${r.ref} (${r.error})`).join(', ')}`);
   if (topups.needsOk?.length) problems.push(`top-up needs owner OK: ${topups.needsOk.map(r => r.ref).join(', ')}`);

@@ -12,6 +12,7 @@ const [
   releaseSource,
   migrationSource,
   ownerSource,
+  evidenceSource,
 ] = await Promise.all([
   load('api/booking/upload-evidence.js'),
   load('api/owner/request-evidence.js'),
@@ -19,6 +20,7 @@ const [
   load('api/cron/release-payouts.js'),
   load('api/migrations/037_owner_easer_workflow_completion.sql'),
   load('owner/index.html'),
+  load('api/booking/_completion-evidence.js'),
 ]);
 
 assert.doesNotMatch(uploadSource, /['"]customer_confirmation['"]/);
@@ -55,7 +57,9 @@ const finalRecheck = releaseSource.indexOf('const immediatelyBeforeTransfer = aw
 const stripeTransfer = releaseSource.indexOf('const transfer = await stripe.transfers.create');
 assert.ok(firstRecheck > 0 && firstRecheck < finalRecheck && finalRecheck < stripeTransfer);
 assert.match(releaseSource, /damage_review_status !== 'review_required'/);
-assert.match(releaseSource, /requireAllPhotos: true/);
+// The release reads the one payout photo rule, which asks for the full set.
+assert.equal((releaseSource.match(/await evidenceHoldActive\(sb, /g) || []).length, 2);
+assert.match(evidenceSource.slice(evidenceSource.indexOf('export async function evidenceHoldActive')), /requireAllPhotos: true/);
 
 const requestRpcStart = migrationSource.indexOf('CREATE OR REPLACE FUNCTION public.request_booking_evidence_hold');
 const requestRpcEnd = migrationSource.indexOf('REVOKE ALL ON FUNCTION public.request_booking_evidence_hold', requestRpcStart);

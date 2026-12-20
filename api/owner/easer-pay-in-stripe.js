@@ -69,14 +69,15 @@ export default async function handler(req, res) {
  * result. The sentence is always the server's own.
  *   200  done: Stripe is moving or has the money, a transfer now waits for
  *        the owner's OK, or one Stripe already had was recorded;
- *   202  Stripe did not answer: the row keeps its key and is asked again;
+ *   202  Stripe did not answer: the row keeps its key and is asked again
+ *        (the module's sentence names when);
  *   502  Stripe refused the request;
  *   409  refused here (or Stripe answered failed), with the reason.
  */
 export function topupActionResponse(result) {
   const r = result || {};
   if (!r.ok && r.status === 'requested') {
-    return { code: 202, body: { success: false, status: 'requested', message: 'Stripe did not answer. It is asked again within the hour.' } };
+    return { code: 202, body: { success: false, status: 'requested', message: r.message || 'Stripe did not answer. It is asked again within the hour.' } };
   }
   if (!r.ok) {
     return {
