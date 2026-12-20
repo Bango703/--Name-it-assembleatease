@@ -262,3 +262,35 @@ export async function loadCurrentCompletionEvidence(sb, booking, {
     reason: null,
   };
 }
+
+// The columns evidenceHoldActive reads off the booking it is handed.
+export const EVIDENCE_HOLD_BOOKING_COLUMNS = Object.freeze(['id', 'status', 'assembler_id', 'job_started_at', 'evidence_requested_at']);
+
+/**
+ * The one completion-photo rule for sending an Easer payout (Article 1), read
+ * by the Connect release (api/cron/release-payouts.js), the bank top-up
+ * planner and the owner's Easer pay words (api/_easer-pay-in-stripe.js).
+ * A cancellation payout pays for no job, so no photo holds it. Otherwise, once
+ * completion photos were requested, the payout is held until every required
+ * photo taken after the request is on file; photos the owner supplied for this
+ * Easer count. A read error holds: money never moves on an unknown.
+ * Returns { held, reason, error }; never throws.
+ */
+export async function evidenceHoldActive(sb, booking) {
+  if (!booking || booking.status === 'cancelled' || !booking.evidence_requested_at) {
+    return { held: false, reason: null, error: null };
+  }
+  let result;
+  try {
+    result = await loadCurrentCompletionEvidence(sb, booking, {
+      select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
+      acceptSuppliedOnBehalf: true,
+      requireAllPhotos: true,
+    });
+  } catch (error) {
+    return { held: true, reason: 'evidence_lookup_failed', error };
+  }
+  if (result?.error) return { held: true, reason: result.reason || 'evidence_lookup_failed', error: result.error };
+  if (!result?.satisfied) return { held: true, reason: result?.reason || 'evidence_hold', error: null };
+  return { held: false, reason: null, error: null };
+}
