@@ -31,6 +31,7 @@ import { loadBookingStripeRefundTruth, refundPaymentStatus } from '../booking/_s
 import { reconcileRefundAssembleCash } from '../booking/_refund-credits.js';
 import { normalizeBookingPaymentMethod } from '../booking/_payment-method.js';
 import { CUSTOMER_TERMS_VERSION, PRIVACY_NOTICE_VERSION } from '../_legal-consent.js';
+import { findTipByPaymentIntent, settleTip, syncTipDispute, syncTipRefund } from '../booking/_tips.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const STRIPE_DISPUTE_STATUSES = new Set([
@@ -343,6 +344,28 @@ export default async function handler(req, res) {
             expectedPaymentIntentId: pi.id,
             stripeClient: stripe,
           });
+          break;
+        }
+        // A tip (api/booking/_tips.js) is its own money: it is recorded and
+        // passed to the Easers, and never touches the booking's payment.
+        if (pi.metadata?.type === 'tip' || pi.metadata?.type === 'customer_tip') {
+          webhookPaymentIntentId = pi.id;
+          const tip = await findTipByPaymentIntent(sb, pi.id);
+          if (!tip) {
+            webhookOutcome = 'ignored';
+            webhookMetadata = { ...webhookMetadata, reason: 'tip-row-not-found', paymentIntentId: pi.id };
+            break;
+          }
+          webhookBookingId = tip.booking_id;
+          const settled = await settleTip({ sb, stripe, tip, source: 'stripe_webhook' });
+          webhookMetadata = {
+            ...webhookMetadata,
+            reason: 'tip-settled',
+            tipId: tip.id,
+            promoted: settled.promoted === true,
+            sharesWaiting: (settled.waiting || []).length,
+            transferError: settled.transferError || null,
+          };
           break;
         }
         if (['customer_booking', 'customer_booking_balance', 'customer_quote', 'reauth'].includes(pi.metadata?.type)) {
@@ -956,6 +979,22 @@ export default async function handler(req, res) {
 
         webhookPaymentIntentId = paymentIntentId;
 
+        // A refunded tip: each Easer's share is taken back in proportion. The
+        // booking's own payment state is never touched.
+        const refundedTip = await findTipByPaymentIntent(sb, paymentIntentId);
+        if (refundedTip) {
+          webhookBookingId = refundedTip.booking_id;
+          const tipRefund = await syncTipRefund({ sb, stripe, tip: refundedTip, charge, source: 'stripe_webhook' });
+          webhookMetadata = {
+            ...webhookMetadata,
+            reason: 'tip-refund-synchronized',
+            tipId: refundedTip.id,
+            refundedCents: tipRefund.refundedCents,
+            reversalsWaiting: (tipRefund.reversal?.waiting || []).length,
+          };
+          break;
+        }
+
         const applicationRefundSync = await syncEaserApplicationFeeRefund({
           sb,
           stripe,
@@ -1229,6 +1268,24 @@ export default async function handler(req, res) {
           throw new Error('Stripe dispute charge does not have an exact PaymentIntent');
         }
         webhookPaymentIntentId = paymentIntentId;
+
+        // A disputed tip: opened waits, lost takes each share back, won leaves
+        // it. Never places a booking or payout hold.
+        const disputedTip = await findTipByPaymentIntent(sb, paymentIntentId);
+        if (disputedTip) {
+          webhookBookingId = disputedTip.booking_id;
+          const liveTipDispute = await stripe.disputes.retrieve(eventDispute.id);
+          const tipDispute = await syncTipDispute({ sb, stripe, tip: disputedTip, dispute: liveTipDispute, source: 'stripe_webhook' });
+          webhookMetadata = {
+            ...webhookMetadata,
+            reason: 'tip-dispute-synchronized',
+            tipId: disputedTip.id,
+            disputeId: liveTipDispute?.id || eventDispute.id,
+            disputeStatus: liveTipDispute?.status || null,
+            tipStatus: tipDispute.status,
+          };
+          break;
+        }
 
         const applicationDispute = await syncEaserApplicationFeeDispute({
           sb,

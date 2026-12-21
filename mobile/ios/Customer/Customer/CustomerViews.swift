@@ -661,21 +661,22 @@ private struct ChangeOrderCard: View {
     }
 }
 
-/// A tip for the pro after a finished job. It goes to the pro's own account.
+/// A tip for the pros after a finished job. All of it goes to them (api/booking/_tips.js).
 private struct TipCard: View {
     let ref: String
     @EnvironmentObject private var store: CustomerStore
     @EnvironmentObject private var flow: BookingFlow
     @State private var quote: TipQuote?
-    @State private var cents = 1000
+    @State private var cents: Int?
     @State private var working = false
     @State private var problem: String?
 
-    private let choices = [500, 1000, 1500, 2000]
+    private var choices: [Int] { quote?.presetsCents ?? [1000, 2000, 3000] }
 
     var body: some View {
         Group {
-            if let quote {
+            // "No thanks" stops the asking; a tip already given still shows.
+            if let quote, !(quote.declined && quote.alreadyTippedCents == nil) {
                 VStack(alignment: .leading, spacing: 12) {
                     if let given = quote.alreadyTippedCents {
                         Label("You tipped \(quote.easerFirstName) \(Format.money(cents: given)). Thank you.", systemImage: "heart.fill")
@@ -705,11 +706,17 @@ private struct TipCard: View {
                         Button {
                             Task { await send() }
                         } label: {
-                            if working { ProgressView().tint(Brand.ink) } else { Text("Send \(wholeDollars(Double(cents))) tip") }
+                            if working {
+                                ProgressView().tint(Brand.ink)
+                            } else if let cents {
+                                Text("Send \(wholeDollars(Double(cents))) tip")
+                            } else {
+                                Text("Choose an amount")
+                            }
                         }
-                        .buttonStyle(PrimaryButtonStyle(enabled: !working))
-                        .disabled(working)
-                        Text("All of it goes to \(quote.easerFirstName).").font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(PrimaryButtonStyle(enabled: !working && cents != nil))
+                        .disabled(working || cents == nil)
+                        Text(quote.sentence ?? String(localized: "All of your tip goes to \(quote.easerFirstName).")).font(.caption).foregroundStyle(.secondary)
                         if let problem { Text(problem).font(.footnote).foregroundStyle(Brand.attention) }
                     }
                 }
@@ -726,6 +733,7 @@ private struct TipCard: View {
     }
 
     private func send() async {
+        guard let cents else { return }
         working = true
         problem = nil
         defer { working = false }
@@ -741,9 +749,16 @@ private struct TipCard: View {
                 store.banner = CustomerBanner(text: String(localized: "Your tip is on its way. Thank you."), kind: .success)
             case .cancelled:
                 try? await store.api.finishTip(ref: ref, succeeded: false)
-            case .failed(let reason):
-                try? await store.api.finishTip(ref: ref, succeeded: false)
-                problem = reason
+            case .failed:
+                // Ask the server what Stripe has before saying anything: it records a
+                // tip that went through, and otherwise answers in its own words
+                // ("not charged" only when Stripe says so). The attempt stays open.
+                do {
+                    try await store.api.finishTip(ref: ref, succeeded: true)
+                    store.banner = CustomerBanner(text: String(localized: "Your tip is on its way. Thank you."), kind: .success)
+                } catch {
+                    problem = error.localizedDescription
+                }
             }
         } catch {
             problem = error.localizedDescription

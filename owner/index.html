@@ -1129,6 +1129,7 @@
           <div class="c-group-title">Operating estimate</div>
           <div class="fin-metrics fin-metrics-detail">
             <div class="fin-metric"><span class="fin-metric-label">Business Expenses Paid</span><span class="fin-metric-value" id="an-opex-allocated">&mdash;</span></div>
+            <div class="fin-metric"><span class="fin-metric-label">Stripe Fees on Tips</span><span class="fin-metric-value" id="an-tip-fees">&mdash;</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Reserve</span><span class="fin-metric-text" id="fin-assumption-reserve">Loading...</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Processing</span><span class="fin-metric-text" id="fin-assumption-processing">Loading...</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Expenses paid</span><span class="fin-metric-text" id="fin-assumption-expenses">Loading...</span></div>
@@ -1149,15 +1150,17 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem">
             <div>
               <div class="detail-section-title" style="margin:0">Contractor Tax &mdash; 1099 Tracking <span id="ct-year" style="color:var(--muted);font-weight:400"></span></div>
-              <div style="font-size:0.76rem;color:var(--muted);margin-top:0.25rem;max-width:70ch">Paid to each Easer this year, by Stripe transfer and manually. Reimbursements are not income and are left out. An Easer paid $2,000 or more needs a 1099-NEC.</div>
+              <div style="font-size:0.76rem;color:var(--muted);margin-top:0.25rem;max-width:70ch">Paid to each Easer this year, by Stripe transfer and manually, tips included. Reimbursements are not income and are left out. An Easer paid <span id="ct-threshold">$2,000</span> or more needs a 1099-NEC; tips also go on their own line (box 1b) with occupation code <span id="ct-ttoc">401</span> (box 1c).</div>
+              <div id="ct-warning" style="display:none;font-size:0.76rem;color:#9a3412;margin-top:0.25rem"></div>
             </div>
             <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
               <div id="ct-summary" style="font-size:0.82rem;color:var(--muted);white-space:nowrap"></div>
               <button type="button" class="btn" id="ct-stripe-file" style="display:none">Download Stripe adjustment file</button>
+              <button type="button" class="btn" id="ct-stripe-tips-file" style="display:none">Download Stripe tips file</button>
             </div>
           </div>
           <div style="background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:0.75rem 0.9rem;margin-bottom:0.9rem;font-size:0.76rem;color:var(--soft);line-height:1.55">
-            <strong style="color:var(--text)">Filing through Stripe:</strong> in the Stripe Dashboard, open Connect, then Tax reporting. Stripe totals each Easer's transfers, including reimbursements. Before filing (by January 22), import the Stripe adjustment file there with Import, 1099-NEC, Delta, so those totals match the column here. File manual payouts separately.
+            <strong style="color:var(--text)">Filing through Stripe:</strong> in the Stripe Dashboard, open Connect, then Tax reporting. Stripe totals each Easer's transfers, including reimbursements. Before filing (by January 22), import the Stripe adjustment file there with Import, 1099-NEC, Delta, so those totals match the column here. File manual payouts separately. Tips are transfers too, so Stripe's total already includes them; import the Stripe tips file with Import, 1099-NEC, Update to fill the cash tips line and occupation code. Check both files against Stripe's current templates before filing.
           </div>
           <div style="background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:0.75rem 0.9rem;margin-bottom:0.9rem;font-size:0.76rem;color:var(--soft);line-height:1.55">
             <strong style="color:var(--text)">Manual payout process:</strong> send the exact Easer amount through the agreed external method first, then open that booking and record the confirmation reference. Recording a payout does not send money. Never store bank credentials in this dashboard.
@@ -1165,8 +1168,8 @@
           <div id="payout-adoption-card" style="display:none;background:#eff9ff;border:1px solid rgba(0,191,255,0.3);border-radius:9px;padding:0.85rem 0.9rem;margin-bottom:0.9rem;font-size:0.8rem;color:var(--soft);line-height:1.5"></div>
           <div class="finance-scroll">
             <table class="pro-table finance-table" id="ct-table">
-              <thead><tr><th>Easer</th><th style="text-align:right">Paid by Stripe</th><th style="text-align:right">Paid manually</th><th style="text-align:right">Reimbursed (not income)</th><th style="text-align:right">1099 total</th><th style="text-align:right">1099 required</th></tr></thead>
-              <tbody id="ct-body"><tr><td colspan="6" style="padding:1rem;text-align:center;color:var(--muted)">Loading&hellip;</td></tr></tbody>
+              <thead><tr><th>Easer</th><th style="text-align:right">Paid by Stripe</th><th style="text-align:right">Paid manually</th><th style="text-align:right">Reimbursed (not income)</th><th style="text-align:right">Tips (in total, box 1b)</th><th style="text-align:right">1099 total</th><th style="text-align:right">1099 required</th></tr></thead>
+              <tbody id="ct-body"><tr><td colspan="7" style="padding:1rem;text-align:center;color:var(--muted)">Loading&hellip;</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -1359,6 +1362,33 @@
               </thead>
               <tbody id="an-payout-body">
                 <tr><td colspan="8" style="padding:1.5rem;text-align:center;color:var(--muted)">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tips (api/owner/tips.js, api/booking/_tips.js): paid to Easers in full, never revenue. -->
+        <div class="detail-panel open" id="owner-tips-panel" style="margin-top:1.5rem">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
+            <div>
+              <div class="detail-section-title" style="margin:0">Tips <span class="fin-card-note">Paid to Easers in full. Not revenue, not taxed.</span></div>
+              <div id="owner-tips-summary" style="font-size:0.76rem;color:var(--muted);margin-top:0.25rem"></div>
+            </div>
+          </div>
+          <div class="finance-scroll">
+            <table class="finance-table" style="width:100%;min-width:56rem;border-collapse:collapse;font-size:0.82rem" id="owner-tips-table">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border)">
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Booking</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Easers</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:right;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Amount</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Status</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Date</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:right;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em"></th>
+                </tr>
+              </thead>
+              <tbody id="owner-tips-body">
+                <tr><td colspan="6" style="padding:1.5rem;text-align:center;color:var(--muted)">Loading…</td></tr>
               </tbody>
             </table>
           </div>
@@ -10416,7 +10446,7 @@ window.intelQuick = intelQuick;
     if (has('#an-expansion-summary, #fin-details, #fin-formula')) return 'more';
     if (has('#ct-year, #clawback-panel, [id^="tax-"]')) return 'tax';
     if (has('#an-monthly, #an-status, #an-job-duration')) return 'more';
-    if (has('#an-ledger, #an-payout-table')) return 'ledger';
+    if (has('#an-ledger, #an-payout-table, #owner-tips-panel')) return 'ledger';
     return 'overview';
   }
   function applyFinTab() {
@@ -10621,6 +10651,8 @@ window.intelQuick = intelQuick;
       renderFinancialBreakdowns(d);
       renderContractorTax(d.contractorTax || {});
       renderClawbacks(d.clawbacks || {});
+      setText('an-tip-fees', d.tips && d.tips.available === false ? 'Unavailable' : fmt$((d.summary && d.summary.tipProcessingFees) || 0));
+      loadOwnerTipsPanel();
     } catch (e) {
       if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:1rem;color:var(--red);font-size:0.85rem">Failed to load financial dashboard</td></tr>';
       ['fin-total-platform-gross', 'fin-gross-per-job', 'fin-gross-margin', 'fin-costed-gross-per-job',
@@ -10920,26 +10952,42 @@ window.intelQuick = intelQuick;
     var easers = ct.easers || [];
     var download = document.getElementById('ct-stripe-file');
     if (download) download.style.display = ct.stripeAdjustmentRows ? '' : 'none';
+    var tipsDownload = document.getElementById('ct-stripe-tips-file');
+    if (tipsDownload) tipsDownload.style.display = ct.stripeTipRows ? '' : 'none';
+    if (ct.thresholdCents) setText('ct-threshold', fmt$(ct.thresholdCents).replace(/\.00$/, ''));
+    if (ct.tipOccupationCode) setText('ct-ttoc', ct.tipOccupationCode);
+    var ctWarn = document.getElementById('ct-warning');
+    if (ctWarn) {
+      var warn = [ct.warning, ct.tipsAvailable === false ? 'Tip records could not be loaded; the totals below leave tips out. Refresh to try again.' : '',
+        ct.countTippedBelowThreshold ? ct.countTippedBelowThreshold + ' Easer' + (ct.countTippedBelowThreshold === 1 ? ' has' : 's have') + ' tips but is under the threshold. Ask the CPA whether to file a 1099-NEC for them anyway.' : ''].filter(Boolean).join(' ');
+      ctWarn.textContent = warn;
+      ctWarn.style.display = warn ? '' : 'none';
+    }
     if (ct.available === false) {
-      body.innerHTML = '<tr><td colspan="6" style="padding:1rem;text-align:center;color:var(--muted)">Payout records could not be loaded. Refresh to try again.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" style="padding:1rem;text-align:center;color:var(--muted)">Payout records could not be loaded. Refresh to try again.</td></tr>';
       setText('ct-summary', '');
       return;
     }
     if (!easers.length) {
-      body.innerHTML = '<tr><td colspan="6" style="padding:1rem;text-align:center;color:var(--muted)">No Easer payouts this year yet.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" style="padding:1rem;text-align:center;color:var(--muted)">No Easer payouts this year yet.</td></tr>';
       setText('ct-summary', '');
       return;
     }
     body.innerHTML = easers.map(function(e) {
       var nm = String(e.name || 'Easer').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      var flag = e.needs1099
-        ? '<span style="color:#dc2626;font-weight:700">Yes</span>'
-        : '<span style="color:var(--muted)">Not yet</span>';
+      var flag = e.needs1099 === null
+        ? '<span style="color:#9a3412;font-weight:700">Ask the CPA</span>'
+        : e.needs1099
+          ? '<span style="color:#dc2626;font-weight:700">Yes</span>'
+          : e.tippedBelowThreshold
+            ? '<span style="color:#9a3412">Not yet (tipped: ask the CPA)</span>'
+            : '<span style="color:var(--muted)">Not yet</span>';
       var dash = '<span style="color:var(--muted)">&mdash;</span>';
       return '<tr><td>' + nm + '</td>'
         + '<td style="text-align:right">' + (e.stripePaidCents ? fmt$(e.stripePaidCents) : dash) + '</td>'
         + '<td style="text-align:right">' + (e.manualPaidCents ? fmt$(e.manualPaidCents) : dash) + '</td>'
         + '<td style="text-align:right">' + (e.ytdReimbursedCents ? fmt$(e.ytdReimbursedCents) : dash) + '</td>'
+        + '<td style="text-align:right">' + (e.cashTipsCents ? fmt$(e.cashTipsCents) : dash) + '</td>'
         + '<td style="text-align:right;font-weight:700">' + fmt$(e.ytdPaidCents || 0) + '</td>'
         + '<td style="text-align:right">' + flag + '</td></tr>';
     }).join('');
@@ -10966,6 +11014,107 @@ window.intelQuick = intelQuick;
       setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
     } catch (err) {
       toast('Network error. No file was made.', 'error');
+    }
+  });
+
+  // The Update file for Stripe Tax reporting: cash tips (box 1b) and the
+  // tipped occupation code (box 1c) per connected account.
+  var ctStripeTipsFile = document.getElementById('ct-stripe-tips-file');
+  if (ctStripeTipsFile) ctStripeTipsFile.addEventListener('click', async function() {
+    try {
+      var r = await fetch('/api/owner/stripe-1099-adjustments?file=tips', { headers: headers() });
+      if (!r.ok) {
+        var d = await r.json().catch(function(){ return {}; });
+        toast(d.error || 'The Stripe tips file could not be made, and the server did not say why.', 'error');
+        return;
+      }
+      var name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+      var url = URL.createObjectURL(await r.blob());
+      var a = document.createElement('a');
+      a.href = url; a.download = name ? name[1] : 'stripe-1099-nec-cash-tips.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    } catch (err) {
+      toast('Network error. No file was made.', 'error');
+    }
+  });
+
+  // Tips (api/owner/tips.js): every tip, each Easer's share, and the refund.
+  var TIP_STATUS_WORDS = {
+    pending: 'Customer paying', succeeded: 'Paid', partially_refunded: 'Partly refunded', refunded: 'Refunded',
+    disputed: 'Bank dispute open', dispute_won: 'Dispute won', dispute_lost: 'Dispute lost'
+  };
+  var TIP_SHARE_WORDS = { pending: 'not sent yet', sending: 'sending', sent: 'sent', waiting: 'waiting for payout setup', cancelled: 'refunded before sending' };
+  function tipEsc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  async function loadOwnerTipsPanel() {
+    var body = document.getElementById('owner-tips-body');
+    if (!body) return;
+    try {
+      var r = await fetch('/api/owner/tips', { headers: headers() });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) throw new Error(d.error || 'Tips could not be loaded, and the server did not say why.');
+      var s = d.summary || {};
+      setText('owner-tips-summary', (s.count || 0) + ' paid tip' + (s.count === 1 ? '' : 's') + ' \u00b7 ' + fmt$(s.paidToEasersCents || 0) + ' to Easers'
+        + (s.refundedCents ? ' \u00b7 ' + fmt$(s.refundedCents) + ' refunded' : '')
+        + (s.disputeLostCents ? ' \u00b7 ' + fmt$(s.disputeLostCents) + ' taken back by bank disputes' : '')
+        + (s.owedBackByEasersCents ? ' \u00b7 ' + fmt$(s.owedBackByEasersCents) + ' still to take back from Easers' : '')
+        + ' \u00b7 Stripe fees we paid ' + fmt$(s.platformFeeCents || 0)
+        + (s.sharesWaitingCount ? ' \u00b7 ' + s.sharesWaitingCount + ' share' + (s.sharesWaitingCount === 1 ? '' : 's') + ' waiting' : ''));
+      var tips = d.tips || [];
+      if (!tips.length) {
+        body.innerHTML = '<tr><td colspan="6" style="padding:1.5rem;text-align:center;color:var(--muted)">No tips yet.</td></tr>';
+        return;
+      }
+      body.innerHTML = tips.map(function(t) {
+        var shares = (t.shares && t.shares.length)
+          ? t.shares.map(function(x) {
+              return tipEsc(x.name) + ' ' + fmt$(x.amountCents) + ' <span style="color:var(--muted)">(' + tipEsc(TIP_SHARE_WORDS[x.status] || x.status)
+                + (x.reversedCents ? ', ' + fmt$(x.reversedCents) + ' taken back' : '') + ')</span>';
+            }).join('<br>')
+          : tipEsc(t.easerName) + (t.platformCharge ? '' : ' <span style="color:var(--muted)">(charged on their own account)</span>');
+        var amount = fmt$(t.amountCents) + (t.refundedCents ? '<div style="font-size:0.72rem;color:var(--muted)">' + fmt$(t.refundedCents) + ' refunded</div>' : '');
+        var status = tipEsc(TIP_STATUS_WORDS[t.status] || t.status) + (t.isTestBooking ? ' <span style="color:var(--muted)">(test)</span>' : '');
+        var actions = (t.stripeUrl ? '<a href="' + tipEsc(t.stripeUrl) + '" target="_blank" rel="noopener" style="margin-right:0.6rem">Stripe</a>' : '')
+          + (t.canRefund ? '<button type="button" class="btn btn-sm" data-tip-refund="' + tipEsc(t.id) + '" data-tip-amount="' + (t.amountCents - (t.refundedCents || 0)) + '" data-tip-ref="' + tipEsc(t.ref || '') + '">Refund tip</button>' : '');
+        return '<tr style="border-bottom:1px solid var(--border)">'
+          + '<td style="padding:0.5rem 0.75rem">' + tipEsc(t.ref || '') + '<div style="font-size:0.72rem;color:var(--muted)">' + tipEsc(t.service || '') + '</div></td>'
+          + '<td style="padding:0.5rem 0.75rem">' + shares + '</td>'
+          + '<td style="padding:0.5rem 0.75rem;text-align:right">' + amount + '</td>'
+          + '<td style="padding:0.5rem 0.75rem">' + status + '</td>'
+          + '<td style="padding:0.5rem 0.75rem">' + tipEsc(t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '') + '</td>'
+          + '<td style="padding:0.5rem 0.75rem;text-align:right;white-space:nowrap">' + actions + '</td></tr>';
+      }).join('');
+    } catch (err) {
+      body.innerHTML = '<tr><td colspan="6" style="padding:1rem;color:var(--red);font-size:0.85rem">' + tipEsc(err.message) + '</td></tr>';
+    }
+  }
+  document.addEventListener('click', async function(e) {
+    var btn = e.target && e.target.closest ? e.target.closest('[data-tip-refund]') : null;
+    if (!btn) return;
+    var cents = Number(btn.getAttribute('data-tip-amount') || 0);
+    var ref = btn.getAttribute('data-tip-ref') || 'this booking';
+    if (!window.confirm('Refund ' + fmt$(cents) + ' of the tip on ' + ref + ' to the customer? Each Easer\'s share is taken back in proportion.')) return;
+    btn.disabled = true;
+    try {
+      var r = await fetch('/api/owner/tips', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+        body: JSON.stringify({ tipId: btn.getAttribute('data-tip-refund') })
+      });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) {
+        toast(d.error || 'The server did not answer, so whether the tip was refunded is not known. The list is refreshing.', 'error');
+        btn.disabled = false;
+        loadOwnerTipsPanel();
+        return;
+      }
+      toast(d.message || 'Refunded.', 'success');
+      loadOwnerTipsPanel();
+    } catch (err) {
+      // The request may have reached the server: the result is not known.
+      toast('Network error. Whether the tip was refunded is not known. The list is refreshing.', 'error');
+      btn.disabled = false;
+      loadOwnerTipsPanel();
     }
   });
 

@@ -5193,28 +5193,6 @@
         }
       }
     },
-    "You keep" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Te quedas con"
-          }
-        }
-      }
-    },
-    "You keep %@ after Stripe's fee." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Te quedas con %@ después de la tarifa de Stripe."
-          }
-        }
-      }
-    },
     "You rated them %lld of 5" : {
       "extractionState" : "manual",
       "localizations" : {

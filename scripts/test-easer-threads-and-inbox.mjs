@@ -217,6 +217,8 @@ async function call(handler, { method = 'GET', body = {}, query = {} } = {}) {
   const notEaserInbox = new Set([
     'identity_failed_owner', 'identity_verified_owner', 'identity_held_owner', 'easer_account_closure', 'easer_account_closure_cancelled',
     'scheduled_payment_owner_action', 'referral_reward_earned_owner',
+    // api/booking/_tips.js: the customer's tip receipt and the owner's tip alert sit beside the Easer push.
+    'customer_tip_receipt', 'tip_change_owner',
     'easer_waitlist', 'easer_waitlist_confirmation', 'easer_waitlist_owner_added', 'waitlist_invite', 'easer_phone_verification',
   ]);
   assert.ok(sentTypes.size > 40, `found ${sentTypes.size} Easer notification types`);

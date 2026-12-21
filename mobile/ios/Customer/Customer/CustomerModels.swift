@@ -590,6 +590,12 @@ struct TipQuote: Decodable {
     let alreadyTippedCents: Double?
     let reason: String?
     let minCents: Double
+    /// The amounts to offer, from the server; nothing is preselected.
+    let presetsCents: [Int]
+    /// The customer said "No thanks"; the card stops asking.
+    let declined: Bool
+    /// The server's one sentence about where the tip goes.
+    let sentence: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
@@ -599,6 +605,9 @@ struct TipQuote: Decodable {
         alreadyTippedCents = already?.number("amountCents")
         reason = c.string("reason")
         minCents = c.number("minCents") ?? 100
+        presetsCents = (try? c.decodeIfPresent([Int].self, forKey: DynamicKey("presetsCents"))) ?? [1000, 2000, 3000]
+        declined = c.bool("declined") ?? false
+        sentence = c.string("sentence")
     }
 }
 

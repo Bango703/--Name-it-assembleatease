@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
-import { expectedLiveMode, MAX_PAYMENT_CENTS } from './record-manual-payment.js';
+import { expectedLiveMode, isOtherPurposePaymentIntent, MAX_PAYMENT_CENTS } from './record-manual-payment.js';
 
 // Tap-to-Pay jobs are often reconciled after the workday. Keep the window wide
 // enough for next-day owner bookkeeping while still limiting suggestions to a
@@ -59,6 +59,8 @@ export function buildPaymentMatchCandidates({
       && Number.isFinite(createdSeconds)
       && (liveMode == null || intent?.livemode === liveMode)
       && (!metadataBookingId || metadataBookingId === bookingId)
+      // A tip, an Easer fee or pay funding is never a booking's payment.
+      && !isOtherPurposePaymentIntent(intent, bookingId)
       && charge
       && typeof charge === 'object'
       && charge.status === 'succeeded'
