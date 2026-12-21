@@ -5,7 +5,7 @@
 // The Easer is taken from the verified token, never the body, and an offer is
 // only ever read or written with easer_id = that Easer.
 
-import { requireActiveApprovedEaser, respondWithEaserAccessError } from '../_easer-access.js';
+import { requireJobOfferEaser, respondWithEaserAccessError } from '../_easer-access.js';
 import { loadBookingItems } from '../booking/_booking-items.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { isMissingTableError } from '../_promotions.js';
@@ -24,7 +24,9 @@ const BOOKING_FIELDS = 'id, ref, service, service_city, service_zip, date, time,
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'private, no-store');
-  const access = await requireActiveApprovedEaser(req);
+  // The same people quote invitations reach (findEligibleEasers): the agreement
+  // version is a reminder there, never a gate (owner rule, migrations 115/123).
+  const access = await requireJobOfferEaser(req);
   if (!access.ok) return respondWithEaserAccessError(res, access);
   const { sb, profile } = access;
   const easerId = profile.id;

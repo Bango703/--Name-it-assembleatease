@@ -205,13 +205,17 @@ export function planTipReversals(allocations = [], reverseTotalCents = 0) {
   return plan;
 }
 
-/** Everyone on the job, with whether each one can receive a transfer today. */
+/**
+ * Everyone on the job, with whether each one can receive a transfer today.
+ *
+ * Throws when the crew cannot be read. "No crew" would make the lead the only
+ * Easer and pay them a helper's share for good (the split is saved once), so
+ * nothing is split or sent until the read works: settleTip records the tip and
+ * reconciliation sends the shares later.
+ */
 export async function loadTipEasers(sb, booking) {
-  let crewRows = [];
-  try {
-    const crew = await loadCrew([booking.id], { sb });
-    crewRows = crew.get(booking.id) || [];
-  } catch { crewRows = []; }
+  const crew = await loadCrew([booking.id], { sb, strict: true });
+  const crewRows = crew.get(booking.id) || [];
   const easers = tipEasersForBooking(booking, crewRows);
   if (!easers.length) return [];
   const ids = easers.map(e => e.easerId);

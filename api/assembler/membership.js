@@ -2,9 +2,12 @@ import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import {
   authenticateBearerUser,
+  EASER_ACCESS_PROFILE_PROJECTION,
   isActiveApprovedEaserProfile,
+  isJobOfferEaserProfile,
   respondWithEaserAccessError,
 } from '../_easer-access.js';
+import { loadAgreementUpdateNotice } from '../_agreement-standing.js';
 import {
   hasEffectiveEaserMembership,
   isEaserMembershipEnabled,
@@ -27,7 +30,9 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: profile, error: profileError } = await sb
     .from('profiles')
-    .select('id, role, status, application_status, tier, identity_verified, contractor_agreement_signed_at, code_of_conduct_agreed_at, has_membership, membership_expires_at, stripe_customer_id, stripe_subscription_id')
+    // Everything isActiveApprovedEaserProfile reads (agreement version, fee,
+    // closure), plus the subscription columns.
+    .select(`${EASER_ACCESS_PROFILE_PROJECTION}, membership_expires_at, stripe_customer_id, stripe_subscription_id`)
     .eq('id', authenticated.user.id)
     .maybeSingle();
 
@@ -40,6 +45,9 @@ export default async function handler(req, res) {
   }
 
   const enabled = isEaserMembershipEnabled();
+  // A current agreement is required here; the prior version counts until 30
+  // days after the Easer is emailed the update (api/_agreement-standing.js).
+  const agreementNotice = { noticeSentAt: await loadAgreementUpdateNotice(sb, profile.id) };
   const legacySubscriptionActive = profile.has_membership === true && Boolean(profile.stripe_subscription_id);
 
   if (action === 'status') {
@@ -47,7 +55,7 @@ export default async function handler(req, res) {
       enabled,
       active: legacySubscriptionActive,
       benefitsActive: hasEffectiveEaserMembership(profile),
-      canSubscribe: enabled && isActiveApprovedEaserProfile(profile),
+      canSubscribe: enabled && isActiveApprovedEaserProfile(profile, agreementNotice),
       expiresAt: legacySubscriptionActive ? profile.membership_expires_at || null : null,
     });
   }
@@ -64,8 +72,14 @@ export default async function handler(req, res) {
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
   if (action === 'subscribe') {
-    if (!isActiveApprovedEaserProfile(profile)) {
-      return res.status(403).json({ error: 'An active, approved Easer account is required.' });
+    if (!isActiveApprovedEaserProfile(profile, agreementNotice)) {
+      // Approved for work in every other way: the agreement is the reason.
+      const agreementOnly = isJobOfferEaserProfile(profile);
+      return res.status(403).json({
+        error: agreementOnly
+          ? 'Sign the updated contractor agreement to join the membership.'
+          : 'An active, approved Easer account is required.',
+      });
     }
     if (legacySubscriptionActive) {
       return res.status(409).json({ error: 'An active subscription already exists.' });

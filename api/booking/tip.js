@@ -98,14 +98,26 @@ export default async function handler(req, res) {
   const stripeKey = process.env.STRIPE_SECRET_KEY;
   const stripe = stripeKey ? new Stripe(stripeKey) : null;
 
-  const easers = await loadTipEasers(sb, booking);
-  const lead = easers[0] || { firstName: 'your pro', canReceive: false };
+  // Who shares the tip decides the sentence and the split. If the crew cannot be
+  // read, nothing new is offered or charged; confirm and fail still ask Stripe
+  // about an attempt already made (settleTip waits to split until it can read).
+  let easers;
+  try {
+    easers = await loadTipEasers(sb, booking);
+  } catch (err) {
+    console.error('[tip] crew read failed:', err?.message || err);
+    if (action !== 'confirm' && action !== 'fail') {
+      return res.status(503).json({ error: TIP_CUSTOMER_MESSAGES.notReady, code: 'TIP_EASERS_UNREADABLE' });
+    }
+    easers = null;
+  }
+  const lead = easers?.[0] || { firstName: 'your pro', canReceive: false };
   const easerFirstName = lead.firstName;
   // Offered when the lead can receive a transfer. A helper who cannot yet has
   // their share wait for them (./_tips.js); it never moves to anyone else.
   const canReceive = Boolean(stripe) && lead.canReceive === true;
-  const sentence = tipDestinationSentence(easers);
-  const crew = easers.length > 1;
+  const sentence = easers ? tipDestinationSentence(easers) : null;
+  const crew = Boolean(easers && easers.length > 1);
 
   // The open or settled tip for this booking (one per booking; failed rows are history).
   let { data: existing } = await sb

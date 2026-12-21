@@ -11,7 +11,7 @@ function fn(name) {
   assert.ok(end > match.index, `${name} has a top-level closing brace`);
   return dashboard.slice(match.index, end + '\n  }'.length);
 }
-const names = ['esc', 'readinessChip', 'easerOfferPresentation', 'renderOnboardingReadinessPanel', 'loadEaserOnboardingReadiness'];
+const names = ['esc', 'readinessChip', 'agreementStandingCell', 'easerOfferPresentation', 'renderOnboardingReadinessPanel', 'loadEaserOnboardingReadiness'];
 const serial = dashboard.match(/  var easerReadinessRequest = 0;/)?.[0];
 assert.ok(serial, 'The loader request sequence is initialized');
 const panelId = 'asm-onboarding-readiness-panel';
@@ -224,5 +224,34 @@ const noChip = harness();
 noChip.elements.delete(chipId);
 assert.doesNotThrow(() => noChip.context.renderOnboardingReadinessPanel(payload()));
 assert.match(noChip.panel().innerHTML, />Complete</);
+
+// Agreement 2026-12-20 (api/_agreement-standing.js): the owner reads the
+// server's standing as given, and the only notice is the owner's button.
+{
+  const windowed = harness();
+  windowed.context.renderOnboardingReadinessPanel(payload({
+    agreementCurrent: false, agreementInStanding: true, agreementStanding: 'window', accountStatus: 'active',
+    agreementNoticeSentAt: null, agreementStandingLabel: 'Signed 2026-10-18; the update has not been emailed yet',
+  }));
+  const html = windowed.panel().innerHTML;
+  assert.match(html, /Signed 2026-10-18; the update has not been emailed yet/);
+  assert.match(html, /sendAgreementUpdateNotice\(currentAssemblerDetailId,this\)">Email the agreement update</);
+  // Once emailed: when it went out and the due date, and no button to send it again.
+  const emailed = harness();
+  emailed.context.renderOnboardingReadinessPanel(payload({
+    agreementCurrent: false, agreementInStanding: true, agreementStanding: 'window', accountStatus: 'active',
+    agreementNoticeSentAt: '2026-12-22T16:00:00.000Z',
+    agreementStandingLabel: 'Signed 2026-10-18; emailed the update on December 22, 2026; due by January 21, 2027',
+  }));
+  assert.match(emailed.panel().innerHTML, /emailed the update on December 22, 2026; due by January 21, 2027/);
+  assert.doesNotMatch(emailed.panel().innerHTML, /Email the agreement update/, 'one email per Easer: the button is gone once it went out');
+  const current = harness();
+  current.context.renderOnboardingReadinessPanel(payload({ agreementCurrent: true, accountStatus: 'active' }));
+  assert.doesNotMatch(current.panel().innerHTML, /Email the agreement update/, 'no button once the current version is signed');
+  const applicant = harness();
+  applicant.context.renderOnboardingReadinessPanel(payload({ agreementCurrent: false, agreementStanding: 'outdated', accountStatus: 'pending', agreementStandingLabel: 'Signed 2026-08-28; the update is not signed' }));
+  assert.doesNotMatch(applicant.panel().innerHTML, /Email the agreement update/, 'the button is for active or paused Easers');
+  assert.match(applicant.panel().innerHTML, />NO<\/span> <span[^>]*>Signed 2026-08-28; the update is not signed</);
+}
 
 console.log('Owner readiness display: PASS (offline setup, real blockers, escaping, unverified proof, separate payout/tax, read failures, request/person/container races)');

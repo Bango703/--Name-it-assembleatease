@@ -12755,6 +12755,42 @@ window.intelQuick = intelQuick;
     }
   });
 
+  // The server's agreement standing (api/_agreement-standing.js), rendered as
+  // given: signed the current version, the prior one (not emailed yet, or
+  // inside the 30 days after the email, with the date it went out), or not
+  // signed. The email goes only when the owner presses the button, once: after
+  // it is sent the label says when, and the button is gone.
+  function agreementStandingCell(r) {
+    if (r.agreementCurrent) return readinessChip(true);
+    var label = r.agreementStandingLabel ? esc(r.agreementStandingLabel) : '';
+    var cell = r.agreementStanding === 'window'
+      ? '<span style="display:inline-block;background:#fef3c7;color:#92400e;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px">' + label + '</span>'
+      : readinessChip(false) + (label ? ' <span style="font-size:0.75rem;color:var(--muted)">' + label + '</span>' : '');
+    if (r.contractorAgreementAccepted && !r.agreementNoticeSentAt && (r.accountStatus === 'active' || r.accountStatus === 'suspended')) {
+      cell += ' <button type="button" class="btn btn-sm" style="font-size:0.72rem;padding:2px 10px" onclick="sendAgreementUpdateNotice(currentAssemblerDetailId,this)">Email the agreement update</button>';
+    }
+    return cell;
+  }
+  async function sendAgreementUpdateNotice(id, button) {
+    if (!id || !confirm('Email this Easer the updated contractor agreement? They are asked to review and sign it.')) return;
+    button.disabled = true;
+    button.textContent = 'Sending...';
+    try {
+      var r = await fetch('/api/assembler/update', { method: 'POST', headers: headers(), body: JSON.stringify({ assemblerId: id, action: 'agreement_update_notice' }) });
+      var data = await r.json().catch(function() { return {}; });
+      if (!r.ok || data.error) throw new Error(data.error || 'The agreement update email did not send. Try again.');
+      toast(data.warning || (data.alreadySent ? 'This Easer was already emailed the agreement update.' : 'Agreement update emailed.'), data.warning ? 'error' : 'success');
+      button.textContent = 'Emailed';
+      // The panel then shows the date it went out and the due date, from the server.
+      if (currentAssemblerDetailId === id) loadEaserOnboardingReadiness(id);
+    } catch (err) {
+      toast(err.message || 'The agreement update email did not send. Try again.', 'error');
+      button.disabled = false;
+      button.textContent = 'Email the agreement update';
+    }
+  }
+  window.sendAgreementUpdateNotice = sendAgreementUpdateNotice;
+
   function readinessChip(ok) {
     return ok
       ? '<span style="display:inline-block;background:#d1fae5;color:#065f46;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px">YES</span>'
@@ -12794,7 +12830,7 @@ window.intelQuick = intelQuick;
     var rows = [
       ['Application Submitted', readinessChip(!!r.applicationSubmitted)],
       ['Contractor Agreement Accepted', readinessChip(!!r.contractorAgreementAccepted)],
-      ['Current Agreement Accepted', readinessChip(!!r.agreementCurrent)],
+      ['Current Agreement Accepted', agreementStandingCell(r)],
       ['Agreement Version', r.agreementVersion ? esc(r.agreementVersion) : '<span style="color:var(--red)">Missing</span>'],
       // These four gate dispatch and manual assignment exactly as hard as the ones
       // above, but were absent from this panel. An Easer failing any of them is

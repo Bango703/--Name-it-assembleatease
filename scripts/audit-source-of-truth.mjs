@@ -237,7 +237,7 @@ function linesMatching(file, re) {
   const standardFee = (sot.match(/NON_MEMBER:\s*([\d.]+)/) || [])[1];
   const agreementPath = join(ROOT, 'assembler/contractor-agreement.html');
   const agreement = readFileSync(agreementPath, 'utf8').replace(/<style[\s\S]*?<\/style>/gi, ' ');
-  const version = (readFileSync(join(ROOT, 'api/_assembler-onboarding.js'), 'utf8')
+  const version = (readFileSync(join(ROOT, 'api/_agreement-standing.js'), 'utf8')
     .match(/CONTRACTOR_AGREEMENT_VERSION = '([^']+)'/) || [])[1];
 
   if (standardFee) {
@@ -247,7 +247,7 @@ function linesMatching(file, re) {
       statesFee && statesShare
         ? `agreement ${version} states ${standardFee}% / ${100 - Number(standardFee)}%, matching getPlatformFeePct() — no re-acceptance owed`
         : `agreement ${version} does NOT state the live ${standardFee}%/${100 - Number(standardFee)}% split. Easers are working under terms that no longer match what they are paid — publish a new CONTRACTOR_AGREEMENT_VERSION and require re-acceptance.`,
-      ['assembler/contractor-agreement.html', 'api/_assembler-onboarding.js']);
+      ['assembler/contractor-agreement.html', 'api/_agreement-standing.js']);
   }
 }
 

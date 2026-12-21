@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as crypto from 'node:crypto';
 import { writeFinancialAudit } from '../api/_financial-audit.js';
-import { CREW_ROLE, CREW_PAYOUT_STATUS } from '../api/booking/_crew.js';
+import { CREW_ROLE, CREW_PAYOUT_STATUS, loadCrew as realLoadCrew } from '../api/booking/_crew.js';
 import { esc, buildStatusEmail } from '../api/_email.js';
 import { easerTipView, summarizeEaserTipViews, EASER_TIP_TAX_SENTENCE } from '../api/assembler/_easer-tips.js';
 import {
@@ -54,6 +54,8 @@ function createDb({ tables = {}, missingTables = [], legacyTipStatusCheck = fals
   const cmp = (a, b) => (typeof a === 'number' && typeof b === 'number' ? a - b : (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0));
   // Tables whose writes fail (a short database outage), e.g. new Set(['booking_tip_transfers']).
   const failWrites = new Set();
+  // Tables whose next N reads fail (a statement timeout), e.g. failReads.set('booking_crew', 2).
+  const failReads = new Map();
   function builder(table) {
     const st = { op: 'select', filters: [], orders: [], limit: null, single: null, payload: null, returning: false, conflict: null };
     const q = {
@@ -82,6 +84,10 @@ function createDb({ tables = {}, missingTables = [], legacyTipStatusCheck = fals
     function run() {
       if (missingTables.includes(table)) {
         return { data: null, error: { code: 'PGRST205', message: `Could not find the table 'public.${table}' in the schema cache` } };
+      }
+      if (st.op === 'select' && (failReads.get(table) || 0) > 0) {
+        failReads.set(table, failReads.get(table) - 1);
+        return { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } };
       }
       if (st.op !== 'select' && failWrites.has(table)) {
         return { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } };
@@ -130,7 +136,7 @@ function createDb({ tables = {}, missingTables = [], legacyTipStatusCheck = fals
     }
     return q;
   }
-  return { db, log, failWrites, from: t => builder(t) };
+  return { db, log, failWrites, failReads, from: t => builder(t) };
 }
 
 // ── A fake Stripe that remembers every call ─────────────────────────────────
@@ -267,18 +273,22 @@ const exportNames = source => [...source.matchAll(/^export (?:const|function|asy
 
 const sent = { emails: [], pushes: [], activity: [] };
 const connect = new Map(); // easerId -> getAssemblerConnectAccount answer
+// The crew loader the tip module sees: a plain reader by default; case 23 swaps
+// in the real api/booking/_crew.js loader to prove how a failed read behaves.
+const plainLoadCrew = async (ids, { sb }) => {
+  const { data } = await sb.from('booking_crew').select('*').in('booking_id', ids);
+  const map = new Map(ids.map(id => [id, []]));
+  (data || []).filter(r => !r.removed_at).forEach(r => map.get(r.booking_id).push(r));
+  return map;
+};
+let crewLoader = plainLoadCrew;
 const tipsSource = read('api/booking/_tips.js');
 const tipsDeps = {
   randomBytes: crypto.randomBytes,
   randomUUID: crypto.randomUUID,
   writeFinancialAudit,
   getAssemblerConnectAccount: async (_sb, id) => connect.get(id) || { ok: false, reason: 'missing-connect-account' },
-  loadCrew: async (ids, { sb }) => {
-    const { data } = await sb.from('booking_crew').select('*').in('booking_id', ids);
-    const map = new Map(ids.map(id => [id, []]));
-    (data || []).filter(r => !r.removed_at).forEach(r => map.get(r.booking_id).push(r));
-    return map;
-  },
+  loadCrew: (...args) => crewLoader(...args),
   CREW_ROLE,
   CREW_PAYOUT_STATUS,
   logActivity: async (_sb, entry) => { sent.activity.push(entry); return { ok: true }; },
@@ -1056,6 +1066,53 @@ await check('21. each Easer is told what this refund takes from them, never thei
 
 await check('22. the Easers\' tax sentence promises no form', async () => {
   assert.equal(EASER_TIP_TAX_SENTENCE, 'Tips are yours in full and count as your income.');
+});
+
+// Review finding TIP-SPLIT-CREW-READ-FAILURE-PAYS-LEAD: the real crew loader
+// used to answer a failed read with "no crew", the split was saved as the
+// lead's alone, and the helper's share went to the lead for good.
+await check('23. a crew that cannot be read splits nothing and pays nobody until it can', async () => {
+  crewLoader = realLoadCrew;
+  try {
+    const w = freshWorld({ crew: true });
+    await call(tipRoute, { body: { ...link, action: 'send', amountCents: 2000 } });
+    w.stripe.pay(tipRow(w).stripe_payment_intent_id);
+    // Both reads at confirm fail: the route's own and the one at settlement.
+    w.db.failReads.set('booking_crew', 2);
+    const confirm = await call(tipRoute, { body: { ...link, action: 'confirm' } });
+    assert.equal(confirm.statusCode, 200, 'the customer\'s paid tip is recorded');
+    assert.equal(tipRow(w).status, 'succeeded');
+    assert.deepEqual((w.db.db.booking_tip_transfers || []).map(r => [r.easer_id, r.amount_cents, r.share_basis]), [], 'no split is saved from a failed read');
+    assert.deepEqual(w.stripe.transferLog.map(t => [t.destination, t.amount]), [], 'nobody is paid from a failed read');
+    assert.equal(confirm.body.sentence, null, 'no sentence about who gets it while the crew is unknown');
+    assert.ok(w.db.db.financial_event_audit.some(r => r.event_type === 'tip_transfer_error'), 'the owner trail records the unsent shares');
+
+    // Reconciliation reads the crew and splits it by pay.
+    const healed = await T.reconcileTip({ sb: w.db, stripe: w.stripe, tip: tipRow(w), now: Date.now() + 3600e3 });
+    assert.deepEqual(healed.findings, []);
+    assert.deepEqual(w.db.db.booking_tip_transfers.map(r => [r.easer_id, r.amount_cents, r.share_basis]),
+      [[LEAD, 1200, 'pay_share'], [HELPER, 800, 'pay_share']]);
+    assert.deepEqual(w.stripe.transferLog.map(t => [t.destination, t.amount]), [['acct_lead', 1200], ['acct_helper', 800]]);
+
+    // No tip is offered or started while who shares it is unknown.
+    const q = freshWorld({ crew: true });
+    q.db.failReads.set('booking_crew', 1);
+    const quote = await call(tipRoute, { body: { ...link, action: 'quote' } });
+    assert.equal(quote.statusCode, 503, 'no tip is offered while who shares it is unknown');
+    assert.equal(quote.body.error, 'We could not start your tip just now. Try again in a minute.');
+    q.db.failReads.set('booking_crew', 1);
+    const send = await call(tipRoute, { body: { ...link, action: 'send', amountCents: 2000 } });
+    assert.equal(send.statusCode, 503);
+    assert.equal(q.stripe.calls.filter(c => c.api === 'paymentIntents.create').length, 0, 'nothing is charged');
+    assert.equal((await call(tipRoute, { body: { ...link, action: 'quote' } })).body.crew, true, 'the next read works');
+
+    // A database without booking_crew has no crew: the lead's alone, as before.
+    const solo = freshWorld({ missingTables: ['booking_crew'] });
+    await paidTip(solo, 1500);
+    assert.deepEqual(solo.stripe.transferLog.map(t => [t.destination, t.amount]), [['acct_lead', 1500]]);
+  } finally {
+    crewLoader = plainLoadCrew;
+  }
 });
 
 if (reviewFailures.length) {
