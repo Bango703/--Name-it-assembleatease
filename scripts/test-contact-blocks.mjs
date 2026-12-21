@@ -36,6 +36,7 @@ import { prepareNotification, settleNotification } from '../api/_notification-po
 import { createContactBlocksHandler } from '../api/owner/contact-blocks.js';
 import { createQuoteLeadHandler } from '../api/booking/quote-lead.js';
 import { handleInbound } from '../api/cron/partner-inbox.js';
+import { assessAndRecordIntakeRisk, intakeRiskEnabled, riskSummaryLine } from '../api/_intake-risk.js';
 import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
 
 const root = new URL('..', import.meta.url);
@@ -313,6 +314,9 @@ await check('contact form: a blocked sender opens no case, gets no email, reache
     createOperationCase: async (_sb, input) => { calls.cases.push(input); return { id: 'case-1', case_ref: input.caseRef, status: 'open' }; },
     isMissingOperationCasesError: operationCases.isMissingOperationCasesError,
     operationCasePublicStatus: operationCases.operationCasePublicStatus,
+    // The intake check runs for real, with DNS answered offline.
+    assessAndRecordIntakeRisk: (sb, input, options) => assessAndRecordIntakeRisk(sb, input, { ...options, resolveMx: async () => [{ exchange: 'mx.example.com', priority: 10 }] }),
+    intakeRiskEnabled, riskSummaryLine,
   });
   const req = (email) => ({ method: 'POST', headers: { 'x-forwarded-for': '1.2.3.4' }, body: { name: 'Joseph Barnes', email, subject: 'AI phone answering', message: 'Never miss a call again with our AI receptionist.' } });
 
@@ -428,6 +432,33 @@ await check('every door checks before it writes; booking and payment are not gat
     assert.doesNotMatch(read(vital), /_contact-blocks/, `${vital} is not gated`);
   }
   assert.doesNotMatch(read('api/_waitlist-core.js'), /_contact-blocks/, 'the owner waitlist add is not gated');
+});
+
+await check('only the owner API adds a block: no other file inserts into contact_blocks or calls addContactBlock', () => {
+  const files = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) { if (name !== 'migrations') walk(full); continue; }
+      if (/\.(m?js)$/.test(name)) files.push(full);
+    }
+  };
+  walk(fileURLToPath(new URL('api/', root)));
+  const rel = (f) => f.replace(/\\/g, '/').split('/api/').slice(1).join('/api/');
+  const callers = [];
+  const inserters = [];
+  for (const file of files) {
+    const s = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const name = `api/${rel(file)}`;
+    if (/\baddContactBlock\s*\(/.test(s) && name !== 'api/_contact-blocks.js') callers.push(name);
+    if (/from\(\s*(?:['"]contact_blocks['"]|CONTACT_BLOCKS_TABLE)\s*\)[\s\S]{0,200}?\.(insert|upsert|update)\(/.test(s)) inserters.push(name);
+  }
+  assert.deepEqual(callers, ['api/owner/contact-blocks.js'], 'addContactBlock is called only by the owner API');
+  assert.deepEqual(inserters, ['api/_contact-blocks.js'], 'contact_blocks is written only inside the module the owner API calls');
+  assert.match(read('api/owner/contact-blocks.js'), /verifyOwner|requireOwner/, 'the owner API needs the owner');
+  for (const agent of ['api/_ai-assist.js', 'api/_ai-agent.js', 'api/_ai-research.js', 'api/_ai-assist-runner.js', 'api/_intake-risk.js']) {
+    assert.doesNotMatch(read(agent), /addContactBlock|removeContactBlock|from\(['"]contact_blocks['"]\)|CONTACT_BLOCKS_TABLE/, `${agent} never writes the block list`);
+  }
 });
 
 await check('a blocked send is named, not mislabelled: retries stop, case updates say blocked, broadcasts skip', () => {

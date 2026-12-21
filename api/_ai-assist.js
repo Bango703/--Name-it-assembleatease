@@ -6,6 +6,7 @@ import { formatAppointmentDate } from './booking/_appt-date.js';
 import { findCustomerLanguageViolations, findJustifyingCopy } from './_customer-language.js';
 import { operationCaseTypeLabel, operationCaseOwnerStatusLabel } from './_operation-cases.js';
 import { INTAKE_ITEMS_NOTE, INTAKE_SYSTEM_LINES } from './_ai-intake-validation.js';
+import { spamCloseProof } from './_intake-risk.js';
 
 /** A case description without the lines our own intake writes into every case. */
 export function callerWords(description) {
@@ -452,8 +453,12 @@ const fromUs = (e) => Boolean(e) && (e.actor_type === 'owner' || (e.actor_type =
  * AI for closing.
  *   events:       its operations_case_events, oldest first
  *   earlierCases: other cases (any status) to find the one this duplicates
+ *   risk, ownerSpamBefore: the intake check and the owner's earlier verdicts
+ *                 (api/_intake-risk.js caseSpamContext). "spam" is proven only
+ *                 by them (spamCloseProof), never by the source of the case or
+ *                 by the model's word.
  */
-export function caseCloseCandidate({ operationCase, booking = null, events = [], earlierCases = [], now = Date.now() }) {
+export function caseCloseCandidate({ operationCase, booking = null, events = [], earlierCases = [], now = Date.now(), risk = null, ownerSpamBefore = false }) {
   const blockers = [];
   const c = operationCase || {};
   if (!ACTIVE_CASE.has(c.status)) blockers.push('The case is not open.');
@@ -477,6 +482,9 @@ export function caseCloseCandidate({ operationCase, booking = null, events = [],
     const at = ms(o.created_at);
     if (at === null || created === null || at >= created) return false;
     if (c.booking_id) return o.booking_id === c.booking_id;
+    // Without a booking, the earlier case must still be open: a closed twin
+    // was settled before this one arrived, so this one is a new request.
+    if (!ACTIVE_CASE.has(o.status)) return false;
     const samePerson = (c.customer_email && o.customer_email === c.customer_email) || (c.customer_phone && o.customer_phone === c.customer_phone);
     return Boolean(samePerson) && created - at <= DUPLICATE_WINDOW_MS;
   });
@@ -493,10 +501,12 @@ export function caseCloseCandidate({ operationCase, booking = null, events = [],
       && !events.some((e) => fromPerson(e) && ms(e.created_at) > ms(lastUpdate.created_at))) {
     reasons.push('answered');
   }
+  let spamProof = null;
   if (!c.booking_id && SPAM_SOURCES.has(c.source) && c.created_by_type !== 'owner' && ['support', 'account'].includes(c.case_type)) {
-    reasons.push('spam');
+    spamProof = spamCloseProof({ risk, ownerSpamBefore });
+    if (spamProof.proven) reasons.push('spam');
   }
-  return { reasons, blockers, duplicateOf: earlier ? (earlier.case_ref || earlier.id) : null };
+  return { reasons, blockers, duplicateOf: earlier ? (earlier.case_ref || earlier.id) : null, spamProof };
 }
 
 // The AI's half of closing a case is api/_ai-agent.js (researchCase): it looks

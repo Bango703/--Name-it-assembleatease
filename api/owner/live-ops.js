@@ -29,6 +29,7 @@ import {
 } from './_active-jobs.js';
 import { BOOKING_STAGE } from '../booking/_booking-stage.js';
 import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
+import { buildLeadQueue } from '../_lead-queue.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -214,6 +215,85 @@ export function collapseFailureAttempts(rows = []) {
   return [...incidents.values()].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
 }
 
+const EMPTY_LANES = () => ({ needs_you: [], agent_working: [], waiting_customer: [], held: [], likely_booked: [] });
+
+/**
+ * The Leads board as Live Ops ships it: the queue's lanes, with each count the
+ * length of its lane. Nothing is re-filtered here. A queue that could not be
+ * built comes back empty with complete: false, never as a confirmed zero.
+ */
+export function leadBoardPayload(queue) {
+  if (!queue) {
+    const lanes = EMPTY_LANES();
+    return {
+      generatedAt: null,
+      complete: false,
+      unavailable: [],
+      migration145: null,
+      supportHours: null,
+      laneOrder: Object.keys(lanes),
+      laneLabels: {},
+      lanes,
+      counts: { needs_you: 0, agent_working: 0, waiting_customer: 0, held: 0, likely_booked: 0, overdue: 0, hinted: 0, total: 0 },
+      overdueKeys: [],
+      hintedKeys: [],
+    };
+  }
+  const lanes = { ...EMPTY_LANES(), ...queue.lanes };
+  const counts = Object.fromEntries(Object.entries(lanes).map(([lane, list]) => [lane, list.length]));
+  const overdueKeys = Object.values(lanes).flat().filter(lead => lead.overdue && lead.pages).map(lead => lead.key);
+  counts.overdue = overdueKeys.length;
+  // Requests that keep their lane and their deadline but carry an "Already
+  // booked?" hint. Likely booked holds only the exact matches, never these.
+  const hintedKeys = Object.values(lanes).flat().filter(lead => lead.hint).map(lead => lead.key);
+  counts.hinted = hintedKeys.length;
+  counts.total = Object.values(lanes).reduce((sum, list) => sum + list.length, 0);
+  return {
+    generatedAt: queue.generatedAt,
+    complete: queue.complete !== false,
+    unavailable: queue.unavailable || [],
+    migration145: queue.migration145 || null,
+    supportHours: queue.supportHours || null,
+    laneOrder: queue.laneOrder || Object.keys(lanes),
+    laneLabels: queue.laneLabels || {},
+    lanes,
+    counts,
+    overdueKeys,
+    hintedKeys,
+  };
+}
+
+/**
+ * Needs you now carries ONE row for the Leads board, not a second copy of its
+ * Needs you lane (review, 2026-12-19: every request was listed twice, one list
+ * above the other, in two wordings). The row's number is that lane's length,
+ * the same list the board's "Needs you" chip counts, and it opens the board.
+ * It is raised only when a request in the lane is owed a reply: a started
+ * quote alone is optional outreach and is never urgent work.
+ */
+export function leadNeedsYouAlert(leadBoard) {
+  const lane = leadBoard?.lanes?.needs_you || [];
+  const owed = lane.filter(lead => lead.pages);
+  if (!owed.length) return null;
+  const overdue = Array.isArray(leadBoard.overdueKeys) ? leadBoard.overdueKeys.length : 0;
+  const n = lane.length;
+  // The lane's requests that may already be booked: each still needs a look.
+  const hintKeys = lane.filter(lead => lead.hint).map(lead => lead.key);
+  // A board with a source that was not read is a floor, as its chip says.
+  const floor = leadBoard.complete === false ? 'At least ' : '';
+  return {
+    type: 'lead_needs_reply',
+    severity: overdue ? 'high' : 'medium',
+    ref: '',
+    bookingId: '',
+    leadKeys: lane.map(lead => lead.key),
+    hintKeys,
+    message: `${floor}${n} ${n === 1 ? 'request needs' : 'requests need'} you on the Leads board${overdue ? `, ${floor ? 'at least ' : ''}${overdue} overdue` : ''}.`
+      + (hintKeys.length ? ` ${hintKeys.length} may already be booked.` : ''),
+    action: 'open_leads',
+  };
+}
+
 export default async function handler(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
@@ -227,6 +307,10 @@ export default async function handler(req, res) {
   // Carries every column the shared booking stage reads (BOOKING_STAGE_FIELDS;
   // test-booking-stage fails if one is missing).
   const bookingProjection = 'id, ref, is_test_booking, service, source, status, payment_status, payment_method_type, payment_collected, amount_charged, refund_amount, payout_status, payout_review_status, assembler_due, pipeline_stage, customer_name, customer_email, customer_phone, date, time, return_visit_required, return_visit_date, return_visit_time, return_visit_completed_at, return_visit_completed_scope, return_visit_remaining_scope, address, service_zip, service_city, assembler_id, assembler_name, assembler_tier, assigned_at, assembler_accepted_at, checked_in_at, en_route_at, job_started_at, completed_at, authorization_capture_before, payment_authorized_at, created_at, dispatch_offered_at, dispatch_status, dispatch_paused, needs_manual_dispatch, total_price, tax_amount, assemblecash_redeemed_cents, gift_card_applied_cents, review_reward_discount_cents, deposit_amount, stripe_payment_method_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, confirmed_by, quote_amount_cents, quote_sent_at, quote_expires_at, quote_approval_started_at, financial_operation_key, financial_operation_type, financial_operation_started_at, cancellation_reconciliation_required_at, cancellation_reconciliation_reason, financial_reconciliation_required_at, financial_reconciliation_reason, damage_review_status, damage_claim_opened_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_amount_cents, stripe_dispute_reason, stripe_dispute_opened_at, stripe_dispute_updated_at';
+  // Every request owed a reply. api/_lead-queue.js decides membership, state
+  // and deadline; this page only ships its lists. Read alongside the rest.
+  const leadQueuePromise = buildLeadQueue(sb, { now })
+    .then(queue => ({ queue }), error => ({ error }));
   const [bookingsRes, financialHoldsRes, easersRes, activeOffersRes, runtimeErrorsRes, failedNotificationsRes, cronErrorsRes, damageReportsRes, customerThreadRes, pausedPayoutsRes] = await Promise.all([
     sb.from('bookings')
       .select(bookingProjection)
@@ -318,6 +402,11 @@ export default async function handler(req, res) {
     ['damage reports', damageReportsRes.error],
     ['paused Easer payouts', pausedPayoutsRes.error],
   ].filter(([, error]) => error);
+
+  const leadResult = await leadQueuePromise;
+  const leadBoard = leadBoardPayload(leadResult.queue);
+  if (leadResult.error) optionalErrors.push(['requests waiting for a reply', leadResult.error]);
+  (leadBoard.unavailable || []).forEach(({ source, reason }) => optionalErrors.push([`requests waiting for a reply (${source})`, reason]));
 
   const bookingMap = new Map();
   [...(bookingsRes.data || []), ...(financialHoldsRes.data || [])]
@@ -891,14 +980,11 @@ export default async function handler(req, res) {
     enRouteAt: b.en_route_at || null,
   }));
 
-  quoteNeedsPricing.forEach(b => alerts.push({
-    type: 'quote_needs_pricing',
-    severity: 'medium',
-    ref: b.ref,
-    bookingId: b.id,
-    message: `${b.ref} — quote request has a saved card and needs owner pricing`,
-    action: 'review_timeline',
-  }));
+  // ── Requests owed a reply (the Leads board) ─────────────────────
+  // One row that opens the board; the board lists the requests. Held,
+  // likely-booked and started-quote-only lanes raise nothing here.
+  const leadsAlert = leadNeedsYouAlert(leadBoard);
+  if (leadsAlert) alerts.push(leadsAlert);
 
   quoteAwaitingApproval.forEach(b => {
     const expired = !b.quote_expires_at || Date.parse(b.quote_expires_at) <= now_ts;
@@ -1041,6 +1127,10 @@ export default async function handler(req, res) {
       totalActive: activeJobs.length,
       pendingPayment: pendingPayment.length,
       quoteNeedsPricing: quoteNeedsPricing.length,
+      // Leads board counts: each is the length of the lane shipped in `leads`.
+      leadsNeedYou: leadBoard.counts.needs_you,
+      leadsOverdue: leadBoard.counts.overdue,
+      leadsTotal: leadBoard.counts.total,
       quoteAwaitingApproval: quoteAwaitingApproval.length,
       quoteAuthorizationPending: quoteAuthorizationPending.length,
       scheduledPaymentPending: scheduledPaymentPending.length,
@@ -1093,6 +1183,7 @@ export default async function handler(req, res) {
     scheduledPaymentPending,
     pendingOther,
     paymentStateMismatches,
+    leads: leadBoard,
     todaySchedule: todayAll,
     onlineEasers: onlineEasers.map(e => ({
       ...e,

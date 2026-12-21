@@ -5,6 +5,7 @@ import { describeBookingStage, BOOKING_STAGE_FIELDS } from '../booking/_booking-
 import Stripe from 'stripe';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { computeShortfallCents, loadEaserPayInStripe, money, readPlatformBalance } from '../_easer-pay-in-stripe.js';
+import { buildLeadQueue, householdHintLine } from '../_lead-queue.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -90,6 +91,9 @@ export default async function handler(req, res) {
 
     const revDisplay = revenueYesterday > 0 ? `$${(revenueYesterday / 100).toFixed(2)}` : '$0.00';
 
+    // Requests owed a reply: the same queue as the Leads board and the alarms.
+    const leadQueue = await buildLeadQueue(sb, { now }).catch(error => ({ error }));
+
     const html = buildDailySummaryEmail({
       date: yesterdayLabel,
       newBookings: newBookings || [],
@@ -101,6 +105,7 @@ export default async function handler(req, res) {
       revenue: revDisplay,
       owed,
       owedTotalCents,
+      leads: dailyLeadSummary(leadQueue),
       easerPayInStripe,
     });
 
@@ -135,6 +140,90 @@ export function notConfirmedByStage(rows = []) {
 }
 
 /**
+ * The daily lines for requests owed a reply, from api/_lead-queue.js. Every
+ * number is the length of a queue lane. A queue that could not be read says
+ * so instead of showing zero.
+ */
+export function dailyLeadSummary(queue, { topCount = 5 } = {}) {
+  if (!queue || queue.error || !queue.lanes) {
+    const reason = queue?.error?.message || (queue?.error ? String(queue.error) : 'no result');
+    return { readable: false, reason, counts: null, top: [], likelyBooked: [], incomplete: [], migrationNote: null };
+  }
+  const lanes = queue.lanes;
+  const counts = {
+    needsYou: (lanes.needs_you || []).length,
+    agentWorking: (lanes.agent_working || []).length,
+    waitingCustomer: (lanes.waiting_customer || []).length,
+    held: (lanes.held || []).length,
+    likelyBooked: (lanes.likely_booked || []).length,
+  };
+  counts.overdue = [...(lanes.needs_you || []), ...(lanes.agent_working || [])].filter(lead => lead.overdue && lead.pages).length;
+  // Requests still owed a reply that carry an "Already booked?" hint. They stay
+  // in Needs you; Likely booked holds only the same customer's same job.
+  counts.hinted = (lanes.needs_you || []).filter(lead => lead.hint).length;
+  const row = lead => ({
+    ref: lead.ref || '',
+    source: lead.sourceLabel || '',
+    who: lead.customer?.displayName || '',
+    item: lead.item || '',
+    due: lead.dueLabel || '',
+    overdue: Boolean(lead.overdue),
+    bookingRef: lead.household?.booking?.ref || '',
+    // Only a contact-form or phone case has a close (lead.close); a started
+    // quote or an unfinished booking has nothing to close.
+    closable: Boolean(lead.close),
+    hint: householdHintLine(lead.hint),
+  });
+  return {
+    readable: true,
+    reason: null,
+    counts,
+    top: (lanes.needs_you || []).slice(0, topCount).map(row),
+    likelyBooked: (lanes.likely_booked || []).slice(0, topCount).map(row),
+    incomplete: (queue.unavailable || []).map(u => u.source),
+    migrationNote: queue.migration145?.note || null,
+  };
+}
+
+export function leadSummaryHtml(leads) {
+  if (!leads) return '';
+  const box = inner => `
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:14px"><tr><td style="padding:14px 18px">
+      <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#1a1a1a">Requests waiting for a reply</p>
+      ${inner}
+    </td></tr></table>`;
+  if (!leads.readable) {
+    return box(`<p style="margin:0;font-size:13px;color:#b91c1c">Could not be read: ${esc(leads.reason || 'unknown reason')}. Check the Leads board.</p>`);
+  }
+  const c = leads.counts;
+  const line = (label, value, color = '#1a1a1a') => `<tr>
+          <td style="padding:2px 0;color:#71717a;width:50%">${label}</td>
+          <td style="padding:2px 0;font-weight:600;color:${color}">${value}</td>
+        </tr>`;
+  const rows = leads.top.map(r => `<tr>
+          <td style="padding:3px 0">${esc(r.ref)} &bull; ${esc(r.source)}${r.who ? ' &bull; ' + esc(r.who) : ''}${r.item ? ' &bull; ' + esc(r.item) : ''}${r.hint ? `<div style="font-size:12px;color:#b45309">${esc(r.hint)}</div>` : ''}</td>
+          <td style="padding:3px 0;text-align:right;font-weight:600;color:${r.overdue ? '#b91c1c' : '#1a1a1a'}">${r.due ? (r.overdue ? 'Overdue, was due ' : 'Due ') + esc(r.due) : ''}</td>
+        </tr>`).join('');
+  const booked = leads.likelyBooked.map(r => `<tr>
+          <td style="padding:3px 0" colspan="2">${esc(r.ref)}${r.who ? ' &bull; ' + esc(r.who) : ''} &bull; booked as ${esc(r.bookingRef)} &bull; ${r.closable ? 'close it on the Leads board' : 'nothing to close'}</td>
+        </tr>`).join('');
+  return box(`
+      <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px">
+        ${line('Needs your reply', c.needsYou, c.needsYou ? '#9a3412' : '#1a1a1a')}
+        ${c.hinted ? line('Of those, may already be booked', c.hinted, '#b45309') : ''}
+        ${line('Overdue', c.overdue, c.overdue ? '#b91c1c' : '#1a1a1a')}
+        ${c.agentWorking ? line('Agent drafting', c.agentWorking) : ''}
+        ${line('Waiting on the customer', c.waitingCustomer)}
+        ${c.held ? line('Held for review', c.held) : ''}
+        ${c.likelyBooked ? line('Booked by the same customer', c.likelyBooked) : ''}
+      </table>
+      ${rows ? `<table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;margin-top:8px">${rows}</table>` : ''}
+      ${booked ? `<p style="margin:8px 0 2px;font-size:12px;color:#71717a">Booked by the same customer. No reply needed.</p><table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px">${booked}</table>` : ''}
+      ${leads.incomplete.length ? `<p style="margin:8px 0 0;font-size:12px;color:#b91c1c">Could not read: ${esc(leads.incomplete.join(', '))}. These numbers may be low.</p>` : ''}
+      ${leads.migrationNote ? `<p style="margin:8px 0 0;font-size:12px;color:#71717a">${esc(leads.migrationNote)}</p>` : ''}`);
+}
+
+/**
  * Stripe Connect payouts leave by themselves; what the owner needs to know is
  * whether Stripe has the money for them. The numbers come from
  * api/_easer-pay-in-stripe.js. Null when Connect is off or nothing waits.
@@ -162,7 +251,7 @@ export async function easerPayInStripeLine(sb, { stripe = null, now } = {}) {
   }
 }
 
-function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null }) {
+function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null, leads = null }) {
   const bookingRows = newBookings.length
     ? newBookings.map(b => `
       <tr>
@@ -236,6 +325,8 @@ function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCo
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff7ed;border:1px solid #fdba74;border-radius:6px;margin-bottom:14px"><tr><td style="padding:10px 16px">
       <p style="margin:0;font-size:12px;color:#9a3412">${esc(easerPayInStripe)}</p>
     </td></tr></table>` : ''}
+
+    ${leadSummaryHtml(leads)}
 
     <!-- Status row -->
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px"><tr><td style="padding:14px 18px">

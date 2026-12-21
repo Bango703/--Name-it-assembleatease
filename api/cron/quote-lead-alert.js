@@ -4,6 +4,7 @@ import { logCron } from './_cron-logger.js';
 import { recordOperationalEvents } from '../_observability.js';
 import { QUOTE_LEAD_SOURCE } from '../booking/quote-lead.js';
 import { WAIT_LEAD_SOURCE } from '../booking/_wait-lead.js';
+import { buildLeadQueue, householdHintLine, LEAD_SOURCES, STARTED_QUOTE_QUIET_HOURS } from '../_lead-queue.js';
 
 /**
  * Daily: custom quotes that were started and never sent.
@@ -17,15 +18,39 @@ import { WAIT_LEAD_SOURCE } from '../booking/_wait-lead.js';
  * Owner, 2026-12-20: a customer asked to wait while booking is a lead too
  * (api/booking/_wait-lead.js). Someone who waited and never booked is listed
  * in the same email, in its own table.
+ *
+ * Which leads count is decided by api/_lead-queue.js (the same queue as the
+ * Leads board): its startedQuotesToTell list, started quotes and waits alike.
+ * A lead the same customer has since booked (the same email or phone, the
+ * same job) is not in it; one that may already be booked by the household is,
+ * with its "Already booked?" line. Names are first name and last initial, as
+ * on the board.
  */
 export const ALERTED_EVENT = 'quote_lead_alerted';
-const QUIET_HOURS = 2;
+const MAX_PER_EMAIL = 50;
+export const QUIET_HOURS = STARTED_QUOTE_QUIET_HOURS;
+
+/** The email row for one queue lead (the shape buildQuoteLeadEmail reads). */
+export function startedQuoteEmailRow(lead) {
+  return {
+    id: lead.marketRequestId,
+    source: lead.source === LEAD_SOURCES.BOOKING_WAIT ? WAIT_LEAD_SOURCE : QUOTE_LEAD_SOURCE,
+    customer_name: lead.customer?.displayName || '',
+    customer_email: lead.contact?.email || '',
+    customer_phone: lead.contact?.phone || '',
+    requested_service: lead.item || '',
+    details: lead.detail || '',
+    city: lead.city || '',
+    zip_code: lead.zip || '',
+    hint: householdHintLine(lead.hint),
+  };
+}
 
 function leadRows(leads) {
   return leads.map((l) => `<tr>
     <td style="padding:8px 10px;border-bottom:1px solid #e4e4e7"><strong>${esc(l.customer_name || 'Name not given')}</strong><br>
       <a href="mailto:${esc(l.customer_email)}?subject=${encodeURIComponent('Your AssembleAtEase quote')}" style="color:#00BFFF;font-size:13px">${esc(l.customer_email)}</a>${l.customer_phone ? `<br><span style="font-size:13px">${esc(l.customer_phone)}</span>` : ''}</td>
-    <td style="padding:8px 10px;border-bottom:1px solid #e4e4e7;font-size:13px">${esc(l.requested_service || 'Custom quote')}${l.details ? `<br><span style="color:#71717a">${esc(String(l.details).slice(0, 200))}</span>` : ''}</td>
+    <td style="padding:8px 10px;border-bottom:1px solid #e4e4e7;font-size:13px">${esc(l.requested_service || 'Custom quote')}${l.details ? `<br><span style="color:#71717a">${esc(String(l.details).slice(0, 200))}</span>` : ''}${l.hint ? `<br><span style="color:#b45309">${esc(l.hint)}. Check it on the Leads board.</span>` : ''}</td>
     <td style="padding:8px 10px;border-bottom:1px solid #e4e4e7;font-size:13px">${esc([l.city, l.zip_code].filter(Boolean).join(' '))}</td>
   </tr>`).join('');
 }
@@ -60,21 +85,22 @@ export function buildQuoteLeadEmail(leads) {
   </div>`;
 }
 
-export function createQuoteLeadAlert({ getSb = getSupabase, send = (message) => sendEmail(message), log = logCron, record = recordOperationalEvents, now = () => Date.now() } = {}) {
+export function createQuoteLeadAlert({ getSb = getSupabase, send = (message) => sendEmail(message), log = logCron, record = recordOperationalEvents, now = () => Date.now(), loadQueue = (sb, at) => buildLeadQueue(sb, { now: new Date(at) }) } = {}) {
   return async function handler(req, res) {
     const cronSecret = process.env.CRON_SECRET;
     if (!cronSecret || req.headers.authorization !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
     const startedAt = now();
     try {
       const sb = getSb();
-      const quietBefore = new Date(now() - QUIET_HOURS * 3600 * 1000).toISOString();
-      const { data: leads, error } = await sb.from('market_requests')
-        .select('id, source, customer_name, customer_email, customer_phone, requested_service, details, city, zip_code, created_at')
-        .in('source', [QUOTE_LEAD_SOURCE, WAIT_LEAD_SOURCE]).eq('status', 'new').lt('created_at', quietBefore)
-        .order('created_at', { ascending: true }).limit(50);
-      if (error) throw error;
-      const ids = (leads || []).map((l) => String(l.id));
-      let fresh = leads || [];
+      const queue = await loadQueue(sb, now());
+      const startedUnread = (queue.unavailable || []).find((u) => u.source === 'started quotes');
+      if (startedUnread) throw new Error(`started quotes could not be read: ${startedUnread.reason}`);
+      const leads = (queue.startedQuotesToTell || [])
+        .filter((lead) => lead.marketRequestId != null)
+        .slice(0, MAX_PER_EMAIL)
+        .map(startedQuoteEmailRow);
+      const ids = leads.map((l) => String(l.id));
+      let fresh = leads;
       if (ids.length) {
         const { data: told } = await sb.from('operational_events').select('reason_detail').eq('event_type', ALERTED_EVENT).in('reason_detail', ids);
         const toldIds = new Set((told || []).map((r) => r.reason_detail));

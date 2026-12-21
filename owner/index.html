@@ -30,6 +30,8 @@
   <script src="/assets/js/image-upload.js" defer></script>
   <script src="/assets/js/job-duration.js" defer></script>
   <script src="/owner/assets/console-frame.js"></script>
+  <!-- Leads board on Live Ops. Not deferred: Live Ops can render before deferred scripts run. -->
+  <script src="/owner/assets/leads.js"></script>
   <script src="/owner/assets/cases.js" defer></script>
   <script src="/owner/assets/voice-calls.js" defer></script>
   <script src="/owner/assets/acquisition.js" defer></script>
@@ -44,6 +46,7 @@
   <link rel="stylesheet" href="/owner/assets/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/owner/assets/owner.css" />
   <link rel="stylesheet" href="/owner/assets/website-photos.css" />
+  <link rel="stylesheet" href="/owner/assets/leads.css" />
   <link rel="stylesheet" href="/owner/assets/console.css" />
 <style>
 /* Easer prices in the quote window (owner, 2026-11-13). Dashboard tokens only. */
@@ -200,6 +203,20 @@
 
         <!-- Main grid -->
         <div class="content-grid">
+
+          <!-- Leads: every request owed a reply, in the lanes api/_lead-queue.js
+               decides (Live Ops payload "leads"). owner/assets/leads.js draws
+               them; the browser never filters or counts for itself. -->
+          <div class="ops-panel c-span-2" id="ops-leads-panel">
+            <div class="ops-panel-header">
+              <div class="ops-panel-title">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                Leads
+              </div>
+              <div class="lead-chips" id="ops-leads-chips"></div>
+            </div>
+            <div id="ops-leads">&mdash;</div>
+          </div>
 
           <!-- Unassigned -->
           <div class="ops-panel c-span-2" id="ops-actions-panel">
@@ -9239,12 +9256,20 @@ window.intelQuick = intelQuick;
     // a broken pipe outranks a busy one. Never allowed to break the render.
     try { renderSelfDiagnosed(d); } catch (e) { /* diagnostics must not blank Live Ops */ }
     try { renderTrustSignals(d); } catch (e) { /* diagnostics must not blank Live Ops */ }
+    // Leads board: the server's lanes, drawn as sent (owner/assets/leads.js).
+    try {
+      if (window.OwnerLeads) window.OwnerLeads.render(d.leads, { relativeAge: relativeAge });
+    } catch (e) {
+      console.error('Leads board render failed:', e);
+      var leadsEl = document.getElementById('ops-leads');
+      if (leadsEl) leadsEl.innerHTML = '<div class="c-note c-note--bad" role="status">The Leads board could not be drawn. This is not a count of zero. Refresh to try again.</div>';
+    }
 
     // Needs you now: every alert the server raised, one row each with its fix.
     // The count above is the length of this list, never a separate figure.
     var alertsEl = document.getElementById('ops-alerts-bar');
     var alerts = d.alerts || [];
-    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', allow_bank_pulls:'Allow bank pulls', verify_bank_pulls:'Enter deposits' };
+    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', allow_bank_pulls:'Allow bank pulls', verify_bank_pulls:'Enter deposits', open_case:'Open case', open_leads:'Open Leads' };
     var severityKind = { critical: 'bad', high: 'bad', medium: 'warn', low: 'info' };
     var severityLabel = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
     var alertRows = alerts.map(function(a) {
@@ -9252,10 +9277,13 @@ window.intelQuick = intelQuick;
       var safeAction = actionLabels[a.action] ? a.action : '';
       var safeBookingId = /^[0-9a-f-]{36}$/i.test(String(a.bookingId || '')) ? a.bookingId : '';
       var safeEaserId = /^[0-9a-f-]{36}$/i.test(String(a.easerId || '')) ? a.easerId : '';
+      var safeCaseId = /^[0-9a-f-]{36}$/i.test(String(a.caseId || '')) ? a.caseId : '';
       // The job-texts alert carries the Easer, not the booking: the fix is
-      // sending that person the opt-in, which is what clears the alert.
-      var actionArg = safeAction === 'enable_job_texts' ? safeEaserId : safeBookingId;
+      // sending that person the opt-in, which is what clears the alert. A
+      // request waiting for a reply that is a case opens the case.
+      var actionArg = safeAction === 'enable_job_texts' ? safeEaserId : (safeAction === 'open_case' ? safeCaseId : safeBookingId);
       if (safeAction === 'enable_job_texts' && !safeEaserId) safeAction = '';
+      if (safeAction === 'open_case' && !safeCaseId) safeAction = '';
       var safeSeverity = ['critical','high','medium','low'].includes(String(a.severity || '').toLowerCase())
         ? String(a.severity).toLowerCase()
         : 'medium';
@@ -9432,6 +9460,8 @@ window.intelQuick = intelQuick;
   // Bookings waiting on the owner, in the groups the cards and tabs name. Every
   // group is a list the server sent (api/owner/live-ops.js); a count is a
   // group's length, so the card, the tab and the rows cannot disagree.
+  // A quote waiting for its price is on the Leads board (owner/assets/leads.js),
+  // not here: one request, one place, one label.
   var lastOpsData = null;
   var opsActionTab = 'all';
   var OPS_ACTION_TABS = [
@@ -9451,7 +9481,6 @@ window.intelQuick = intelQuick;
         _ownerColor: item.stripe_payment_intent_id ? '#d97706' : '#dc2626',
       });
     })
-      .concat((d.quoteNeedsPricing || []).map(function(item){ return Object.assign({}, item, { _ownerLabel:'Quote Needs Pricing', _ownerDescription:'Set the server-controlled price and send it for customer approval.', _ownerColor:'#d97706' }); }))
       .concat((d.quoteAwaitingApproval || []).map(function(item){ return Object.assign({}, item, { _ownerLabel:'Quote Awaiting Customer', _ownerDescription:'No payment has been captured. Review expiry and customer response.', _ownerColor:'#7c3aed' }); }))
       .concat((d.quoteAuthorizationPending || []).map(function(item){ return Object.assign({}, item, { _ownerLabel:'Authorization Needs Review', _ownerDescription:'Reconcile Stripe before changing status or dispatching.', _ownerColor:'#dc2626' }); }))
       .concat((d.pendingOther || []).map(function(item){ return Object.assign({}, item, { _ownerLabel:'Unknown Payment State', _ownerDescription:'Review payment truth before any operational action.', _ownerColor:'#dc2626' }); }));
@@ -9572,6 +9601,20 @@ window.intelQuick = intelQuick;
       } catch (e) {
         toast('The opt-in email could not be sent.', 'error');
       }
+      return;
+    }
+    if (action === 'open_leads') {
+      // Needs you now carries one row for the Leads board; the board lists the requests.
+      window.OwnerFrame.reveal(document.getElementById('ops-leads-panel'));
+      return;
+    }
+    if (action === 'open_case') {
+      // A contact-form or phone request on the Leads board.
+      var caseId = bookingId;
+      if (!/^[0-9a-f-]{36}$/i.test(String(caseId || ''))) { toast('No case is attached to this request.', 'error'); return; }
+      if (window.OwnerCases && typeof window.OwnerCases.open === 'function') window.OwnerCases.open(caseId);
+      var casesNav = document.querySelector('.sidebar-nav [data-view="cases"]');
+      if (casesNav) casesNav.click();
       return;
     }
     if (action === 'approve_easer_pay_topup') {

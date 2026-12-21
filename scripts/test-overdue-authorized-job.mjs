@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const src = await readFile(new URL('../api/owner/live-ops.js', import.meta.url), 'utf8');
-const block = src.slice(src.indexOf('// ── Overdue authorized job'), src.indexOf("quoteNeedsPricing.forEach"));
+const block = src.slice(src.indexOf('// ── Overdue authorized job'), src.indexOf("// ── Requests owed a reply (the Leads board)"));
 assert.ok(block.length > 500, 'the overdue-authorized-job alert must exist');
 
 // ── The two named conditions ────────────────────────────────────────────────
@@ -48,7 +48,7 @@ assert.equal(authorizedPaymentStillOpen({ payment_status: 'offline_recorded' }),
   'an offline booking has no hold to lose');
 
 // The job-only alert must exist, and must not claim money is at risk.
-const jobOnly = src.slice(src.indexOf("// PAST_APPOINTMENT_NOT_COMPLETE on its own"), src.indexOf("quoteNeedsPricing.forEach"));
+const jobOnly = src.slice(src.indexOf("// PAST_APPOINTMENT_NOT_COMPLETE on its own"), src.indexOf("// ── Requests owed a reply (the Leads board)"));
 assert.ok(jobOnly.includes("type: 'past_appointment_not_complete'"), 'the job-only alert must exist');
 assert.match(jobOnly, /!authorizedPaymentStillOpen\(b\)/,
   'it must be the complement, so one booking never raises both');
