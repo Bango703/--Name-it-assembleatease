@@ -2751,6 +2751,17 @@
         }
       }
     },
+    "Your $10 thank-you code" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu código de agradecimiento de $10"
+          }
+        }
+      }
+    },
     "Your account" : {
       "extractionState" : "manual",
       "localizations" : {

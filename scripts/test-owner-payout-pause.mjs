@@ -325,7 +325,9 @@ console.log('PASS owner screen: grounds and outcomes from the server, owner-only
   const done = { ...BOOKING, customer_email: 'shauna@example.com', is_test_booking: false, return_visit_required: false };
   assert.equal(canSendPostjobMessage(done, open), true);
   assert.equal(canSendPostjobMessage({ ...done, payout_paused_at: PAUSED.payout_paused_at }, open), false, 'no review request while the payout is paused');
-  for (const cron of ['api/cron/review-request.js', 'api/cron/followup.js', 'api/_notification-retry-eligibility.js']) {
+  // The automatic review ask reads its bookings through api/_review-asks.js
+  // (planReviewAsks), shared by the cron and the owner's due list.
+  for (const cron of ['api/_review-asks.js', 'api/cron/followup.js', 'api/_notification-retry-eligibility.js']) {
     assert.match(read(cron), /POSTJOB_GATE_FIELDS/, `${cron} selects the fields the gate reads`);
   }
   const ops = read('api/owner/live-ops.js');

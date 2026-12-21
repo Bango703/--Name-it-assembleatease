@@ -11,6 +11,7 @@ import { sendPushToUser } from '../_push.js';
 import { sendSms } from '../_sms.js';
 import { isMissingTableError } from '../_promotions.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
+import { rankingOrder } from '../_reviews-truth.js';
 import {
   QUOTE_OFFER_STATUS,
   QUOTE_OFFER_RESPONSE_HOURS,
@@ -99,13 +100,13 @@ export async function loadQuoteOffersForOwner(sb, bookingId) {
 
 /**
  * Invite the Easers who could be offered this job and have not been asked yet.
- * Highest rated and most experienced first, at most QUOTE_OFFER_MAX_INVITES in
+ * Ranked the way dispatch ranks them, at most QUOTE_OFFER_MAX_INVITES in
  * all. Returns {invited, message} where message says why nobody was asked.
  */
 /**
  * The Easers the owner can still ask on this quote: eligible for the job
- * (findEligibleEasers, the dispatch rule) and not asked yet, best rated and
- * most experienced first. The owner's dashboard lists exactly these.
+ * (findEligibleEasers, the dispatch rule) and not asked yet, ranked the way
+ * dispatch ranks them (rankingOrder: Bayesian rating, then experience). The owner's dashboard lists exactly these.
  * @returns {Promise<{easers: object[], asked: number, room: number, message: string|null}>}
  */
 export async function listAskableEasers(sb, booking) {
@@ -117,7 +118,9 @@ export async function listAskableEasers(sb, booking) {
   const room = Math.max(0, QUOTE_OFFER_MAX_INVITES - asked.size);
   const easers = (found.easers || [])
     .filter(easer => !asked.has(easer.id))
-    .sort((a, b) => (Number(b.rating || 0) - Number(a.rating || 0)) || (Number(b.completed_jobs || 0) - Number(a.completed_jobs || 0)));
+    // The order dispatch ranks by (api/_reviews-truth.js): an unrated Easer is
+    // not asked after a badly reviewed one.
+    .sort(rankingOrder);
   let message = null;
   if (!found.easers.length) message = found.message || 'No Easer can be offered this job.';
   else if (room <= 0) message = `${QUOTE_OFFER_MAX_INVITES} Easers have already been asked on this quote.`;

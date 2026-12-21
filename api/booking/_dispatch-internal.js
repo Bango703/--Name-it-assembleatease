@@ -14,6 +14,7 @@ import { automaticRoundRefusal, loadDispatchAreaSwitches } from '../_dispatch-ar
 import { loadEaserStrikes } from '../_easer-reliability.js';
 import { loadDemoEaserIds, withoutDemoEasers } from '../_demo-accounts.js';
 import { loadWorkPreferences, easerTakesBooking, loadTravelRadii } from '../_easer-work-preferences.js';
+import { dispatchRatingPoints } from '../_reviews-truth.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -253,8 +254,10 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
     // Nearer Easers first (0-75; the same ZIP scores the full 75 it always did).
     score += proximityScore(e._distanceMiles);
 
-    // Rating bonus (0–75)
-    if (e.rating) score += Math.round(Number(e.rating) * 15);
+    // Rating bonus (0–75): a Bayesian average (api/_reviews-truth.js), so an
+    // Easer with no reviews ranks like a 4.5 and one review cannot swing it
+    // far. Before 2026-12-20 no reviews scored 0 and a 1-star average 15.
+    score += dispatchRatingPoints(e);
 
     // Experience bonus (0–50)
     score += Math.min(50, (e.completed_jobs || 0) * 2);
@@ -643,7 +646,7 @@ export async function findEligibleEasers(sb, booking, { excludeEaserId = null } 
   // ── Easer eligibility query ───────────────────────────────────────────────
   const { data: easers } = await sb
     .from('profiles')
-    .select('id, full_name, email, phone, sms_consent_at, sms_opted_out_at, city, zip, status, application_status, tier, rating, completed_jobs, has_membership, is_available, identity_verified, contractor_agreement_signed_at, contractor_agreement_version, code_of_conduct_agreed_at, application_fee_paid, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status, application_decision_key, last_assigned_at, acceptance_rate, active_jobs_today, last_dispatch_declined_at, stripe_connect_account_id, stripe_connect_onboarding_complete, stripe_connect_charges_enabled, stripe_connect_payouts_enabled, profile_photo_requested_at')
+    .select('id, full_name, email, phone, sms_consent_at, sms_opted_out_at, city, zip, status, application_status, tier, rating, review_count, completed_jobs, has_membership, is_available, identity_verified, contractor_agreement_signed_at, contractor_agreement_version, code_of_conduct_agreed_at, application_fee_paid, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status, application_decision_key, last_assigned_at, acceptance_rate, active_jobs_today, last_dispatch_declined_at, stripe_connect_account_id, stripe_connect_onboarding_complete, stripe_connect_charges_enabled, stripe_connect_payouts_enabled, profile_photo_requested_at')
     .eq('role', 'assembler')
     .eq('status', 'active')
     .eq('identity_verified', true)

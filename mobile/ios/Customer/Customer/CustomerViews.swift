@@ -317,7 +317,8 @@ struct BookingDetailView: View {
                         ChangeOrderCard(order: order) { await load() }
                     }
                     if detail.canReview || detail.myRating != nil {
-                        RatingCard(ref: detail.ref, proName: detail.proFirstName, canReview: detail.canReview, given: detail.myRating) {
+                        RatingCard(ref: detail.ref, proName: detail.proFirstName, canReview: detail.canReview, given: detail.myRating,
+                                   rewardCode: detail.reviewRewardCode, rewardTerms: detail.reviewRewardTerms) {
                             await load()
                         }
                     }
@@ -561,6 +562,10 @@ struct BookingDetailView: View {
                         if detail.proVerified { Label("ID verified", systemImage: "checkmark.seal") }
                     }
                     .font(.caption).foregroundStyle(.secondary)
+                    // The server's disclosure under any rating it shows.
+                    if detail.proRating != nil, let note = detail.proRatingNote {
+                        Text(verbatim: note).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -773,6 +778,9 @@ private struct RatingCard: View {
     let proName: String?
     let canReview: Bool
     let given: Int?
+    /// The thank-you code and its terms, from the server once the review is saved.
+    let rewardCode: String?
+    let rewardTerms: String?
     let done: () async -> Void
     @EnvironmentObject private var store: CustomerStore
     @Environment(\.requestReview) private var requestReview
@@ -787,6 +795,20 @@ private struct RatingCard: View {
             if let given, !canReview {
                 Text("You rated \(who)").font(.subheadline.weight(.semibold))
                 starRow(value: given, editable: false)
+                if let rewardCode {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your $10 thank-you code").font(.subheadline.weight(.semibold))
+                        Text(verbatim: rewardCode)
+                            .font(.system(.title3, design: .monospaced).weight(.bold))
+                            .textSelection(.enabled)
+                        if let rewardTerms {
+                            Text(verbatim: rewardTerms).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Brand.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
             } else {
                 Text("How did \(who) do?").font(.headline)
                 starRow(value: stars, editable: true)

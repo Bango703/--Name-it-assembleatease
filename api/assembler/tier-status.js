@@ -1,5 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { authenticateBearerUser, respondWithEaserAccessError } from '../_easer-access.js';
+import { meetsTierRating, TIER_MIN_REVIEWS } from '../_reviews-truth.js';
 
 // GET /api/assembler/tier-status — the Easer's own tier + live progress toward the
 // next tier. Powers the "Pro Path" progress meter in the Easer app. Read-only,
@@ -26,7 +27,7 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: p, error } = await sb
     .from('profiles')
-    .select('role, tier, completed_jobs, rating, acceptance_rate, completion_rate')
+    .select('role, tier, completed_jobs, rating, review_count, acceptance_rate, completion_rate')
     .eq('id', auth.user.id)
     .maybeSingle();
   if (error || !p || p.role !== 'assembler') return res.status(403).json({ error: 'Easer access required' });
@@ -49,7 +50,9 @@ export default async function handler(req, res) {
       jobsRemaining: Math.max(0, gate.jobs - jobs),
       jobsPct: Math.min(100, Math.round((jobs / gate.jobs) * 100)),
       ratingNeed: gate.rating,
-      ratingMet: rating != null && rating >= gate.rating,
+      // The same rule as the tier engine (api/cron/tier-check.js).
+      ratingMet: meetsTierRating(p, gate.rating),
+      ratingText: ratingLine(p, gate.rating),
       acceptanceNeed: gate.acceptance,
       acceptanceMet: acceptance != null && acceptance >= gate.acceptance,
       completionNeed: gate.completion,
@@ -69,4 +72,13 @@ export default async function handler(req, res) {
     perks: TIER_PERKS[tier] || [],
     next,
   });
+}
+
+/** The Pro Path rating line, said by the server so the app cannot disagree. */
+export function ratingLine(profile, need) {
+  const reviews = Number(profile?.review_count || 0);
+  if (reviews < TIER_MIN_REVIEWS) {
+    return `Rating: counts from ${TIER_MIN_REVIEWS} reviews (${reviews} so far)`;
+  }
+  return `Rating: ${Number(profile.rating || 0).toFixed(1)} / ${Number(need).toFixed(1)} required`;
 }

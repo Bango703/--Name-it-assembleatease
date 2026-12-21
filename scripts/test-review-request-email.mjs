@@ -121,8 +121,12 @@ const url = 'https://www.assembleatease.com/review?ref=AAE-TEST1&email=customer%
 {
   const cron = await read('api/cron/review-request.js');
   const manual = await read('api/review-request.js');
-  const cols = cron.match(/const COLS_BASE = '([^']+)'/);
-  assert.ok(cols, 'the cron declares the columns it reads');
+  // The columns the automatic sender reads live with its eligibility rules in
+  // api/_review-asks.js (planReviewAsks), which the cron and the monitor share.
+  const asks = await read('api/_review-asks.js');
+  const cols = asks.match(/export const REVIEW_ASK_BOOKING_FIELDS = '([^']+)'/);
+  assert.ok(cols, 'the review-ask planner declares the columns it reads');
+  assert.match(cron, /planReviewAsks\(/, 'the cron sends what the planner says is due');
   for (const column of ['customer_name', 'service', 'completed_at', 'assembler_name', 'customer_email']) {
     assert.ok(cols[1].split(',').map(s => s.trim()).includes(column),
       `the automatic sender must select ${column}; without customer_name every request opened "Hi there"`);

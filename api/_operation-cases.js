@@ -34,6 +34,9 @@ export const OPERATION_CASE_SOURCES = Object.freeze({
   CONTACT_FORM: 'contact_form',
   BOOKING: 'booking',
   CUSTOMER_REPORT: 'customer_report',
+  // A 1-2 star review (api/_review-alerts.js). The database accepts it from
+  // migration 144; before that the case opens as customer_report.
+  CUSTOMER_REVIEW: 'customer_review',
   EASER_REPORT: 'easer_report',
   STRIPE: 'stripe',
   OWNER: 'owner',

@@ -3,6 +3,7 @@ import {
   authenticateBearerUser,
   respondWithEaserAccessError,
 } from '../_easer-access.js';
+import { countsTowardRating } from '../_reviews-truth.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -26,8 +27,11 @@ export default async function handler(req, res) {
   }
   if (!profile) return res.status(403).json({ error: 'Easer access required' });
 
+  // The reviews that count toward this Easer's rating, by the one rule
+  // (countsTowardRating: shown, finished job, not a test booking), so the list
+  // and the rating in the header can never disagree.
   const { data: bookings, error: bookingError } = await sb.from('bookings')
-    .select('id')
+    .select('id, status, is_test_booking')
     .eq('assembler_id', authenticated.user.id)
     .eq('status', 'completed');
   if (bookingError) {
@@ -37,11 +41,12 @@ export default async function handler(req, res) {
       code: 'REVIEWS_BOOKINGS_UNAVAILABLE',
     });
   }
-  const bookingIds = (bookings || []).map(booking => booking.id);
+  const bookingById = new Map((bookings || []).map(booking => [booking.id, booking]));
+  const bookingIds = [...bookingById.keys()];
   if (!bookingIds.length) return res.status(200).json({ reviews: [] });
 
   const { data: reviews, error: reviewError } = await sb.from('reviews')
-    .select('id, booking_id, customer_name, rating, body, created_at')
+    .select('id, booking_id, customer_name, rating, body, approved, created_at')
     .in('booking_id', bookingIds)
     .eq('approved', true)
     .order('created_at', { ascending: false });
@@ -53,8 +58,13 @@ export default async function handler(req, res) {
     });
   }
 
+  const counted = (reviews || []).filter(review => countsTowardRating({
+    ...review,
+    is_test: bookingById.get(review.booking_id)?.is_test_booking === true,
+    booking_status: bookingById.get(review.booking_id)?.status || null,
+  }));
   return res.status(200).json({
-    reviews: (reviews || []).map(review => ({
+    reviews: counted.map(review => ({
       id: review.id,
       rating: review.rating,
       comment: review.body || '',

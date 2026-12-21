@@ -10,6 +10,9 @@
 //   - the $1 minimum is checked before the review is posted;
 //   - a reload keeps the secure link (the address bar is cleared), so a
 //     customer who already reviewed lands on the tip, or on its outcome.
+//   - with the review flow (PR #561): the thank-you code shows on save, sits
+//     above the tip's outcome on the thank-you screen, and stays in view on
+//     a retry; a code promised by email is still promised after a tip.
 // Nothing leaves this machine: an unanswered /api/* call fails the test.
 import { test, expect } from '@playwright/test';
 
@@ -61,7 +64,7 @@ async function setUp(page, state) {
     const json = (status, payload) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(payload) });
     if (key === 'GET /api/config/public-key') return json(200, { publishableKey: 'pk_test_e2e' });
     if (key === 'POST /api/booking/track') return json(200, { booking: { service: 'Furniture Assembly', pro_first_name: 'Dana' } });
-    if (key === 'POST /api/review') { state.reviewed = true; return json(200, { ok: true }); }
+    if (key === 'POST /api/review') { state.reviewed = true; return json(200, state.reviewBody || { ok: true }); }
     if (key === 'POST /api/booking/tip') {
       const action = body?.action;
       if (!body?.ref || !body?.email || !body?.token) return json(400, { error: 'This tip link is incomplete.' });
@@ -153,6 +156,68 @@ test('a tip that did not start shows its outcome and can be tried again', async 
   await page.locator('#r-submit').click();
   await expect(page.locator('#tip-outcome')).toHaveText(/tip was sent to Dana/);
   expect(log.filter(e => e.key === 'POST /api/review')).toHaveLength(1);
+});
+
+// The review flow's thank-you code (PR #561) and the tip share one thank-you
+// screen: the code first, then the tip's outcome, then the optional public
+// reviews. A retry puts the form back, and the code goes back under the button.
+test('the thank-you code and the tip outcome share the thank-you screen; a retry keeps the code in view', async ({ page }) => {
+  const state = world({
+    sendStatus: 402,
+    sendBody: { error: 'The tip did not go through. Nothing was charged. Try again.', code: 'TIP_INTENT_FAILED' },
+    reviewBody: {
+      success: true,
+      reward: { code: 'AAE10-TIPE2E0001', expiresAt: '2027-12-21T18:00:00Z', terms: 'Use once on a future booking.', emailSent: true },
+      rewardPending: false,
+    },
+  });
+  const log = await setUp(page, state);
+  await page.goto(LINK);
+  await page.locator('#star-row button[data-val="5"]').click();
+  await page.locator('.tip-chip[data-amt="10"]').click();
+  await page.locator('#r-submit').click();
+
+  await expect(page.locator('#success-state')).toBeVisible();
+  await expect(page.locator('#review-reward-success-slot #review-reward')).toBeVisible();
+  await expect(page.locator('#review-reward-code')).toHaveText('AAE10-TIPE2E0001');
+  await expect(page.locator('#tip-outcome-text')).toHaveText('The tip did not go through. Nothing was charged. Try again.');
+  await expect(page.locator('#tip-retry')).toBeVisible();
+  const tops = await page.evaluate(() => ['review-reward', 'tip-outcome', 'review-elsewhere']
+    .map(id => document.getElementById(id).getBoundingClientRect().top));
+  expect(tops[0]).toBeLessThan(tops[1]);
+  expect(tops[1]).toBeLessThan(tops[2]);
+  await expect(page.locator('#google-review-link')).toHaveCount(1);
+  await expect(page.locator('#review-elsewhere #google-review-link')).toBeVisible();
+
+  state.sendStatus = 200;
+  await page.locator('#tip-retry').click();
+  await expect(page.locator('#form-state')).toBeVisible();
+  await expect(page.locator('#review-reward')).toBeVisible();
+  expect(await page.evaluate(() => document.getElementById('r-submit').nextElementSibling?.id)).toBe('review-reward');
+  await page.locator('.tip-chip[data-amt="10"]').click();
+  await page.locator('#r-submit').click();
+  await expect(page.locator('#r-submit')).toHaveText('Confirm $10.00 tip');
+  await page.locator('#r-submit').click();
+  await expect(page.locator('#tip-outcome-text')).toHaveText(/tip was sent to Dana/);
+  await expect(page.locator('#review-reward-success-slot #review-reward')).toBeVisible();
+  expect(log.filter(e => e.key === 'POST /api/review')).toHaveLength(1);
+});
+
+test('a code promised by email is still promised after the tip is sent', async ({ page }) => {
+  const state = world({ reviewBody: { success: true, reward: null, rewardPending: true } });
+  await setUp(page, state);
+  await page.goto(LINK);
+  await page.locator('#star-row button[data-val="5"]').click();
+  await page.locator('.tip-chip[data-amt="20"]').click();
+  await page.locator('#r-submit').click();
+  await expect(page.locator('#r-submit')).toHaveText('Confirm $20.00 tip');
+  await expect(page.locator('#review-reward-email-note')).toHaveText('We will email you the code.');
+  await page.locator('#r-submit').click();
+  await expect(page.locator('#success-state')).toBeVisible();
+  await expect(page.locator('#tip-outcome-text')).toHaveText(/Your \$20\.00 tip was sent to Dana\./);
+  await expect(page.locator('#review-reward-success-slot #review-reward')).toBeVisible();
+  await expect(page.locator('#review-reward-email-note')).toHaveText('We will email you the code.');
+  await expect(page.locator('#review-reward-code-line')).toBeHidden();
 });
 
 test('the $1 minimum is checked before the review is posted', async ({ page }) => {

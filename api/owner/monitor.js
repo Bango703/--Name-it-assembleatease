@@ -5,6 +5,8 @@ import { loadLedgerFirstFinanceRows, summarizeFinanceRows } from './_finance-led
 import { chicagoTodayIso, appointmentTimeZone, localCalendarDate } from '../booking/_appt-date.js';
 import { isOwnerManualOfflineBooking } from '../_owner-easer.js';
 import { buildOwnerJobContext } from './_monitor-jobs.js';
+import { loadReviews, summarizeRating, countsTowardRating } from '../_reviews-truth.js';
+import { planReviewAsks, reviewAskRow } from '../_review-asks.js';
 
 // How much of the conversation travels with each question. Enough that "draft
 // that email" or "why?" means something; capped so one long session cannot grow
@@ -57,13 +59,19 @@ export default async function handler(req, res) {
   const todayStr = chicagoTodayIso(now);
 
   // ── Pull all platform data ───────────────────────────────────────
-  const [bookingsRes, reviewsRes] = await Promise.all([
+  // Reviews and review requests are read through the same rules as everything
+  // else that counts them: _reviews-truth.js (shown, real, finished job) and
+  // _review-asks.js (the automatic sender's own eligibility).
+  const settle = promise => promise.then(data => ({ data, error: null }), error => ({ data: null, error }));
+  const [bookingsRes, reviewsRes, asksRes] = await Promise.all([
     sb.from('bookings').select('*').order('created_at', { ascending: false }),
-    sb.from('reviews').select('*').order('created_at', { ascending: false }),
+    settle(loadReviews(sb)),
+    settle(planReviewAsks(sb, { now: now.getTime() })),
   ]);
   const unavailableSources = [
     ['bookings', bookingsRes.error],
     ['reviews', reviewsRes.error],
+    ['review requests', asksRes.error],
   ].filter(([, error]) => error);
   if (unavailableSources.length) {
     console.error('Owner monitor source load failed:', unavailableSources
@@ -88,11 +96,11 @@ export default async function handler(req, res) {
   const allBookingRows = bookingsRes.data || [];
   const bookings = allBookingRows.filter(booking => booking.is_test_booking !== true);
   const testBookingCount = allBookingRows.length - bookings.length;
-  // Test-booking reviews are rehearsals; the shared rule leaves them out of every count.
-  const testBookingIds = new Set(bookings.filter(b => b.is_test_booking === true).map(b => b.id));
-  const reviews  = (reviewsRes.data || [])
-    .map(r => ({ ...r, is_test: testBookingIds.has(r.booking_id) }))
-    .filter(r => r.is_test !== true);
+  // Counted reviews only: shown, on a finished real job (countsTowardRating).
+  // Before 2026-12-20 this read the test flag from a list that had already
+  // dropped test bookings, so a test 1-star raised a permanent red alert.
+  const refById = new Map(bookings.map(b => [b.id, b.ref]));
+  const reviews = (reviewsRes.data || []).filter(countsTowardRating);
 
   // ── Compute platform health signals ─────────────────────────────
   const pending   = bookings.filter(b => b.status === 'pending');
@@ -133,8 +141,15 @@ export default async function handler(req, res) {
     && !['cancelled', 'declined'].includes(b.status)
   );
 
-  // Completed jobs with no review request sent
-  const needsReview = completed.filter(b => !b.review_requested_at && b.customer_email);
+  // Review requests due now, and the ones an open case is holding: the same
+  // list the automatic sender works from, so the number and its rows agree.
+  // Before 2026-12-20 this was "completed and never asked", which counted
+  // AAE-JMVJPSQXFJ, a booking under an open complaint the sender rightly held.
+  const reviewRequestsDue = (asksRes.data?.due || []).map(reviewAskRow);
+  const reviewRequestsHeld = (asksRes.data?.held || []).map(reviewAskRow);
+  // Asks the sender refused for good: never sent automatically again. Each row
+  // carries the reason; the owner's next step is Request Review on the booking.
+  const reviewRequestsNotSent = (asksRes.data?.notSent || []).map(reviewAskRow);
 
   // Finance metrics — use the same ledger-first model as /api/owner/revenue.
   let financeRows = [];
@@ -167,11 +182,10 @@ export default async function handler(req, res) {
   const prev7  = bookings.filter(b => b.created_at >= d14 && b.created_at < d7).length;
   const velocityTrend = prev7 === 0 ? null : Math.round(((last7 - prev7) / prev7) * 100);
 
-  // Review health
-  const avgRating = reviews.length
-    ? (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1)
-    : null;
-  const lowRatings = reviews.filter(r => r.rating <= 2);
+  // Review health, through the shared rating rule.
+  const ratingSummary = summarizeRating(reviews);
+  const avgRating = ratingSummary.average != null ? ratingSummary.average.toFixed(1) : null;
+  const lowRatings = reviews.filter(r => Number(r.rating) <= 2);
 
   // Today's schedule
   const todayJobs = today.map(b => ({
@@ -204,7 +218,8 @@ export default async function handler(req, res) {
       stalePendingRefs: stale.map(b => b.ref).join(', ') || 'none',
       missedJobsCount: missed.length,
       missedJobRefs: missed.map(b => b.ref + ' (' + operationalDate(b) + ')').join(', ') || 'none',
-      needsReviewCount: needsReview.length,
+      needsReviewCount: reviewRequestsDue.length,
+      needsReviewRefs: reviewRequestsDue.map(row => row.ref).join(', ') || 'none',
       pendingPayoutsDollars: (pendingPayouts / 100).toFixed(2),
       payablePayoutsDollars: (financeTotals.payablePayouts / 100).toFixed(2),
       connectPendingPayoutsDollars: (financeTotals.connectPendingPayouts / 100).toFixed(2),
@@ -241,10 +256,15 @@ export default async function handler(req, res) {
       velocityTrendPct: velocityTrend !== null ? (velocityTrend >= 0 ? '+' : '') + velocityTrend + '%' : 'Building baseline',
     },
     reviews: {
-      totalReviews: reviews.length,
+      totalReviews: ratingSummary.count,
       avgRating: avgRating || 'no reviews yet',
       lowRatingCount: lowRatings.length,
-      needsReviewRequestCount: needsReview.length,
+      lowRatingRefs: lowRatings.map(r => refById.get(r.booking_id) || 'unknown booking').join(', ') || 'none',
+      needsReviewRequestCount: reviewRequestsDue.length,
+      // The rows behind the count, for the dashboard (each opens its booking).
+      requestsDue: reviewRequestsDue,
+      requestsHeld: reviewRequestsHeld,
+      requestsNotSent: reviewRequestsNotSent,
     },
     todaySchedule: todayJobs,
     topServices: Object.entries(svcMap).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([s, c]) => s + ': ' + c + ' bookings'),

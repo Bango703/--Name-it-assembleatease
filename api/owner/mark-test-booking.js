@@ -2,6 +2,8 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { logActivity } from '../booking/_activity.js';
 import { isDemoEaser } from '../_demo-accounts.js';
+import { recalcEaserRating } from '../_reviews-truth.js';
+import { recordOperationalEvents } from '../_observability.js';
 
 /**
  * POST /api/owner/mark-test-booking — owner marks one booking as internal, or
@@ -30,6 +32,13 @@ import { isDemoEaser } from '../_demo-accounts.js';
  * remove settled revenue from the owner's own figures — the exact class of
  * silent inaccuracy the flag exists to prevent. Unmarking is always allowed:
  * putting a booking back into the business can only ever be corrective.
+ *
+ * THE EASER'S RATING
+ * A review on a test booking does not count toward the Easer's rating
+ * (api/_reviews-truth.js countsTowardRating), so flipping the flag moves the
+ * rating. It is recalculated here, before the owner is answered. A failed
+ * recalculation is recorded (rating_recalc_failed) and repaired by the daily
+ * review run (healEaserRatings).
  */
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -95,6 +104,28 @@ export default async function handler(req, res) {
     return res.status(409).json({ error: 'The booking changed before this could be saved. Reload and try again.' });
   }
 
+  let easerRating = null;
+  let ratingError = null;
+  if (booking.assembler_id) {
+    try {
+      easerRating = await recalcEaserRating(sb, booking.assembler_id);
+    } catch (recalcFailure) {
+      ratingError = recalcFailure?.message || 'reason unknown';
+      console.error('mark-test-booking rating recalc failed:', booking.ref, ratingError);
+      await recordOperationalEvents(sb, [{
+        event_type: 'rating_recalc_failed',
+        route: '/api/owner/mark-test-booking',
+        method: 'POST',
+        actor_role: 'owner',
+        stage: 'rating',
+        reason_code: 'rating_recalc_failed',
+        reason_detail: ratingError,
+        mutation_result: 'deferred_to_heal',
+        payload: { booking_id: bookingId, booking_ref: booking.ref, easer_id: booking.assembler_id },
+      }]).catch(() => {});
+    }
+  }
+
   await logActivity(sb, {
     bookingId,
     eventType: isTest ? 'booking_marked_test' : 'booking_marked_real',
@@ -103,7 +134,24 @@ export default async function handler(req, res) {
     description: isTest
       ? 'Marked as an internal test booking — excluded from business figures, still on the record'
       : 'Put back into the business — counted in every figure again',
+    metadata: booking.assembler_id ? { easerRating, ratingError } : null,
   }).catch(() => {});
 
-  return res.status(200).json({ ok: true, isTest, ref: updated.ref });
+  return res.status(200).json({
+    ok: true,
+    isTest,
+    ref: updated.ref,
+    easerRating,
+    ratingError,
+    ratingNote: ratingNote(easerRating, ratingError),
+  });
+}
+
+/** What the owner is told about the Easer's rating after the flip. */
+export function ratingNote(easerRating, ratingError) {
+  if (ratingError) return `The Easer's rating could not be recalculated: ${ratingError}. The daily review run recalculates it.`;
+  if (!easerRating) return null;
+  return easerRating.reviewCount
+    ? `The Easer's rating is now ${Number(easerRating.rating).toFixed(1)} from ${easerRating.reviewCount} review${easerRating.reviewCount === 1 ? '' : 's'}.`
+    : 'No reviews count toward the Easer\'s rating now.';
 }

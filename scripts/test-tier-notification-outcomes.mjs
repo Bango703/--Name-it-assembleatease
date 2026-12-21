@@ -5,6 +5,7 @@ import { ASSEMBLECASH } from '../api/_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from '../api/_source-of-truth.js';
 import { loadConfirmedNoShows, tallyConfirmedNoShows } from '../api/_easer-reliability.js';
 import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
+import { meetsTierRating } from '../api/_reviews-truth.js';
 
 // Real handler/eligibility code, isolated persistence and provider doubles.
 // No environment file, network, live database, or outbound message is used.
@@ -48,7 +49,7 @@ const profile = overrides => ({ id: 'easer-1', full_name: 'Casey Test', email: '
   tier: 'starter', completed_jobs: 4, rating: 4.9, identity_verified: true, acceptance_rate: 60,
   tier_grace_started_at: null, coaching_email_at: null, acceptance_alert_at: null, reliability_alert_count: 0, ...overrides });
 const source = (await readFile(new URL('../api/cron/tier-check.js', import.meta.url), 'utf8'))
-  .replace(/^import .*;\r?\n/gm, '').replace('export default async function', 'async function');
+  .replace(/^import .*;\r?\n/gm, '').replace('export default async function', 'async function').replace(/export function/g, 'function');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 process.env.CRON_SECRET = 'offline-tier-test';
 const confirmedNoShow = (i, easerId = 'easer-1') => ({ id: `log-${easerId}-${i}`, booking_id: `booking-${i}`, event_type: 'easer_cancelled', metadata: { easerId, kind: 'no_show', strikes: 3 } });
@@ -56,7 +57,7 @@ async function fixture(overrides = {}, noShows = 0, extraLogs = []) {
   const sb = database({ profiles: [profile(overrides)], activity_logs: [...Array.from({ length: noShows }, (_, i) => confirmedNoShow(i)), ...extraLogs] });
   const messages = [], logs = [];
   let outcome = { ok: false, error: 'provider rejected' }, beforeSend;
-  const deps = { getSupabase: () => sb, loadConfirmedNoShows, Date: Clock, console: { log() {}, error() {} }, esc: value => String(value || ''), EMAIL_SIGN_OFF_SLOT,
+  const deps = { getSupabase: () => sb, loadConfirmedNoShows, meetsTierRating, Date: Clock, console: { log() {}, error() {} }, esc: value => String(value || ''), EMAIL_SIGN_OFF_SLOT,
     ownerEmail: () => 'owner@example.com', logCron: async (_name, result) => logs.push(result),
     sendEmail: async message => { messages.push(message); beforeSend?.(); if (outcome instanceof Error) throw outcome; return outcome; } };
   const { handler, deservedTier } = await new AsyncFunction(...Object.keys(deps), `${source}\nreturn {handler,deservedTier};`)(...Object.values(deps));

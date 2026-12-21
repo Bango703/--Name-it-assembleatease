@@ -5,6 +5,7 @@ import { bookingsWithOpenCase } from '../_review-email.js';
 import { broadcastFooter, unsubscribeUrl } from '../_broadcast.js';
 import { POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions } from '../_postjob-notifications.js';
 import { minSendIntervalMs, remainingDailyBudget } from '../_send-governor.js';
+import { runLoggedCron } from './_cron-logger.js';
 
 /**
  * GET /api/cron/followup  — daily.
@@ -21,6 +22,11 @@ const FOLLOWUP_DAYS = 21;
 const WINDOW_DAYS   = 14; // only look at the 21–35 day band so old jobs aren't re-scanned forever
 
 export default async function handler(req, res) {
+  // Recorded in cron_log, so cron health sees a failed or skipped run.
+  return runLoggedCron('followup', req, res, sendFollowups);
+}
+
+async function sendFollowups(req, res) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret || req.headers.authorization !== 'Bearer ' + cronSecret) {
     return res.status(401).json({ error: 'Unauthorized' });
@@ -63,6 +69,8 @@ export default async function handler(req, res) {
   let sent = 0;
   let deferred = 0;
   let failed = 0;
+  let refusedEarlier = 0;
+  const failedRefs = [];
 
   for (const b of bookings) {
     if (!canSendPostjobMessage(b, { openCases, suppressed })) continue;
@@ -119,7 +127,16 @@ export default async function handler(req, res) {
         },
       });
       if (result?.deferred) { deferred++; continue; }
-      if (!result?.ok) { failed++; continue; }
+      if (!result?.ok) {
+        // The retry worker holds it, or the sender refused this key for good
+        // on an earlier day (followup:<id> is answered "blocked" from then on,
+        // and that day already reported it): neither is a new failure.
+        if (result?.retryScheduled) { deferred++; continue; }
+        if (result?.skipped && result?.logged === true) { refusedEarlier++; continue; }
+        failed++;
+        failedRefs.push(`${b.ref} (${String(result?.error || result?.skipped || 'reason unknown').replace(/\.+$/, '')})`);
+        continue;
+      }
 
       const activity = await logActivity(sb, {
         bookingId: b.id,
@@ -133,8 +150,19 @@ export default async function handler(req, res) {
     } catch (err) {
       console.error('Followup email error for ' + b.ref + ':', err.message);
       failed++;
+      failedRefs.push(`${b.ref} (${String(err?.message || 'reason unknown').replace(/\.+$/, '')})`);
     }
   }
 
-  return res.status(200).json({ sent, deferred, failed, scanned: bookings.length });
+  // Cron health names what was not sent. No retry is promised: a key the
+  // sender refused stays refused.
+  const failedOther = failed - failedRefs.length;
+  const notSentText = [
+    failedRefs.length ? `Follow-up email not sent for ${failedRefs.join(', ')}.` : null,
+    failedOther > 0 ? `${failedOther} follow-up email${failedOther === 1 ? '' : 's'} could not be checked against earlier sends.` : null,
+  ].filter(Boolean).join(' ');
+  return res.status(200).json({
+    sent, deferred, failed, refusedEarlier, scanned: bookings.length,
+    ...(notSentText ? { partial: notSentText } : {}),
+  });
 }
