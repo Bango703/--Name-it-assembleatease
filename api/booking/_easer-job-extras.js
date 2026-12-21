@@ -1,6 +1,6 @@
 import { customerUnavailableState } from './_easer-support.js';
 import { loadChangeOrders, CHANGE_ORDER_STATUS } from './_change-orders.js';
-import { summarizeTips } from '../assembler/_easer-tips.js';
+import { loadEaserTipViews, summarizeEaserTipViews } from '../assembler/_easer-tips.js';
 
 /**
  * What an Easer sees on a job beyond the booking row (owner audit, 2026-10-12):
@@ -44,22 +44,17 @@ export async function loadEaserJobExtras(sb, bookings, easerId, nowMs = Date.now
     }
   } catch { /* the job list stands without it */ }
 
-  // Tips go straight to the Easer's account (api/booking/tip.js); this is their view of them.
+  // Tips: this Easer's own share of each tip (api/assembler/_easer-tips.js).
   try {
-    const { data, error } = await sb.from('booking_tips')
-      .select('booking_id, amount_cents, stripe_fee_cents, easer_net_cents, refunded_cents, status, created_at')
-      .eq('easer_id', easerId)
-      .in('booking_id', ids);
-    if (!error) {
-      const byBooking = new Map();
-      (data || []).forEach(t => {
-        if (!byBooking.has(t.booking_id)) byBooking.set(t.booking_id, []);
-        byBooking.get(t.booking_id).push(t);
-      });
-      for (const [bookingId, rows] of byBooking) {
-        const summary = summarizeTips(rows);
-        if (summary.count) get(bookingId).tips = summary;
-      }
+    const entries = await loadEaserTipViews(sb, easerId, { bookingIds: ids });
+    const byBooking = new Map();
+    entries.forEach(({ tip, view }) => {
+      if (!byBooking.has(tip.booking_id)) byBooking.set(tip.booking_id, []);
+      byBooking.get(tip.booking_id).push(view);
+    });
+    for (const [bookingId, views] of byBooking) {
+      const summary = summarizeEaserTipViews(views);
+      if (summary.count) get(bookingId).tips = summary;
     }
   } catch { /* tips not available */ }
 

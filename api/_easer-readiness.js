@@ -1,6 +1,6 @@
 import Stripe from 'stripe';
 import { ACTIVE_EASER_TIERS, normalizeAssemblerTier } from './_assembler-state.js';
-import { CONTRACTOR_AGREEMENT_VERSION } from './_assembler-onboarding.js';
+import { CONTRACTOR_AGREEMENT_VERSION, agreementStandingLabel, contractorAgreementStanding } from './_agreement-standing.js';
 import { isStripeConnectEnabled } from './_stripe-connect.js';
 import { isApplicationFeeSatisfied } from './_easer-application-fee.js';
 import { isEaserClosureBlocking, normalizeEaserClosureStatus } from './_easer-closure.js';
@@ -136,16 +136,27 @@ export async function getEaserReadiness(profile = {}, options = {}) {
     'fee_waived_by_owner',
   ].some(field => Object.prototype.hasOwnProperty.call(profile, field));
 
+  // api/_agreement-standing.js owns the agreement rule, including the 30-day
+  // window for the version before the current one, counted from the day the
+  // owner emailed the update. A caller that shows or uses the window passes
+  // options.agreementNoticeSentAt (loadAgreementUpdateNotices); job readiness
+  // never depends on it.
+  const agreement = contractorAgreementStanding(profile, { now: options.now, noticeSentAt: options.agreementNoticeSentAt });
   const flags = {
     connectRequired,
     applicationSubmitted: ['applied', 'approved', 'waitlist'].includes(applicationStatus),
     contractorAgreementAccepted: !!profile.contractor_agreement_signed_at,
     codeOfConductAccepted: !!profile.code_of_conduct_agreed_at,
     agreementVersion: profile.contractor_agreement_version || null,
-    agreementCurrent: (
-      !!profile.contractor_agreement_signed_at
-      && profile.contractor_agreement_version === CONTRACTOR_AGREEMENT_VERSION
-    ),
+    // Signed the version in force. False drives the "review and sign" prompt.
+    agreementCurrent: agreement.current,
+    // Counts wherever a current agreement is required: current, or the prior
+    // version until its window ends.
+    agreementInStanding: agreement.inStanding,
+    agreementStanding: agreement.state,
+    agreementUpdateDueDate: agreement.dueDate,
+    agreementNoticeSentAt: agreement.noticeSentAt,
+    agreementStandingLabel: agreementStandingLabel(agreement),
     identityVerified: profile.identity_verified === true,
     ownerApproved: clean(profile.status) === 'active' && applicationStatus === 'approved',
     tierEligible: ACTIVE_EASER_TIERS.includes(tier),

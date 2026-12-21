@@ -38,19 +38,48 @@ assert.match(buildIdentityResumeUrl('safe_token'), /token=safe_token$/);
 assert.throws(() => buildIdentityResumeUrl(''), /required/);
 
 function profileUpdateMock(result) {
-  const state = { updates: null, profileId: null, calls: 0, filters: [] };
-  const chain = {
-    update(updates) { state.updates = updates; return chain; },
-    eq(field, value) {
-      state.filters.push({ operator: 'eq', field, value });
-      if (field === 'id') state.profileId = value;
-      return chain;
+  const state = { updates: null, profileId: null, calls: 0, filters: [], ledger: [] };
+  // Agreement acceptance first reads the signature on file and appends the
+  // ledger (api/_agreement-versions.js); those reads and rows are kept apart
+  // from the profile update this mock checks.
+  const held = { contractor_agreement_version: null, contractor_agreement_signed_at: null };
+  function profilesChain() {
+    let reading = true;
+    const chain = {
+      update(updates) { reading = false; state.updates = updates; return chain; },
+      eq(field, value) {
+        if (!reading) {
+          state.filters.push({ operator: 'eq', field, value });
+          if (field === 'id') state.profileId = value;
+        }
+        return chain;
+      },
+      gt(field, value) { state.filters.push({ operator: 'gt', field, value }); return chain; },
+      select(value) {
+        if (reading) assert.match(value, /^contractor_agreement_version, /);
+        else assert.equal(value, 'id');
+        return chain;
+      },
+      async maybeSingle() {
+        if (reading) return { data: held, error: null };
+        state.calls += 1;
+        return result;
+      },
+    };
+    return chain;
+  }
+  return {
+    sb: {
+      from(table) {
+        if (table === 'agreement_acceptances') {
+          return { async insert(row) { state.ledger.push(row); return { error: null }; } };
+        }
+        assert.equal(table, 'profiles');
+        return profilesChain();
+      },
     },
-    gt(field, value) { state.filters.push({ operator: 'gt', field, value }); return chain; },
-    select(value) { assert.equal(value, 'id'); return chain; },
-    async maybeSingle() { state.calls += 1; return result; },
+    state,
   };
-  return { sb: { from(table) { assert.equal(table, 'profiles'); return chain; } }, state };
 }
 {
   const { sb, state } = profileUpdateMock({ data: { id: 'profile-1' }, error: null });
@@ -97,6 +126,7 @@ function profileUpdateMock(result) {
   });
   assert.equal(state.updates.contractor_agreement_version, CONTRACTOR_AGREEMENT_VERSION);
   assert.equal(state.updates.contractor_agreement_signed_name, 'Test Easer');
+  assert.equal(state.ledger.at(-1)?.version, CONTRACTOR_AGREEMENT_VERSION, 'the acceptance is in the ledger too');
 }
 {
   const { sb, state } = profileUpdateMock({ data: { id: 'profile-1' }, error: null });

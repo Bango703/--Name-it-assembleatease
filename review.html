@@ -80,6 +80,11 @@ textarea.form-control{resize:vertical;min-height:120px}
 .tip-note{min-height:1.3em;margin-top:0.65rem;font-size:0.8rem;font-weight:600;color:var(--muted)}
 .tip-fail{padding:0.75rem;background:#fef2f2;border:1px solid #fecaca;border-radius:var(--radius-md);color:#991b1b;line-height:1.45}
 #tip-pay{display:none;margin-top:0.85rem;padding:0.85rem;background:#fff;border:1px solid var(--border);border-radius:var(--radius-md)}
+#tip-abandon{display:none;min-height:44px;align-items:center;margin-top:0.35rem;padding:0;background:none;border:none;color:var(--muted);font-family:var(--font-body);font-size:0.8rem;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+#tip-error{display:none;margin-top:0.65rem;font-size:0.82rem}
+.tip-outcome{display:none;margin:0 0 1.25rem;padding:0.9rem 1rem;background:#f0f9ff;border:1px solid #bae6fd;border-radius:var(--radius-md);text-align:left;font-size:0.9rem;line-height:1.5;color:var(--ink)}
+.tip-outcome-fail{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+#tip-retry{display:none;width:100%;justify-content:center;margin-top:0.75rem}
 
 /* Success */
 .success-wrap{text-align:center;padding:1.5rem 0}
@@ -153,6 +158,11 @@ textarea.form-control{resize:vertical;min-height:120px}
         <div class="success-title">Thanks.</div>
         <p class="success-desc" id="review-saved-message">Your review was sent to our team and your pro.</p>
         <div id="review-reward-success-slot"></div>
+        <!-- The tip's outcome, from the server's answer (sent, still going through, or not sent). -->
+        <div class="tip-outcome" id="tip-outcome" role="status">
+          <span id="tip-outcome-text"></span>
+          <button type="button" id="tip-retry" class="btn btn-outline">Try the tip again</button>
+        </div>
         <!-- Optional public reviews: a section of its own, the same for every
              rating, and never directly under the thank-you code. -->
         <div id="review-elsewhere" style="margin-top:1.5rem;padding-top:1.25rem;border-top:1px solid var(--border)">
@@ -215,16 +225,20 @@ textarea.form-control{resize:vertical;min-height:120px}
 
       <div class="err" id="r-err"></div>
 
-      <!-- Tips go DIRECTLY to the Easer's own Stripe account. The platform takes
-           nothing, and the customer is shown one number: what they chose to give.
-           The processing fee is between Stripe and the Easer and is never shown here. -->
+      <!-- Tips are charged by AssembleAtEase and passed in full to the pros on the
+           job (api/booking/_tips.js). The amounts and the one sentence about where
+           the tip goes come from the server. Nothing is preselected. -->
       <div class="tip-box" id="tip-box">
         <div class="tip-head" id="tip-head">Say thanks</div>
-        <p class="tip-sub"><b>100% goes to your pro.</b> AssembleAtEase takes nothing. Completely optional.</p>
+        <p class="tip-sub" id="tip-only-note" style="display:none">We have your review. Thank you.</p>
+        <p class="tip-sub" id="tip-sub"></p>
         <div class="tip-chips" id="tip-chips"></div>
-        <div id="tip-custom-wrap"><input id="tip-custom" type="number" min="1" max="500" placeholder="Enter an amount" inputmode="decimal"></div>
-        <div class="tip-note" id="tip-note">No tip selected</div>
+        <button type="button" id="tip-decline" style="background:none;border:none;color:var(--muted)">No thanks</button>
+        <div id="tip-custom-wrap"><input id="tip-custom" type="number" min="1" max="500" step="1" placeholder="Enter an amount" inputmode="decimal"></div>
+        <div class="tip-note" id="tip-note"></div>
         <div id="tip-pay"><div id="tip-pay-el"></div></div>
+        <div class="tip-fail" id="tip-error" role="alert"></div>
+        <button type="button" id="tip-abandon">Not now</button>
       </div>
 
       <button id="r-submit" class="btn btn-cyan" style="width:100%;padding:1rem;font-size:1rem;justify-content:center" onclick="submitReview()">Submit Review</button>
@@ -312,6 +326,8 @@ var selectedRating = 0;
 
 var prefilled = false;
 var reviewToken = '';
+// The tip on this page (see Tip below). Declared first: the link check below starts it.
+var TIP = { presets: [10, 20, 30], amount: 0, minCents: 100, maxCents: 50000, quote: null, ref: '', email: '', attempt: null, tipOnly: false, reward: null };
 // The thank-you code shows the moment the review saves. While the form (and
 // any tip step) is still on screen it sits under the button; once the
 // thank-you screen shows, it moves under the thank-you message.
@@ -375,6 +391,16 @@ function selectRating(n) {
   var ref   = p.get('ref');
   var email = p.get('email');
   reviewToken = p.get('token') || '';
+  // The link's values are cleared from the address bar below; this tab keeps
+  // them so a reload (or a bank check that reloads the page) still works.
+  if (ref && email && reviewToken) {
+    try { sessionStorage.setItem('aae-review-link', JSON.stringify({ ref: ref, email: email, token: reviewToken })); } catch (e) {}
+  } else {
+    try {
+      var kept = JSON.parse(sessionStorage.getItem('aae-review-link') || 'null');
+      if (kept && kept.ref && kept.email && kept.token) { ref = kept.ref; email = kept.email; reviewToken = kept.token; }
+    } catch (e) {}
+  }
   var ratingParam = parseInt(p.get('rating'), 10);
   if (window.history && window.history.replaceState) {
     window.history.replaceState({}, document.title, window.location.pathname);
@@ -420,32 +446,73 @@ function selectRating(n) {
 
 
 // ─── Tip ────────────────────────────────────────────────────────────────────
-// The tip is charged on the EASER'S OWN Stripe account, so the money is theirs
-// from the moment it settles and AssembleAtEase takes nothing.
+// The tip is charged by AssembleAtEase and passed in full to the pros on the
+// job (api/booking/_tips.js). The server supplies the amounts, the one
+// sentence about where it goes, and every outcome this page shows.
 //
 // The review is submitted FIRST and never depends on the tip. A declined card
-// must never cost a pro a five-star review — that trade is indefensible in both
-// directions, so the two are deliberately not coupled.
-var TIP = { presets: [10, 20, 30], amount: 0, quote: null, stripe: null, elements: null, ref: '', email: '' };
+// must never cost a pro a five-star review, so the two are not coupled.
 
-function tipMoney(c) { return '$' + (c / 100).toFixed(2); }
+function tipMoney(c) { return '$' + (Number(c || 0) / 100).toFixed(2); }
+
+function tipPost(action, extra) {
+  return fetch('/api/booking/tip', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ ref: TIP.ref, email: TIP.email, token: reviewToken, action: action }, extra || {}))
+  }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (d) { return Object.assign({}, d, { httpOk: r.ok }); });
+  }).catch(function () {
+    return { httpOk: false, error: 'We could not reach AssembleAtEase. Check your connection and try again.' };
+  });
+}
+
+function tipWho() {
+  if (TIP.quote && TIP.quote.crew) return 'your pros';
+  return (TIP.quote && TIP.quote.easerFirstName) || 'your pro';
+}
 
 async function loadTipOffer(ref, email) {
+  TIP.ref = ref; TIP.email = email;
   try {
-    var r = await fetch('/api/booking/tip', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ref: ref, email: email, token: reviewToken, action: 'quote' })
-    });
-    var d = await r.json();
-    // Not eligible, already tipped, or the Easer cannot receive: show nothing.
-    // An offer that would be refused is worse than no offer at all.
-    // Not eligible, already tipped, or already declined: show nothing at all.
-    if (!r.ok || !d.canReceive || d.alreadyTipped || d.declined) return;
-    TIP.quote = d; TIP.ref = ref; TIP.email = email;
-    document.getElementById('tip-head').textContent = 'Say thanks to ' + d.easerFirstName;
+    var d = await tipPost('quote');
+    if (!d.httpOk) return;
+    TIP.quote = d;
+    if (Array.isArray(d.presets) && d.presets.length) TIP.presets = d.presets;
+    if (d.minCents) TIP.minCents = d.minCents;
+    if (d.maxCents) TIP.maxCents = d.maxCents;
+    if (d.reviewed) {
+      // The review is already saved: a reload, a second visit, or a tip to finish.
+      if (d.alreadyTipped) { showThankYou({ state: 'sent', amountCents: d.alreadyTipped.amountCents }); return; }
+      if (d.processing) { showThankYou({ state: 'processing' }); return; }
+      if (!d.canReceive || d.declined) { showThankYou(null); return; }
+      enterTipOnly();
+    } else if (!d.canReceive || d.alreadyTipped || d.declined) {
+      // Nothing to offer: no tip box at all.
+      return;
+    }
+    document.getElementById('tip-head').textContent = 'Say thanks to ' + tipWho();
+    document.getElementById('tip-sub').textContent = d.sentence || '';
     renderTipChips();
     document.getElementById('tip-box').style.display = 'block';
   } catch (e) { /* the review must work with or without a tip offer */ }
+}
+
+// The review is saved; only the tip is left on this page.
+function enterTipOnly() {
+  TIP.tipOnly = true;
+  var hide = [document.querySelector('.stars-wrap'), document.getElementById('r-body') && document.getElementById('r-body').closest('.form-group'),
+    document.querySelector('#form-state hr.divider'), document.getElementById('verify-fields')];
+  hide.forEach(function (el) { if (el) el.style.display = 'none'; });
+  document.getElementById('tip-only-note').style.display = 'block';
+  document.getElementById('tip-decline').style.display = '';
+  var btn = document.getElementById('r-submit');
+  btn.disabled = false;
+  btn.onclick = function () {
+    if (!TIP.amount) { showErr('Choose an amount to send a tip.'); return; }
+    if (!tipAmountOk()) return;
+    startTip();
+  };
+  updateTipNote();
 }
 
 function renderTipChips() {
@@ -455,16 +522,9 @@ function renderTipChips() {
     return '<button type="button" class="tip-chip' + (TIP.amount === p * 100 ? ' on' : '') + '" data-amt="' + p + '">$' + p + '</button>';
   }).join('') + '<button type="button" class="tip-chip' + (custom ? ' on' : '') + '" data-amt="other">Other</button>';
 
-  // "No thanks" is a real, visible answer — not an absence of one. Leaving the
-  // only way out as "touch nothing" makes people feel they have to engage with
-  // the money block before they can post a review.
-  wrap.insertAdjacentHTML('afterend',
-    '<button type="button" id="tip-decline" style="background:none;border:none;color:var(--muted);'
-    + 'font-family:inherit;font-size:0.78rem;text-decoration:underline;cursor:pointer;margin-top:0.6rem;padding:0.3rem">'
-    + 'No thanks</button>');
-
   Array.prototype.forEach.call(wrap.querySelectorAll('.tip-chip'), function (b) {
     b.addEventListener('click', function () {
+      if (TIP.attempt) return;
       var v = b.getAttribute('data-amt');
       if (v === 'other') {
         document.getElementById('tip-custom-wrap').style.display = 'block';
@@ -480,75 +540,179 @@ function renderTipChips() {
   });
 }
 
-document.addEventListener('click', function (e) {
-  if (!e.target || e.target.id !== 'tip-decline') return;
-  // Recorded, so the next visit does not ask again. Fire-and-forget: a failed
-  // write must never block someone from getting on with their review.
-  fetch('/api/booking/tip', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: TIP.ref, email: TIP.email, token: reviewToken, action: 'decline' })
-  }).catch(function () {});
+// "No thanks" is one static button: a real, visible answer, rendered once.
+document.getElementById('tip-decline').addEventListener('click', function () {
+  // Recorded, so the next visit does not ask again. A failed write never blocks the review.
+  tipPost('decline');
   TIP.amount = 0;
   document.getElementById('tip-box').style.display = 'none';
   updateTipNote();
+  if (TIP.tipOnly) showThankYou(null);
 });
 
 function updateTipNote() {
-  var n = document.getElementById('tip-note');
-  var name = (TIP.quote && TIP.quote.easerFirstName) || 'your pro';
-  // One number: what they chose. The processing fee is not the customer's business.
-  n.textContent = TIP.amount > 0 ? tipMoney(TIP.amount) + ' goes to ' + name : 'No tip selected';
+  document.getElementById('tip-note').textContent = TIP.amount > 0 ? 'Tip: ' + tipMoney(TIP.amount) : '';
   var btn = document.getElementById('r-submit');
-  if (btn && !btn.disabled) btn.textContent = TIP.amount > 0 ? 'Submit review and send ' + tipMoney(TIP.amount) : 'Submit Review';
+  if (!btn || btn.disabled || TIP.attempt) return;
+  if (TIP.tipOnly) btn.textContent = TIP.amount > 0 ? 'Send ' + tipMoney(TIP.amount) + ' tip' : 'Choose an amount';
+  else btn.textContent = TIP.amount > 0 ? 'Submit review and send ' + tipMoney(TIP.amount) : 'Submit Review';
 }
 
-// Reports the outcome of the card confirmation back to the server. 'confirm'
-// makes the server re-read the intent from Stripe and record the tip only if
-// Stripe agrees; 'fail' cancels the intent and closes the pending row so the
-// customer is free to try again.
-async function reportTip(action) {
-  try {
-    var r = await fetch('/api/booking/tip', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ref: TIP.ref, email: TIP.email, token: reviewToken, action: action })
-    });
-    var d = await r.json();
-    return r.ok ? Object.assign({ ok: true }, d) : { ok: false, error: d.error };
-  } catch (e) {
-    return { ok: false, error: 'We could not reach the server to confirm your tip.' };
+function tipAmountOk() {
+  if (!TIP.amount || (TIP.amount >= TIP.minCents && TIP.amount <= TIP.maxCents)) return true;
+  showErr('Choose an amount between ' + tipMoney(TIP.minCents) + ' and $' + (TIP.maxCents / 100).toFixed(0) + '.');
+  return false;
+}
+
+function setTipError(msg) {
+  var el = document.getElementById('tip-error');
+  el.textContent = msg || '';
+  el.style.display = msg ? 'block' : 'none';
+}
+
+// One attempt: the server opens (or reopens) it, the card form appears.
+async function startTip() {
+  var btn = document.getElementById('r-submit');
+  btn.disabled = true; btn.textContent = 'Starting your tip…';
+  setTipError('');
+  var d = await tipPost('send', { amountCents: TIP.amount });
+  if (d.alreadyTipped) { showThankYou({ state: 'sent', amountCents: d.alreadyTipped.amountCents }); return; }
+  // An earlier attempt is still going through: nothing to retry.
+  if (d.code === 'TIP_PROCESSING') { showThankYou({ state: 'processing' }); return; }
+  if (!d.httpOk || !d.clientSecret) {
+    var final = ['EASER_CANNOT_RECEIVE', 'ALREADY_TIPPED', 'NO_EASER'].indexOf(d.code) !== -1;
+    showThankYou({ state: 'not_sent', message: d.error, retry: !final });
+    return;
   }
-}
-
-// Runs only AFTER the review is safely saved.
-async function sendTipAfterReview() {
-  if (!TIP.amount) return null;
-  try {
-    var r = await fetch('/api/booking/tip', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ref: TIP.ref, email: TIP.email, token: reviewToken, action: 'send', amountCents: TIP.amount })
-    });
-    var d = await r.json();
-    if (!r.ok) return { ok: false, error: d.error || 'The tip could not be sent.' };
-
-    var cfg = await (await fetch('/api/config/public-key')).json();
-    if (!cfg.publishableKey) return { ok: false, error: 'Secure payment could not load. Nothing was charged.' };
-
-    // Elements must be created against the CONNECTED account, or the intent's
-    // client secret will not be recognised.
-    var stripe = Stripe(cfg.publishableKey, { stripeAccount: d.stripeAccount });
-    var elements = stripe.elements({ clientSecret: d.clientSecret });
-    document.getElementById('tip-pay').style.display = 'block';
-    elements.create('payment').mount('#tip-pay-el');
-
-    return { ok: true, stripe: stripe, elements: elements, amount: d.amountCents, name: d.easerFirstName };
-  } catch (e) {
-    return { ok: false, error: 'The tip could not be sent. Nothing was charged.' };
+  var cfg = null;
+  try { cfg = await (await fetch('/api/config/public-key')).json(); } catch (e) { cfg = null; }
+  if (!cfg || !cfg.publishableKey || typeof Stripe !== 'function') {
+    await tipPost('fail');
+    showThankYou({ state: 'not_sent', message: 'Secure payment could not load. Your tip was not sent. Nothing was charged.' });
+    return;
   }
+  // A charge on AssembleAtEase's own account: no connected account here, and
+  // only payment methods that confirm on this page.
+  var stripe = Stripe(cfg.publishableKey);
+  var elements = stripe.elements({ clientSecret: d.clientSecret });
+  document.getElementById('tip-pay-el').innerHTML = '';
+  document.getElementById('tip-pay').style.display = 'block';
+  elements.create('payment').mount('#tip-pay-el');
+  TIP.attempt = { stripe: stripe, elements: elements, amount: d.amountCents || TIP.amount };
+  if (d.sentence) document.getElementById('tip-sub').textContent = d.sentence;
+  btn.textContent = 'Confirm ' + tipMoney(TIP.attempt.amount) + ' tip';
+  btn.disabled = false;
+  btn.onclick = confirmTip;
+  document.getElementById('tip-decline').style.display = 'none';
+  document.getElementById('tip-abandon').style.display = 'inline-flex';
 }
+
+// Stripe statuses that mean this attempt was not paid and is still open.
+var TIP_UNPAID_OPEN = ['requires_payment_method', 'requires_confirmation'];
+
+// The server's answer about what Stripe has, as this page's next step.
+// "Not charged" is said only when Stripe says the attempt is unpaid; anything
+// the server could not confirm is shown as not known yet, never as a failure.
+// Returns 'open' when the card form stays up for another try.
+function followTipAnswer(check, a, fallbackError) {
+  if (check.httpOk) { showThankYou({ state: 'sent', amountCents: check.amountCents || a.amount }); return 'done'; }
+  if (check.stripeStatus === 'processing' || check.code === 'TIP_PROCESSING') { showThankYou({ state: 'processing' }); return 'done'; }
+  if (check.code === 'NOT_SUCCEEDED' && check.stripeStatus === 'canceled') { showThankYou({ state: 'not_sent' }); return 'done'; }
+  if (check.code === 'NOT_SUCCEEDED' && (TIP_UNPAID_OPEN.indexOf(check.stripeStatus) !== -1 || check.stripeStatus === 'requires_action')) {
+    setTipError(check.stripeStatus === 'requires_action' ? (check.error || fallbackError) : fallbackError);
+    return 'open';
+  }
+  showThankYou({ state: 'unconfirmed', message: check.code === 'TIP_UNVERIFIED' ? check.error : null });
+  return 'done';
+}
+
+async function confirmTip() {
+  var a = TIP.attempt; if (!a) return;
+  var btn = document.getElementById('r-submit');
+  btn.disabled = true; btn.textContent = 'Sending…';
+  setTipError('');
+  var res;
+  try {
+    res = await a.stripe.confirmPayment({ elements: a.elements, redirect: 'if_required' });
+  } catch (e) {
+    res = { error: { type: 'unknown' } };
+  }
+  var notCharged = 'Your card was not charged. Try again or use another card.';
+  var next = 'open';
+  if (res && res.error) {
+    if (res.error.type === 'validation_error') {
+      setTipError('Check your card details, then confirm again.');
+    } else if (res.error.type === 'card_error') {
+      // The card was declined: nothing was charged and the attempt stays open.
+      setTipError(notCharged);
+    } else {
+      // Not a card answer: ask the server what Stripe says before saying anything.
+      next = followTipAnswer(await tipPost('confirm'), a, notCharged);
+    }
+  } else {
+    // Nothing is RECORDED until the server re-reads the payment from Stripe.
+    next = followTipAnswer(await tipPost('confirm'), a, notCharged);
+  }
+  if (next === 'open') { btn.disabled = false; btn.textContent = 'Confirm ' + tipMoney(a.amount) + ' tip'; }
+}
+
+document.getElementById('tip-abandon').addEventListener('click', async function () {
+  var btn = document.getElementById('r-submit');
+  btn.disabled = true;
+  var d = await tipPost('fail');
+  if (d.alreadyTipped) { showThankYou({ state: 'sent', amountCents: d.alreadyTipped.amountCents }); return; }
+  if (d.processing) { showThankYou({ state: 'processing' }); return; }
+  // "Nothing was charged" only when the server closed the attempt (or there
+  // was none). Stripe unread, or no answer at all: not known yet.
+  if (d.httpOk && !d.open) { showThankYou({ state: 'not_sent' }); return; }
+  showThankYou({ state: 'unconfirmed' });
+});
+
+// The thank-you, with the tip's outcome as the server reported it.
+function showThankYou(outcome) {
+  TIP.attempt = null;
+  document.getElementById('form-state').style.display = 'none';
+  // Moves the thank-you code (or its pending note) under the thank-you message.
+  showReviewReward(TIP.reward);
+  var box = document.getElementById('tip-outcome');
+  var text = document.getElementById('tip-outcome-text');
+  var retry = document.getElementById('tip-retry');
+  box.style.display = 'none'; retry.style.display = 'none'; box.className = 'tip-outcome';
+  if (outcome) {
+    if (outcome.state === 'sent') {
+      text.textContent = 'Your ' + tipMoney(outcome.amountCents) + ' tip was sent to ' + tipWho() + '.';
+    } else if (outcome.state === 'processing') {
+      text.textContent = 'Your tip is still going through. We will email you a receipt when it is done.';
+    } else if (outcome.state === 'unconfirmed') {
+      text.textContent = outcome.message || 'We are still confirming your tip. We will email you a receipt when it goes through.';
+    } else {
+      text.textContent = outcome.message || 'Your tip was not sent. Nothing was charged.';
+      box.className = 'tip-outcome tip-outcome-fail';
+      if (outcome.retry !== false) retry.style.display = 'inline-flex';
+    }
+    box.style.display = 'block';
+  }
+  document.getElementById('success-state').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+document.getElementById('tip-retry').addEventListener('click', function () {
+  document.getElementById('success-state').style.display = 'none';
+  document.getElementById('form-state').style.display = 'block';
+  showReviewReward(TIP.reward);
+  TIP.amount = 0;
+  document.getElementById('tip-pay').style.display = 'none';
+  document.getElementById('tip-abandon').style.display = 'none';
+  document.getElementById('tip-custom-wrap').style.display = 'none';
+  setTipError('');
+  enterTipOnly();
+  renderTipChips();
+  document.getElementById('tip-box').style.display = 'block';
+});
 
 document.addEventListener('input', function (e) {
   if (!e.target || e.target.id !== 'tip-custom') return;
-  var n = Math.min(500, Math.max(0, Number(e.target.value) || 0));
+  var n = Math.min(TIP.maxCents / 100, Math.max(0, Number(e.target.value) || 0));
   TIP.amount = Math.round(n * 100);
   updateTipNote();
 });
@@ -573,6 +737,7 @@ async function submitReview() {
   }
   if (!email)           { showErr('Please enter your email address.'); return; }
   if (!ref)             { showErr('Please enter your booking reference number.'); return; }
+  if (!tipAmountOk()) return;
 
   btn.disabled = true;
   btn.textContent = 'Submitting…';
@@ -589,56 +754,16 @@ async function submitReview() {
       btn.disabled = false; btn.textContent = 'Submit Review';
       return;
     }
+    TIP.reward = data.reward || null;
     // The review is saved. Anything below can fail without costing it.
     showReviewReward(data.reward, data.rewardPending);
-    if (TIP.amount > 0) {
+    if (TIP.amount > 0 && TIP.quote) {
       TIP.ref = ref; TIP.email = email;
-      btn.textContent = 'Sending tip…';
-      var t = await sendTipAfterReview();
-      if (t && t.ok) {
-        btn.textContent = 'Confirm ' + tipMoney(t.amount) + ' tip';
-        btn.disabled = false;
-        btn.onclick = async function () {
-          btn.disabled = true; btn.textContent = 'Sending…';
-          var res = await t.stripe.confirmPayment({ elements: t.elements, redirect: 'if_required' });
-          if (res.error) {
-            // Tell the server it failed. Otherwise the pending row sits there
-            // claiming an unfinished tip and blocks a second attempt.
-            await reportTip('fail');
-            // Stripe's own words. The review is already posted and safe.
-            document.getElementById('tip-note').innerHTML =
-              '<div class="tip-fail">' + (res.error.message || 'Your card was declined.') +
-              '<br><br><b>Your review was still posted.</b> Nothing was charged.</div>';
-            btn.disabled = false; btn.textContent = 'Try the tip again';
-            return;
-          }
-          // Stripe took the payment, but nothing is RECORDED until the server
-          // re-reads the intent from Stripe itself and agrees. The browser's
-          // word is a hint, never proof (Rule 5).
-          var conf = await reportTip('confirm');
-          if (!conf || !conf.ok) {
-            document.getElementById('tip-note').innerHTML =
-              '<div class="tip-fail">' + ((conf && conf.error) || 'Your tip could not be confirmed.') +
-              '<br><br><b>Your review was still posted.</b> If you were charged, contact us and we will sort it out.</div>';
-            btn.disabled = false; btn.textContent = 'Try the tip again';
-            return;
-          }
-          document.getElementById('form-state').style.display = 'none';
-          showReviewReward(data.reward);
-          document.getElementById('success-state').style.display = 'block';
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        };
-        return;
-      }
-      if (t && !t.ok) {
-        document.getElementById('tip-note').innerHTML =
-          '<div class="tip-fail">' + t.error + '<br><br><b>Your review was still posted.</b> Nothing was charged.</div>';
-      }
+      enterTipOnly();
+      await startTip();
+      return;
     }
-    document.getElementById('form-state').style.display = 'none';
-    showReviewReward(data.reward);
-    document.getElementById('success-state').style.display = 'block';
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showThankYou(null);
   } catch(e) {
     showErr('Something went wrong. Please try again.');
     btn.disabled = false; btn.textContent = 'Submit Review';

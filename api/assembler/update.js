@@ -28,6 +28,13 @@ import {
 import { isEaserClosureBlocking, normalizeEaserClosureStatus } from '../_easer-closure.js';
 import { loadLedgerFirstFinanceRows } from '../owner/_finance-ledger.js';
 import { CONTRACTOR_AGREEMENT_VERSION } from '../_assembler-onboarding.js';
+import {
+  AGREEMENT_UPDATE_NOTICE_EVENT,
+  CONTRACTOR_AGREEMENT_PRIOR_VERSION,
+  contractorAgreementStanding,
+  loadAgreementUpdateNotice,
+  loadAgreementUpdateNotices,
+} from '../_agreement-standing.js';
 import { logActivity } from '../booking/_activity.js';
 import { sendPushToUser } from '../_push.js';
 import { normalizePersonName } from '../_person-name.js';
@@ -64,6 +71,135 @@ const SITE = 'https://www.assembleatease.com';
 export function greetingFirstName(fullName) {
   const first = String(fullName || '').trim().split(/\s+/)[0] || '';
   return first ? normalizePersonName(first) : 'there';
+}
+
+/**
+ * The body of the agreement update notice (action 'agreement_update_notice').
+ * States what changed and the one thing to do. Sent only when the owner
+ * presses the button; never on deploy.
+ */
+export function buildAgreementUpdateNoticeHtml(standing = {}) {
+  const versionDay = new Date(`${CONTRACTOR_AGREEMENT_VERSION}T12:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric',
+  });
+  const p = text => `<p style="font-size:0.92rem;line-height:1.65;color:#374151;margin:0 0 12px">${text}</p>`;
+  const changes = standing.version === CONTRACTOR_AGREEMENT_PRIOR_VERSION
+    ? `${p(`We updated the AssembleAtEase Independent Contractor Agreement. The new version is dated ${esc(versionDay)}, and three sections changed:`)}
+      <ul style="font-size:0.92rem;line-height:1.65;color:#374151;margin:0 0 12px;padding-left:20px">
+        <li><strong>3.13 Tips.</strong> We charge a customer&rsquo;s tip and pass all of it to you. On a job with more than one Easer, the tip is shared in proportion to each Easer&rsquo;s pay for that job.</li>
+        <li><strong>3.14 Optional Instant Payout.</strong> If you choose an instant payout, we charge 1.5% of the amount you pay out (at least $1.00), and the fee comes out of that amount. Standard payouts stay free.</li>
+        <li><strong>7.4 Review Integrity.</strong> Reviews must reflect each customer&rsquo;s honest experience. Do not offer anything for a review, ask a customer to change one, or write reviews of your own work.</li>
+      </ul>`
+    : p(`We updated the AssembleAtEase Independent Contractor Agreement. The new version is dated ${esc(versionDay)}.`);
+  const ask = standing.state === 'window' && standing.dueDate
+    ? `Please review and sign the updated agreement by ${esc(standing.dueDate)}. You will keep receiving job offers in the meantime.`
+    : 'Please review and sign the updated agreement. You will keep receiving job offers in the meantime.';
+  return `${changes}${p(ask)}`;
+}
+
+/**
+ * The owner's "Email the agreement update" button (contractor agreement 14.2:
+ * thirty days' written notice by email). The only message about an updated
+ * agreement, and only when the owner presses it; nothing is sent on deploy,
+ * the Easer dashboard and app already ask them to review and sign
+ * (api/_agreement-standing.js). The email starts this Easer's 30 days: the
+ * prior version counts until the end of the 30th day after it, and the email
+ * states that date. One email per Easer per version: the activity row is
+ * checked first, and the send key is durable, so a press an hour or a week
+ * later sends nothing and answers with the date it went out.
+ *
+ * @returns {{ status: number, body: object }}
+ */
+export async function agreementUpdateNoticeAction(sb, { profile, rawProfile, assemblerId }, deps = {}) {
+  const send = deps.sendEmail || sendEmail;
+  const log = deps.logActivity || logActivity;
+  const clock = deps.now || (() => new Date());
+  if (!['active', 'suspended'].includes(profile.status)) {
+    return { status: 400, body: { error: 'Only active or paused Easers can be sent the agreement update.', code: 'AGREEMENT_NOTICE_NOT_ACTIVE' } };
+  }
+  if (!rawProfile.contractor_agreement_signed_at) {
+    return { status: 409, body: { error: 'This Easer has not signed an agreement yet. Their setup steps already ask for it.', code: 'AGREEMENT_NOT_SIGNED' } };
+  }
+  let priorNoticeAt;
+  try {
+    priorNoticeAt = (await loadAgreementUpdateNotices(sb, [assemblerId])).get(assemblerId) || null;
+  } catch (e) {
+    console.error('agreement update notice read failed:', e?.message || e);
+    return { status: 503, body: { error: 'Whether this Easer was already emailed the update could not be checked. Nothing was sent.', code: 'AGREEMENT_NOTICE_UNREADABLE' } };
+  }
+  const standing = contractorAgreementStanding(rawProfile, { noticeSentAt: priorNoticeAt });
+  if (!standing.needsAcceptance) {
+    return { status: 409, body: { error: 'This Easer already signed the current agreement.', code: 'AGREEMENT_CURRENT' } };
+  }
+  if (priorNoticeAt) {
+    return { status: 200, body: { ok: true, action: 'agreement_update_notice', alreadySent: true, sentAt: priorNoticeAt, dueDate: standing.dueDate } };
+  }
+  if (!profile.email) return { status: 409, body: { error: 'This Easer has no email on file, so the notice cannot be sent.' } };
+
+  // The due date the email states is the one the rule will hold them to.
+  const sentAt = clock().toISOString();
+  const noticeStanding = contractorAgreementStanding(rawProfile, { now: sentAt, noticeSentAt: sentAt });
+  const recordNotice = at => {
+    const recorded = contractorAgreementStanding(rawProfile, { now: at, noticeSentAt: at });
+    return log(sb, {
+      bookingId: null,
+      eventType: AGREEMENT_UPDATE_NOTICE_EVENT,
+      actorType: 'owner',
+      actorId: assemblerId,
+      actorName: 'Owner',
+      description: `Emailed ${profile.full_name || assemblerId} the contractor agreement update (${CONTRACTOR_AGREEMENT_VERSION}); signed version ${standing.version || 'none'}${recorded.dueDate ? `; due by ${recorded.dueDate}` : ''}.`,
+      metadata: { easerId: assemblerId, requiredVersion: CONTRACTOR_AGREEMENT_VERSION, signedVersion: standing.version, sentAt: at, dueDate: recorded.dueDate, windowEndsAt: recorded.windowEndsAt },
+    }).catch(e => ({ ok: false, error: e?.message || String(e) }));
+  };
+  const sent = await send({
+    to: profile.email,
+    subject: 'Updated contractor agreement: please review and sign',
+    html: buildEaserAccountEmail({
+      heading: 'Updated contractor agreement',
+      firstName: greetingFirstName(profile.full_name),
+      bodyHtml: buildAgreementUpdateNoticeHtml(noticeStanding),
+      ctaText: 'Review and sign',
+      ctaUrl: `${SITE}/assembler/verify-identity`,
+    }),
+    meta: {
+      notificationType: AGREEMENT_UPDATE_NOTICE_EVENT,
+      recipientType: 'easer',
+      recipientUserId: assemblerId,
+      notificationKey: `agreement-update-notice:${assemblerId}:${CONTRACTOR_AGREEMENT_VERSION}`,
+    },
+  }).catch(e => ({ ok: false, error: e?.message || String(e) }));
+  if (sent?.ok && sent?.suppressed && sent?.reason === 'already_sent') {
+    // Sent before, but its record was not saved: save it now, dated when it went out.
+    const at = Number.isFinite(Date.parse(sent.sentAt || '')) ? new Date(sent.sentAt).toISOString() : sentAt;
+    await recordNotice(at);
+    return { status: 200, body: { ok: true, action: 'agreement_update_notice', alreadySent: true, sentAt: at, dueDate: contractorAgreementStanding(rawProfile, { now: at, noticeSentAt: at }).dueDate } };
+  }
+  if (sent?.deferred) {
+    return { status: 409, body: { error: 'The agreement update email is already being sent. Check again in a few minutes.', code: 'AGREEMENT_NOTICE_IN_PROGRESS' } };
+  }
+  if (!sent?.ok || sent?.suppressed) {
+    const reason = sent?.skipped || (sent?.suppressed ? sent?.reason : null);
+    return {
+      status: 502,
+      body: {
+        error: reason
+          ? `The agreement update email was not sent: ${String(reason).replace(/_/g, ' ')}.`
+          : 'The agreement update email did not send. Try again.',
+        code: 'AGREEMENT_NOTICE_NOT_SENT',
+      },
+    };
+  }
+  const logged = await recordNotice(sentAt);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      action: 'agreement_update_notice',
+      sentAt,
+      dueDate: noticeStanding.dueDate,
+      ...(logged?.ok === false ? { warning: 'Agreement update emailed, but the send date was not saved. Press the button again to save it; the Easer will not get a second email.' } : {}),
+    },
+  };
 }
 
 function buildEaserAccountEmail({ heading, firstName, bodyHtml, ctaText, ctaUrl }) {
@@ -201,7 +337,7 @@ async function loadRawEaserProfile(sb, assemblerId) {
   return data;
 }
 
-async function approvedAccountReadiness(profile = {}) {
+async function approvedAccountReadiness(sb, profile = {}) {
   const normalized = normalizeAssemblerProfile(profile);
   const readiness = await getEaserReadiness({
     ...normalized,
@@ -209,9 +345,15 @@ async function approvedAccountReadiness(profile = {}) {
     application_status: 'approved',
     tier: normalized.tier || 'starter',
     is_available: false,
-  }, { connectRequired: false, requireAvailability: false });
+  }, {
+    connectRequired: false,
+    requireAvailability: false,
+    agreementNoticeSentAt: profile.id ? await loadAgreementUpdateNotice(sb, profile.id) : null,
+  });
   return {
-    requiresCurrentAgreement: readiness.agreementCurrent !== true
+    // The prior version counts until 30 days after the Easer is emailed the
+    // update (api/_agreement-standing.js).
+    requiresCurrentAgreement: readiness.agreementInStanding !== true
       || readiness.codeOfConductAccepted !== true,
     missingReadinessItems: readiness.missingItems,
     readyForJobsWhenOnline: readiness.isReady,
@@ -475,7 +617,7 @@ export default async function handler(req, res) {
             code: 'APPLICATION_APPROVAL_TRUTH_MISMATCH',
           });
         }
-        const accountReadiness = await approvedAccountReadiness(rawProfile);
+        const accountReadiness = await approvedAccountReadiness(sb, rawProfile);
         return res.status(200).json({
           ok: true,
           alreadyApproved: true,
@@ -526,7 +668,7 @@ export default async function handler(req, res) {
       return res.status(failure.status).json({ error: failure.error, code: failure.code });
     }
     if (claimResult.result_action === 'already_finalized') {
-      const accountReadiness = await approvedAccountReadiness(rawProfile);
+      const accountReadiness = await approvedAccountReadiness(sb, rawProfile);
       return res.status(200).json({
         ok: true,
         alreadyApproved: true,
@@ -562,7 +704,7 @@ export default async function handler(req, res) {
         expectedProfile: approvalProfile,
       });
       if (approvedProfile.result_action === 'already_finalized') {
-        const accountReadiness = await approvedAccountReadiness(approvalProfile);
+        const accountReadiness = await approvedAccountReadiness(sb, approvalProfile);
         return res.status(200).json({
           ok: true,
           alreadyApproved: true,
@@ -630,7 +772,7 @@ export default async function handler(req, res) {
     }
 
     const firstName = greetingFirstName(profile.full_name);
-    const accountReadiness = await approvedAccountReadiness({
+    const accountReadiness = await approvedAccountReadiness(sb, {
       ...approvalProfile,
       status: 'active',
       application_status: 'approved',
@@ -1351,9 +1493,11 @@ export default async function handler(req, res) {
     if (!profile.email) return res.status(409).json({ error: 'This Easer has no email on file, so the notice cannot be sent.' });
     let history;
     let notice;
+    let agreementNoticeSentAt;
     try {
       history = (await loadJobHistory(sb, [assemblerId])).get(assemblerId);
       notice = (await loadInactivityNotices(sb, [assemblerId])).get(assemblerId) || null;
+      agreementNoticeSentAt = (await loadAgreementUpdateNotices(sb, [assemblerId])).get(assemblerId) || null;
     } catch (e) {
       console.error('inactivity notice read failed:', e?.message || e);
       return res.status(503).json({ error: 'Job history could not be read. Nothing was sent.' });
@@ -1362,7 +1506,7 @@ export default async function handler(req, res) {
     if (current?.status === 'open') {
       return res.status(409).json({ error: `A notice was already sent on ${new Date(current.sentAt).toLocaleDateString('en-US', { timeZone: 'America/Chicago' })}. It ends ${new Date(current.deadline).toLocaleDateString('en-US', { timeZone: 'America/Chicago' })}.`, code: 'INACTIVITY_NOTICE_OPEN' });
     }
-    const reasons = inactivityReasons(rawProfile, history);
+    const reasons = inactivityReasons(rawProfile, history, { agreementNoticeSentAt });
     if (!reasons.length) {
       return res.status(409).json({ error: 'This Easer is not inactive: they have signed the current agreement and accepted a job recently.', code: 'EASER_NOT_INACTIVE' });
     }
@@ -1394,6 +1538,13 @@ export default async function handler(req, res) {
       metadata: { easerId: assemblerId, deadline, reasons: reasons.map(r => r.key), note },
     }).catch((e) => console.error('inactivity notice logActivity error:', e?.message || e));
     return res.status(200).json({ ok: true, action: 'inactivity_notice', deadline, reasons });
+  }
+
+  // ── AGREEMENT UPDATE NOTICE (contractor agreement 14.2: written notice) ──
+  // Owner only (checked above); the rules are in agreementUpdateNoticeAction.
+  if (action === 'agreement_update_notice') {
+    const out = await agreementUpdateNoticeAction(sb, { profile, rawProfile, assemblerId });
+    return res.status(out.status).json(out.body);
   }
 
   // ── ASK TO GO ONLINE FOR A JOB (api/_easer-go-online.js) ──

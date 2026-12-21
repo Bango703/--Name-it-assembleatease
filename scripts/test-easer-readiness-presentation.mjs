@@ -188,6 +188,10 @@ async function callHandler(kind, profiles, options = {}) {
     // Inactivity is covered by scripts/test-easer-inactivity.mjs.
     loadJobHistory: async () => new Map(),
     loadInactivityNotices: async () => new Map(),
+    // When each was emailed the agreement update (api/_agreement-standing.js,
+    // scripts/test-agreement-update-window.mjs): never, here.
+    loadAgreementUpdateNotices: async () => new Map(),
+    loadAgreementUpdateNotice: async () => null,
     loadDemoEaserIds: async () => new Set(),
     inactivityReasons: () => [],
     inactivityNoticeState: () => null,

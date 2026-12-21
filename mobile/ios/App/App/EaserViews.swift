@@ -938,7 +938,7 @@ struct JobDetailView: View {
                     if let tips = job.tips, tips.count > 0 {
                         Label("Tip \(Format.money(cents: tips.amountCents))", systemImage: "heart.fill")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.skyDark)
-                        Text(tips.feePending ? String(localized: "Paid to your Stripe account.") : String(localized: "You keep \(Format.money(cents: tips.netCents)) after Stripe's fee."))
+                        Text(tips.line ?? String(localized: "Paid to your Stripe account."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -2561,12 +2561,7 @@ private struct EarningsView: View {
                 if let tips = store.earnings?.tips, let summary = tips.summary, summary.count > 0 {
                     Section {
                         LabeledContent("Tips received") {
-                            Text(Format.money(cents: summary.amountCents)).fontWeight(.semibold)
-                        }
-                        if !summary.feePending {
-                            LabeledContent("You keep") {
-                                Text(Format.money(cents: summary.netCents)).fontWeight(.semibold).foregroundStyle(Brand.skyDark)
-                            }
+                            Text(Format.money(cents: summary.netCents)).fontWeight(.semibold)
                         }
                         ForEach(tips.items.prefix(recentCount)) { tip in
                             HStack {
@@ -2582,7 +2577,7 @@ private struct EarningsView: View {
                     } header: {
                         Text("Tips")
                     } footer: {
-                        Text("Tips are paid to your Stripe account.")
+                        Text(summary.line ?? String(localized: "Tips are paid to your Stripe account."))
                     }
                 }
 

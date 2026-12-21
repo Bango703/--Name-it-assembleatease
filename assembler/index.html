@@ -870,7 +870,9 @@
         label: currentProfile.contractor_agreement_signed_at ? 'Review the updated contractor agreement' : 'Accept the contractor agreement',
         desc: currentReadinessError
           ? 'Agreement status could not be verified. Open the secure account-update page or retry the dashboard.'
-          : 'Please review and sign the updated agreement. Job offers continue in the meantime.',
+          : (currentReadiness && currentReadiness.agreementUpdateDueDate
+            ? 'Please review and sign the updated agreement by ' + currentReadiness.agreementUpdateDueDate + '. Job offers continue in the meantime.'
+            : 'Please review and sign the updated agreement. Job offers continue in the meantime.'),
         action: !currentAgreementAccepted ? { href:'/assembler/verify-identity', label:'Review' } : null,
       },
       {

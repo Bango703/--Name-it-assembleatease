@@ -37,6 +37,19 @@
 //   F4  a refused OK shows Stripe's showable words and the step that changes it
 //   F7  a press Stripe is still confirming promises nothing
 //   F8  a bank state that could not be read never says it holds a payout
+// 2026-12-21, the 20:30 run: the bank was read before the coverage, so a
+// payout the owner's Add funds already covered was logged as waiting on bank
+// pulls. One block each:
+//   BG1 covered by money on its way, no bank OK: covered, the run ok, Live
+//       Ops names nothing, every screen says what covers it and when
+//   BG2 the same, still short: waits on bank pulls, and every screen says so
+//   BG3 Approve with no bank OK: covered says covered, short says the step
+//   BG4 a refusal only the owner fixes never names a covered payout
+//   BG5 Stripe unread: fail closed, and no screen says the bank holds it
+// Review of that fix (2026-12-21): the balance is now read with no bank OK
+// too, and a read that failed reached the owner as Stripe's own text. One block:
+//   BG6 Stripe's balance unread: nothing asked, no payout covered or held by
+//       the bank, the owner reads our words, the cron and the press name it
 // Every block runs; the file fails if any did, naming them.
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
@@ -46,6 +59,7 @@ import { fileURLToPath } from 'node:url';
 import { createFakeSupabase } from './lib/fake-supabase.mjs';
 import * as pay from '../api/_easer-pay-in-stripe.js';
 import * as bank from '../api/_topup-bank-mandate.js';
+import { resumeTiming } from '../api/_payout-pause.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = p => readFileSync(join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
@@ -132,14 +146,15 @@ const okInStripe = () => [{ id: 'seti_ok', status: 'succeeded', attach_to_self: 
 // The Stripe fake: balance, top-ups, the platform's bank (its newest USD
 // payout went to BA), SetupIntents and mandates as Stripe keeps them.
 // siCreate(params, opts, n) answers a SetupIntent create (or throws);
-// verify(id, params) answers verifyMicrodeposits (or throws).
-function setup({ bookings = [], funding = [], source = [], available = 2000, siCreate, verify, failOn = {}, tables = {}, siSeed = [], topupCreate } = {}) {
+// verify(id, params) answers verifyMicrodeposits (or throws);
+// stripeTopups: the top-ups Stripe already lists (the owner's Add funds).
+function setup({ bookings = [], funding = [], source = [], available = 2000, siCreate, verify, failOn = {}, tables = {}, siSeed = [], topupCreate, stripeTopups = [] } = {}) {
   const calls = { topups: [], siCreate: [], siList: [], siRetrieve: [], verify: [], payouts: 0 };
   const sb = createFakeSupabase({
     tables: { bookings, easer_pay_funding: funding, financial_event_audit: [], profiles: [], booking_evidence: [], platform_held_pay_floor: floorOn(), platform_topup_funding_source: source, ...tables },
     unique: UNIQUE, failOn,
   });
-  const topups = [];
+  const topups = stripeTopups.map(x => ({ ...x }));
   const intents = siSeed.map(s => ({ ...s }));
   const mandates = new Map([['mandate_old', { id: 'mandate_old', status: 'active' }]]);
   const stripe = {
@@ -1069,6 +1084,281 @@ await rule('F8', 'a bank state that could not be read never says it holds a payo
     assert.equal(alert.severity, 'medium');
     assert.notEqual(alert.action, 'allow_bank_pulls');
   }
+});
+
+// ── BG: a covered payout is never reported as waiting on bank pulls ─────────
+// 2026-12-21, AAE-JMVJPSQXFJ: Stripe had $20.00 of Luis's $352.37, and the
+// owner's Add funds of $332.37 (14:54 UTC) was pending, expected Dec 29, with
+// no balance transaction yet. Bank pulls were never allowed. The 20:30 run
+// read the bank first and logged "top-up not made, Stripe may not pull from
+// the bank until the owner presses Allow bank pulls (none): AAE-JMVJPSQXFJ",
+// for a payout the money on its way already covered. Coverage is read first;
+// the bank gate holds only a payout that still needs a pull.
+const addFunds = (amount = 33237) => ({
+  id: 'tu_owner_add_funds', object: 'topup', status: 'pending', amount, currency: 'usd', metadata: {},
+  balance_transaction: null, created: sec(NOW - 6 * H), expected_availability_date: sec(NOW + 8 * 24 * H),
+});
+const ownerDay = ms => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' }).format(new Date(ms));
+const EXPECTED = ownerDay(NOW + 8 * 24 * H);
+const COVERED_BY_ADD_FUNDS = `Stripe has $20.00 of it, and $332.37 on its way from your bank covers the rest, expected ${EXPECTED}.`;
+const NO_BANK_OK = 'Stripe does not have your OK to pull money from your bank.';
+
+await rule('BG1', 'the incident: covered by money on its way, no bank OK: reported covered, the run is ok, Live Ops names nothing', async () => {
+  const { luis, funding } = luisCase();
+  const t = setup({ bookings: [luis], funding, stripeTopups: [addFunds()] });
+  const out = await pay.planAndCreateTopups(t.sb, t.stripe, { now: NOW });
+  assert.equal(out.ok, true, out.error);
+  assert.equal(out.bankPulls.state, 'none', 'the bank is still read');
+  assert.deepEqual(out.skipped.map(s => [s.ref, s.why]), [[luis.ref, 'covered']], 'covered, never bank_pulls_needed');
+  assert.deepEqual(out.skipped[0].need, { dueCents: 35237, needCents: 0, fromAvailableCents: 2000, fromOnItsWayCents: 33237 });
+  assert.equal(t.calls.topups.length, 0, 'nothing is asked');
+  assert.equal(t.calls.siCreate.length, 0);
+  assert.equal(t.rows().length, 2, 'nothing is written');
+
+  // The hourly run: no bank line, so ok.
+  const { runHeldPayFloor } = await import('../api/cron/held-pay-floor.js');
+  const run = await runHeldPayFloor({ sb: t.sb, stripe: t.stripe, now: NOW });
+  assert.equal(run.status, 'ok', run.summary);
+  assert.equal(run.summary, null);
+
+  // Live Ops: no bank-pull alert; Luis's alert says what covers it and when.
+  const loaded = await pay.loadEaserPayAlerts(t.sb, { now: NOW, stripe: t.stripe });
+  assert.equal(loaded.ok, true, loaded.error);
+  for (const a of loaded.alerts) said(a.message);
+  assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), [], 'no alert names a payout the bank does not hold');
+  const mine = loaded.alerts.filter(a => String(a.ref).split(', ').includes(luis.ref));
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].message, `Stripe did not move $332.37 from your bank for AAE-JMVJPSQXFJ: Stripe did not have your OK to pull from your bank. ${COVERED_BY_ADD_FUNDS} Nothing else is asked. Luis is paid when the money on its way arrives.`);
+  assert.equal(mine[0].action, 'review_timeline', 'no Allow bank pulls button on it');
+  assert.equal(mine[0].severity, 'low', 'a covered payout raises no urgency');
+  assert.doesNotMatch(mine[0].message, /Allow bank pulls|does not have your OK/);
+
+  // The booking line says the same.
+  const line = await pay.loadBookingFundingLine(t.sb, t.stripe, luis.id);
+  said(line.line);
+  assert.match(line.line, new RegExp(`Stripe did not move \\$332\\.37 from your bank: Stripe did not have your OK to pull from your bank\\. ${COVERED_BY_ADD_FUNDS.replace(/[$.]/g, m => `\\${m}`)} Nothing else is asked\\.$`));
+  assert.doesNotMatch(line.line, /Allow bank pulls/);
+
+  // Try again now: covered, never "press Allow bank pulls".
+  const retried = await pay.retryTopup(t.sb, t.stripe, luis.id, 'owner', { now: NOW });
+  said(retried.error);
+  assert.equal(retried.ok, false);
+  assert.notEqual(retried.bankPulls, true);
+  assert.equal(retried.error, `Nothing was moved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`);
+
+  // The Resume preview.
+  const preview = await pay.previewReleaseFunding(t.sb, t.stripe, luis, { now: NOW });
+  said(preview.topupNext);
+  assert.deepEqual([preview.topup, preview.topupNext], ['covered', `${COVERED_BY_ADD_FUNDS} Nothing else is asked. Luis is paid when the money on its way arrives.`]);
+  // The Resume message (api/_payout-pause.js) reads that route.
+  const resumed = resumeTiming(luis, { now: NOW, funding: preview });
+  said(resumed);
+  assert.equal(resumed, `Stripe has $20.00 of the $352.37. ${preview.topupNext}`);
+  assert.doesNotMatch(resumed, /Allow bank pulls/);
+  assert.equal(t.calls.topups.length, 0);
+  assert.equal(t.rows().length, 2);
+
+  // The same payout with no bank transfer of its own yet.
+  const fresh = waiting({ ref: 'AAE-FRESH' });
+  const t2 = setup({ bookings: [fresh], stripeTopups: [addFunds()] });
+  const out2 = await pay.planAndCreateTopups(t2.sb, t2.stripe, { now: NOW });
+  assert.deepEqual(out2.skipped.map(s => [s.ref, s.why]), [[fresh.ref, 'covered']]);
+  const run2 = await runHeldPayFloor({ sb: t2.sb, stripe: t2.stripe, now: NOW });
+  assert.equal(run2.status, 'ok', run2.summary);
+  const loaded2 = await pay.loadEaserPayAlerts(t2.sb, { now: NOW, stripe: t2.stripe });
+  for (const a of loaded2.alerts) said(a.message);
+  assert.deepEqual(loaded2.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), []);
+  assert.deepEqual(loaded2.alerts.map(a => [a.type, a.action, a.message]), [['easer_payout_waiting_funds', 'review_timeline',
+    `Luis's $352.37 for AAE-FRESH is approved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`]]);
+  const line2 = await pay.loadBookingFundingLine(t2.sb, t2.stripe, fresh.id);
+  said(line2.line);
+  assert.doesNotMatch(line2.line, /Allow bank pulls|does not have your OK/);
+});
+
+await rule('BG2', 'the same, short by $100.00: the payout waits on bank pulls and every screen names it', async () => {
+  const { luis, funding } = luisCase();
+  luis.assembler_due = 45237;
+  const t = setup({ bookings: [luis], funding, stripeTopups: [addFunds()] });
+  const out = await pay.planAndCreateTopups(t.sb, t.stripe, { now: NOW });
+  assert.equal(out.ok, true, out.error);
+  assert.deepEqual(out.skipped.map(s => [s.ref, s.why]), [[luis.ref, 'bank_pulls_needed']]);
+  assert.equal(t.calls.topups.length, 0);
+  assert.equal(t.rows().length, 2);
+
+  const loaded = await pay.loadEaserPayAlerts(t.sb, { now: NOW, stripe: t.stripe });
+  assert.equal(loaded.ok, true, loaded.error);
+  const alert = loaded.alerts.find(a => a.type === 'easer_pay_bank_pulls');
+  said(alert.message);
+  assert.equal(alert.message, `${NO_BANK_OK} This holds Luis's $452.37 for AAE-JMVJPSQXFJ. Press Allow bank pulls.`);
+  assert.deepEqual([alert.severity, alert.action, alert.rows.map(r => r.ref)], ['critical', 'allow_bank_pulls', [luis.ref]]);
+
+  const retried = await pay.retryTopup(t.sb, t.stripe, luis.id, 'owner', { now: NOW });
+  said(retried.error);
+  assert.equal(retried.bankPulls, true);
+  assert.equal(retried.error, `Nothing was moved. ${NO_BANK_OK} Press Allow bank pulls in Live Ops.`);
+  assert.equal(t.calls.topups.length, 0);
+
+  // The hourly run names it (last: it also sets the minimum balance, which
+  // this fake refuses above $372.37).
+  const { runHeldPayFloor } = await import('../api/cron/held-pay-floor.js');
+  const run = await runHeldPayFloor({ sb: t.sb, stripe: t.stripe, now: NOW });
+  assert.equal(run.status, 'partial');
+  assert.match(run.summary, /top-up not made, Stripe may not pull from the bank until the owner presses Allow bank pulls \(none\): AAE-JMVJPSQXFJ/);
+  assert.equal(t.calls.topups.length, 0);
+});
+
+await rule('BG3', 'Approve with no bank OK: covered says covered; short says what to press', async () => {
+  const okRowFor = (b, amount) => ({
+    id: `f-${b.id}-1`, booking_id: b.id, seq: 1, due_cents: Number(b.assembler_due), amount_cents: amount, available_cents_at_request: 2000,
+    status: 'needs_owner_ok', stripe_topup_id: null, idempotency_key: `easer-pay-topup-${b.id}-1`,
+    failure_code: null, failure_message: null, created_at: iso(NOW - 5 * H), updated_at: iso(NOW - 5 * H), resolved_at: null,
+  });
+  const covered = waiting({ ref: 'AAE-OKC' });
+  const t = setup({ bookings: [covered], funding: [okRowFor(covered, 33237)], stripeTopups: [addFunds()] });
+  const approved = await pay.approveTopup(t.sb, t.stripe, covered.id, 'owner', { now: NOW });
+  said(approved.message, approved.error);
+  assert.equal(approved.ok, true, approved.error);
+  assert.equal(approved.status, 'covered');
+  assert.equal(approved.message, `Nothing was moved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`);
+  assert.equal(t.calls.topups.length, 0);
+  assert.equal(t.rows()[0].status, 'needs_owner_ok', 'nothing is written without the bank OK');
+  const loaded = await pay.loadEaserPayAlerts(t.sb, { now: NOW, stripe: t.stripe });
+  for (const a of loaded.alerts) said(a.message);
+  assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), []);
+  const own = loaded.alerts.find(a => a.ref === covered.ref);
+  assert.deepEqual([own.type, own.severity, own.action], ['easer_pay_topup_needs_ok', 'low', 'review_timeline']);
+  assert.equal(own.message, `Moving $332.37 from your bank to pay Luis for AAE-OKC is not needed now. ${COVERED_BY_ADD_FUNDS} Nothing else is asked.`);
+
+  const short = waiting({ ref: 'AAE-OKS', assembler_due: 45237 });
+  const t2 = setup({ bookings: [short], funding: [okRowFor(short, 43237)], stripeTopups: [addFunds()] });
+  const refusedOk = await pay.approveTopup(t2.sb, t2.stripe, short.id, 'owner', { now: NOW });
+  said(refusedOk.error);
+  assert.deepEqual([refusedOk.ok, refusedOk.bankPulls], [false, true]);
+  assert.equal(refusedOk.error, `Nothing was moved. ${NO_BANK_OK} Press Allow bank pulls in Live Ops.`);
+  assert.equal(t2.calls.topups.length, 0);
+});
+
+await rule('BG4', 'with bank pulls allowed, a refusal only the owner fixes never names a covered payout', async () => {
+  // The OK came first; Stripe then refused a pull with it (topupRetryState
+  // 'bank'). The owner's Add funds covers the payout since.
+  const b = waiting({ ref: 'AAE-AFTER' });
+  const refused = { ...refusedRowFor(b, 1, MANDATE, NOW - 3 * H), idempotency_key: `easer-pay-topup-${b.id}-1-${BA}` };
+  const source = { ok: true, state: 'active', paymentMethodId: BA, activatedAt: iso(NOW - 24 * H) };
+  assert.equal(pay.topupRetryState([refused], { now: NOW, retryHours: 24, source }).state, 'bank');
+  const t = setup({ bookings: [b], funding: [refused], stripeTopups: [addFunds()] });
+  const out = await pay.planAndCreateTopups(t.sb, t.stripe, { now: NOW, source });
+  assert.equal(out.ok, true, out.error);
+  assert.deepEqual(out.skipped.map(s => [s.ref, s.why]), [[b.ref, 'covered']]);
+  assert.equal(t.calls.topups.length, 0);
+  // Short: the refusal still holds it.
+  const s = waiting({ ref: 'AAE-AFTER2', assembler_due: 45237 });
+  const t2 = setup({ bookings: [s], funding: [{ ...refusedRowFor(s, 1, MANDATE, NOW - 3 * H), idempotency_key: `easer-pay-topup-${s.id}-1-${BA}` }], stripeTopups: [addFunds()] });
+  const out2 = await pay.planAndCreateTopups(t2.sb, t2.stripe, { now: NOW, source });
+  assert.deepEqual(out2.skipped.map(x => [x.ref, x.why, x.reason]), [[s.ref, 'bank_pulls_needed', 'mandate_missing']]);
+  assert.equal(t2.calls.topups.length, 0);
+});
+
+await rule('BG5', 'Stripe unread or a top-up Stripe did not place: still fail closed, never covered', async () => {
+  const { luis, funding } = luisCase();
+  const t = setup({ bookings: [luis], funding, stripeTopups: [addFunds()] });
+  t.stripe.topups.list = async () => { throw new Error('connection reset'); };
+  const out = await pay.planAndCreateTopups(t.sb, t.stripe, { now: NOW });
+  assert.deepEqual(out.skipped.map(s => [s.why, s.error]), [['stripe_unreadable', 'connection reset']]);
+  const unsaid = { ...addFunds(), id: 'tu_unsaid', status: 'succeeded', expected_availability_date: null };
+  const t2 = setup({ bookings: [luis], funding, stripeTopups: [unsaid] });
+  const out2 = await pay.planAndCreateTopups(t2.sb, t2.stripe, { now: NOW });
+  assert.deepEqual(out2.skipped.map(s => [s.why, s.error]), [['stripe_unreadable', 'Stripe did not say whether top-up tu_unsaid has reached the balance']]);
+  // Live Ops agrees: whether a pull is still needed is not known, so no
+  // payout is named as held by the bank, with or without a transfer of its own.
+  const okRow = { id: 'f-okw-1', booking_id: 'okw', seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 2000, status: 'needs_owner_ok',
+    stripe_topup_id: null, idempotency_key: 'easer-pay-topup-okw-1', failure_code: null, failure_message: null, created_at: iso(NOW - 5 * H), updated_at: iso(NOW - 5 * H), resolved_at: null };
+  for (const [bookings, rows] of [[[luis], funding], [[waiting({ ref: 'AAE-NOROW' })], []], [[waiting({ id: 'okw', ref: 'AAE-OKW' })], [okRow]]]) {
+    const t4 = setup({ bookings, funding: rows, stripeTopups: [addFunds()] });
+    t4.stripe.topups.list = async () => { throw new Error('connection reset'); };
+    const loaded = await pay.loadEaserPayAlerts(t4.sb, { now: NOW, stripe: t4.stripe });
+    assert.equal(loaded.ok, true, loaded.error);
+    for (const a of loaded.alerts) said(a.message);
+    assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), [], bookings[0].ref);
+    const own = loaded.alerts.find(a => a.ref === bookings[0].ref);
+    assert.match(own.message, /Stripe could not be checked just now\./, bookings[0].ref);
+    assert.doesNotMatch(own.message, /Allow bank pulls|does not have your OK|covers/);
+    assert.notEqual(own.action, 'allow_bank_pulls');
+  }
+  // The bank is read once per run, whatever the coverage says.
+  let reads = 0;
+  const t3 = setup({ bookings: [luis, waiting({ ref: 'AAE-ONE' })], funding, stripeTopups: [addFunds()] });
+  const realFrom = t3.sb.from.bind(t3.sb);
+  t3.sb.from = (table) => { if (table === 'platform_topup_funding_source') reads++; return realFrom(table); };
+  await pay.planAndCreateTopups(t3.sb, t3.stripe, { now: NOW });
+  assert.equal(reads, 1, 'one read of the bank OK per run');
+});
+
+await rule('BG6', 'Stripe\'s balance unread: nothing asked, never covered or held by the bank, the owner reads our words', async () => {
+  const STRIPE_TEXT = 'An error occurred with our connection to Stripe. Request was retried 2 times.';
+  const BALANCE_UNREAD = 'Nothing was moved. Stripe\'s balance could not be read. Try again in a minute.';
+  const unread = (t) => { t.stripe.balance.retrieve = async () => { throw noAnswer(STRIPE_TEXT); }; return t; };
+  const { runHeldPayFloor } = await import('../api/cron/held-pay-floor.js');
+  const active = { ok: true, state: 'active', paymentMethodId: BA, activatedAt: iso(NOW - 24 * H) };
+  // No bank OK (production today) and bank pulls allowed; covered by the Add
+  // funds and short: one answer, since without the balance neither is known.
+  for (const [label, source, due] of [['no OK, covered', undefined, 35237], ['no OK, short', undefined, 45237], ['allowed, covered', active, 35237], ['allowed, short', active, 45237]]) {
+    const { luis, funding } = luisCase();
+    luis.assembler_due = due;
+    const t = unread(setup({ bookings: [luis], funding, stripeTopups: [addFunds()] }));
+    const out = await pay.planAndCreateTopups(t.sb, t.stripe, { now: NOW, source });
+    assert.equal(out.ok, true, `${label}: ${out.error}`);
+    assert.deepEqual(out.skipped.map(s => [s.ref, s.why, s.error]), [[luis.ref, 'balance_unreadable', STRIPE_TEXT]], label);
+    const retried = await pay.retryTopup(t.sb, t.stripe, luis.id, 'owner', { now: NOW, source });
+    said(retried.error);
+    assert.deepEqual([retried.ok, retried.bankPulls, retried.error], [false, undefined, BALANCE_UNREAD], label);
+    assert.equal(t.calls.topups.length, 0, `${label}: nothing is asked`);
+    assert.equal(t.rows().length, 2, `${label}: nothing is written`);
+  }
+
+  // Approve: the same words; the row keeps waiting for the OK.
+  const b = waiting({ ref: 'AAE-OKU' });
+  const okRow = {
+    id: `f-${b.id}-1`, booking_id: b.id, seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 2000,
+    status: 'needs_owner_ok', stripe_topup_id: null, idempotency_key: `easer-pay-topup-${b.id}-1`,
+    failure_code: null, failure_message: null, created_at: iso(NOW - 5 * H), updated_at: iso(NOW - 5 * H), resolved_at: null,
+  };
+  const ta = unread(setup({ bookings: [b], funding: [okRow], stripeTopups: [addFunds()] }));
+  const approved = await pay.approveTopup(ta.sb, ta.stripe, b.id, 'owner', { now: NOW });
+  said(approved.error);
+  assert.deepEqual([approved.ok, approved.bankPulls, approved.error], [false, undefined, BALANCE_UNREAD]);
+  assert.equal(ta.calls.topups.length, 0);
+  assert.equal(ta.rows()[0].status, 'needs_owner_ok');
+
+  // The hourly run names what could not be read, never the bank.
+  const { luis, funding } = luisCase();
+  const tc = unread(setup({ bookings: [luis], funding, stripeTopups: [addFunds()] }));
+  const run = await runHeldPayFloor({ sb: tc.sb, stripe: tc.stripe, now: NOW });
+  assert.equal(run.status, 'partial');
+  assert.ok(run.summary.includes(`top-up not made, Stripe's balance could not be read (${STRIPE_TEXT}): AAE-JMVJPSQXFJ`), run.summary);
+  assert.doesNotMatch(run.summary, /Allow bank pulls|top-ups: /);
+  assert.equal(tc.calls.topups.length, 0);
+
+  // Live Ops: no payout is named as held by the bank or as covered.
+  const loaded = await pay.loadEaserPayAlerts(tc.sb, { now: NOW, stripe: tc.stripe });
+  assert.equal(loaded.ok, true, loaded.error);
+  for (const a of loaded.alerts) said(a.message);
+  assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), []);
+  const own = loaded.alerts.find(a => a.ref === luis.ref);
+  assert.doesNotMatch(own.message, /Allow bank pulls|does not have your OK|covers/);
+  assert.notEqual(own.action, 'allow_bank_pulls');
+
+  // Allow bank pulls: the press says the waiting pay was not asked for, and
+  // when it is, whichever Stripe read failed (the balance or the list).
+  for (const [label, fail] of [['balance', t => unread(t)], ['list', (t) => { t.stripe.topups.list = async () => { throw noAnswer(STRIPE_TEXT); }; return t; }]]) {
+    const c = luisCase();
+    const tp = fail(setup({ bookings: [c.luis], funding: c.funding }));
+    const pressed = await pay.allowBankPulls(tp.sb, tp.stripe, { now: NOW });
+    said(pressed.message, pressed.error);
+    assert.equal(pressed.ok, true, `${label}: ${pressed.error}`);
+    assert.match(pressed.message, /^Bank pulls are allowed\. Waiting Easer pay could not be asked for just now; we ask at [^.]+\.$/, label);
+    assert.equal(tp.calls.topups.length, 0, label);
+  }
+  for (const text of ownerSaid) assert.ok(!text.includes(STRIPE_TEXT), `Stripe's text reached the owner: ${text}`);
 });
 
 // The review blocks' owner sentences pass the same scan as M10's.

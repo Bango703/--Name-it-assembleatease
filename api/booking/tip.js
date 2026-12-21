@@ -5,55 +5,50 @@ import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { logActivity } from './_activity.js';
 import { customerAccountUser, usesCustomerAccount } from './_customer-access.js';
 import { customerOwnsBooking } from './_customer-booking-auth.js';
-import { sendPushToUser } from '../_push.js';
+import {
+  MIN_TIP_CENTS,
+  MAX_TIP_CENTS,
+  TIP_PRESET_DOLLARS,
+  PLATFORM_TIP_ACCOUNT,
+  TIP_STATUS,
+  TIP_CUSTOMER_MESSAGES,
+  isSettledTip,
+  isPlatformTip,
+  loadTipEasers,
+  newTipAttemptNonce,
+  newTipId,
+  retrieveTipIntent,
+  settleTip,
+  tipDestinationSentence,
+  tipIntentRequest,
+  tipStatusMessage,
+  money,
+} from './_tips.js';
 
 /**
- * POST /api/booking/tip — a customer sends a tip straight to their Easer.
+ * POST /api/booking/tip: a customer thanks the Easers who did their job.
  *
- * WHOSE MONEY THIS IS
- * The charge is created ON THE EASER'S connected account, not the platform's.
- * The money is theirs from the moment it settles: it is never platform revenue,
- * never enters the payout ledger, and the platform takes nothing. There is no
- * application_fee_amount here and there is nowhere in the schema to put one.
+ * The money rules (platform charge, one transfer per Easer, the split, refunds
+ * and disputes) live in ./_tips.js. This route only authorises the customer and
+ * runs one step of the lifecycle:
  *
- * WHAT THE CUSTOMER SEES
- * One number: what they chose to give. Stripe's processing fee is between Stripe
- * and the Easer and is deliberately NOT shown to the customer — telling someone
- * their $20 thank-you is "really" $19.12 makes a generous act look diminished and
- * invites them to wonder whether they should cover it. The Easer sees the full
- * breakdown, because it is their money it comes out of.
+ *   quote    what to show: presets, the one sentence about where the tip goes,
+ *            whether they already tipped (a pending tip Stripe says succeeded is
+ *            recorded here first), whether they declined, whether they reviewed
+ *   send     start (or resume) one attempt: a platform PaymentIntent recorded
+ *            as PENDING. Every attempt has its own idempotency key.
+ *   confirm  the browser says it paid; the server asks Stripe and only then
+ *            records it (settleTip, the same path the webhook takes)
+ *   fail     the customer walked away from an attempt. Stripe is asked first:
+ *            a payment that went through is recorded, never cancelled.
+ *   decline  "No thanks"; we stop asking. A customer can still choose to tip.
  *
- * AUTHORISATION
- * The same signed review token that guards the review. There is no customer
- * account, so possession of the emailed link plus a matching ref and email is the
- * proof — identical to how a review is authorised, no weaker.
- *
- * THE LIFECYCLE, AND WHY IT HAS ONE
- * A tip row used to be written as 'succeeded' the moment the PaymentIntent was
- * CREATED, and the browser never reported the outcome. The row then said money
- * had moved whether the card cleared, was declined, or the tab was closed. Rule
- * 5 is explicit that Stripe is financial truth, so:
- *
- *   send    creates the intent and records it as PENDING. Nothing has moved.
- *   confirm the browser has confirmed with Stripe; the server RE-READS the
- *           intent from Stripe and promotes the row only if Stripe agrees.
- *   fail    the confirmation failed or was abandoned; cancel the intent and
- *           close the row so it cannot masquerade as money owed.
- *
- * The server never takes the browser's word for a payment. It asks Stripe.
+ * AUTHORISATION: the review email's signed link (ref + email + token), or the
+ * customer app's signed-in owner of the booking. Identical to a review.
  */
-
-const MIN_TIP_CENTS = 100;
-const MAX_TIP_CENTS = 50000;   // $500 — a fat-finger ceiling, not a policy on generosity
-
-// A row in one of these states represents a real, settled tip. 'pending' does
-// not: it is an intent nobody has paid yet.
-const SETTLED_STATUSES = ['succeeded', 'refunded', 'disputed'];
-
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 'unknown';
   const { ref, token, action = 'quote', amountCents } = req.body || {};
   // Two doors, one tip: the review email's secure link, or the customer app's
   // signed-in session on a booking it owns. Everything after is the same.
@@ -69,13 +64,11 @@ export default async function handler(req, res) {
 
   const { data: booking, error: bookingErr } = await sb
     .from('bookings')
-    .select('id, ref, status, customer_id, customer_email, customer_name, service, assembler_id, assembler_name, assembler_accepted_at, tip_declined_at')
+    .select('id, ref, status, customer_id, customer_email, customer_name, service, assembler_id, assembler_name, assembler_due, assembler_accepted_at, tip_declined_at, is_test_booking')
     .eq('ref', String(ref).trim())
     .maybeSingle();
   if (bookingErr || !booking) return res.status(404).json({ error: 'Booking not found.' });
 
-  // Identical authorisation to a review: matching email, completed job, valid token
-  // (or, in the app, the signed-in owner of the booking).
   if (viaApp) {
     if (!customerOwnsBooking(booking, appCustomer)) return res.status(404).json({ error: 'Booking not found.' });
   } else if (!booking.customer_email || booking.customer_email.toLowerCase() !== normalizedEmail) {
@@ -85,39 +78,15 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Tips can only be sent for completed jobs.' });
   }
   if (!viaApp && !verifyReviewToken(token, { bookingId: booking.id, ref: booking.ref, email: booking.customer_email })) {
-    return res.status(403).json({
-      error: 'This secure link is invalid or expired. Ask AssembleAtEase to send a new one.',
-    });
+    return res.status(403).json({ error: 'This secure link is invalid or expired. Ask AssembleAtEase to send a new one.' });
   }
 
-  // No accepted Easer means nobody earned a thank-you. Same principle as the
-  // cancellation-fee invariant: assignment is not commitment.
+  // No accepted Easer means nobody earned a thank-you.
   if (!booking.assembler_id || !booking.assembler_accepted_at) {
-    return res.status(409).json({ error: 'This job has no Easer to tip.', code: 'NO_EASER' });
+    return res.status(409).json({ error: 'This job has no pro to tip.', code: 'NO_EASER' });
   }
 
-  const { data: easer } = await sb
-    .from('profiles')
-    .select('id, full_name, stripe_connect_account_id, stripe_connect_charges_enabled')
-    .eq('id', booking.assembler_id)
-    .maybeSingle();
-
-  const canReceive = Boolean(easer?.stripe_connect_account_id && easer.stripe_connect_charges_enabled === true);
-  const easerFirstName = String(easer?.full_name || booking.assembler_name || 'your pro').trim().split(/\s+/)[0];
-
-  // Any row that is not closed out. Its STATUS decides what it means.
-  const { data: existing } = await sb
-    .from('booking_tips')
-    .select('id, amount_cents, status, stripe_payment_intent_id, stripe_account_id, created_at')
-    .eq('booking_id', booking.id)
-    .neq('status', 'failed')
-    .maybeSingle();
-  const settled = existing && SETTLED_STATUSES.includes(existing.status) ? existing : null;
-
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  const stripe = stripeKey ? new Stripe(stripeKey) : null;
-
-  // A recorded "no thanks" ends it. Nothing further is offered, ever.
+  // A recorded "no thanks" ends the asking. It never blocks a customer who chooses to give.
   if (action === 'decline') {
     await sb.from('bookings')
       .update({ tip_declined_at: new Date().toISOString() })
@@ -126,227 +95,252 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, declined: true });
   }
 
+  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  const stripe = stripeKey ? new Stripe(stripeKey) : null;
+
+  // Who shares the tip decides the sentence and the split. If the crew cannot be
+  // read, nothing new is offered or charged; confirm and fail still ask Stripe
+  // about an attempt already made (settleTip waits to split until it can read).
+  let easers;
+  try {
+    easers = await loadTipEasers(sb, booking);
+  } catch (err) {
+    console.error('[tip] crew read failed:', err?.message || err);
+    if (action !== 'confirm' && action !== 'fail') {
+      return res.status(503).json({ error: TIP_CUSTOMER_MESSAGES.notReady, code: 'TIP_EASERS_UNREADABLE' });
+    }
+    easers = null;
+  }
+  const lead = easers?.[0] || { firstName: 'your pro', canReceive: false };
+  const easerFirstName = lead.firstName;
+  // Offered when the lead can receive a transfer. A helper who cannot yet has
+  // their share wait for them (./_tips.js); it never moves to anyone else.
+  const canReceive = Boolean(stripe) && lead.canReceive === true;
+  const sentence = easers ? tipDestinationSentence(easers) : null;
+  const crew = Boolean(easers && easers.length > 1);
+
+  // The open or settled tip for this booking (one per booking; failed rows are history).
+  let { data: existing } = await sb
+    .from('booking_tips')
+    .select('id, booking_id, easer_id, amount_cents, status, stripe_payment_intent_id, stripe_account_id, refunded_cents, customer_email, created_at')
+    .eq('booking_id', booking.id)
+    .neq('status', TIP_STATUS.FAILED)
+    .maybeSingle();
+
+  // A pending tip may already be paid (closed tab, lost response). Ask Stripe
+  // and record it before answering, so nobody is asked to pay twice.
+  async function settlePendingIfPaid() {
+    if (!existing || existing.status !== TIP_STATUS.PENDING || !stripe) return null;
+    try {
+      const result = await settleTip({ sb, stripe, tip: existing, booking, source: 'tip_api' });
+      if (result.state === 'succeeded') {
+        existing = { ...existing, status: TIP_STATUS.SUCCEEDED, amount_cents: result.amountCents };
+      }
+      return result;
+    } catch (err) {
+      console.error('[tip] pending check failed:', err?.message || err);
+      return null;
+    }
+  }
+
+  const alreadyTippedOf = row => (row && isSettledTip(row) ? { amountCents: row.amount_cents, at: row.created_at } : null);
+
   if (action === 'quote') {
+    const check = await settlePendingIfPaid();
+    const { data: review } = await sb.from('reviews').select('id').eq('booking_id', booking.id).maybeSingle();
     return res.status(200).json({
       ok: true,
       easerFirstName,
+      crew,
+      sentence,
       canReceive,
       declined: Boolean(booking.tip_declined_at),
-      // Only a SETTLED tip counts as already given. A pending row is an intent
-      // nobody paid — telling someone they already tipped when no money moved
-      // would be the same false claim this lifecycle exists to prevent.
-      alreadyTipped: settled ? { amountCents: settled.amount_cents, at: settled.created_at } : null,
+      reviewed: Boolean(review),
+      alreadyTipped: alreadyTippedOf(existing),
+      processing: check?.state === 'processing',
+      presets: [...TIP_PRESET_DOLLARS],
+      presetsCents: TIP_PRESET_DOLLARS.map(d => d * 100),
       minCents: MIN_TIP_CENTS,
       maxCents: MAX_TIP_CENTS,
-      // The server's real reason, so the page never invents one (Article 16).
-      reason: canReceive ? null : `${easerFirstName} hasn't finished setting up payouts yet, so tips can't be sent for this job.`,
+      reason: canReceive ? null : 'Tips are not available for this job yet.',
     });
   }
 
-  // ── confirm: the browser says Stripe took the payment. Verify that. ───────
   if (action === 'confirm') {
-    if (!existing) return res.status(404).json({ error: 'There is no tip to confirm.', code: 'NO_TIP' });
-    if (settled) {
-      return res.status(200).json({ ok: true, alreadyRecorded: true, amountCents: settled.amount_cents });
+    if (!existing) return res.status(404).json({ error: TIP_CUSTOMER_MESSAGES.noTip, code: 'NO_TIP' });
+    if (isSettledTip(existing)) {
+      return res.status(200).json({ ok: true, alreadyRecorded: true, amountCents: existing.amount_cents, easerFirstName, sentence });
     }
-    if (!stripe) return res.status(503).json({ error: 'Tips are temporarily unavailable.' });
-
-    // Stripe is asked directly. The browser reporting success is a hint, not proof.
-    let intent;
+    if (!stripe) return res.status(503).json({ error: TIP_CUSTOMER_MESSAGES.notConfirmed, code: 'TIP_UNVERIFIED' });
+    let result;
     try {
-      intent = await stripe.paymentIntents.retrieve(
-        existing.stripe_payment_intent_id,
-        { expand: ['latest_charge.balance_transaction'] },
-        { stripeAccount: existing.stripe_account_id },
-      );
+      result = await settleTip({ sb, stripe, tip: existing, booking, source: 'tip_api' });
     } catch (err) {
-      console.error('[tip] confirm retrieve failed:', err?.message || err);
-      return res.status(502).json({ error: 'The tip could not be verified with Stripe. It has not been recorded.' });
+      console.error('[tip] confirm failed:', err?.message || err);
+      return res.status(502).json({ error: TIP_CUSTOMER_MESSAGES.notConfirmed, code: 'TIP_UNVERIFIED' });
     }
-
-    if (intent.status !== 'succeeded') {
-      // Say what Stripe said. Never promote on hope.
-      return res.status(409).json({
-        error: `Stripe reports this payment is ${intent.status}, so the tip has not been recorded.`,
-        code: 'NOT_SUCCEEDED',
-        stripeStatus: intent.status,
-      });
+    if (result.state !== 'succeeded') {
+      return res.status(409).json({ error: tipStatusMessage(result.state), code: 'NOT_SUCCEEDED', stripeStatus: result.state });
     }
-
-    const balanceTx = intent.latest_charge?.balance_transaction;
-    const patch = {
-      status: 'succeeded',
-      amount_cents: intent.amount_received || intent.amount || existing.amount_cents,
-    };
-    if (balanceTx && typeof balanceTx === 'object') {
-      patch.stripe_fee_cents = balanceTx.fee ?? null;
-      patch.easer_net_cents = balanceTx.net ?? null;
-    }
-
-    // Only promote a row that is still pending, so two confirmations cannot
-    // double-write and a refund that landed first is never overwritten.
-    const { data: promoted } = await sb.from('booking_tips')
-      .update(patch)
-      .eq('id', existing.id)
-      .eq('status', 'pending')
-      .select('id, amount_cents');
-    if (!promoted?.length) {
-      return res.status(200).json({ ok: true, alreadyRecorded: true, amountCents: existing.amount_cents });
-    }
-
-    await logActivity(sb, {
-      bookingId: booking.id,
-      eventType: 'tip_succeeded',
-      actorType: 'customer',
-      actorName: booking.customer_name || 'Customer',
-      description: `Customer tipped ${easerFirstName} $${(patch.amount_cents / 100).toFixed(2)}`,
-      metadata: { easerId: easer.id, amountCents: patch.amount_cents, paymentIntentId: intent.id },
-    }).catch(() => {});
-
-    await sendPushToUser(easer.id, {
-      title: `You got a $${(patch.amount_cents / 100).toFixed(2)} tip`,
-      body: `For ${booking.service || 'a job you finished'}. It goes straight to your account.`,
-      jobId: booking.id,
-    }, { bookingId: booking.id, notificationType: 'customer_tip', recipientType: 'easer' }).catch(() => {});
-
-    return res.status(200).json({ ok: true, amountCents: patch.amount_cents, easerFirstName });
+    return res.status(200).json({ ok: true, amountCents: result.amountCents, easerFirstName, sentence });
   }
 
-  // ── fail: the confirmation did not happen. Close the row. ─────────────────
-  // Without this a declined card leaves a pending row forever, and a pending row
-  // blocks the customer from trying again.
   if (action === 'fail') {
-    if (!existing || settled) return res.status(200).json({ ok: true });
-    if (stripe && existing.stripe_payment_intent_id) {
-      await stripe.paymentIntents.cancel(
-        existing.stripe_payment_intent_id, {}, { stripeAccount: existing.stripe_account_id },
-      ).catch(() => {});   // already cancelled or uncancellable is fine
+    if (!existing) return res.status(200).json({ ok: true });
+    if (isSettledTip(existing)) return res.status(200).json({ ok: true, alreadyTipped: alreadyTippedOf(existing) });
+    if (!stripe) return res.status(200).json({ ok: true });
+    let intent = null;
+    try {
+      intent = await retrieveTipIntent(stripe, existing);
+    } catch (err) {
+      // Unknown is not "not paid": leave it pending for reconciliation to settle.
+      console.error('[tip] fail retrieve failed:', err?.message || err);
+      return res.status(200).json({ ok: true, open: true });
     }
-    await sb.from('booking_tips').update({ status: 'failed' }).eq('id', existing.id).eq('status', 'pending');
+    if (intent.status === 'succeeded') {
+      const result = await settleTip({ sb, stripe, tip: existing, intent, booking, source: 'tip_api' }).catch(() => null);
+      return res.status(200).json({ ok: true, alreadyTipped: { amountCents: result?.amountCents || existing.amount_cents, at: existing.created_at } });
+    }
+    if (intent.status === 'processing') {
+      return res.status(200).json({ ok: true, processing: true, message: TIP_CUSTOMER_MESSAGES.stillProcessing });
+    }
+    if (intent.status !== 'canceled') {
+      const opts = isPlatformTip(existing) ? undefined : { stripeAccount: existing.stripe_account_id };
+      await stripe.paymentIntents.cancel(existing.stripe_payment_intent_id, {}, opts).catch(() => {});
+    }
+    await sb.from('booking_tips').update({ status: TIP_STATUS.FAILED }).eq('id', existing.id).eq('status', TIP_STATUS.PENDING);
+    await logActivity(sb, {
+      bookingId: booking.id, eventType: 'tip_abandoned', actorType: 'customer', actorName: booking.customer_name || 'Customer',
+      description: `Customer stopped a ${money(existing.amount_cents)} tip before paying (Stripe: ${intent.status}). Nothing was charged.`,
+      metadata: { tipId: existing.id, paymentIntentId: existing.stripe_payment_intent_id, stripeStatus: intent.status },
+    }).catch(() => {});
     return res.status(200).json({ ok: true, closed: true });
   }
 
-  if (action !== 'send') return res.status(400).json({ error: `Unknown action: ${action}` });
+  if (action !== 'send') return res.status(400).json({ error: 'This request is not supported.' });
 
-  // Someone who declined and then changed their mind is welcome to tip — the
-  // decline only stops us ASKING, it never blocks a customer who chose to give.
-
-  if (settled) {
+  await settlePendingIfPaid();
+  if (existing && isSettledTip(existing)) {
     return res.status(409).json({
-      error: `You already sent ${easerFirstName} a tip for this job. Thank you.`,
+      error: crew ? 'You already sent your pros a tip for this job. Thank you.' : `You already sent ${easerFirstName} a tip for this job. Thank you.`,
       code: 'ALREADY_TIPPED',
+      alreadyTipped: alreadyTippedOf(existing),
     });
   }
   if (!canReceive) {
-    return res.status(409).json({ error: `${easerFirstName} cannot receive tips yet.`, code: 'EASER_CANNOT_RECEIVE' });
+    return res.status(409).json({ error: stripe ? 'Tips are not available for this job yet.' : TIP_CUSTOMER_MESSAGES.unavailable, code: 'EASER_CANNOT_RECEIVE' });
   }
 
   const amount = Math.round(Number(amountCents));
   if (!Number.isFinite(amount) || amount < MIN_TIP_CENTS || amount > MAX_TIP_CENTS) {
-    return res.status(400).json({
-      error: `Choose an amount between $${(MIN_TIP_CENTS / 100).toFixed(2)} and $${(MAX_TIP_CENTS / 100).toFixed(0)}.`,
-      code: 'AMOUNT_OUT_OF_RANGE',
-    });
+    return res.status(400).json({ error: TIP_CUSTOMER_MESSAGES.amountRange, code: 'AMOUNT_OUT_OF_RANGE' });
   }
 
-  // Only meter the charge itself. Quoting is free — a customer deciding whether
-  // to tip must never be told "too many requests".
-  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(req.body?.ref || '').trim().toUpperCase()}` }], { route: '/api/booking/tip', note: 'Nothing was charged.' }))) return;
-  if (!stripe) {
-    return res.status(503).json({ error: 'Tips are temporarily unavailable. Nothing was charged.' });
-  }
-
-  const accountId = easer.stripe_connect_account_id;
-
-  // A pending row for the SAME amount is the same attempt — a refresh or a
-  // second tap. Reuse its intent rather than creating another one the customer
-  // could be charged for.
-  if (existing && existing.status === 'pending' && existing.amount_cents === amount) {
+  // The same attempt again (a refresh, a second tap, a declined card being
+  // retried): hand back the intent that is already open. Stripe keeps the
+  // card error on it, the customer tries another card, nothing is replayed.
+  if (existing && existing.status === TIP_STATUS.PENDING) {
+    let prior = null;
     try {
-      const prior = await stripe.paymentIntents.retrieve(
-        existing.stripe_payment_intent_id, {}, { stripeAccount: existing.stripe_account_id },
-      );
-      if (prior.status !== 'canceled' && prior.client_secret) {
-        return res.status(200).json({
-          ok: true,
-          clientSecret: prior.client_secret,
-          stripeAccount: existing.stripe_account_id,
-          amountCents: amount,
-          easerFirstName,
-          resumed: true,
-        });
+      prior = await retrieveTipIntent(stripe, existing);
+    } catch (err) {
+      // Unknown is not "not paid": replacing an intent we cannot read could
+      // orphan a payment. Nothing new is charged; the next try reads it again.
+      console.error('[tip] prior intent unreadable:', err?.message || err);
+      return res.status(502).json({ error: TIP_CUSTOMER_MESSAGES.notReady, code: 'TIP_PRIOR_UNREADABLE' });
+    }
+    if (prior.status === 'succeeded') {
+      // Paid, but settling it just now failed. Never replace a paid intent:
+      // reconciliation records it from this row.
+      return res.status(409).json({
+        error: crew ? 'You already sent your pros a tip for this job. Thank you.' : `You already sent ${easerFirstName} a tip for this job. Thank you.`,
+        code: 'ALREADY_TIPPED',
+        alreadyTipped: { amountCents: prior.amount_received || prior.amount || existing.amount_cents, at: existing.created_at },
+      });
+    }
+    if (prior.status === 'processing') {
+      return res.status(409).json({ error: TIP_CUSTOMER_MESSAGES.stillProcessing, code: 'TIP_PROCESSING' });
+    }
+    const reusable = prior && isPlatformTip(existing) && prior.amount === amount && prior.client_secret
+      && ['requires_payment_method', 'requires_confirmation', 'requires_action'].includes(prior.status);
+    if (reusable) {
+      return res.status(200).json({
+        ok: true, clientSecret: prior.client_secret, stripeAccount: null, amountCents: amount,
+        easerFirstName, sentence, tipId: existing.id, resumed: true,
+      });
+    }
+    // A different amount, or an attempt Stripe closed: retire it before a new one.
+    if (prior.status !== 'canceled') {
+      const opts = isPlatformTip(existing) ? undefined : { stripeAccount: existing.stripe_account_id };
+      try {
+        await stripe.paymentIntents.cancel(existing.stripe_payment_intent_id, {}, opts);
+      } catch (err) {
+        // It may have been paid in the meantime. Ask once more; never orphan it.
+        const again = await retrieveTipIntent(stripe, existing).catch(() => null);
+        if (again?.status === 'succeeded') {
+          await settleTip({ sb, stripe, tip: existing, intent: again, booking, source: 'tip_api' }).catch(() => null);
+          return res.status(409).json({
+            error: crew ? 'You already sent your pros a tip for this job. Thank you.' : `You already sent ${easerFirstName} a tip for this job. Thank you.`,
+            code: 'ALREADY_TIPPED',
+            alreadyTipped: { amountCents: again.amount_received || again.amount || existing.amount_cents, at: existing.created_at },
+          });
+        }
+        if (again?.status !== 'canceled') {
+          console.error('[tip] prior intent not closed:', err?.message || err);
+          return res.status(502).json({
+            error: again?.status === 'processing' ? TIP_CUSTOMER_MESSAGES.stillProcessing : TIP_CUSTOMER_MESSAGES.notReady,
+            code: again?.status === 'processing' ? 'TIP_PROCESSING' : 'TIP_PRIOR_OPEN',
+          });
+        }
       }
-    } catch { /* fall through and create a fresh one */ }
+    }
   }
+
+  // Only a NEW charge attempt is metered. Quoting, resuming and confirming are
+  // free: a customer retrying a card must never be told to wait.
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(ref || '').trim().toUpperCase()}` }], { route: '/api/booking/tip', note: 'Nothing was charged.' }))) return;
+
+  const reuseRow = existing && existing.status === TIP_STATUS.PENDING ? existing : null;
+  const tipId = reuseRow ? reuseRow.id : newTipId();
+  const request = tipIntentRequest({ tipId, booking, amountCents: amount, attemptNonce: newTipAttemptNonce() });
 
   let intent;
   try {
-    intent = await stripe.paymentIntents.create({
-      amount,
-      currency: 'usd',
-      // No application_fee_amount. The platform takes nothing, and this is the
-      // line that makes that true rather than merely stated.
-      description: `Tip for ${easerFirstName} — ${booking.service || 'AssembleAtEase job'} (${booking.ref})`,
-      receipt_email: booking.customer_email,
-      metadata: {
-        bookingId: booking.id,
-        bookingRef: booking.ref,
-        easerId: easer.id,
-        type: 'customer_tip',
-      },
-      automatic_payment_methods: { enabled: true },
-    }, {
-      // Created ON the Easer's account. This is what makes the money theirs.
-      stripeAccount: accountId,
-      // One tip per booking, even if the button is double-tapped on a slow phone.
-      idempotencyKey: `tip-${booking.id}-${amount}`,
-    });
+    intent = await stripe.paymentIntents.create(request.params, request.options);
   } catch (err) {
     console.error('[tip] intent create failed:', err?.message || err);
-    return res.status(402).json({
-      error: err?.message || 'The tip could not be started. Nothing was charged.',
-      code: 'TIP_INTENT_FAILED',
-    });
+    return res.status(402).json({ error: TIP_CUSTOMER_MESSAGES.notStarted, code: 'TIP_INTENT_FAILED' });
   }
 
-  // Recorded as PENDING, before the customer confirms — so a tip that succeeds
-  // in Stripe can never be missing here, while a row never claims money that has
-  // not moved. Promotion to 'succeeded' happens in the confirm action above,
-  // only after Stripe itself is re-read.
+  // Recorded as PENDING before the customer confirms, so a tip that succeeds in
+  // Stripe can never be missing here, while the row never claims money that
+  // has not moved.
   const row = {
     booking_id: booking.id,
-    easer_id: easer.id,
+    easer_id: booking.assembler_id,
     amount_cents: amount,
-    stripe_account_id: accountId,
+    stripe_account_id: PLATFORM_TIP_ACCOUNT,
     stripe_payment_intent_id: intent.id,
-    status: 'pending',
+    status: TIP_STATUS.PENDING,
+    stripe_fee_cents: null,
+    easer_net_cents: null,
     customer_email: booking.customer_email,
   };
 
   let recordErr = null;
-  if (existing && existing.status === 'pending') {
-    // Same customer, new amount. Cancel the intent they are no longer paying so
-    // it cannot sit authorisable on the Easer's account, then reuse the row —
-    // the one-tip-per-booking index would refuse a second insert.
-    if (existing.stripe_payment_intent_id !== intent.id) {
-      await stripe.paymentIntents.cancel(
-        existing.stripe_payment_intent_id, {}, { stripeAccount: existing.stripe_account_id },
-      ).catch(() => {});
-    }
-    ({ error: recordErr } = await sb.from('booking_tips').update(row).eq('id', existing.id).eq('status', 'pending'));
+  if (reuseRow) {
+    const { data: updated, error } = await sb.from('booking_tips').update(row)
+      .eq('id', reuseRow.id).eq('status', TIP_STATUS.PENDING).select('id');
+    recordErr = error || (!updated?.length ? { code: 'STALE', message: 'tip row changed' } : null);
   } else {
-    ({ error: recordErr } = await sb.from('booking_tips').insert(row));
+    ({ error: recordErr } = await sb.from('booking_tips').insert({ id: tipId, ...row }));
   }
 
   if (recordErr) {
-    // Recording failed but the intent exists. Cancel it rather than leave a
-    // chargeable intent nothing knows about.
+    // The intent exists but nothing knows about it: close it. Nothing was charged.
     console.error('[tip] record failed, cancelling intent:', recordErr?.message || recordErr);
-    await stripe.paymentIntents.cancel(intent.id, {}, { stripeAccount: accountId }).catch(() => {});
-    return res.status(500).json({
-      error: 'The tip could not be recorded, so nothing was charged. Please try again.',
-      code: 'TIP_RECORD_FAILED',
-    });
+    await stripe.paymentIntents.cancel(intent.id).catch(() => {});
+    return res.status(409).json({ error: TIP_CUSTOMER_MESSAGES.notRecorded, code: 'TIP_RECORD_FAILED' });
   }
 
   await logActivity(sb, {
@@ -354,16 +348,18 @@ export default async function handler(req, res) {
     eventType: 'tip_started',
     actorType: 'customer',
     actorName: booking.customer_name || 'Customer',
-    description: `Customer is sending ${easerFirstName} a $${(amount / 100).toFixed(2)} tip`,
-    metadata: { easerId: easer.id, amountCents: amount, paymentIntentId: intent.id },
+    description: `Customer started a ${money(amount)} tip${crew ? ' for the crew' : ` for ${easerFirstName}`}`,
+    metadata: { tipId, amountCents: amount, paymentIntentId: intent.id },
   }).catch(() => {});
 
   return res.status(200).json({
     ok: true,
-    // The browser confirms on the CONNECTED account, so it needs both.
     clientSecret: intent.client_secret,
-    stripeAccount: accountId,
+    // Platform charge: the browser and the app confirm on our own account.
+    stripeAccount: null,
     amountCents: amount,
     easerFirstName,
+    sentence,
+    tipId,
   });
 }

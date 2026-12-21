@@ -6,13 +6,27 @@ import {
   isApplicationFeeSatisfied,
 } from './_easer-application-fee.js';
 import { isEaserClosureBlocking } from './_easer-closure.js';
-import { CONTRACTOR_AGREEMENT_VERSION } from './_assembler-onboarding.js';
+import { contractorAgreementStanding } from './_agreement-standing.js';
 
+/** Signed the version in force (and the Code of Conduct). False shows the sign prompt. */
 export function hasCurrentEaserAgreement(profile = {}) {
   return Boolean(
-    profile.contractor_agreement_signed_at
-    && profile.code_of_conduct_agreed_at
-    && profile.contractor_agreement_version === CONTRACTOR_AGREEMENT_VERSION
+    profile.code_of_conduct_agreed_at
+    && contractorAgreementStanding(profile).current
+  );
+}
+
+/**
+ * Holds an agreement that counts where a current one is required: the version
+ * in force, or the one before it until 30 days after the Easer was emailed the
+ * update (api/_agreement-standing.js). Pass { noticeSentAt } from
+ * loadAgreementUpdateNotices; without it the prior version keeps counting.
+ * Gates use this; prompts use the one above.
+ */
+export function hasEaserAgreementInStanding(profile = {}, { now, noticeSentAt } = {}) {
+  return Boolean(
+    profile.code_of_conduct_agreed_at
+    && contractorAgreementStanding(profile, { now, noticeSentAt }).inStanding
   );
 }
 
@@ -34,9 +48,25 @@ function hasActiveApprovedWorkCredentials(profile = {}) {
   );
 }
 
-export function isActiveApprovedEaserProfile(profile = {}) {
+/**
+ * Where a current agreement is required (Easer membership): approved work
+ * credentials, the fee, and an agreement in standing. Pass { noticeSentAt }.
+ */
+export function isActiveApprovedEaserProfile(profile = {}, { now, noticeSentAt } = {}) {
   return hasActiveApprovedWorkCredentials(profile)
-    && hasCurrentEaserAgreement(profile)
+    && hasEaserAgreementInStanding(profile, { now, noticeSentAt })
+    && isApplicationFeeSatisfied(profile);
+}
+
+/**
+ * New work: price requests on custom jobs, the same people dispatch and quote
+ * invitations reach (getEaserReadiness never reads the version). Owner rule,
+ * migrations 115 and 123: an updated agreement is a reminder to sign, never a
+ * gate on new work, so the version is not read here. That an agreement and the
+ * Code of Conduct were signed at all still is.
+ */
+export function isJobOfferEaserProfile(profile = {}) {
+  return hasActiveApprovedWorkCredentials(profile)
     && isApplicationFeeSatisfied(profile);
 }
 
@@ -82,7 +112,7 @@ export async function authenticateBearerUser(req, options = {}) {
  * Availability is intentionally not required: an Easer who goes offline must
  * still be able to safely finish or review an already assigned job.
  */
-const EASER_ACCESS_PROFILE_PROJECTION = 'id, role, status, application_status, tier, has_membership, identity_verified, is_owner, contractor_agreement_signed_at, contractor_agreement_version, code_of_conduct_agreed_at, application_fee_paid, payment_confirmed, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status';
+export const EASER_ACCESS_PROFILE_PROJECTION = 'id, role, status, application_status, tier, has_membership, identity_verified, is_owner, contractor_agreement_signed_at, contractor_agreement_version, code_of_conduct_agreed_at, application_fee_paid, payment_confirmed, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status';
 
 async function requireEaserProfile(req, options, predicate, deniedMessage) {
   const authenticated = await authenticateBearerUser(req, options);
@@ -132,6 +162,16 @@ export async function requireActiveApprovedEaser(req, options = {}) {
     req,
     options,
     isActiveApprovedEaserProfile,
+    'An active, approved Easer account is required.',
+  );
+}
+
+/** Route guard for new work (price requests): isJobOfferEaserProfile. */
+export async function requireJobOfferEaser(req, options = {}) {
+  return requireEaserProfile(
+    req,
+    options,
+    isJobOfferEaserProfile,
     'An active, approved Easer account is required.',
   );
 }

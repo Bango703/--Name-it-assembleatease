@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { CONTRACTOR_AGREEMENT_VERSION } from './_assembler-onboarding.js';
+import { CONTRACTOR_AGREEMENT_VERSION, contractorAgreementStanding } from './_agreement-standing.js';
 
 /**
  * _agreement-versions.js — the ONE answer to "which agreement is required, and
@@ -147,6 +147,46 @@ export async function recordAgreementAcceptance(sb, {
   return { acceptedAt, ledgerWritten };
 }
 
+/**
+ * Keep the acceptance a profile holds before a new one overwrites it.
+ *
+ * The profile columns hold only the newest acceptance. Signing a new version
+ * replaces them, so the version signed before (with its date, name, IP and
+ * browser) is copied to the ledger first, marked 'backfill' because it is
+ * rebuilt from those columns rather than captured live. Idempotent: the
+ * unique (profile, document, version) makes a repeat a no-op. A failed read
+ * stops the signing, so the old record is never overwritten unseen.
+ */
+export async function preserveProfileAcceptance(sb, profileId, { newVersion, document = AGREEMENT_DOCUMENT } = {}) {
+  if (!profileId) throw new Error('Preserving an acceptance needs a profile.');
+  const { data: held, error: readError } = await sb
+    .from('profiles')
+    .select('contractor_agreement_version, contractor_agreement_signed_at, contractor_agreement_signed_name, contractor_agreement_ip, contractor_agreement_user_agent')
+    .eq('id', profileId)
+    .maybeSingle();
+  if (readError) throw new Error(`The signed agreement on file could not be read: ${readError.message || readError}`);
+  const version = held?.contractor_agreement_version || null;
+  if (!version || !held?.contractor_agreement_signed_at || version === newVersion) return { preserved: false };
+  try {
+    const { error } = await sb.from('agreement_acceptances').insert({
+      profile_id: profileId,
+      document,
+      version,
+      content_hash: null,
+      accepted_at: held.contractor_agreement_signed_at,
+      signed_name: held.contractor_agreement_signed_name || null,
+      ip: held.contractor_agreement_ip || null,
+      user_agent: held.contractor_agreement_user_agent || null,
+      source: 'backfill',
+    });
+    if (error && error.code !== '23505' && !isMissingAgreementTable(error)) throw error;
+    return { preserved: !error, version };
+  } catch (err) {
+    if (isMissingAgreementTable(err)) return { preserved: false };
+    throw err;
+  }
+}
+
 /** Everything a person has ever accepted, newest first. */
 export async function getAcceptanceHistory(sb, profileId, document = AGREEMENT_DOCUMENT) {
   try {
@@ -176,7 +216,10 @@ export async function getAcceptanceHistory(sb, profileId, document = AGREEMENT_D
  */
 export async function hasAcceptedCurrentAgreement(sb, profile, document = AGREEMENT_DOCUMENT) {
   const { version } = await getPublishedAgreement(sb, document);
-  if (profile?.contractor_agreement_version === version) return { accepted: true, requiredVersion: version };
+  // The one rule (api/_agreement-standing.js), asked about the published version.
+  // "Accepted" is the version itself; the prior version's window is not read here.
+  const current = contractorAgreementStanding(profile, { requiredVersion: version }).current;
+  if (current) return { accepted: true, requiredVersion: version };
 
   try {
     const { data } = await sb
@@ -189,7 +232,7 @@ export async function hasAcceptedCurrentAgreement(sb, profile, document = AGREEM
     return { accepted: Boolean(data), requiredVersion: version };
   } catch (err) {
     if (isMissingAgreementTable(err)) {
-      return { accepted: profile?.contractor_agreement_version === version, requiredVersion: version };
+      return { accepted: current, requiredVersion: version };
     }
     throw err;
   }

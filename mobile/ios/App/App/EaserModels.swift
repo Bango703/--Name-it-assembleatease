@@ -495,6 +495,8 @@ struct TipSummary: Decodable, Hashable {
     let feeCents: Double
     let netCents: Double
     let feePending: Bool
+    /// The server's sentence about this Easer's share (api/assembler/_easer-tips.js).
+    let line: String?
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
         count = Int(c.number("count") ?? 0)
@@ -502,6 +504,7 @@ struct TipSummary: Decodable, Hashable {
         feeCents = c.number("feeCents") ?? 0
         netCents = c.number("netCents") ?? 0
         feePending = c.bool("feePending") ?? false
+        line = c.string("line")
     }
 }
 
@@ -513,6 +516,7 @@ struct TipItem: Decodable, Identifiable, Hashable {
     let amountCents: Double
     let netCents: Double
     let createdAt: String?
+    let line: String?
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
         id = c.string("id") ?? UUID().uuidString
@@ -522,6 +526,7 @@ struct TipItem: Decodable, Identifiable, Hashable {
         amountCents = c.number("amountCents") ?? 0
         netCents = c.number("netCents") ?? 0
         createdAt = c.string("createdAt")
+        line = c.string("line")
     }
 }
 
