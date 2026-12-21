@@ -183,13 +183,12 @@ await check('Austin and San Antonio offers are unchanged and never cross into Ho
 });
 
 // ── 4. Customer and owner notifications ─────────────────────────────────────
-await check('customer confirmation: Houston bookings get the automatic message, not "reviewing availability"', async () => {
+await check('customer confirmation: one sentence for every area, never "reviewing availability"', async () => {
+  // Owner, 2026-12-20: who covers an area is the owner's concern, never the
+  // customer's. Houston, Austin and an owner-assigned area read the same.
   const confirmed = read('api/booking-confirmed.js');
-  const m = confirmed.match(/const assignmentLine = booking\.needs_manual_dispatch\s*\?\s*`([^`]*)`\s*:\s*`([^`]*)`/);
-  assert.ok(m, 'assignment line exists');
-  assert.match(m[1], /reviewing local Easer availability/, 'manual wording unchanged for areas outside automatic dispatch');
-  assert.match(m[2], /matching you with a verified Easer/, 'automatic wording');
-  // needs_manual_dispatch is false for every Greater Houston ZIP (checks 1 and 2), so the second line is sent.
+  assert.match(confirmed, /const assignmentLine = PRO_NAME_PROMISE;/);
+  assert.doesNotMatch(confirmed, /reviewing local Easer availability|matching you with a verified Easer/);
 });
 
 await check('owner surfaces: a Houston booking is never called waiting for the owner while its switch is on', async () => {

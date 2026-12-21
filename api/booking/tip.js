@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyReviewToken } from '../_review-token.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { logActivity } from './_activity.js';
 import { customerAccountUser, usesCustomerAccount } from './_customer-access.js';
 import { customerOwnsBooking } from './_customer-booking-auth.js';
@@ -251,9 +251,7 @@ export default async function handler(req, res) {
 
   // Only meter the charge itself. Quoting is free — a customer deciding whether
   // to tip must never be told "too many requests".
-  if (!await rateLimit(ip, 'default')) {
-    return res.status(429).json({ error: 'Too many attempts. Please wait a moment and try again.' });
-  }
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(req.body?.ref || '').trim().toUpperCase()}` }], { route: '/api/booking/tip', note: 'Nothing was charged.' }))) return;
   if (!stripe) {
     return res.status(503).json({ error: 'Tips are temporarily unavailable. Nothing was charged.' });
   }

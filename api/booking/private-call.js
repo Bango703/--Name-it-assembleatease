@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { normalizeUsPhone } from '../_phone.js';
 import { requireAssignedWorkEaser, respondWithEaserAccessError } from '../_easer-access.js';
 import { customerBookingAccess, usesCustomerAccount } from './_customer-access.js';
@@ -25,8 +25,8 @@ export default async function handler(req, res, deps = {}) {
   const cfg = deps.cfg || privateLineConfig();
   if (!cfg.enabled) return res.status(409).json({ error: 'Calling through AssembleAtEase is not available yet. Use the message box on this job.', code: 'PRIVATE_CALLING_OFF' });
 
-  const ip = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!(await (deps.rateLimit || rateLimit)(ip, 'booking'))) return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+  const target = String(req.body?.ref || req.body?.bookingId || '').trim().toUpperCase();
+  if (!(await (deps.limitOrRespond || limitOrRespond)(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${target}` }], { route: '/api/booking/private-call' }))) return;
 
   const sb = deps.sb || getSupabase();
   const body = req.body || {};

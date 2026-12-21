@@ -1,5 +1,5 @@
 import { upsertContact, addNote } from './_hubspot.js';
-import { rateLimit } from './_ratelimit.js';
+import { clientIp, limitOrRespond } from './_ratelimit.js';
 import { formatUsPhone, normalizeUsPhone } from './_phone.js';
 import { sendEmail, ownerEmail, esc as escapeHtml } from './_email.js';
 import { createHash } from 'node:crypto';
@@ -20,9 +20,8 @@ const esc = value => escapeHtml(String(value || ''));
  */
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
   try {
-    if (!await rateLimit(ip, 'default')) return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    if (!(await limitOrRespond(req, res, [{ type: 'default', key: clientIp(req) }], { route: '/api/business-inquiry' }))) return;
   } catch (rlErr) { /* fail open if Redis down */ }
 
   const { name, company, email, phone, location, timeline, type, frequency, details, attribution } = req.body || {};

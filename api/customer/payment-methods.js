@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond, sendRateLimited } from '../_ratelimit.js';
+import { openCardSetup } from '../_card-setup.js';
 import { customerAccountUser } from '../booking/_customer-access.js';
 import { findStripeCustomer, findOrCreateStripeCustomer } from '../_stripe-customer.js';
 
@@ -29,6 +30,23 @@ export function bookingStillNeedsCard(booking) {
   if (CLOSED_STATUSES.has(status)) return false;
   if (status === 'completed' && String(booking?.payment_status || '') === 'captured') return false;
   return true;
+}
+
+/**
+ * One row per physical card. Every completed card sheet saves a new copy of
+ * the same card (owner's account, 2026-12-20: seven copies of one card), so
+ * the list keeps the newest copy of each card fingerprint.
+ */
+export function uniqueCards(paymentMethods = []) {
+  const seen = new Set();
+  return [...(paymentMethods || [])]
+    .sort((a, b) => (Number(b?.created) || 0) - (Number(a?.created) || 0))
+    .filter((pm) => {
+      const key = pm?.card?.fingerprint || pm?.id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 export function cardView(pm) {
@@ -65,13 +83,18 @@ function stripeClient() {
 export default async function handler(req, res, deps = {}) {
   res.setHeader('Cache-Control', 'no-store');
   if (!['GET', 'POST', 'DELETE'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!(await (deps.rateLimit || rateLimit)(ip, 'booking'))) return res.status(429).json({ error: 'Too many tries. Wait a minute and try again.' });
+  // Listing cards and opening checkout happen before every Book now tap, so
+  // they read on the generous read limit; card changes are counted per
+  // account below, never on the shared booking bucket (owner, 2026-12-20).
+  const ip = clientIp(req);
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_read', key: ip }], { route: '/api/customer/payment-methods' }))) return;
 
   const sb = deps.sb || getSupabase();
   const user = await (deps.customerAccountUser || customerAccountUser)(sb, req);
   if (!user) return res.status(401).json({ error: 'Sign in again to see your cards.' });
   const email = String(user.email || '').trim().toLowerCase();
+  const writes = req.method === 'DELETE' || (req.method === 'POST' && String(req.body?.action || '') === 'add');
+  if (writes && !(await limitOrRespond(req, res, [{ type: 'account_write', key: `account:${email}` }], { route: '/api/customer/payment-methods' }))) return;
 
   const stripe = deps.stripe || stripeClient();
   if (!stripe) return res.status(503).json({ error: 'Saved cards are not available right now. Try again in a minute.' });
@@ -80,21 +103,19 @@ export default async function handler(req, res, deps = {}) {
     if (req.method === 'GET') {
       const customer = await findStripeCustomer(stripe, email);
       if (!customer) return res.status(200).json({ cards: [] });
-      const list = await stripe.paymentMethods.list({ customer: customer.id, type: 'card', limit: 20 });
-      return res.status(200).json({ cards: (list.data || []).map(cardView) });
+      const list = await stripe.paymentMethods.list({ customer: customer.id, type: 'card', limit: 50 });
+      return res.status(200).json({ cards: uniqueCards(list.data).map(cardView) });
     }
 
     if (req.method === 'POST') {
       const action = String(req.body?.action || '');
       if (action === 'add') {
-        const customer = await findOrCreateStripeCustomer(stripe, email, { source: 'customer_account' });
-        const intent = await stripe.setupIntents.create({
-          customer: customer.id,
-          payment_method_types: ['card'],
-          usage: 'off_session',
-          metadata: { email, source: 'customer_account' },
-        });
-        return res.status(200).json({ clientSecret: intent.client_secret });
+        // The one card-setup rule (api/_card-setup.js): the caller is signed in
+        // as this email, so an open setup from a closed card screen is handed
+        // back, and only a new one is counted.
+        const opened = await openCardSetup({ stripe, ip, email, source: 'customer_account', customerSource: 'customer_account', signedIn: true });
+        if (!opened.ok) return sendRateLimited(req, res, { ...opened.limit, route: '/api/customer/payment-methods' });
+        return res.status(200).json({ clientSecret: opened.setupIntent.client_secret });
       }
       if (action === 'checkout') {
         const customer = await findOrCreateStripeCustomer(stripe, email, { source: 'customer_account' });
@@ -116,6 +137,14 @@ export default async function handler(req, res, deps = {}) {
       return res.status(409).json({ error: 'This card is set for a booking that is not paid yet. You can remove it once that job is paid.' });
     }
     await stripe.paymentMethods.detach(paymentMethodId);
+    // The other saved copies of the same card go too, unless a booking uses one.
+    const fingerprint = pm.card?.fingerprint;
+    if (fingerprint) {
+      const others = await stripe.paymentMethods.list({ customer: customer.id, type: 'card', limit: 50 });
+      for (const copy of (others?.data || []).filter((c) => c.id !== paymentMethodId && c.card?.fingerprint === fingerprint)) {
+        if (!(await cardNeededByBooking(sb, stripe, customer.id, copy.id))) await stripe.paymentMethods.detach(copy.id);
+      }
+    }
     return res.status(200).json({ ok: true });
   } catch (error) {
     console.error('[customer-payment-methods]', req.method, error?.type || '', error?.message || error);

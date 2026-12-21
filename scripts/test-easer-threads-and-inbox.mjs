@@ -131,7 +131,8 @@ async function call(handler, { method = 'GET', body = {}, query = {} } = {}) {
   let me = LEAD, owner = false;
   const { handler } = await loadHandler('api/booking/message.js', {
     getSupabase: () => db,
-    rateLimit: async () => true,
+    clientIp: () => '1.1.1.1',
+    limitOrRespond: async () => true,
     verifyOwner: () => owner,
     requireAssignedWorkEaser: async () => ({ ok: true, user: { id: me } }),
     respondWithEaserAccessError: (res) => res.status(403).json({ error: 'denied' }),

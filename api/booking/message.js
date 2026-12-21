@@ -1,5 +1,5 @@
 ﻿import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { formatAppointmentDate } from './_appt-date.js';
 import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { messageDirectionLabel } from '../_owner-inbox.js';
@@ -31,10 +31,13 @@ import { notifyCustomerApp } from '../_customer-push.js';
 const SITE = 'https://www.assembleatease.com';
 
 export default async function handler(req, res) {
-  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  if (!(await rateLimit(ip, req.method === 'GET' ? 'booking_read' : 'booking'))) {
-    return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
-  }
+  // Reading refreshes while the page is open; sending is counted per booking,
+  // so a household's other bookings never share it.
+  const ip = clientIp(req);
+  const limitKey = req.method === 'GET' ? null : String(req.body?.ref || req.body?.bookingId || '').trim().toUpperCase();
+  if (!(await limitOrRespond(req, res, [req.method === 'GET'
+    ? { type: 'booking_read', key: ip }
+    : { type: 'booking_change', key: `${ip}:${limitKey}` }], { route: '/api/booking/message', note: 'Your message is still in the box.' }))) return;
 
   // GET — owner or the active, approved Easer assigned to the booking.
   if (req.method === 'GET') {

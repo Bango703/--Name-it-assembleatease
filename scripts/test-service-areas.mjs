@@ -192,15 +192,19 @@ await check('nobody in range and an unplaceable job each say so, for the owner',
 });
 
 // ── 4. One rule everywhere ───────────────────────────────────────────────────
-await check('"covered" on the booking page is the same rule as "offered"', async () => {
+await check('"covered" for the owner is the same rule as "offered"', async () => {
   const areas = [{ zip: '75791', travel_radius_miles: null }, { zip: '77002', travel_radius_miles: null }];
   assert.equal(easersCovering(areas, '77018'), 1, 'only the Houston Easer covers Houston');
   assert.equal(easersCovering(areas, '75701'), 1);
   assert.equal(easersCovering(areas, '78701'), 0);
   const coverage = read('api/_easer-coverage.js');
   assert.match(coverage, /return serviceAreaCheck\(String\(customerZip/);
-  for (const file of ['api/booking/area-coverage.js', 'api/booking/promo-preview.js', 'api/cron/unassigned-escalation.js']) {
+  // Coverage is the owner's signal only since 2026-12-20; no customer path reads it.
+  for (const file of ['api/cron/unassigned-escalation.js']) {
     assert.match(read(file), /activeEaserAreas\(/, `${file} reads Easer areas with their travel distance`);
+  }
+  for (const file of ['api/booking/area-coverage.js', 'api/booking/promo-preview.js']) {
+    assert.doesNotMatch(read(file), /activeEaserAreas\(/, `${file} never reads Easer coverage for a customer`);
   }
 });
 await check('dispatch has one area rule: no market gate, no ZIP-prefix match, no city match', () => {

@@ -36,10 +36,13 @@ const read = rel => readFile(new URL(`../${rel}`, import.meta.url), 'utf8').then
   assert.match(src, /if \(req\.body\?\.token && \['decline', 'request_change'\]\.includes\(req\.body\?\.action\)\) return respondToQuote\(req, res\);/,
     'answers are routed before the approve flow');
   const fn = src.slice(src.indexOf('async function respondToQuote'), src.indexOf('async function prepareQuote'));
-  assert.match(fn, /rateLimit\(ip, 'booking'\)/);
+  // Keyed on the quote link, so one household answering two quotes never shares a limit.
+  assert.match(fn, /limitOrRespond\(req, res, \[\{ type: 'booking_change', key: `\$\{clientIp\(req\)\}:\$\{tokenHash\.slice\(0, 24\)\}` \}\]/);
   assert.match(fn, /\['quote_pending_approval', 'quote_authorization_pending'\]\.includes/, 'only an open quote can be answered');
   assert.match(fn, /if \(booking\.stripe_payment_intent_id\) \{\n\s+return res\.status\(409\)/, 'a started card approval is never declined from the page');
-  assert.match(fn, /decline_reason: `Customer declined the quote: \$\{said\}`/, 'the reason is saved on the booking');
+  // The prefix is shared with the customer's status words (_customer-status.js declinedKind).
+  assert.match(fn, /decline_reason: `\$\{CUSTOMER_DECLINED_QUOTE_PREFIX\}\$\{said\}`/, 'the reason is saved on the booking');
+  assert.match(await read('api/booking/_quote-state.js'), /export const CUSTOMER_DECLINED_QUOTE_PREFIX = 'Customer declined the quote: ';/);
   assert.match(fn, /quote_token_hash: null,/, 'the link stops working');
   assert.match(fn, /\.eq\('quote_token_hash', tokenHash\)\n\s+\.is\('stripe_payment_intent_id', null\)/, 'compare-and-set on the exact quote');
   assert.match(fn, /eventType: 'quote_declined'/);

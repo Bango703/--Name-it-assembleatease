@@ -24,9 +24,26 @@
  * `pattern` must be anchored on word boundaries so ordinary English survives
  * ("avoid" must not trip "void", "recapture the deposit" must still be caught).
  */
+/** Supply and staffing words, kept apart so tests can name the class. */
+function CUSTOMER_SUPPLY_TERMS_LIST() {
+  return [
+    { pattern: /\bpros? (?:are|is) limited\b|\blimited (?:pros|availability|coverage)\b/i, say: 'nothing — booking stays open; supply is the owner\'s concern' },
+    { pattern: /\bcoverage\b/i, say: 'nothing — say what the customer can book' },
+    { pattern: /\b(?:easer|pro) availability\b|\breview(?:ing)? (?:local )?(?:easer )?availability\b/i, say: 'nothing — say what happens next' },
+    { pattern: /\bmatch(?:ing|ed)? you with\b/i, say: '"We email you your pro\'s name when they confirm."' },
+    { pattern: /\bstaff(?:ed|ing)\b|\bshortfall\b/i, say: 'nothing — this is internal' },
+    // How a visit gets its pro is the owner's process, not the customer's step.
+    { pattern: /\beligible (?:local )?(?:easers?|pros?|professionals?)\b/i, say: 'nothing — say what the customer can book' },
+    { pattern: /\bassignment (?:confirmations?|updates?|messages?|windows?)\b|\b(?:visit|job|booking) is assigned\b|\bbeing assigned\b/i,
+      say: '"We email you your pro\'s name when they confirm."' },
+    { pattern: /\bqualified (?:local )?(?:professionals?|pros?|easers?) accepts?\b/i, say: '"We email you your pro\'s name when they confirm."' },
+  ];
+}
+export const CUSTOMER_SUPPLY_TERMS = Object.freeze(CUSTOMER_SUPPLY_TERMS_LIST());
+
 export const CUSTOMER_FORBIDDEN_TERMS = Object.freeze([
   // ── Payment-processor mechanics ──────────────────────────────────────────
-  { pattern: /\bauthoriz(?:e|ed|es|ation|ing)\b/i, say: 'a hold, or "we place a hold"' },
+  { pattern: /\bauthoriz(?:e|ed|es|ation|ing)\b/i, say: 'what the customer pays and when: "Nothing is charged until the work is done"' },
   { pattern: /\bcaptur(?:e|ed|es|ing)\b/i, say: 'charged' },
   { pattern: /\bvoid(?:ed|ing)?\b/i, say: 'cancelled, or "the hold is released"' },
   { pattern: /\bpayment[_ ]intent\b|\bPaymentIntent\b/i, say: 'the payment' },
@@ -53,6 +70,17 @@ export const CUSTOMER_FORBIDDEN_TERMS = Object.freeze([
   { pattern: /\b(?:4\d{2}|5\d{2}) error\b|\berror (?:4\d{2}|5\d{2})\b/i, say: 'nothing — say what to do instead' },
   { pattern: /\b(?:null|undefined|NaN)\b/, say: 'nothing — render a real value or hide the line' },
   { pattern: /\bstack trace\b|\bexception\b/i, say: 'nothing — say what to do instead' },
+
+  // ── Supply, staffing and doubt (owner, 2026-12-20) ───────────────────────────
+  // "saying pros are limited is none of the customer's business". How many
+  // pros cover an area, and how a job is assigned, are the owner's signal.
+  ...CUSTOMER_SUPPLY_TERMS_LIST(),
+
+  // ── A refusal that names no wait ───────────────────────────────────────────────
+  // A limit says the real wait in minutes (api/_ratelimit.js sendRateLimited).
+  { pattern: /\btoo many (?:requests|attempts|tries)\b/i, say: '"Please try again in N minutes." from sendRateLimited' },
+  { pattern: /\bplease wait a moment\b|\bwait a moment and\b/i, say: 'the real wait, in minutes' },
+  { pattern: /\bserver (?:said|error)\b/i, say: 'what happened and what to do next' },
 ]);
 
 /**

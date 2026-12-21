@@ -122,8 +122,13 @@ const releasePayouts = await read('api/cron/release-payouts.js');
     'failed count/evidence reads fail closed instead of showing a made-up requirement');
   assert.match(payoutApi, /requireAllPhotos: Boolean\(booking\.evidence_requested_at\)/,
     'manual payout keeps an evidence-request hold until the full requested set is present');
-  assert.match(releasePayouts, /requireAllPhotos: true/,
-    'Connect payout release rechecks the full requested set, including after reservation');
+  // One evidence rule (evidenceHoldActive) for the release, the bank top-up
+  // planner and the owner's words; it asks for the full requested set.
+  assert.equal((releasePayouts.match(/await evidenceHoldActive\(sb, /g) || []).length, 2,
+    'Connect payout release rechecks the photo rule, including after reservation');
+  const holdRule = loader.slice(loader.indexOf('export async function evidenceHoldActive'));
+  assert.match(holdRule, /requireAllPhotos: true/,
+    'the shared payout photo rule rechecks the full requested set');
   console.log('PASS the server requires and rechecks one photo for every booked unit');
 }
 

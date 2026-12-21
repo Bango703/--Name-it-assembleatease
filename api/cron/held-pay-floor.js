@@ -59,11 +59,29 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
   const problems = [];
   if (!sync.ok) problems.push(`top-up sync: ${sync.error}`);
   if (sync.reversed?.length) problems.push(`top-up reversed: ${sync.reversed.map(r => r.ref).join(', ')}`);
+  if (sync.unchecked?.length) problems.push(`top-up request not resent, Stripe top-ups could not be read (${sync.unchecked[0].error || 'no reason'}): ${sync.unchecked.map(r => r.ref).join(', ')}`);
+  // Money states the owner must see in the log: a resend Stripe refused, a
+  // top-up that failed, and a request Stripe has not answered (whether money
+  // moved is not known yet; the same key goes again).
+  const syncRefused = (sync.updated || []).filter(r => r.status === 'refused');
+  if (syncRefused.length) problems.push(`top-up resend refused: ${syncRefused.map(r => `${r.ref} (${r.error || 'no reason'})`).join(', ')}`);
+  const syncFailed = (sync.updated || []).filter(r => r.status === 'failed');
+  if (syncFailed.length) problems.push(`top-up failed: ${syncFailed.map(r => `${r.ref} (${r.error || 'no reason'})`).join(', ')}`);
+  const unanswered = [
+    ...(sync.updated || []).filter(r => r.resent && r.status === 'requested'),
+    ...(topups.skipped || []).filter(r => r.why === 'stripe_no_answer'),
+  ];
+  if (unanswered.length) problems.push(`top-up request not answered by Stripe, so whether money moved is not known yet (the next run sends the same key again or reads Stripe's list): ${unanswered.map(r => r.ref).join(', ')}`);
   if (!topups.ok) problems.push(`top-ups: ${topups.error}`);
   if (topups.refused?.length) problems.push(`top-up refused: ${topups.refused.map(r => `${r.ref} (${r.error})`).join(', ')}`);
   if (topups.needsOk?.length) problems.push(`top-up needs owner OK: ${topups.needsOk.map(r => r.ref).join(', ')}`);
   const heldForFloor = (topups.skipped || []).filter(r => r.why === 'floor_not_active');
   if (heldForFloor.length) problems.push(`top-up not made, minimum balance not on: ${heldForFloor.map(r => r.ref).join(', ')}`);
+  const unreadable = (topups.skipped || []).filter(r => r.why === 'stripe_unreadable');
+  if (unreadable.length) problems.push(`top-up not made, Stripe top-ups could not be read (${unreadable[0].error || 'no reason'}): ${unreadable.map(r => r.ref).join(', ')}`);
+  if (topups.adopted?.length) problems.push(`top-up found in Stripe and recorded: ${topups.adopted.map(r => `${r.ref} (${r.topupId})`).join(', ')}`);
+  const restBlocked = (topups.skipped || []).filter(r => r.why === 'needs_migration_142');
+  if (restBlocked.length) problems.push(`top-up for the rest not made, migration 142 is not applied: ${restBlocked.map(r => r.ref).join(', ')}`);
   if (['refused', 'capped', 'skipped_read_error', 'error'].includes(floor.status)) {
     problems.push(`floor ${floor.status}${floor.error ? `: ${floor.error}` : ''}`);
   }
@@ -84,6 +102,7 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
       created: topups.created || [],
       needsOk: topups.needsOk || [],
       refused: topups.refused || [],
+      adopted: topups.adopted || [],
     },
     synced: sync.updated || [],
   };

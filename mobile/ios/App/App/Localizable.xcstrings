@@ -3081,6 +3081,50 @@
         }
       }
     },
+    "Please try again in %lld hours." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en %lld horas."
+          }
+        }
+      }
+    },
+    "Please try again in %lld minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en %lld minutos."
+          }
+        }
+      }
+    },
+    "Please try again in 1 hour." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en 1 hora."
+          }
+        }
+      }
+    },
+    "Please try again in 1 minute." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en 1 minuto."
+          }
+        }
+      }
+    },
     "Preferred method" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4694,17 +4738,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Muy lejos de mi ubicación"
-          }
-        }
-      }
-    },
-    "Too many tries. Wait a minute and try again." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Demasiados intentos. Espera un minuto e inténtalo de nuevo."
           }
         }
       }

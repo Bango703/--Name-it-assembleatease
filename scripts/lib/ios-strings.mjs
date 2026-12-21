@@ -50,7 +50,7 @@ const INT_EXPRESSIONS = new Set([
   'standing.windowDays', 'standing.pauseAtStrikes', 'job.crewSize', 'info.qualifyingJobs', 'info.windowDays',
   'rows.count', 'all.count', 'bundle.included.count', 'store.unreadCount', 'progress.step + 1',
   'progress.steps.count', 'left / 60', 'star', 'rating', 'work.count - 1', 'flow.itemCount',
-  'job.completedJobs ?? 0', 'store.profile?.completedJobs ?? 0', 'photos.count', 'limit', 'jobs', 'index', 'review.rating',
+  'job.completedJobs ?? 0', 'store.profile?.completedJobs ?? 0', 'photos.count', 'limit', 'jobs', 'index', 'review.rating', 'hours',
 ]);
 const STRING_EXPRESSION = [
   /^Format\./, /^wholeDollars\(/, /^String\(/, /\.joined\(/, /\?\? (String\(localized: )?"/, /^Site\./,

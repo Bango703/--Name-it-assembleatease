@@ -80,11 +80,11 @@ assert.throws(() => cancellationFeeSummary({ policy: { tier: 'free', feeCents: 0
   assert.equal(policy.reason, 'no_easer_accepted');
   const preview = cancellationPreview(policy);
   assert.equal(preview.fee_cents, 0);
-  assert.equal(preview.message, 'Cancellation is free for this booking.');
+  assert.equal(preview.message, 'Cancelling is free.');
   const owner = cancellationFeeSummary({ policy, feeCaptured: 0, hoursAway });
   assert.match(owner.text, /no Easer had accepted/);
   assert.doesNotMatch(owner.text, /24/);
-  assert.equal(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: false }), 'Your booking is cancelled at no charge.');
+  assert.equal(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: false }), 'Nothing was charged.');
 }
 
 // 5. Same booking with an accepted Easer: late fee, and every surface says 10% for the same reason.
@@ -94,17 +94,21 @@ assert.throws(() => cancellationFeeSummary({ policy: { tier: 'free', feeCents: 0
   const { policy } = evaluateCancellationPolicy(booking, { nowMs: now });
   assert.equal(policy.reason, 'late_window');
   assert.equal(policy.feeCents, 2000);
-  assert.match(cancellationPreview(policy).message, /within 24 hours, so a 10% fee applies/);
-  assert.match(customerCancellationResult({ policy, feeCaptured: 2000, holdReleased: true }), /^A cancellation fee of \$20\.00 was charged\. Your appointment is within 24 hours/);
+  // The amount, never a percentage to work out or the rule behind it (owner, 2026-12-20).
+  assert.equal(cancellationPreview(policy).message, 'Cancelling now costs $20.00.');
+  // The money fact only: every surface's own title already says "cancelled".
+  assert.equal(customerCancellationResult({ policy, feeCaptured: 2000, holdReleased: true }), 'A $20.00 cancellation fee was charged.');
   const owed = cancellationFeeSummary({ policy, feeCaptured: 0, hoursAway: 8 });
   assert.equal(owed.needsAction, true, 'a fee owed but not collected must be flagged');
   assert.match(cancellationFeeSummaryHtml({ policy, feeCaptured: 0, hoursAway: 8 }), /Action needed/);
   // "hold released" is only said when there was a hold
   assert.doesNotMatch(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: false }), /hold/);
   // A Klarna customer has a Klarna purchase, not a card hold, and is told so.
-  assert.equal(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: true, paymentMethod: 'klarna' }), 'Your booking is cancelled at no charge. Your Klarna purchase is cancelled in full.');
+  assert.equal(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: true, paymentMethod: 'klarna' }), 'Your Klarna purchase is cancelled in full.');
+  // A Klarna checkout left unfinished never made a purchase to cancel.
+  assert.equal(customerCancellationResult({ policy, feeCaptured: 0, holdReleased: false, paymentMethod: 'klarna' }), 'Nothing was charged.');
   const klarnaFee = customerCancellationResult({ policy, feeCaptured: 2000, holdReleased: true, paymentMethod: 'klarna' });
-  assert.match(klarnaFee, /^A cancellation fee of \$20\.00 was charged through Klarna\. [\s\S]* The rest of your Klarna purchase is cancelled\.$/);
+  assert.equal(klarnaFee, 'A $20.00 cancellation fee was charged through Klarna. The rest of your Klarna purchase is cancelled.');
   assert.doesNotMatch(klarnaFee, /card/, 'no card words on a Klarna booking');
 }
 
@@ -128,4 +132,17 @@ assert.doesNotMatch(track, /more than 24 hours away — cancellation is free/, '
 assert.match(track, /cancellation_preview/, 'track.html renders the server preview');
 assert.match(read('api/booking/track.js'), /cancellation_preview: cancellationPreviewPayload/);
 
-console.log(`PASS cancellation truth: fee math unchanged across ${combos} combinations, one reason per outcome, one evaluation used by guest/customer/owner cancel and the tracking preview.`);
+// 7. The booking page shows the same terms every confirmation email sends
+//    (one owner: customerCancellationTerms). A hand-written version once said a
+//    fee applied after 24 hours, while the server charges none until a pro confirms.
+{
+  const { customerCancellationTerms } = await import('../api/booking/_cancellation-fee-summary.js');
+  const book = readFileSync('book.html', 'utf8').replace(/\r\n/g, '\n');
+  const shown = (book.match(/<div data-cancellation-terms>([^<]+)<\/div>/) || [])[1];
+  assert.equal(shown, customerCancellationTerms(), 'book.html cancellation terms must be customerCancellationTerms() word for word');
+  assert.doesNotMatch(book, /small fee applies/, 'the old hand-written terms are gone');
+  const chat = readFileSync('api/chat.js', 'utf8');
+  assert.match(chat, /\$\{customerCancellationTerms\(\)\}/, 'the chatbot quotes the same terms');
+}
+
+console.log(`PASS cancellation truth: fee math unchanged across ${combos} combinations, one reason per outcome, one evaluation used by guest/customer/owner cancel and the tracking preview; the booking page and chatbot quote the same terms.`);

@@ -69,7 +69,7 @@ function harness(name, booking = fixture(), options = {}) {
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
   const context = vm.createContext({
     Date: Clock, console, process: { env: { CRON_SECRET: 'test-secret' } }, BOOKING_STATUS,
-    getSupabase: () => sb, sendEmail: email, ownerEmail: () => 'owner@example.test', esc: String,
+    getSupabase: () => sb, sendEmail: email, ownerEmail: () => 'owner@example.test', esc: String, guestManageUrl: (b) => `https://www.assembleatease.com/track?ref=${b.ref}`,
     notificationDeliveryKey,
     formatAddress: () => 'Austin, TX', formatUsPhone: value => value,
     ...appointments,

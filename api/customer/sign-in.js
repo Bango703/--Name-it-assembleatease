@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
-import { rateLimit, rateLimitKey } from '../_ratelimit.js';
+import { limitCodeSend, limitCodeVerify } from '../_ratelimit.js';
 import { isValidPromoEmail } from '../_promotions.js';
-import { normalizeEmail, generateAndStoreCode, verifyCode, ASSEMBLECASH } from '../_assemblecash.js';
+import { normalizeEmail, generateAndStoreCode, checkCode, hasOpenCode, CODE_PROBLEM, ASSEMBLECASH } from '../_assemblecash.js';
 
 /**
  * POST /api/customer/sign-in — the AssembleAtEase customer app's sign-in.
@@ -26,6 +26,18 @@ import { normalizeEmail, generateAndStoreCode, verifyCode, ASSEMBLECASH } from '
  * own bookings, and goes through the same rate limits as everyone else.
  */
 const PURPOSE = 'app_sign_in';
+
+/**
+ * What a customer reads when a typed code does not sign them in, by cause.
+ * The shared wording (api/_assemblecash.js CODE_PROBLEM), naming the app's own
+ * "Send a new code" button.
+ */
+export const SIGN_IN_CODE_PROBLEM = Object.freeze({
+  ...CODE_PROBLEM,
+  expired: 'That code has expired. Tap Send a new code.',
+  locked: 'Tap Send a new code.',
+  none: 'Tap Send a new code.',
+});
 const STAFF_ROLES = new Set(['assembler', 'admin', 'owner']);
 
 /** The App Review account, when both settings are present and well formed. */
@@ -52,13 +64,19 @@ export default async function handler(req, res) {
   const { action } = req.body || {};
   const email = normalizeEmail((req.body || {}).email);
   if (!isValidPromoEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
   const sb = getSupabase();
 
   if (action === 'send') {
-    const okEmail = await rateLimitKey('app-sign-in:' + email, 'track_link');
-    const okIp = await rateLimitKey('app-sign-in-ip:' + ip, 'apply');
-    if (!okEmail || !okIp) return res.status(429).json({ error: 'Too many codes requested. Wait a few minutes and try again.' });
+    // Sign-in comes before every app booking, so its limits are sized for
+    // abuse only. An inbox past its hourly allowance is answered "sent"
+    // without another email only while its last code still works; otherwise
+    // a code is sent. Nobody can lock a stranger out (owner, 2026-12-20).
+    const sendable = await limitCodeSend(req, res, {
+      scope: 'app-sign-in', email, route: '/api/customer/sign-in',
+      hasOpenCode: () => hasOpenCode(sb, email, PURPOSE),
+    });
+    if (!sendable) return;
+    if (sendable === 'quiet') return res.status(200).json({ ok: true, expiresInMinutes: ASSEMBLECASH.CODE_TTL_MIN });
 
     // The review account's code is fixed; nothing is emailed.
     if (reviewAccount()?.email === email) return res.status(200).json({ ok: true, expiresInMinutes: ASSEMBLECASH.CODE_TTL_MIN });
@@ -94,21 +112,29 @@ export default async function handler(req, res) {
 
   if (action !== 'verify') return res.status(400).json({ error: 'action must be send or verify' });
 
-  if (!(await rateLimit(ip, 'booking'))) return res.status(429).json({ error: 'Too many tries. Wait a minute and try again.' });
   const code = String((req.body || {}).code || '').trim();
   if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
+  if (!(await limitCodeVerify(req, res, { scope: 'app-sign-in', email, route: '/api/customer/sign-in' }))) return;
 
   // The review account only ever accepts its own code.
   const isReview = reviewAccount()?.email === email;
   let verified = isReview && reviewCodeMatches(email, code);
-  if (isReview && !verified) return res.status(400).json({ error: 'That code is not right or has expired. Send a new code.' });
+  if (isReview && !verified) return res.status(400).json({ error: SIGN_IN_CODE_PROBLEM.mismatch, code: 'CODE_MISMATCH' });
+  let check = null;
   try {
-    if (!verified) verified = await verifyCode(sb, email, code, PURPOSE);
+    if (!verified) {
+      check = await checkCode(sb, email, code, PURPOSE);
+      verified = check.ok;
+    }
   } catch (error) {
     console.error('[customer-sign-in] verify failed:', error?.message || error);
     return res.status(503).json({ error: 'Your code could not be checked right now. Try again in a minute.' });
   }
-  if (!verified) return res.status(400).json({ error: 'That code is not right or has expired. Send a new code.' });
+  // One typo keeps the code: it is still good for the tries it has left.
+  if (!verified) {
+    const reason = check?.reason || 'mismatch';
+    return res.status(400).json({ error: SIGN_IN_CODE_PROBLEM[reason] || SIGN_IN_CODE_PROBLEM.none, code: `CODE_${reason.toUpperCase()}` });
+  }
 
   const account = await customerAccount(sb, email);
   if (!account.ok) return res.status(account.status).json({ error: account.error });

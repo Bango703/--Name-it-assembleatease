@@ -470,7 +470,7 @@ export default async function handler(req, res) {
         statusBg: '#f4f4f5',
         headline: `Your booking has been cancelled.`,
         bodyHtml: `
-          <p style="margin:0 0 16px;font-size:15px;color:#52525b;line-height:1.7">Your booking for <strong>${esc(booking.service)}</strong> on <strong>${esc(formatAppointmentDate(booking.date))}</strong> has been cancelled as requested.</p>
+          <p style="margin:0 0 16px;font-size:15px;color:#52525b;line-height:1.7"><strong>${esc(booking.service)}</strong>, <strong>${esc(formatAppointmentDate(booking.date))}</strong></p>
           ${feeHtml}
           <p style="margin:0;font-size:14px;color:#52525b">Ready to rebook? <a href="https://www.assembleatease.com/book" style="color:#00BFFF;font-weight:600">Schedule a new appointment</a> anytime.</p>`,
       }),

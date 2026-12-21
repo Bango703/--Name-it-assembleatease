@@ -199,7 +199,7 @@ await check('rate limiting: its own budget, a 429 with Retry-After, and open whe
   const down = harness({ rateLimiter: async () => { throw new Error('redis down'); } });
   assert.equal((await call(down.handler, { body: rpc('ping') })).statusCode, 200);
   const limiterSource = readFileSync('api/_ratelimit.js', 'utf8');
-  assert.match(limiterSource, /mcp: buildLimiter\('rl:mcp', 120, '60 s'\)/, 'the connector has its own limiter, not the 10-a-minute default');
+  assert.match(limiterSource, /mcp: \{ count: 120, seconds: 60,/, 'the connector has its own limiter, not the 10-a-minute default');
 });
 
 // ── 2. directory rules ──────────────────────────────────────────────────────

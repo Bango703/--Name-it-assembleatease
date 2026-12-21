@@ -33,6 +33,9 @@ export function quoteNeedsCardAtApproval(booking = {}) {
  */
 export const QUOTE_SENT_PAYMENT_STATUSES = Object.freeze(['quote_pending_approval', 'quote_authorization_pending']);
 
+/** decline_reason when the customer turned a quote down (api/owner/quote-approve.js). */
+export const CUSTOMER_DECLINED_QUOTE_PREFIX = 'Customer declined the quote: ';
+
 export function isOpenCustomQuote(booking = {}) {
   if (booking.status !== 'pending') return false;
   return isQuoteAwaitingPrice(booking) || QUOTE_SENT_PAYMENT_STATUSES.includes(String(booking.payment_status || ''));

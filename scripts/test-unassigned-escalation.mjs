@@ -74,8 +74,8 @@ import { computeCancellationFee } from '../api/_source-of-truth.js';
     'it must scan on ACCEPTANCE — assignment is not commitment');
   assert.ok(/recipientType: 'customer'/.test(src),
     'the CUSTOMER must be notified; owner alerts already existed and were not enough');
-  assert.ok(/neither costs you anything/i.test(src), 'the customer must be told it is free');
-  assert.ok(/no cancellation fee/i.test(src), 'the free cancellation must be stated explicitly');
+  assert.ok(/Neither costs anything/.test(src), 'the customer must be told it is free');
+  assert.ok(/Pick a new time or cancel\. Neither costs anything\./.test(src), 'the free cancellation must be stated explicitly');
 
   // It must never cancel on the customer's behalf.
   assert.ok(!/status: 'cancelled'/.test(src) && !/cancelled_at:/.test(src),
