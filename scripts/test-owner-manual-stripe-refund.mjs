@@ -235,11 +235,13 @@ const manualSummary = (await import('../api/booking/_customer-payment-summary.js
   amount_collected_cents: 15000, remaining_balance_cents: 0, payment_status: 'captured',
 });
 const manualRows = Object.fromEntries(manualSummary.rows.map(r => [r.label, r.cents]));
-assert.equal(manualRows['Payment received (gross)'], 20000, 'customer must see gross manual payments separately');
-assert.equal(manualRows['Net payments retained'], 15000, 'customer must see net retained after refunds');
-assert.equal(manualRows['Remaining amount due'], 0, 'a refund never creates a new amount due');
-assert.match(manualSummary.note, /refund shown above does not create a new amount due/, 'customer must never be told a refund created a new balance');
-assert.equal(manualSummary.total_label, 'Booking Total', 'manual booking must keep the agreed booking total visible');
+assert.equal(manualRows['Paid'], 20000, 'customer must see gross manual payments separately');
+assert.equal(manualRows['Paid after refund'], 15000, 'customer must see net retained after refunds');
+assert.equal(manualRows['Balance due'], 0, 'a refund never creates a new amount due');
+assert.match(manualSummary.note, /refund does not add to the balance due/, 'customer must never be told a refund created a new balance');
+assert.equal(manualSummary.total_label, 'Total', 'manual booking must keep the agreed booking total visible');
+assert.equal(manualSummary.total_cents, 20000, 'the headline is the agreed booking total');
+assert.ok(!('Booking total' in manualRows), 'the headline total is not repeated as a row');
 assert.match(payoutTruth, /hasPendingRefund/, 'pending manual Stripe refunds must block payout');
 assert.match(payoutTruth, /succeededRefundedCents !== Number\(event\.refunded_cents/, 'payout must require exact Stripe/refund-ledger agreement');
 assert.match(paymentRecorder, /record_owner_manual_payment_event_v5/, 'new payments must preserve gross invoice satisfaction after refunds');

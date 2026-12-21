@@ -34,7 +34,11 @@ function fakeStripe({ customers = [], cards = {}, intents = {} } = {}) {
       retrieve: async (id) => Object.values(cards).flat().find((pm) => pm.id === id) || null,
       detach: async (id) => { calls.push(['detach', id]); return { id }; },
     },
-    setupIntents: { create: async (q) => { calls.push(['setupIntents.create', q]); return { client_secret: 'seti_1_secret_x' }; } },
+    setupIntents: {
+      list: async (q) => { calls.push(['setupIntents.list', q]); return { data: [] }; },
+      update: async (id, q) => { calls.push(['setupIntents.update', id, q]); return { id }; },
+      create: async (q) => { calls.push(['setupIntents.create', q]); return { client_secret: 'seti_1_secret_x' }; },
+    },
     customerSessions: { create: async (q) => { calls.push(['customerSessions.create', q]); return { client_secret: 'cuss_secret_1' }; } },
     paymentIntents: { retrieve: async (id) => intents[id] },
   };
@@ -139,7 +143,13 @@ console.log('PASS saved cards: signed-in only, the booking customer\'s cards, re
 // One rule for which Stripe customer holds the cards.
 {
   assert.match(read('api/_stripe-customer.js'), /stripe\.customers\.list\(\{ email: e, limit: 1 \}\)/);
-  assert.match(read('api/booking/setup-intent.js'), /stripe\.customers\.list\(\{ email: normalizedEmail, limit: 1 \}\)/);
+  // Every card setup (booking page, app, Account) goes through one helper that
+  // finds the customer with the same rule and reuses an open setup.
+  assert.match(read('api/_card-setup.js'), /let customer = await findStripeCustomer\(stripe, e\);/);
+  for (const f of ['api/booking/setup-intent.js', 'api/customer/payment-methods.js']) {
+    assert.match(read(f), /openCardSetup\(\{/, `${f} opens card setups through api/_card-setup.js`);
+    assert.doesNotMatch(read(f), /setupIntents\.create\(/, `${f} never creates a card setup itself`);
+  }
   assert.match(read('api/booking.js'), /stripe\.customers\.list\(\{ email, limit: 1 \}\)/);
 }
 
@@ -163,7 +173,8 @@ console.log('PASS app: saved cards offered at checkout and managed in Account; a
 
 // "Your card is saved" was shown before any card was entered.
 {
-  assert.match(read('api/booking/_checkout.js'), /\[CHECKOUT_PLAN\.SAVE_CARD\]: \{ button: 'Book now', note: 'Nothing is charged today\. You pay after the job is done\.' \}/);
+  // Said once (owner, 2026-12-20): the price box no longer repeats the payment sentence.
+  assert.match(read('api/booking/_checkout.js'), /\[CHECKOUT_PLAN\.SAVE_CARD\]: \{ button: 'Book now', note: 'You pay after the job is done\.' \}/);
   for (const f of ['api/booking/_checkout.js', 'api/booking/_customer-status.js', 'book.html']) {
     assert.doesNotMatch(read(f), /Your card is saved|Card saved securely|card is saved securely/, f);
   }

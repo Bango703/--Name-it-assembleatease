@@ -1,5 +1,5 @@
 ﻿import Stripe from 'stripe';
-import { formatAppointmentDate } from '../booking/_appt-date.js';
+import { formatAppointmentDate, formatAppointmentDateShort } from '../booking/_appt-date.js';
 import { getSupabase } from '../_supabase.js';
 import { captureBeforeFromIntent } from '../booking/_authorization-window.js';
 import { sendEmail, ownerEmail, esc, formatAddress } from '../_email.js';
@@ -12,6 +12,9 @@ import { releaseLateAuthorization } from '../booking/_pending-expiry.js';
 import { isAutomaticDispatchZip } from '../_source-of-truth.js';
 import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { CANCELLATION_POLICY } from '../_source-of-truth.js';
+import { customerCancellationTerms } from '../booking/_cancellation-fee-summary.js';
+import { customerConfirmationPaymentLine } from '../booking/_customer-payment-summary.js';
+import { PRO_NAME_PROMISE } from '../booking/_customer-status.js';
 import { identityDocumentCheck, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
 import {
   EASER_APPLICATION_FEE_CENTS,
@@ -611,14 +614,19 @@ export default async function handler(req, res) {
         const bk = existing;
 
         if (bk && existing.external_platform !== 'thumbtack') {
-          const totalDisplay = bk.total_price ? `$${(bk.total_price/100).toFixed(2)}` : 'TBD';
+          // Klarna is told Klarna's schedule, never "we charge the total": the
+          // row's method first, then the payment's own.
+          const paymentMethodType = bk.payment_method_type
+            || (Array.isArray(pi.payment_method_types) && pi.payment_method_types.length === 1 ? pi.payment_method_types[0] : 'card');
           try {
             await sendEmail({
               to: bk.customer_email,
-              subject: `Booking Confirmed — ${esc(bk.ref)}`,
-              html: buildBookingConfirmEmail(bk, totalDisplay),
+              subject: `You're booked: ${bk.service}, ${formatAppointmentDateShort(bk.date)} — ${bk.ref}`,
+              html: buildBookingConfirmEmail(bk, paymentMethodType),
               replyTo: ownerEmail(),
-              meta: { bookingId, notificationType: 'booking_confirmed', recipientType: 'customer' },
+              // One confirmation per booking: api/booking-confirmed.js sends the
+              // same one when the page confirms first.
+              meta: { bookingId, notificationType: 'booking_confirmed', recipientType: 'customer', notificationKey: `booking_confirmed:${bookingId}:customer` },
             });
           } catch (e) { console.error('Booking confirm email error:', e); }
         }
@@ -2671,15 +2679,18 @@ function buildPaymentFailEmail(firstName, reason) {
 </div></body></html>`;
 }
 
-function buildBookingConfirmEmail(booking, totalDisplay) {
+function buildBookingConfirmEmail(booking, paymentMethodType) {
   const firstName = esc((booking.customer_name || '').split(' ')[0]);
-  const paymentNote = `You're all set — nothing is charged today. We'll charge the <strong>${totalDisplay}</strong> total only after your Easer completes the job to your satisfaction.`;
+  // One payment sentence for both senders of this email (api/booking-confirmed.js).
+  // Gift cards stay out of this webhook (scripts/test-gift-cards.mjs); the
+  // total here is what the card or Klarna pays.
+  const paymentNote = esc(customerConfirmationPaymentLine({ totalCents: booking.total_price, paymentMethodType }));
   const manageUrl = guestManageUrl(booking);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">
 <div style="max-width:600px;margin:0 auto;padding:24px 16px">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;border:1px solid #e4e4e7"><tr><td style="padding:32px 24px">
     <p style="margin:0 0 6px;font-size:24px;font-weight:700;color:#1a1a1a">You're booked, ${firstName}!</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.7">Your appointment is confirmed. ${paymentNote}</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.7">${esc(PRO_NAME_PROMISE)} ${paymentNote}</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:16px 18px;font-size:14px">
       <table width="100%">
         <tr><td style="color:#71717a;padding:6px 0;border-bottom:1px solid #f0f0f0;width:120px">Ref</td><td style="font-weight:700;padding:6px 0;border-bottom:1px solid #f0f0f0">${esc(booking.ref)}</td></tr>
@@ -2693,7 +2704,7 @@ function buildBookingConfirmEmail(booking, totalDisplay) {
       <a href="${esc(manageUrl)}" style="display:inline-block;background:#00BFFF;color:#ffffff;font-size:14px;font-weight:700;padding:12px 32px;border-radius:6px;text-decoration:none">Manage your booking</a>
     </td></tr></table>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:13px;color:#52525b;line-height:1.6">
-      <strong style="color:#1a1a1a">Need to reschedule or cancel?</strong> Do it yourself anytime from <strong>Manage your booking</strong> above — no need to email us. Rescheduling is free. Cancel at least ${CANCELLATION_POLICY.freeWindowHours} hours ahead for a full release; inside ${CANCELLATION_POLICY.freeWindowHours} hours a small late-cancel fee may apply once a pro has accepted your job.
+      <strong style="color:#1a1a1a">Need to change something?</strong> Reschedule or cancel from <strong>Manage your booking</strong> above. Rescheduling is free. ${customerCancellationTerms()}
     </td></tr></table>
     <p style="margin:0;font-size:13px;color:#71717a">Questions? Contact us at <a href="mailto:service@assembleatease.com" style="color:#00BFFF">service@assembleatease.com</a>.</p>
   </td></tr></table>

@@ -13,10 +13,13 @@ const easer = await read('assembler/my-assignments.html');
 // reads the same booking, and both often share one household connection. With
 // one write-sized limit (5 a minute) the customer's own page locked itself out
 // (2026-10-12). Sending keeps the strict limit.
+// Since 2026-12-20 a write is counted per booking (booking_change), so a
+// household's other bookings never share it.
 for (const [name, file] of [['message', message], ['customer-photos', photos]]) {
-  assert.match(file, /rateLimit\(ip, req\.method === 'GET' \? 'booking_read' : 'booking'\)/, `${name}: reads use the read limit, writes the strict one`);
+  assert.match(file, /type: 'booking_read'/, `${name}: reads use the read limit`);
+  assert.match(file, /type: 'booking_change', key: `\$\{ip\}:/, `${name}: writes are counted per booking`);
 }
-assert.match(await read('api/_ratelimit.js'), /booking_read: buildLimiter\('rl:booking_read', 60, '60 s'\)/);
+assert.match(await read('api/_ratelimit.js'), /booking_read: \{ count: 60, seconds: 60,/);
 assert.match(message, /safeTokenHashMatch\(token, guestBooking\.guest_mutation_token_hash\)/);
 assert.match(message, /bookingEmailMatches\(guestBooking, email\)/);
 assert.match(message, /return res\.status\(404\)\.json\(\{ error: 'Booking not found' \}\)/);

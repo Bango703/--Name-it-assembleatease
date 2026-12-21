@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyReviewToken } from '../_review-token.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { logActivity } from './_activity.js';
 import { customerAccountUser, usesCustomerAccount } from './_customer-access.js';
 import { customerOwnsBooking } from './_customer-booking-auth.js';
@@ -49,7 +49,6 @@ import {
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 'unknown';
   const { ref, token, action = 'quote', amountCents } = req.body || {};
   // Two doors, one tip: the review email's secure link, or the customer app's
   // signed-in session on a booking it owns. Everything after is the same.
@@ -287,9 +286,7 @@ export default async function handler(req, res) {
 
   // Only a NEW charge attempt is metered. Quoting, resuming and confirming are
   // free: a customer retrying a card must never be told to wait.
-  if (!await rateLimit(ip, 'default')) {
-    return res.status(429).json({ error: TIP_CUSTOMER_MESSAGES.tooMany });
-  }
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_change', key: `${clientIp(req)}:${String(ref || '').trim().toUpperCase()}` }], { route: '/api/booking/tip', note: 'Nothing was charged.' }))) return;
 
   const reuseRow = existing && existing.status === TIP_STATUS.PENDING ? existing : null;
   const tipId = reuseRow ? reuseRow.id : newTipId();

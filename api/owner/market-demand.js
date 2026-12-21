@@ -7,6 +7,7 @@ import { loadTravelRadii } from '../_easer-work-preferences.js';
 import { loadLossCauses } from '../booking/_loss-cause.js';
 import { isUnfinishedCheckout } from '../booking/_pending-payment-recovery.js';
 import { QUOTE_LEAD_SOURCE } from '../booking/quote-lead.js';
+import { WAIT_LEAD_SOURCE } from '../booking/_wait-lead.js';
 import { bookingStage, BOOKING_STAGE, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
 import { parseServiceLocation, normalizeServiceState } from '../_booking-location.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
@@ -311,7 +312,7 @@ export function splitMarketRequests(requests = [], bookings = [], bookedIds = ne
     if (testEmails.has(emailOf(request))) excluded.push(request);
     else if (request.status === 'closed' && isRandomLettersName(request.customer_name)) excluded.push(request);
     else if (request.converted_booking_id && bookedIds.has(request.converted_booking_id)) booked.push(request);
-    else if (request.source === QUOTE_LEAD_SOURCE && request.status === 'converted') booked.push(request);
+    else if ((request.source === QUOTE_LEAD_SOURCE || request.source === WAIT_LEAD_SOURCE) && request.status === 'converted') booked.push(request);
     else open.push(request);
   }
   return { open, booked, excluded };

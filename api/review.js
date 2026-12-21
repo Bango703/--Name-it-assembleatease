@@ -1,5 +1,5 @@
 import { getSupabase } from './_supabase.js';
-import { rateLimit } from './_ratelimit.js';
+import { clientIp, limitOrRespond } from './_ratelimit.js';
 import { logActivity } from './booking/_activity.js';
 import { verifyReviewToken } from './_review-token.js';
 import { customerAccountUser, usesCustomerAccount } from './booking/_customer-access.js';
@@ -33,9 +33,8 @@ export default async function handler(req, res) {
   // ── POST — submit a new review ────────────────────────────────────
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
   try {
-    if (!await rateLimit(ip, 'default')) return res.status(429).json({ error: 'Too many requests.' });
+    if (!(await limitOrRespond(req, res, [{ type: 'default', key: clientIp(req) }], { route: '/api/review' }))) return;
   } catch (_) {}
 
   const payload = (req.body && typeof req.body === 'object') ? req.body : {};

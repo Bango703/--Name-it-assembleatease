@@ -2,6 +2,13 @@ import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { awaitingReplacementPro } from './_easer-no-show.js';
 import { formatAppointmentDateShort } from './_appt-date.js';
 import { bookingStage, BOOKING_STAGE } from './_booking-stage.js';
+import { CUSTOMER_DECLINED_QUOTE_PREFIX, isOpenCustomQuote, isQuoteAwaitingPrice, QUOTE_SENT_PAYMENT_STATUSES } from './_quote-state.js';
+
+// One sentence for a booked visit whose pro has not confirmed yet. Said the same
+// way in the confirmation email and on the booking page: a promise the code
+// keeps (a pro who never accepts means the customer gets the unassigned notice,
+// never a name).
+export const PRO_NAME_PROMISE = "We email you your pro's name when they confirm.";
 
 // "Arriving Tue, Oct 20, between 10:00 AM and 12:00 PM." The whole window the
 // customer booked, never only its start.
@@ -14,6 +21,32 @@ function arrivingText(b) {
 }
 
 /**
+ * A declined row is not always a booking the business turned away
+ * (decline_reason, written by api/owner/quote-approve.js and
+ * api/booking/_pending-expiry.js expiryDeclineReason; the test
+ * scripts/test-customer-language.mjs holds the two in step):
+ *   'quote_declined'  the customer turned the price down
+ *   'quote_expired'   a quote or quote request closed without an answer
+ *   'unfinished'      a checkout that was never paid closed
+ *   'declined'        the business declined the booking
+ */
+export function declinedKind(b = {}) {
+  const reason = String(b.decline_reason || '');
+  if (reason.startsWith(CUSTOMER_DECLINED_QUOTE_PREFIX)) return 'quote_declined';
+  if (/^Quote (?:expired|request expired)\b/.test(reason)) return 'quote_expired';
+  if (QUOTE_SENT_PAYMENT_STATUSES.includes(String(b.payment_status || ''))) return 'quote_expired';
+  if (/^(?:The appointment time passed before payment was finished|Card authorization was not completed|Request expired after)\b/.test(reason)) return 'unfinished';
+  return 'declined';
+}
+
+const DECLINED_WORDS = Object.freeze({
+  quote_declined: { label: 'Quote declined', detail: null },
+  quote_expired: { label: 'Quote expired', detail: 'Request a new quote any time.' },
+  unfinished: { label: 'Booking not finished', detail: 'Nothing was charged. Book again any time.' },
+  declined: { label: 'Booking cancelled', detail: 'Call (979) 232-5139 to pick another time.' },
+});
+
+/**
  * THE words a customer sees for where their booking stands. Read by
  * api/booking/track.js (the booking page and the customer app's booking
  * screen) and api/booking/customer-bookings.js (the app's booking list), so a
@@ -21,24 +54,28 @@ function arrivingText(b) {
  *
  * Needs: status, payment_status, payment_collected, return_visit_required,
  * return_visit_date, return_visit_time, assembler_id, assembler_accepted_at,
- * assembler_name, date, time, easer_no_show_confirmed_at.
+ * assembler_name, date, time, easer_no_show_confirmed_at, payment_method_type,
+ * decline_reason.
+ *
+ * Customer words only (owner, 2026-12-20): what is booked and what happens
+ * next. Never matching, staffing, holds or bank checks.
  */
 export function customerStatusLabel(b) {
   if (b.status === BOOKING_STATUS.CANCELLED) return { label: 'Booking cancelled', detail: null };
-  if (b.status === BOOKING_STATUS.DECLINED)  return { label: 'Booking could not be confirmed', detail: 'Please contact us to reschedule.' };
+  if (b.status === BOOKING_STATUS.DECLINED)  return { ...DECLINED_WORDS[declinedKind(b)] };
   if (b.return_visit_required) {
+    const date = b.return_visit_date ? formatAppointmentDateShort(b.return_visit_date) : '';
     return {
-      label: 'Return appointment scheduled',
-      detail: `We will return ${b.return_visit_date || 'on the confirmed date'}${b.return_visit_time ? ` at ${b.return_visit_time}` : ''} to complete the remaining work.`,
+      label: 'Return visit scheduled',
+      detail: date
+        ? `We return ${date}${b.return_visit_time ? `, ${b.return_visit_time}` : ''} to finish the job.`
+        : 'We will confirm the day of your return visit with you.',
     };
   }
   if (b.status === BOOKING_STATUS.COMPLETED) {
     const paymentProcessed = b.payment_collected === true
       || ['captured', 'deposit_paid', 'partially_refunded', 'refunded'].includes(String(b.payment_status || '').toLowerCase());
-    return {
-      label: 'Job complete — thank you!',
-      detail: paymentProcessed ? 'Payment has been processed.' : 'Your booking is complete.',
-    };
+    return { label: 'Job complete', detail: paymentProcessed ? 'Paid. Thank you.' : null };
   }
   if (b.status === BOOKING_STATUS.IN_PROGRESS) return { label: 'Work is underway', detail: null };
   if (b.status === BOOKING_STATUS.ARRIVED)     return { label: 'Your service pro has arrived', detail: null };
@@ -50,15 +87,13 @@ export function customerStatusLabel(b) {
     const first = (b.assembler_name || '').split(' ')[0];
     return { label: `${first} is confirmed for your job`, detail: arrivingText(b) };
   }
+  if (isQuoteAwaitingPrice(b)) return { label: 'Quote requested', detail: 'We will email you a price to approve.' };
+  if (isOpenCustomQuote(b)) return { label: 'Your price is ready', detail: 'Approve it from the email we sent you.' };
   if (b.status === BOOKING_STATUS.CONFIRMED && b.payment_status === 'card_saved') {
-    return {
-      label: 'Appointment reserved',
-      detail: 'Nothing has been charged. You pay after the job is done. We contact you only if your bank needs another confirmation.',
-    };
+    return { label: 'Booked', detail: 'Nothing has been charged. You pay after the job is done.' };
   }
-  if (b.assembler_id) return { label: 'Matching you with a service pro', detail: 'Your pro will confirm shortly.' };
-  if (b.status === BOOKING_STATUS.CONFIRMED) return { label: 'Matching you with a service pro', detail: 'We will notify you once your service pro is confirmed.' };
-  return { label: 'Booking received', detail: 'We will confirm your appointment shortly.' };
+  if (b.status === BOOKING_STATUS.CONFIRMED || b.assembler_id) return { label: 'Booked', detail: PRO_NAME_PROMISE };
+  return { label: 'Booking received', detail: 'We will email you when it is confirmed.' };
 }
 
 /**
@@ -82,6 +117,8 @@ export const CUSTOMER_PROGRESS_STEPS = Object.freeze(['Booked', 'Pro confirmed',
 
 export function customerProgress(b) {
   if (b.status === BOOKING_STATUS.CANCELLED || b.status === BOOKING_STATUS.DECLINED || b.return_visit_required) return null;
+  // A quote is not a visit yet: nothing to track until it is approved.
+  if (isOpenCustomQuote(b)) return null;
   let step = 0;
   if (b.status === BOOKING_STATUS.COMPLETED) step = 4;
   else if (b.status === BOOKING_STATUS.ARRIVED || b.status === BOOKING_STATUS.IN_PROGRESS) step = 3;

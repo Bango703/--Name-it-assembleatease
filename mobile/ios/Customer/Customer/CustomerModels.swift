@@ -111,7 +111,7 @@ struct PaymentSummary: Decodable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
-        totalLabel = c.string("total_label") ?? String(localized: "Booking Total")
+        totalLabel = c.string("total_label") ?? String(localized: "Total")
         totalCents = c.number("total_cents") ?? 0
         rows = (try? c.decodeIfPresent([Row].self, forKey: DynamicKey("rows"))) ?? []
         note = c.string("note")

@@ -91,7 +91,6 @@ export const TIP_CUSTOMER_MESSAGES = Object.freeze({
   notRecorded: 'The tip did not go through. Nothing was charged. Try again.',
   notConfirmed: 'We are still confirming your tip. We will email you a receipt when it goes through.',
   amountRange: `Choose an amount between $${(MIN_TIP_CENTS / 100).toFixed(2)} and $${(MAX_TIP_CENTS / 100).toFixed(0)}.`,
-  tooMany: 'Too many tries in a row. Wait a minute, then try again.',
   noTip: 'There is no tip to confirm. Choose an amount to send a tip.',
 });
 

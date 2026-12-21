@@ -4,10 +4,13 @@ import { getSupabase } from './_supabase.js';
 import { completeReviewReward } from './_review-rewards.js';
 import { sendEmail, ownerEmail, esc, formatAddress } from './_email.js';
 import { sendSms } from './_sms.js';
-import { CANCELLATION_POLICY, isAutomaticDispatchZip } from './_source-of-truth.js';
+import { isAutomaticDispatchZip } from './_source-of-truth.js';
+import { customerCancellationTerms } from './booking/_cancellation-fee-summary.js';
+import { PRO_NAME_PROMISE } from './booking/_customer-status.js';
+import { customerConfirmationPaymentLine } from './booking/_customer-payment-summary.js';
 import { loadAutomaticDispatchMarkets } from './_dispatch-areas.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
-import { rateLimit } from './_ratelimit.js';
+import { clientIp, limitOrRespond } from './_ratelimit.js';
 import { dispatchBooking } from './booking/_dispatch-internal.js';
 import { logActivity } from './booking/_activity.js';
 import { safeTokenHashMatch } from './_payment-security.js';
@@ -26,12 +29,14 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   guardCustomerFacing(req, res, 'booking confirmation');
 
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-  try {
-    if (!await rateLimit(ip, 'booking')) return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
-  } catch (rlErr) {
-    console.error('Rate limit error (Redis unavailable):', rlErr);
-  }
+  // Confirming is idempotent and runs right after the card step, so it is
+  // keyed on the booking (a slow network retry, a double tap, a household on
+  // one connection), with a per-address ceiling for abuse. The per-booking
+  // allowance is only spent once the request has proved it holds the
+  // booking's token, so nobody holding a bare booking id can use it up.
+  if (!await limitOrRespond(req, res, { type: 'booking_read', key: `confirm:${clientIp(req)}` }, {
+    route: '/api/booking-confirmed',
+  })) return;
 
   const { bookingId, guestMutationToken, paymentRecoveryToken } = req.body || {};
   if (!bookingId || (!guestMutationToken && !paymentRecoveryToken)) return res.status(400).json({ error: 'Missing secure booking confirmation credentials' });
@@ -64,12 +69,15 @@ export default async function handler(req, res) {
   if (!validGuestToken && !validRecoveryToken) {
     return res.status(403).json({ error: 'Invalid secure booking confirmation token.' });
   }
+  if (!await limitOrRespond(req, res, { type: 'booking_confirm', key: String(bookingId) }, {
+    route: '/api/booking-confirmed', ref: booking.ref || String(bookingId),
+  })) return;
   const thumbtackStripeFlow = booking.external_platform === 'thumbtack' && validRecoveryToken && !validGuestToken;
   if (thumbtackStripeFlow
       && (!booking.customer_terms_accepted_at
         || booking.customer_terms_version !== CUSTOMER_TERMS_VERSION
         || booking.customer_privacy_notice_version !== PRIVACY_NOTICE_VERSION)) {
-    return res.status(409).json({ error: 'Review and accept the current AssembleAtEase Terms and Privacy Notice before authorizing the card hold.', code: 'THUMBTACK_CUSTOMER_CONSENT_MISSING' });
+    return res.status(409).json({ error: 'Accept the current Terms and Privacy Notice, then add your card.', code: 'THUMBTACK_CUSTOMER_CONSENT_MISSING' });
   }
   // A job already under way must not be pushed back to 'confirmed' by paying.
   // 'authorized' belongs here even though it owes nothing: if this endpoint
@@ -80,7 +88,7 @@ export default async function handler(req, res) {
   if (booking.financial_operation_key || booking.financial_operation_type || booking.financial_operation_started_at
       || booking.financial_reconciliation_required_at || booking.cancellation_reconciliation_required_at) {
     return res.status(409).json({
-      error: 'A cancellation or payment action is already being reconciled for this booking. Refresh the tracking page before continuing.',
+      error: "We're finishing an update to your booking. Try again in a few minutes.",
       code: 'BOOKING_FINANCIAL_OPERATION_IN_PROGRESS',
     });
   }
@@ -138,12 +146,12 @@ export default async function handler(req, res) {
     }
     if (pi.status !== 'requires_capture') {
       console.warn(`[booking-confirmed] PI ${pi.id} in unexpected state: ${pi.status} for booking ${bookingId}`);
-      return res.status(402).json({ error: 'Payment is not authorized for later capture. Please complete payment before confirming.' });
+      return res.status(402).json({ error: 'Your card did not go through. Enter it again to finish booking. Nothing was charged.' });
     }
     verifiedPaymentMethodId = typeof pi.payment_method === 'string' ? pi.payment_method : null;
   } catch (piErr) {
     console.error('[booking-confirmed] Stripe PI verification error:', piErr);
-    return res.status(502).json({ error: 'Could not verify payment status. Please try again.' });
+    return res.status(502).json({ error: 'We could not finish booking just now. Nothing was charged. Try again.' });
   }
 
   // Confirm booking + mark payment authorized. Promotes status so dispatch can
@@ -201,7 +209,7 @@ export default async function handler(req, res) {
   if (updateErr) {
     console.error('booking-confirmed status update error:', updateErr);
     return res.status(500).json({
-      error: 'Your payment was authorized, but the booking could not be confirmed. Please retry; you will not be authorized twice.',
+      error: 'We are confirming your booking and will email you shortly.',
       code: 'CONFIRMATION_PERSIST_FAILED',
     });
   }
@@ -274,20 +282,18 @@ export default async function handler(req, res) {
 
   const usesKlarna = verifiedPaymentMethodType === 'klarna';
 
-  const paymentLine = amount > 0
-    ? (usesKlarna
-      ? `Klarna approved your payment method for this $${(amount / 100).toFixed(2)} booking. Klarna will provide your payment schedule; we finalize the service charge after the job is complete.`
-      : `Nothing is charged today — we'll charge the $${(amount / 100).toFixed(2)} total only after your Easer completes the job to your satisfaction.`)
-      + (Number(booking.gift_card_applied_cents || 0) > 0
-        ? ` Your gift card${booking.gift_card_last4 ? ` ending ${esc(booking.gift_card_last4)}` : ''} paid $${(Number(booking.gift_card_applied_cents) / 100).toFixed(2)} of the price.`
-        : '')
-    : `No payment has been collected for this request.`;
-  const customerPaymentHeading = usesKlarna
-    ? 'Klarna approved — payment schedule provided by Klarna'
-    : 'Card safely on file — charged after completion';
-  const assignmentLine = booking.needs_manual_dispatch
-    ? `Our team is reviewing local Easer availability for your requested appointment. We&rsquo;ll email you as soon as an Easer accepts the job; the appointment is not assigned until then.`
-    : `We&rsquo;re matching you with a verified Easer and will email you again once they accept the job.`;
+  // The same sentence the Stripe webhook's confirmation uses: whichever of
+  // the two confirms first sends the one email.
+  const paymentLine = esc(customerConfirmationPaymentLine({
+    totalCents: amount,
+    paymentMethodType: usesKlarna ? 'klarna' : 'card',
+    giftCardAppliedCents: booking.gift_card_applied_cents,
+    giftCardLast4: booking.gift_card_last4,
+  }));
+  const customerPaymentHeading = 'After the job';
+  // One sentence for every booking, wherever it is dispatched from: who covers
+  // an area is the owner's concern, never the customer's (owner, 2026-12-20).
+  const assignmentLine = PRO_NAME_PROMISE;
   const ownerActionLine = booking.needs_manual_dispatch
     ? `Automatic dispatch is not on for this address, so this booking waits for you to assign. Secure an eligible Easer near the service address, then confirm the appointment with <strong>${esc(name)}</strong>.`
     : `Monitor Easer acceptance and contact <strong>${esc(name)}</strong> if appointment details need clarification.`;
@@ -299,12 +305,12 @@ export default async function handler(req, res) {
     <p style="margin:8px 0 0;font-size:17px;font-weight:700;color:#1a1a1a">AssembleAtEase</p>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:32px 24px 24px">
-    <p style="margin:0 0 6px;font-size:24px;font-weight:700;color:#1a1a1a">Request received, ${sName}!</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.7">You're all set — nothing is charged today. We'll charge the full total only after your Easer completes the job to your satisfaction. ${assignmentLine}</p>
+    <p style="margin:0 0 6px;font-size:24px;font-weight:700;color:#1a1a1a">You're booked, ${esc(String(name || '').trim().split(/\s+/)[0] || 'there')}.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.7">${assignmentLine}</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px"><tr><td style="padding:18px 20px">
       <table width="100%" cellpadding="0" cellspacing="0">
-        <tr><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px">Booking Reference</td><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px;text-align:right">Status</td></tr>
-        <tr><td style="font-size:16px;font-weight:700;color:#1a1a1a">${ref}</td><td style="text-align:right"><span style="display:inline-block;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:700;padding:3px 10px;border-radius:99px">MATCHING PRO</span></td></tr>
+        <tr><td style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a;padding-bottom:6px">Booking reference</td></tr>
+        <tr><td style="font-size:16px;font-weight:700;color:#1a1a1a">${ref}</td></tr>
       </table>
     </td></tr></table>
     <p style="margin:0 0 12px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">Appointment Details</p>
@@ -317,13 +323,12 @@ export default async function handler(req, res) {
     </table>
     <p style="margin:0 0 12px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">What Happens Next</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:20px">
-      <tr><td style="width:28px;vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">1</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">We match you with an Easer</strong> — We review availability for your address. You'll get a confirmation email when an eligible Easer accepts the job.</td></tr>
-      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">2</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Your Easer arrives</strong> — Once assigned, a reviewed Easer arrives on the confirmed date with the tools needed for the job.</td></tr>
-      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">3</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">${customerPaymentHeading}</strong> — ${paymentLine}</td></tr>
-            <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">4</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Share your feedback</strong> — After your job is complete, we&rsquo;ll email you a short link to rate the work. It takes under a minute.</td></tr>
+      <tr><td style="width:28px;vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">1</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Day before</strong> — We send a reminder with your arrival window.</td></tr>
+      <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">2</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">${customerPaymentHeading}</strong> — ${paymentLine}</td></tr>
+            <tr><td style="vertical-align:top;padding:6px 0"><div style="width:22px;height:22px;background:#00BFFF;border-radius:50%;text-align:center;line-height:22px;font-size:11px;font-weight:700;color:#fff">3</div></td><td style="padding:6px 0 6px 10px;font-size:14px;color:#52525b;line-height:1.6"><strong style="color:#1a1a1a">Share your feedback</strong> — After your job is complete, we&rsquo;ll email you a short link to rate the work. It takes under a minute.</td></tr>
           </table>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:13px;color:#52525b;line-height:1.6">
-      <strong style="color:#1a1a1a">Need to reschedule or cancel?</strong> Do it yourself anytime from <strong>Track or manage your booking</strong> below — no need to email us. Rescheduling is free. Cancel at least ${CANCELLATION_POLICY.freeWindowHours} hours ahead at no charge; inside ${CANCELLATION_POLICY.freeWindowHours} hours a small late-cancel fee may apply once a pro has accepted your job.
+      <strong style="color:#1a1a1a">Need to change something?</strong> Reschedule or cancel from <strong>Track or manage your booking</strong> below. Rescheduling is free. ${customerCancellationTerms()}
     </td></tr></table>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:13px;color:#52525b;line-height:1.6">
       <strong style="color:#1a1a1a">What your booking includes.</strong> A reviewed pro, a tracked appointment, and AssembleAtEase standing behind the work &mdash; if something isn&rsquo;t right, we make it right. These protections come with booking through AssembleAtEase and don&rsquo;t apply to work arranged privately with a pro.
@@ -343,10 +348,12 @@ export default async function handler(req, res) {
 
   const customerEmailResult = await sendEmail({
     to: email,
-    subject: `Booking request received — ${ref}`,
+    subject: `You're booked: ${service}, ${formatAppointmentDateShort(date)} — ${ref}`,
     html: customerHtml,
     replyTo: TO,
-    meta: { bookingId, notificationType: 'booking_confirmed', recipientType: 'customer' },
+    // The Stripe notice confirms the same booking; whichever arrives first
+    // sends the one confirmation email (api/assembler/stripe-webhook.js).
+    meta: { bookingId, notificationType: 'booking_confirmed', recipientType: 'customer', notificationKey: `booking_confirmed:${bookingId}:customer` },
   });
 
   if (!customerEmailResult.ok) {
@@ -363,7 +370,7 @@ export default async function handler(req, res) {
     // name, ISO date, longest ref) INCLUDING the ' Reply STOP to opt out.'
     // that _sms.js appends. The previous wording ran to 172 and billed as two
     // segments on every booking. scripts/test-sms-message-length.mjs holds it.
-    body: `AssembleAtEase: ${service} booked for ${formatAppointmentDateShort(date)}${time ? ` ${formatSlotShort(time)}` : ''}. We'll text when your Easer is on the way. Ref ${ref}`,
+    body: `AssembleAtEase: ${service} booked for ${formatAppointmentDateShort(date)}${time ? ` ${formatSlotShort(time)}` : ''}. We'll text when your pro is on the way. Ref ${ref}`,
     meta: { bookingId, notificationType: 'booking_confirmed', recipientType: 'customer' },
   }).catch(error => ({ ok: false, error: error?.message || String(error) }));
 

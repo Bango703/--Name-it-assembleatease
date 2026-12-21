@@ -5,6 +5,7 @@
 //   3. cancelled bookings kept a red "Needs manual assignment" alert
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 
 import {
   cartAllowsBookingReuse,
@@ -114,7 +115,10 @@ check('the guard runs before any AssembleCash is reserved', () => {
 });
 
 check('an already-authorized retry is refused rather than charged', () => {
-  assert.ok(bookingApi.includes('BOOKING_ALREADY_AUTHORIZED'));
+  // Since 2026-12-20 both refusals share one body (alreadyAuthorizedRetryBody),
+  // so the app and the page can treat the retry as booked.
+  assert.ok(bookingApi.includes('alreadyAuthorizedRetryBody(reused.booking'));
+  assert.ok(readFileSync(new URL('../api/booking/_duplicate-booking-guard.js', import.meta.url), 'utf8').includes("code: 'BOOKING_ALREADY_AUTHORIZED'"));
 });
 
 check('a failed dedupe lookup never blocks a booking', () => {

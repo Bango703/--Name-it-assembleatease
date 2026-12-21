@@ -595,17 +595,6 @@
         }
       }
     },
-    "Booking Total" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Total de la reserva"
-          }
-        }
-      }
-    },
     "Booking received" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1717,6 +1706,50 @@
         }
       }
     },
+    "Please try again in %lld hours." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en %lld horas."
+          }
+        }
+      }
+    },
+    "Please try again in %lld minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en %lld minutos."
+          }
+        }
+      }
+    },
+    "Please try again in 1 hour." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en 1 hora."
+          }
+        }
+      }
+    },
+    "Please try again in 1 minute." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inténtalo de nuevo en 1 minuto."
+          }
+        }
+      }
+    },
     "Popular" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1845,6 +1878,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "¿Quitar esta tarjeta?"
+          }
+        }
+      }
+    },
+    "Request %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solicitud %@"
           }
         }
       }
@@ -2461,17 +2505,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hoy"
-          }
-        }
-      }
-    },
-    "Too many tries. Wait a minute and try again." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Demasiados intentos. Espera un minuto e inténtalo de nuevo."
           }
         }
       }

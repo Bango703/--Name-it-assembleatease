@@ -1,5 +1,6 @@
 import { needsScheduledAuthorization } from './_booking-window.js';
-import { SALES_TAX_RATE } from '../_source-of-truth.js';
+import { SALES_TAX_RATE, SAME_DAY_MIN_LEAD_MINUTES, sameDayFeeForAppointment } from '../_source-of-truth.js';
+import { appointmentTimestampMs } from './_appt-date.js';
 
 /**
  * How a cart is paid for, decided by the server for any client that books
@@ -11,17 +12,64 @@ import { SALES_TAX_RATE } from '../_source-of-truth.js';
  */
 export const CHECKOUT_PLAN = Object.freeze({ PAY_NOW: 'pay_now', SAVE_CARD: 'save_card', QUOTE: 'quote' });
 
+// One sentence per plan, said once on the screen (owner, 2026-12-20: the
+// price box said "Nothing is charged today. You pay after the job is done."
+// and then the same thing again). For the customer the two card paths are
+// the same: they pay after the job.
 const PLAN_COPY = {
   [CHECKOUT_PLAN.PAY_NOW]: { button: 'Book now', note: 'You pay after the job is done.' },
-  [CHECKOUT_PLAN.SAVE_CARD]: { button: 'Book now', note: 'Nothing is charged today. You pay after the job is done.' },
+  [CHECKOUT_PLAN.SAVE_CARD]: { button: 'Book now', note: 'You pay after the job is done.' },
   [CHECKOUT_PLAN.QUOTE]: { button: 'Request a quote', note: 'We send you a price to approve. Nothing is booked until you approve it.' },
 };
+// A cart with priced items and a custom-quote item: the total shown covers the
+// priced items only, so the one note says the full price comes to approve.
+const MIXED_QUOTE_NOTE = 'We send you the full price to approve. Nothing is booked until you approve it.';
 
-export function checkoutPlan({ totalCents, hasCustomQuote, date }) {
+export function checkoutPlan({ totalCents, hasCustomQuote, date, mixedQuote = false }) {
   const kind = (Number(totalCents) || 0) <= 0 || hasCustomQuote
     ? CHECKOUT_PLAN.QUOTE
     : (date && needsScheduledAuthorization(date) ? CHECKOUT_PLAN.SAVE_CARD : CHECKOUT_PLAN.PAY_NOW);
-  return { kind, ...PLAN_COPY[kind] };
+  const copy = PLAN_COPY[kind];
+  return { kind, ...copy, ...(kind === CHECKOUT_PLAN.QUOTE && mixedQuote ? { note: MIXED_QUOTE_NOTE } : {}) };
+}
+
+/**
+ * The names of items a cart asked for that the catalog no longer has, from
+ * calculateBookingPricing's invalidItems ("Service: Item"), and the sentence.
+ */
+export function unavailableItemsMessage(invalidItems = []) {
+  const names = [...new Set((invalidItems || []).map((entry) => {
+    const [service, item] = String(entry).split(': ');
+    return !item || /^unknown (?:service|item)$/i.test(item) ? service : item;
+  }).filter(Boolean))];
+  if (!names.length) return 'An item in your order is no longer offered. Remove it to continue.';
+  return `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} no longer offered. Remove ${names.length === 1 ? 'it' : 'them'} to continue.`;
+}
+
+/**
+ * Refusals api/booking.js gives for a cart and time that are otherwise valid,
+ * in one place so the price check (promo-preview) says them before any card
+ * step instead of after the card is saved (owner, 2026-12-20). null when fine.
+ * time is optional: a preview sent without one skips the time checks.
+ */
+export function bookingRequestProblem({ pricing, date, time = null, isQuoteRequest = false, now = Date.now() }) {
+  const p = pricing || {};
+  if (!isQuoteRequest && (Number(p.totalCents) || 0) > 0 && p.isAddonOnly) {
+    return { code: 'ADDON_ONLY_NOT_ALLOWED', error: 'Add a main item to book an add-on.' };
+  }
+  if (date && time) {
+    const startsAt = appointmentTimestampMs(date, time);
+    if (startsAt == null || startsAt <= now) {
+      return { code: 'APPOINTMENT_TIME_PASSED', error: 'That arrival window has started. Choose a later one.' };
+    }
+    if (!isQuoteRequest && sameDayFeeForAppointment(date) > 0 && startsAt - now < SAME_DAY_MIN_LEAD_MINUTES * 60000) {
+      return {
+        code: 'SAME_DAY_LEAD_TIME',
+        error: `Same-day visits need ${Math.round(SAME_DAY_MIN_LEAD_MINUTES / 60)} hours' notice. Choose a later window or another day.`,
+      };
+    }
+  }
+  return null;
 }
 
 function taxLabel() {
@@ -56,7 +104,9 @@ export function checkoutSummary(pricingWithPromo, promo, assemblecash = null, gi
   return {
     rows,
     total_cents: total,
-    total_label: customOnly ? 'Custom quote' : 'Total',
-    note: p.hasCustomQuote && !customOnly ? 'Some items are priced after a quote.' : null,
+    // A mixed cart's total covers the priced items; the plan's one note says
+    // the full price comes to approve, so the summary adds no second note.
+    total_label: customOnly ? 'Custom quote' : (p.hasCustomQuote ? 'Priced items' : 'Total'),
+    note: null,
   };
 }

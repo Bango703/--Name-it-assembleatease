@@ -14,11 +14,13 @@ export function customerPaymentSummary(b = {}) {
     ? b.total_price
     : (b.amount_charged != null ? b.amount_charged : b.total_price)) || 0);
   const paymentStatus = String(b.payment_status || '');
+  // Sentence case, and no payment mechanics: before the job the figure is the
+  // total, after it the total charged (owner, 2026-12-20).
   const totalLabel = ownerManual
-    ? 'Booking Total'
+    ? 'Total'
     : CHARGED.has(paymentStatus)
-      ? 'Total Charged'
-      : (paymentStatus === 'authorized' ? 'Total Authorized' : (paymentStatus === 'deposit_paid' ? 'Deposit Paid' : 'Booking Total'));
+      ? 'Total charged'
+      : (paymentStatus === 'deposit_paid' ? 'Deposit paid' : 'Total');
 
   if (total <= 0) return { total_label: totalLabel, total_cents: 0, rows: [], note: null };
 
@@ -37,15 +39,36 @@ export function customerPaymentSummary(b = {}) {
   if (ownerManual) {
     const gross = Math.max(0, Number(b.gross_payment_cents) || 0);
     const net = Math.max(0, Number(b.amount_collected_cents) || 0);
-    rows.push({ label: 'Booking total', cents: total, strong: true });
-    if (gross > 0) rows.push({ label: 'Payment received (gross)', cents: gross, strong: false });
+    // The headline already shows the total; it is not repeated as a row.
+    if (gross > 0) rows.push({ label: 'Paid', cents: gross, strong: false });
     if (refunded > 0) rows.push({ label: 'Refunded', cents: -refunded, strong: false });
-    if (gross > 0 || refunded > 0) rows.push({ label: 'Net payments retained', cents: net, strong: false });
-    rows.push({ label: 'Remaining amount due', cents: Number(b.remaining_balance_cents) || 0, strong: true });
-    if (refunded > 0) note = 'The refund shown above does not create a new amount due.';
+    if (gross > 0 || refunded > 0) rows.push({ label: 'Paid after refund', cents: net, strong: false });
+    rows.push({ label: 'Balance due', cents: Number(b.remaining_balance_cents) || 0, strong: true });
+    if (refunded > 0) note = 'Your refund does not add to the balance due.';
   } else if (refunded > 0) {
     rows.push({ label: 'Refunded', cents: -refunded, strong: false });
-    rows.push({ label: 'Net charged after refund', cents: total - refunded, strong: true });
+    rows.push({ label: 'Paid after refund', cents: total - refunded, strong: true });
   }
   return { total_label: totalLabel, total_cents: total, rows, note };
+}
+
+/**
+ * The one sentence a booking confirmation says about paying, for every sender
+ * of it (api/booking-confirmed.js when the page confirms, the Stripe webhook
+ * when Stripe's notice lands first; one of the two sends, so they must say the
+ * same thing). Plain text, from the booking row:
+ *   card    "Nothing is charged today. We charge the $X total after the job is done."
+ *   Klarna  "Klarna sends you your payment schedule. We finalize the charge after the job is done."
+ * plus the gift card's part when one paid some of the price.
+ */
+export function customerConfirmationPaymentLine({ totalCents = 0, paymentMethodType = 'card', giftCardAppliedCents = 0, giftCardLast4 = '' } = {}) {
+  const total = Math.max(0, Number(totalCents) || 0);
+  if (total <= 0) return 'No payment has been collected for this request.';
+  const klarna = String(paymentMethodType || '').toLowerCase() === 'klarna';
+  const gift = Math.max(0, Number(giftCardAppliedCents) || 0);
+  const last4 = String(giftCardLast4 || '').replace(/[^0-9]/g, '').slice(-4);
+  return (klarna
+    ? 'Klarna sends you your payment schedule. We finalize the charge after the job is done.'
+    : `Nothing is charged today. We charge the $${(total / 100).toFixed(2)} total after the job is done.`)
+    + (gift > 0 ? ` Your gift card${last4 ? ` ending ${last4}` : ''} paid $${(gift / 100).toFixed(2)} of the price.` : '');
 }

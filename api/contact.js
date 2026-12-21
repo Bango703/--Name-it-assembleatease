@@ -1,6 +1,6 @@
 import { getSupabase } from './_supabase.js';
 import { upsertContact, addNote } from './_hubspot.js';
-import { rateLimit } from './_ratelimit.js';
+import { clientIp, limitOrRespond } from './_ratelimit.js';
 import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
 import {
@@ -21,12 +21,8 @@ const LOGO = `${SITE}/images/logo.jpg`;
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
-    .split(',')[0].trim();
   try {
-    if (!await rateLimit(ip, 'default')) {
-      return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
-    }
+    if (!(await limitOrRespond(req, res, [{ type: 'default', key: clientIp(req) }], { route: '/api/contact', note: 'Your message is still in the form.' }))) return;
   } catch (rateLimitError) {
     console.error('Contact rate limit unavailable:', rateLimitError?.message || rateLimitError);
   }

@@ -163,7 +163,9 @@ for (const place of ['Houston', 'Dallas-Fort Worth', 'San Antonio', 'Austin', 'E
   assert.match(texasGuide, new RegExp(place.replace('-', '\\-'), 'i'));
 }
 assert.match(texasGuide, /Online booking is available for valid Texas addresses/);
-assert.match(texasGuide, /availability.*service address/i);
+assert.match(texasGuide, /(?:availability|open appointment times).*service address/i);
+// How a visit gets its pro is not the customer's step (owner, 2026-12-20).
+assert.doesNotMatch(texasGuide, /assignment (?:confirmation|updates|windows)|eligible (?:local )?(?:Easer|professional)/i);
 assert.doesNotMatch(texasGuide, /nationwide (?:booking|service|coverage)/i);
 assert.match(sitemap, /blog\/texas-furniture-assembly-home-setup-guide/);
 

@@ -1,5 +1,5 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimit } from '../_ratelimit.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import { customerAccountUser, customerBookingAccess } from '../booking/_customer-access.js';
 
 /**
@@ -16,8 +16,8 @@ function tableMissing(error) {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'private, no-store');
   if (!['POST', 'DELETE'].includes(req.method)) return res.status(405).json({ error: 'Method not allowed' });
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!(await rateLimit(ip, 'default'))) return res.status(429).json({ error: 'Too many tries. Wait a minute and try again.' });
+  // The app registers on every launch; it reads on the read limit.
+  if (!(await limitOrRespond(req, res, [{ type: 'booking_read', key: clientIp(req) }], { route: '/api/customer/push' }))) return;
 
   const sb = getSupabase();
   const user = await customerAccountUser(sb, req);

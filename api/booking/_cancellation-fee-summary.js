@@ -12,6 +12,7 @@
 
 import { esc } from '../_email.js';
 import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from './_payment-method.js';
+import { CANCELLATION_POLICY } from '../_source-of-truth.js';
 
 export const CANCELLATION_REASONS = Object.freeze([
   'easer_no_show',
@@ -26,7 +27,6 @@ export const CANCELLATION_REASONS = Object.freeze([
 ]);
 
 const dollars = (cents) => `$${(Number(cents || 0) / 100).toFixed(2)}`;
-const ON_SUBTOTAL = 'on the service subtotal, no tax';
 
 function assertReason(policy) {
   if (!policy || !CANCELLATION_REASONS.includes(policy.reason)) {
@@ -34,48 +34,51 @@ function assertReason(policy) {
   }
 }
 
-// What the customer is told before and after cancelling.
+// What the customer is told before cancelling: the dollar amount, never a
+// percentage to work out or a reason (owner, 2026-12-20). The reason stays in
+// policy.reason for the owner.
 export function customerCancellationMessage(policy) {
   assertReason(policy);
-  const pct = policy.feePct;
-  switch (policy.reason) {
-    case 'easer_no_show':
-    case 'no_easer_accepted':
-    case 'notice_unknown':
-      return 'Cancellation is free for this booking.';
-    case 'free_window':
-      return 'Your appointment is more than 24 hours away, so cancellation is free.';
-    case 'late_window':
-      return `Your appointment is within 24 hours, so a ${pct}% fee applies (${ON_SUBTOTAL}).`;
-    case 'rescheduled':
-      return `This booking was rescheduled, so a ${pct}% fee applies (${ON_SUBTOTAL}).`;
-    case 'imminent_window':
-      return `Your appointment is within 2 hours, so a ${pct}% fee applies (${ON_SUBTOTAL}).`;
-    case 'pro_committed':
-      return `Your pro is already on the way, so a ${pct}% fee applies (${ON_SUBTOTAL}).`;
-    case 'no_show':
-      return `The appointment was missed, so a ${pct}% fee applies (${ON_SUBTOTAL}).`;
-    default:
-      throw new Error(`Unhandled cancellation reason: ${policy.reason}`);
-  }
+  const fee = Number(policy.feeCents || 0);
+  return fee > 0 ? `Cancelling now costs ${dollars(fee)}.` : 'Cancelling is free.';
 }
 
-// What the customer is told after cancelling (email and tracking page).
-// `holdReleased` is the fact: a payment authorization existed and was released.
-// `paymentMethod` names it: a Klarna customer has a Klarna purchase, not a card
-// hold, and is told so.
+// What the customer is told after cancelling (email, tracking page and the
+// app's banner): the money fact only. Every surface already says the booking
+// is cancelled in its own title or headline, so this never says it again.
+// `paymentMethod` names Klarna, where the fee is charged through Klarna.
+// `holdReleased` says a Klarna purchase existed to cancel: a checkout left
+// unfinished on Klarna's page has none, and is told only that nothing was charged.
 export function customerCancellationResult({ policy, feeCaptured = 0, holdReleased = false, paymentMethod = null }) {
   assertReason(policy);
   const captured = Number(feeCaptured || 0);
   const klarna = normalizeBookingPaymentMethod(paymentMethod) === BOOKING_PAYMENT_METHOD.KLARNA;
+  // A Klarna purchase is cancelled, not "uncharged": Klarna sets its own
+  // schedule, so only what we did is said.
   if (captured > 0) {
-    if (klarna) {
-      return `A cancellation fee of ${dollars(captured)} was charged through Klarna. ${customerCancellationMessage(policy)}${holdReleased ? ' The rest of your Klarna purchase is cancelled.' : ''}`;
-    }
-    return `A cancellation fee of ${dollars(captured)} was charged. ${customerCancellationMessage(policy)}${holdReleased ? ' The rest of your card hold has been released.' : ''}`;
+    return klarna
+      ? `A ${dollars(captured)} cancellation fee was charged through Klarna. The rest of your Klarna purchase is cancelled.`
+      : `A ${dollars(captured)} cancellation fee was charged.`;
   }
-  if (klarna) return `Your booking is cancelled at no charge.${holdReleased ? ' Your Klarna purchase is cancelled in full.' : ''}`;
-  return `Your booking is cancelled at no charge.${holdReleased ? ' Your card hold has been released in full.' : ''}`;
+  return klarna && holdReleased ? 'Your Klarna purchase is cancelled in full.' : 'Nothing was charged.';
+}
+
+/**
+ * The cancellation terms, said once, the same everywhere a customer reads
+ * them before booking: every confirmation email and the chatbot render this,
+ * and the booking page (book.html, [data-cancellation-terms]) carries this
+ * exact text, held to it by scripts/test-cancellation-fee-summary.mjs. Built
+ * from CANCELLATION_POLICY and computeCancellationFee's rule: nothing is
+ * charged unless a pro accepted the job (owner, 2026-12-20: seven
+ * hand-written versions, some quoting a fee the server never charges).
+ */
+export function customerCancellationTerms(p = CANCELLATION_POLICY) {
+  return `Cancel free up to ${p.freeWindowHours} hours before your visit. After your pro confirms, a later cancellation costs ${p.lateFeePct}% of the service price, or ${p.imminentFeePct}% within ${p.imminentWindowHours} hours of the visit, once your pro is on the way, or if no one is home.`;
+}
+
+/** What changing the time does to cancelling, shown before the customer confirms a new time. */
+export function rescheduleCancellationNote(p = CANCELLATION_POLICY) {
+  return `After you change the time, cancelling costs ${p.lateFeePct}% of the service price once your pro confirms, or ${p.imminentFeePct}% within ${p.imminentWindowHours} hours of the visit or once your pro is on the way.`;
 }
 
 // The preview the tracking page renders. Built on the server from the rule.

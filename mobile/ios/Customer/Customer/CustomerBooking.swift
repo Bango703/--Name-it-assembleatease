@@ -27,6 +27,8 @@ struct JustBooked: Identifiable {
     let ref: String
     let title: String
     let note: String
+    /// A quote request is not a booking yet, so its reference is not called one.
+    var isQuote: Bool = false
     var id: String { ref }
 }
 
@@ -82,7 +84,13 @@ final class BookingFlow: ObservableObject {
     private let api: CustomerAPI
     private var publishableKey: String?
     private var pendingHold: (fingerprint: String, created: CreatedBooking)?
+    /// A card saved for this email and date. Kept across a failed booking try or
+    /// an edit to the order, because the server accepts it for any booking with
+    /// the same email and date; a new card screen only opens when either changes.
     private var pendingCard: (fingerprint: String, setupID: String)?
+    /// A card screen opened and closed (or failed) without a saved card. Sent
+    /// back on the next try so the server reuses it instead of opening another.
+    private var openCardSecret: String?
     private var loadedContactFor: String?
 
     init(api: CustomerAPI) {
@@ -384,8 +392,10 @@ final class BookingFlow: ObservableObject {
         return (text, true)
     }
 
+    /// Keeps Book now off until there is a total. A failed refresh is already
+    /// said once, in the total box, so the button stays off without repeating it.
     var reviewProblem: String? {
-        if preview?.plan == nil { return previewProblem ?? String(localized: "Loading the total.") }
+        if preview?.plan == nil { return previewProblem == nil ? String(localized: "Loading the total.") : "" }
         return nil
     }
 
@@ -457,15 +467,21 @@ final class BookingFlow: ObservableObject {
             var savedCards: CheckoutCustomer? = nil
             if email == email.lowercased() { savedCards = await api.checkoutCustomer() }
             if plan.savesCard {
-                var setupID = pendingCard?.fingerprint == orderPrint ? pendingCard?.setupID : nil
+                let cardKey = email.lowercased() + "|" + dayISO
+                var setupID = pendingCard?.fingerprint == cardKey ? pendingCard?.setupID : nil
                 if setupID == nil {
+                    // The card setup this app opened last time goes back with the
+                    // request, so a closed card screen is reused, not reopened.
                     let secret = try await api.cardSetup(name: cardName, email: email,
-                                                         purpose: "future_booking", date: dayISO)
+                                                         purpose: "future_booking", date: dayISO,
+                                                         reuse: openCardSecret)
+                    openCardSecret = secret
                     switch await CardSheet.present(.setup(secret), publishableKey: key, name: cardName, email: email, phone: cardPhone,
                                                    customer: savedCards) {
                     case .done:
+                        openCardSecret = nil
                         setupID = secret.components(separatedBy: "_secret_").first
-                        if let setupID { pendingCard = (orderPrint, setupID) }
+                        if let setupID { pendingCard = (cardKey, setupID) }
                     case .cancelled:
                         return
                     case .failed(let reason):
@@ -499,6 +515,8 @@ final class BookingFlow: ObservableObject {
                 }
             }
         } catch {
+            // A card setup the server will not take is dropped, so the next tap opens a fresh one.
+            if (error as? AppError)?.code?.hasSuffix("CARD_SETUP_MISMATCH") == true { pendingCard = nil }
             problem = error.localizedDescription
             await refreshPreview()
         }
@@ -519,7 +537,7 @@ final class BookingFlow: ObservableObject {
 
     private func finish(_ created: CreatedBooking, plan: CheckoutPlan) async {
         saveContact()
-        booked = JustBooked(ref: created.ref, title: plan.isQuote ? String(localized: "Quote requested") : String(localized: "You're booked"), note: plan.note)
+        booked = JustBooked(ref: created.ref, title: plan.isQuote ? String(localized: "Quote requested") : String(localized: "You're booked"), note: plan.note, isQuote: plan.isQuote)
         quantities = [:]
         bundleSlug = nil
         slot = nil
@@ -531,6 +549,7 @@ final class BookingFlow: ObservableObject {
         problem = nil
         pendingHold = nil
         pendingCard = nil
+        openCardSecret = nil
         path = []
         await onBooked?()
     }
@@ -554,6 +573,7 @@ final class BookingFlow: ObservableObject {
         problem = nil
         pendingHold = nil
         pendingCard = nil
+        openCardSecret = nil
         loadedContactFor = nil
         assemblecashToken = nil
         path = []
@@ -880,7 +900,7 @@ private struct StepButton: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let problem {
+            if let problem, !problem.isEmpty {
                 Text(problem).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             Button(action: action) {
@@ -1197,7 +1217,11 @@ struct BookedView: View {
                 .font(.system(size: 72))
                 .foregroundStyle(Brand.skyDark)
             Text(done.title).font(.largeTitle.bold())
-            Text("Booking \(done.ref)").font(.headline).foregroundStyle(.secondary)
+            if done.isQuote {
+                Text("Request \(done.ref)").font(.headline).foregroundStyle(.secondary)
+            } else {
+                Text("Booking \(done.ref)").font(.headline).foregroundStyle(.secondary)
+            }
             if !done.note.isEmpty {
                 Text(done.note).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }

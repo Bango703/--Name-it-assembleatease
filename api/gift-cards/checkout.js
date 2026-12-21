@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { rateLimit } from '../_ratelimit.js';
+import { checkLimit, clientIp, sendRateLimited, RATE_LIMITS } from '../_ratelimit.js';
 import { getSupabase } from '../_supabase.js';
 import {
   GIFT_CARD_REDEMPTION_READY,
@@ -16,7 +16,7 @@ import {
  */
 export function createGiftCardCheckoutHandler({
   env = process.env,
-  limit = rateLimit,
+  limit = (key, type) => checkLimit(type, key),
   stripeFactory = (key) => new Stripe(key),
   getSb = getSupabase,
 } = {}) {
@@ -47,9 +47,10 @@ export function createGiftCardCheckoutHandler({
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
     if (!enabled) return res.status(409).json({ error: 'Gift cards are not on sale yet.' });
 
-    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-    if (!(await limit(`checkout:${ip}`, 'gift_card'))) {
-      return res.status(429).json({ error: 'Too many attempts. Wait a few minutes and try again.' });
+    const key = `checkout:${clientIp(req)}`;
+    const allowed = await limit(key, 'gift_card');
+    if (allowed === false || allowed?.ok === false) {
+      return sendRateLimited(req, res, { retryAfterSeconds: allowed?.retryAfterSeconds || RATE_LIMITS.gift_card.seconds, type: 'gift_card', key, route: '/api/gift-cards/checkout', note: 'Nothing was charged.' });
     }
 
     const checked = validatePurchase(req.body || {});

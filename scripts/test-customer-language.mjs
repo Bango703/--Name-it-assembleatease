@@ -16,6 +16,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
   CUSTOMER_FORBIDDEN_TERMS,
+  CUSTOMER_SUPPLY_TERMS,
   visibleCustomerText,
   findCustomerLanguageViolations,
   findJustifyingCopy,
@@ -39,6 +40,9 @@ for (const safe of [
   'Nothing has been charged yet.',
   'We placed a hold on your card.',
   'A second pro is joining your appointment.',
+  'Please try again in 4 minutes. Nothing was charged.',
+  "We email you your pro's name when they confirm.",
+  'Online booking is available in this Texas ZIP.',
 ]) {
   assert.deepEqual(findCustomerLanguageViolations(safe), [],
     `false positive on ordinary copy: ${safe}`);
@@ -52,6 +56,12 @@ for (const bad of [
   'Upload failed (server said 502). HTTP error.',
   'Your payout is pending.',
   'The assembler will arrive soon.',
+  // Owner, 2026-12-20, from the app's price box and a refused booking.
+  'Pros are limited near this ZIP.',
+  'We confirm local coverage before your visit.',
+  "We're matching you with a verified Easer.",
+  'Our team is reviewing local Easer availability.',
+  'Too many requests. Please wait a moment.',
 ]) {
   assert.ok(findCustomerLanguageViolations(bad).length > 0, `missed: ${bad}`);
 }
@@ -280,6 +290,343 @@ for (const page of ['track.html', 'book.html']) {
       failures.push(`Easer tip copy explains itself with "${hit.phrase}": keep the fact ("${hit.sentence}")`);
     }
     if (/1099|tax form|box 1/i.test(text)) failures.push(`Easer tip copy promises a tax form the CPA has not settled ("${text}")`);
+  }
+}
+
+// ── Server answers a customer reads (owner, 2026-12-20) ─────────────────────
+// The app shows a server's { error } as written, and the price box shows its
+// notes and labels. "Pros are limited near this ZIP" reached the app that way,
+// and "Too many requests" reached the booking page. Every string literal in an
+// error, message, note, detail, label, title or reason of a customer endpoint
+// is held to the same words as an email.
+const CUSTOMER_ENDPOINTS = [
+  'api/booking.js', 'api/booking-confirmed.js', 'api/_promotions.js',
+  'api/booking/setup-intent.js', 'api/booking/promo-preview.js', 'api/booking/_checkout.js',
+  'api/booking/track.js', 'api/booking/_customer-status.js', 'api/booking/_customer-payment-summary.js',
+  'api/booking/_cancellation-fee-summary.js', 'api/booking/guest-cancel.js', 'api/booking/customer-bookings.js',
+  'api/booking/area-coverage.js', 'api/booking/request-track-link.js', 'api/booking/_wait-lead.js',
+  'api/customer/sign-in.js', 'api/customer/payment-methods.js', 'api/customer/account.js',
+  'api/track/request-code.js', 'api/track/verify-code.js',
+  'api/assemblecash/request-code.js', 'api/assemblecash/verify-code.js',
+  'api/booking/reschedule.js', 'api/booking/tip.js', 'api/booking/time-proposal.js', 'api/booking/change-order-approve.js',
+  // Only the functions a customer reaches; prepareQuote is the owner's.
+  ['api/owner/quote-approve.js', ['respondToQuote', 'renderQuoteApproval', 'authorizeCustomerApprovedQuote', 'finalizeQuote']],
+];
+// The source of the named top-level functions only, each up to the next one.
+function functionBodies(src, names) {
+  const starts = [...src.matchAll(/^(?:export )?(?:async )?function (\w+)/gm)].map(m => ({ name: m[1], at: m.index }));
+  return starts.map((f, i) => names.includes(f.name) ? src.slice(f.at, starts[i + 1]?.at ?? src.length) : '').join('\n');
+}
+const LITERAL_PROPS = /\b(?:error|message|note|detail|label|title|reason)\s*:\s*(['"`])((?:(?!\1)[^\\\n]|\\.){8,}?)\1/g;
+for (const entry of CUSTOMER_ENDPOINTS) {
+  const [rel, only] = Array.isArray(entry) ? entry : [entry, null];
+  const whole = (await readFile(join(ROOT, rel), 'utf8')).replace(/\r\n/g, '\n');
+  const src = only ? functionBodies(whole, only) : whole;
+  if (only) assert.equal(only.filter(name => !new RegExp(`function ${name}\\b`).test(src)).length, 0, `${rel} must still define ${only.join(', ')}`);
+  for (const [, , text] of src.matchAll(LITERAL_PROPS)) {
+    for (const hit of findCustomerLanguageViolations(text)) {
+      failures.push(`${rel} answers a customer with "${hit.term}" — say ${hit.say}`);
+    }
+  }
+}
+
+// ── The customer app's own words ────────────────────────────────────────────
+const swiftDirs = ['mobile/ios/Customer/Customer', 'mobile/ios/Shared'];
+for (const dir of swiftDirs) {
+  for (const name of (await readdir(join(ROOT, dir))).filter(f => f.endsWith('.swift'))) {
+    const src = await readFile(join(ROOT, dir, name), 'utf8');
+    for (const [, text] of src.matchAll(/(?:String\(localized:\s*|Text\(\s*)"((?:[^"\\\n]|\\.)*)"/g)) {
+      for (const hit of findCustomerLanguageViolations(text)) {
+        failures.push(`${dir}/${name} shows "${hit.term}" in the app — say ${hit.say}`);
+      }
+    }
+  }
+}
+
+// ── Words the booking pages set from script ─────────────────────────────────
+// visibleCustomerText strips <script>, so a status line or a thrown fallback
+// was never read: "Too many requests. Please wait a few minutes." sat there.
+for (const page of ['track.html', 'book.html']) {
+  const src = await readFile(join(ROOT, page), 'utf8');
+  const literals = [
+    ...src.matchAll(/(?:textContent|innerHTML)\s*=\s*'([^'\n]{12,})'/g),
+    ...src.matchAll(/new Error\((?:[^'()\n]*\|\|\s*)?'([^'\n]{12,})'\)/g),
+  ];
+  for (const [, text] of literals) {
+    for (const hit of findCustomerLanguageViolations(text)) {
+      failures.push(`${page} sets "${hit.term}" from script — say ${hit.say}`);
+    }
+  }
+}
+
+// Every prose string a booking page script builds, concatenated HTML included:
+// "Final reward is 5% of the captured total" sat in a bundle panel assembled
+// from '+' pieces that neither scan above reads. Code fragments are not prose,
+// so only the payment-mechanics and supply words are held here.
+const SCRIPT_RULES = [
+  ...CUSTOMER_FORBIDDEN_TERMS.filter(r => /authoriz|captur|payment\[_ \]intent|dispatch\(\?:ed/.test(r.pattern.source)),
+  ...CUSTOMER_SUPPLY_TERMS,
+];
+assert.equal(SCRIPT_RULES.length, CUSTOMER_SUPPLY_TERMS.length + 4, 'script scan must hold authorize, capture, PaymentIntent and dispatch');
+for (const page of ['track.html', 'book.html']) {
+  const src = (await readFile(join(ROOT, page), 'utf8')).replace(/\r\n/g, '\n');
+  for (const [, script] of src.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    for (const [, , text] of script.matchAll(/(['"])((?:(?!\1)[^\\\n]|\\.){12,}?)\1/g)) {
+      if (!/\s/.test(text)) continue;
+      const prose = visibleCustomerText(text);
+      for (const rule of SCRIPT_RULES) {
+        const hit = prose.match(rule.pattern);
+        if (hit) failures.push(`${page} builds "${hit[0]}" in script — say ${rule.say}`);
+      }
+    }
+  }
+}
+
+// ── Public pages say nothing about supply or card mechanics ─────────────────
+// "Online booking remains open across Texas; an eligible local Easer is
+// confirmed before the visit is assigned" sat on the locations page, and
+// "Booking is limited to active Easer coverage" on the contact page. Every
+// customer-facing page at the root and in blog/ is read. Easer recruiting
+// pages and the legal documents are written for other readers.
+{
+  const PUBLIC_RULES = SCRIPT_RULES;
+  const isPublic = (name) => name.endsWith('.html') && !/^(?:easer-jobs-|become-an-easer|terms\.|privacy\.)/.test(name);
+  const pages = [
+    ...(await readdir(ROOT)).filter(isPublic),
+    ...(await readdir(join(ROOT, 'blog'))).filter(isPublic).map(name => `blog/${name}`),
+  ];
+  assert.ok(pages.length > 300, `public page scan found only ${pages.length} pages`);
+  for (const page of pages) {
+    const text = visibleCustomerText(await readFile(join(ROOT, page), 'utf8'));
+    for (const rule of PUBLIC_RULES) {
+      const hit = text.match(rule.pattern);
+      if (hit) failures.push(`${page} tells a customer "${hit[0]}" — say ${rule.say}`);
+    }
+  }
+}
+
+// ── Every sentence the customer-facing modules hold ─────────────────────────
+// The property scan above reads error/message/note/label literals. A note built
+// from a variable or a template ("Pros are limited near ${zip}") slipped past
+// it, so these modules are read literal by literal, comments skipped.
+function stringLiterals(src) {
+  const out = [];
+  let i = 0;
+  let prev = '';
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); if (i < 0) break; continue; }
+    if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2) + 2; if (i < 2) break; continue; }
+    if (c === '/' && /[(,=:[!&|?{};+]|^$/.test(prev)) {
+      // A regular expression literal: skip it, classes included.
+      let j = i + 1; let inClass = false;
+      while (j < src.length && src[j] !== '\n') {
+        if (src[j] === '\\') { j += 2; continue; }
+        if (src[j] === '[') inClass = true;
+        else if (src[j] === ']') inClass = false;
+        else if (src[j] === '/' && !inClass) break;
+        j++;
+      }
+      i = j + 1; prev = '/';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      let j = i + 1; let text = ''; let depth = 0;
+      while (j < src.length) {
+        const d = src[j];
+        if (d === '\\') { text += src.slice(j, j + 2); j += 2; continue; }
+        if (c === '`' && d === '$' && src[j + 1] === '{') { depth++; text += ' '; j += 2; continue; }
+        if (c === '`' && depth > 0) { if (d === '{') depth++; if (d === '}') depth--; j++; continue; }
+        if (d === c) break;
+        text += d; j++;
+      }
+      out.push(text);
+      i = j + 1; prev = c;
+      continue;
+    }
+    if (!/\s/.test(c)) prev = c;
+    i++;
+  }
+  return out;
+}
+{
+  const MODULES = [
+    'api/booking/_checkout.js', 'api/booking/_customer-status.js', 'api/booking/_customer-payment-summary.js',
+    'api/booking/_cancellation-fee-summary.js', 'api/_easer-coverage.js', 'api/booking/area-coverage.js',
+    'api/booking/promo-preview.js', 'api/booking/setup-intent.js', 'api/_promotions.js', 'api/_card-setup.js',
+  ];
+  // A select list ("id, status, assembler_id") is a query, not a sentence.
+  const isColumnList = (text) => /_/.test(text) && /^[\w\s,.:()!*-]+$/.test(text);
+  for (const rel of MODULES) {
+    const src = (await readFile(join(ROOT, rel), 'utf8')).replace(/\r\n/g, '\n');
+    for (const text of stringLiterals(src)) {
+      if (text.length < 12 || !/\s/.test(text) || isColumnList(text)) continue;
+      for (const hit of findCustomerLanguageViolations(text)) {
+        failures.push(`${rel} holds "${hit.term}" in "${text.slice(0, 80)}" — say ${hit.say}`);
+      }
+    }
+  }
+  // The tokenizer itself must see past comments and find a template's words.
+  const probe = stringLiterals("// 'Pros are limited'\n/* \"coverage\" */ const a = /'x'/; const b = `Hi ${name}, pros are limited`;");
+  assert.deepEqual(probe, ['Hi  , pros are limited'], 'stringLiterals must skip comments and regexes and read templates');
+}
+
+// ── What a customer status and payment line say, for every state ───────────
+{
+  const { customerStatusLabel, declinedKind } = await import('../api/booking/_customer-status.js');
+  const { customerPaymentSummary, customerConfirmationPaymentLine } = await import('../api/booking/_customer-payment-summary.js');
+  const { expiryDeclineReason } = await import('../api/booking/_pending-expiry.js');
+  const { CUSTOMER_DECLINED_QUOTE_PREFIX } = await import('../api/booking/_quote-state.js');
+  // decline_reason is written in two places and read here; the three stay in step.
+  const declined = [
+    [expiryDeclineReason({ kind: 'quote' }), 'quote_expired'],
+    [expiryDeclineReason({ kind: 'quote_request' }), 'quote_expired'],
+    [expiryDeclineReason({ kind: 'standard_payment', trigger: 'appointment_passed' }), 'unfinished'],
+    [expiryDeclineReason({ kind: 'standard_payment' }), 'unfinished'],
+    [expiryDeclineReason({ kind: 'request' }), 'unfinished'],
+    [`${CUSTOMER_DECLINED_QUOTE_PREFIX}too expensive`, 'quote_declined'],
+    ['Owner declined: outside service hours', 'declined'],
+  ];
+  for (const [reason, kind] of declined) {
+    assert.equal(declinedKind({ status: 'declined', decline_reason: reason }), kind, `"${reason}" reads as ${kind}`);
+  }
+  assert.equal(declinedKind({ status: 'declined', decline_reason: '', payment_status: 'quote_pending_approval' }), 'quote_expired');
+  const far = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
+  const rows = [
+    ...declined.map(([decline_reason]) => ({ status: 'declined', decline_reason })),
+    { status: 'cancelled' }, { status: 'completed', payment_status: 'captured' }, { status: 'completed' },
+    { status: 'in_progress' }, { status: 'arrived' }, { status: 'en_route' },
+    { status: 'confirmed', payment_status: 'card_saved', date: far, time: '10:00 AM - 12:00 PM' },
+    { status: 'confirmed', payment_status: 'authorized', date: far },
+    { status: 'confirmed', assembler_id: 'x', assembler_accepted_at: '2026-12-01T00:00:00Z', assembler_name: 'Sam Lee', date: far, time: '10:00 AM - 12:00 PM' },
+    { status: 'pending', payment_status: 'quote_requested', has_custom_quote: true },
+    { status: 'pending', payment_status: 'quote_pending_approval', has_custom_quote: true },
+    { status: 'pending' }, { status: 'confirmed', return_visit_required: true, return_visit_date: far },
+  ];
+  for (const row of rows) {
+    const words = customerStatusLabel(row);
+    for (const hit of findCustomerLanguageViolations(`${words.label}. ${words.detail || ''}`)) {
+      failures.push(`customerStatusLabel(${row.status}/${row.payment_status || row.decline_reason || ''}) says "${hit.term}"`);
+    }
+    let summary = null;
+    try { summary = customerPaymentSummary({ ...row, total_price: 216.5, payment_method_type: 'card' }); } catch { summary = null; }
+    const strings = (v) => typeof v === 'string' ? [v] : (v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
+    for (const hit of findCustomerLanguageViolations(strings(summary).join('. '))) {
+      failures.push(`customerPaymentSummary(${row.status}/${row.payment_status || ''}) says "${hit.term}"`);
+    }
+  }
+  for (const args of [
+    { totalCents: 21650 }, { totalCents: 21650, paymentMethodType: 'klarna' }, { totalCents: 0 },
+    { totalCents: 21650, giftCardAppliedCents: 5000, giftCardLast4: '1234' },
+  ]) {
+    for (const hit of findCustomerLanguageViolations(customerConfirmationPaymentLine(args))) {
+      failures.push(`customerConfirmationPaymentLine(${JSON.stringify(args)}) says "${hit.term}"`);
+    }
+  }
+}
+
+// ── The price box, called the way the booking page and the app call it ─────
+// Reading literals cannot see a note composed at run time. The preview is run
+// for real across priced, quote and mixed carts, four Texas hubs, no date, a
+// same-week and a far date, and a code that does not exist, and every word it
+// returns is read.
+{
+  const { _useMemoryRateLimitsForTests } = await import('../api/_ratelimit.js');
+  _useMemoryRateLimitsForTests({ record: async () => {} });
+  const { default: promoPreview } = await import('../api/booking/promo-preview.js');
+  const empty = { data: null, error: null, count: 0 };
+  const chain = new Proxy(function () {}, {
+    get(_, prop) { return prop === 'then' ? (ok, bad) => Promise.resolve(empty).then(ok, bad) : () => chain; },
+    apply() { return chain; },
+  });
+  const sb = { from: () => chain, rpc: async () => empty };
+  const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+  const priced = { 'Furniture Assembly': [{ name: 'Bed frame — queen', qty: 1 }] };
+  const quote = { 'Outdoor & Playsets': [{ name: 'Storage shed assembly — custom quote', qty: 1 }] };
+  const carts = {
+    priced: { services: ['Furniture Assembly'], items: priced },
+    quote: { services: ['Outdoor & Playsets'], items: quote, isQuoteRequest: true },
+    mixed: { services: ['Furniture Assembly', 'Outdoor & Playsets'], items: { ...priced, ...quote } },
+  };
+  const sentences = (text) => String(text || '').split(/(?<=[.!?])\s+/).map(t => t.trim().toLowerCase()).filter(Boolean);
+  const call = async (body, ip) => {
+    let status = 200; let json = null;
+    const res = { status(code) { status = code; return this; }, json(data) { json = data; return this; }, setHeader() {}, end() { return this; } };
+    await promoPreview({ method: 'POST', headers: { 'x-forwarded-for': ip }, body }, res, { sb });
+    return { status, json };
+  };
+  let n = 0;
+  for (const zip of ['78701', '77002', '79901', '75001']) {
+    for (const date of [null, day(1), day(20)]) {
+      for (const [kind, cart] of Object.entries(carts)) {
+        for (const promoCode of ['', 'NOTACODE42']) {
+          n++;
+          const { status, json } = await call({ ...cart, zip, date, time: '10:00 AM - 12:00 PM', promoCode, email: 'shopper@example.com' }, `198.51.100.${n}`);
+          assert.equal(status, 200, `price box ${kind} ${zip} ${date} answered ${status}: ${JSON.stringify(json)}`);
+          const said = [
+            json.plan?.note, json.plan?.button, json.plan?.problem, json.summary?.note, json.summary?.total_label,
+            ...(json.summary?.rows || []).map(r => r.label), json.promo?.message, json.gift_card_error?.error,
+          ].filter(Boolean);
+          for (const text of said) {
+            for (const hit of findCustomerLanguageViolations(text)) failures.push(`price box (${kind}, ${zip}, ${date || 'no date'}) says "${hit.term}" in "${text}"`);
+          }
+          const all = [...sentences(json.plan?.note), ...sentences(json.plan?.problem), ...sentences(json.summary?.note)];
+          const repeated = all.filter((t, i) => all.indexOf(t) !== i);
+          if (repeated.length) failures.push(`price box (${kind}, ${zip}, ${date || 'no date'}) says "${repeated[0]}" twice`);
+        }
+      }
+    }
+  }
+  // A code typed past the guessing limit still gets the price, and the words say when to try it.
+  let last = null;
+  for (let k = 0; k < 30; k++) last = await call({ ...carts.priced, zip: '78701', promoCode: `GUESS${k}XYZ`, email: 'shopper@example.com' }, '198.51.100.250');
+  assert.equal(last.status, 200, 'a code past the guessing limit never blocks the price');
+  assert.match(last.json.promo.message, /^Try this code again in \d+ minutes?\.$/, `past the limit the box says when: ${last.json.promo.message}`);
+  for (const hit of findCustomerLanguageViolations(last.json.promo.message)) failures.push(`promo try-later says "${hit.term}"`);
+}
+
+// ── One way to refuse a customer for going too fast ─────────────────────────
+// Every customer 429 goes through api/_ratelimit.js sendRateLimited: the real
+// wait, Retry-After, and a record for the owner. Owner, Easer, AI-assistant and
+// public photo routes keep their own and are listed here by name.
+const OWN_429 = new Set([
+  'api/_ratelimit.js', 'api/mcp.js', 'api/job-photos.js', 'api/ai/receptionist.js', 'api/ai/support.js',
+]);
+for (const file of await jsFiles(join(ROOT, 'api'))) {
+  const rel = relative(ROOT, file).replace(/\\/g, '/');
+  if (OWN_429.has(rel) || rel.startsWith('api/owner/') || rel.startsWith('api/assembler/')) continue;
+  const src = await readFile(file, 'utf8');
+  if (/status\(429\)/.test(src)) failures.push(`${rel} answers a customer 429 itself — use sendRateLimited or limitOrRespond in api/_ratelimit.js`);
+}
+
+// ── Say each thing once ─────────────────────────────────────────────────────
+// The owner's test booking read "Nothing is charged today. You pay after the
+// job is done. ... and you pay only when the job is done." in one box. Every
+// note the price box and the booked screen compose is checked for a repeat.
+{
+  const { checkoutPlan, checkoutSummary } = await import('../api/booking/_checkout.js');
+  const sentences = (text) => String(text || '').split(/(?<=[.!?])\s+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const far = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
+  const plans = [
+    checkoutPlan({ totalCents: 20000, hasCustomQuote: false, date: null }),
+    checkoutPlan({ totalCents: 20000, hasCustomQuote: false, date: far }),
+    checkoutPlan({ totalCents: 0, hasCustomQuote: true, date: far }),
+    checkoutPlan({ totalCents: 20000, hasCustomQuote: true, date: far, mixedQuote: true }),
+  ];
+  const pricing = { subtotalCents: 20000, taxCents: 1650, totalCents: 21650, serviceCallFeeCents: 0, hasCustomQuote: false, items: [] };
+  let summaryNote = null;
+  try { summaryNote = checkoutSummary(pricing, null, null, null)?.note || null; } catch { summaryNote = null; }
+  for (const plan of plans) {
+    const all = [...sentences(plan.note), ...sentences(summaryNote)];
+    const repeated = all.filter((s, i) => all.indexOf(s) !== i);
+    if (repeated.length) failures.push(`the ${plan.kind} price box says "${repeated[0]}" twice`);
+    for (const s of all) {
+      if (/\bpay\b/.test(s) && all.filter(t => t !== s && /\bpay\b/.test(t) && /after the job|when the job/.test(t) && /after the job|when the job/.test(s)).length) {
+        failures.push(`the ${plan.kind} price box states when you pay more than once`);
+        break;
+      }
+    }
+    for (const hit of findCustomerLanguageViolations(plan.note)) failures.push(`plan note says "${hit.term}"`);
   }
 }
 

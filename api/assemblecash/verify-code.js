@@ -1,6 +1,6 @@
 import { getSupabase } from '../_supabase.js';
-import { rateLimitKey } from '../_ratelimit.js';
-import { normalizeEmail, verifyCode, getAvailableBalanceCents, issueRedemptionToken } from '../_assemblecash.js';
+import { limitCodeVerify } from '../_ratelimit.js';
+import { normalizeEmail, checkCode, CODE_PROBLEM, getAvailableBalanceCents, issueRedemptionToken } from '../_assemblecash.js';
 
 /**
  * POST /api/assemblecash/verify-code  { email, code }
@@ -17,20 +17,18 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Enter your email and the 6-digit code.' });
   }
 
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  if (!(await rateLimitKey('ac-verify:' + ip, 'setup_intent'))) {
-    return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
-  }
+  if (!(await limitCodeVerify(req, res, { scope: 'ac-code', email, route: '/api/assemblecash/verify-code' }))) return;
 
   const sb = getSupabase();
   let ok = false;
+  let reason = 'mismatch';
   try {
-    ok = await verifyCode(sb, email, code, 'assemblecash');
+    ({ ok, reason } = await checkCode(sb, email, code, 'assemblecash'));
   } catch (e) {
     console.error('AssembleCash verify-code error:', e && (e.message || e));
     return res.status(500).json({ error: 'Could not verify right now. Please try again shortly.' });
   }
-  if (!ok) return res.status(400).json({ error: 'That code is invalid or expired. Request a new one.' });
+  if (!ok) return res.status(400).json({ error: CODE_PROBLEM[reason] || CODE_PROBLEM.none, code: `CODE_${String(reason || 'none').toUpperCase()}` });
 
   const balanceCents = await getAvailableBalanceCents(sb, email);
   const token = issueRedemptionToken(email);

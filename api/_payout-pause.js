@@ -132,11 +132,22 @@ export function payoutPauseHoldReason(booking) {
 /**
  * When a resumed payout would leave, in the owner's words.
  * funding is previewReleaseFunding's answer (api/_easer-pay-in-stripe.js),
- * read by the route after the resume: { state, availableCents, dueCents,
- * floorActive, topup }. floorActive: Stripe is keeping Easer pay back from
- * bank deposits now. topup: 'auto' (moved from the bank without asking),
- * 'needs_ok' (waits for the owner in Live Ops) or 'off'. It only matters once
- * the hold window is over.
+ * read by the route after the resume: { state, availableCents, aheadCents,
+ * dueCents, floorActive, topup, topupNext }. aheadCents: what older waiting
+ * payouts take from the balance first (release order). floorActive: Stripe is keeping Easer pay
+ * back from bank deposits now. topup: 'auto' (moved from the bank without
+ * asking), 'retry_later' (Stripe refused the last bank transfer; topupNext is
+ * the server's sentence: the step, if known, and when we ask again),
+ * 'try_again' (the last bank transfer moved no money and only Try again now
+ * asks again), 'covered' (Stripe already has, or is receiving, enough),
+ * 'in_flight' (a request is already in flight), 'held' (another hold keeps
+ * it), 'not_ready' (the Easer's Stripe account is not ready), 'unchecked'
+ * (something could not be read, so no time is promised), 'needs_ok' (waits
+ * for the owner in Live Ops; topupNext, when set, says when the Easer is
+ * paid), 'none' (no bank transfer is needed) or 'off'. For try_again,
+ * covered, in_flight, held, not_ready and unchecked, topupNext is the whole
+ * server sentence.
+ * It only matters once the hold window is over.
  */
 export function resumeTiming(booking, { now = Date.now(), otherHolds = [], funding = null } = {}) {
   if (otherHolds.length) return `It stays on hold: ${otherHolds.join(' ')}`;
@@ -157,10 +168,17 @@ const SENT_NEXT_HOUR = 'It is sent to the Easer at the start of the next hour.';
 function releaseNowTiming(funding) {
   if (!funding || ['pending_charge', 'covered'].includes(funding.state)) return SENT_NEXT_HOUR;
   if (funding.state === 'short') {
-    const has = `Stripe has ${signedMoney(funding.availableCents)} of the ${money(funding.dueCents)}.`;
+    // Older waiting payouts are paid from the balance first (aheadCents).
+    const ahead = Number(funding.aheadCents) || 0;
+    const has = ahead > 0
+      ? `Stripe has ${money(Math.max(0, Number(funding.availableCents) - ahead))} of the ${money(funding.dueCents)} after older waiting payouts.`
+      : `Stripe has ${signedMoney(funding.availableCents)} of the ${money(funding.dueCents)}.`;
     // A top-up is only made while the floor keeps it in Stripe.
     if (funding.floorActive && funding.topup === 'auto') return `${has} We move the rest from your bank automatically, and the Easer is paid when it arrives.`;
-    if (funding.floorActive && funding.topup === 'needs_ok') return `${has} Moving the rest from your bank needs your OK in Live Ops.`;
+    if (funding.floorActive && funding.topup === 'retry_later') return `${has} Stripe refused the last bank transfer.${funding.topupNext ? ` ${funding.topupNext}` : ''}`;
+    if (funding.floorActive && ['try_again', 'covered', 'unchecked', 'in_flight', 'held', 'not_ready'].includes(funding.topup) && funding.topupNext) return `${has} ${funding.topupNext}`;
+    if (funding.floorActive && funding.topup === 'needs_ok') return `${has} Moving the rest from your bank needs your OK in Live Ops.${funding.topupNext ? ` ${funding.topupNext}` : ''}`;
+    if (funding.floorActive && funding.topup === 'none') return has;
     if (funding.floorActive) return `${has} Your Stripe deposits to the bank wait until it is covered, then the Easer is paid automatically.`;
     return `${has} It cannot be sent until Stripe has the full amount. Live Ops shows it.`;
   }

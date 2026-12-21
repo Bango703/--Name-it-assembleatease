@@ -10,14 +10,16 @@ import {
   releaseBookingFinancialOperation,
   reserveBookingFinancialOperation,
 } from '../booking/_financial-operation.js';
-import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
+import { evidenceHoldActive } from '../booking/_completion-evidence.js';
 import { isPayoutPaused } from '../_payout-pause.js';
 import {
   CONNECT_NOT_READY_TEXT,
   connectPaymentReleasable,
+  inReleaseOrder,
   isDefinitiveStripeRefusal,
   money,
   ownerDayKey,
+  payoutOperationLocked,
   readPlatformBalance,
   resolveChargeSettlement,
 } from '../_easer-pay-in-stripe.js';
@@ -98,7 +100,9 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const cutoff = new Date(Date.now() - PAYOUT_HOLD_HOURS * 3600000).toISOString();
 
-  const selectPendingPayouts = columns => sb
+  // The one release order (inReleaseOrder): the planner's FIFO and every
+  // "paid at the start of the next hour" read it too.
+  const selectPendingPayouts = columns => inReleaseOrder(sb
     .from('bookings')
     .select(columns)
     .in('status', ['completed', 'cancelled'])
@@ -106,8 +110,7 @@ export default async function handler(req, res) {
     .eq('payout_mode_snapshot', 'stripe_connect')
     .is('financial_reconciliation_required_at', null)
     // An owner pause (api/_payout-pause.js) holds this Easer's money only.
-    .is('payout_paused_at', null)
-    .order('completed_at', { ascending: true, nullsFirst: true })
+    .is('payout_paused_at', null))
     .limit(100);
 
   // Payouts must never stop because migration 141 is missing. Without it the
@@ -192,15 +195,12 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
   // Earnings + owner-funded bonus + approved reimbursement, decided once in
   // _source-of-truth.js. A cancellation payout has neither: there was no job.
   const dueCents = easerPayoutDueCents(b);
+  // The one completion-photo rule (api/booking/_completion-evidence.js), also
+  // read by the bank top-up planner, so a top-up never funds a held payout.
   if (!cancellationPayout && b.evidence_requested_at) {
-    const evidenceResult = await loadCurrentCompletionEvidence(sb, b, {
-      select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
-      acceptSuppliedOnBehalf: true,
-      requireAllPhotos: true,
-    });
-    if (evidenceResult.error
-        || !evidenceResult.satisfied) {
-      console.error(`release-payouts evidence hold remains for ${b.ref}:`, evidenceResult.error?.message || evidenceResult.reason);
+    const evidence = await evidenceHoldActive(sb, b);
+    if (evidence.held) {
+      console.error(`release-payouts evidence hold remains for ${b.ref}:`, evidence.error?.message || evidence.reason);
       return 'evidence_hold';
     }
   }
@@ -734,12 +734,9 @@ async function holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout,
 
 
 export function classifyConnectPayoutLock(booking, operationKey, nowMs = Date.now()) {
-  const hasAnyLock = Boolean(
-    booking?.financial_operation_key
-    || booking?.financial_operation_type
-    || booking?.financial_operation_started_at,
-  );
-  if (!hasAnyLock) return 'unlocked';
+  // The one lock predicate (Article 3): the top-up planner reads it too, so no
+  // bank transfer is asked for a payout this cron holds a lock on.
+  if (!payoutOperationLocked(booking)) return 'unlocked';
   if (booking.financial_operation_key === operationKey
       && booking.financial_operation_type === 'payout_connect'
       && booking.financial_operation_started_at) {
@@ -851,13 +848,9 @@ export async function verifyConnectPayoutReleaseState(sb, expected, operationKey
       return { ok: false, reason: 'payout_review_truth_incomplete' };
     }
     if (current.evidence_requested_at) {
-      const evidenceResult = await loadCurrentCompletionEvidence(sb, current, {
-        select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
-        acceptSuppliedOnBehalf: true,
-        requireAllPhotos: true,
-      });
-      if (evidenceResult.error || !evidenceResult.satisfied) {
-        return { ok: false, reason: evidenceResult.error?.message || evidenceResult.reason || 'evidence_hold' };
+      const evidence = await evidenceHoldActive(sb, current);
+      if (evidence.held) {
+        return { ok: false, reason: evidence.error?.message || evidence.reason || 'evidence_hold' };
       }
     }
   }

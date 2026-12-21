@@ -263,7 +263,8 @@ const commonDeps = (db) => ({
   const windowMod = await import('../api/booking/_booking-window.js');
   const { handler } = await loadHandler('api/booking/time-proposal.js', {
     ...commonDeps(db),
-    rateLimit: async () => true,
+    clientIp: () => '1.1.1.1',
+    limitOrRespond: async () => true,
     // The booking-link check (api/booking/_customer-access.js), with this test's token.
     usesCustomerAccount: (req, { token } = {}) => !token && /^Bearer /.test(req.headers?.authorization || ''),
     customerBookingAccess: async (_sb, _req, b, { email, token } = {}) => ({ ok: !!token && b.customer_email === email && token === 'tok' && b.guest_mutation_token_hash === 'h' }),

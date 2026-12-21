@@ -1,8 +1,8 @@
 import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
-import { rateLimitKey } from '../_ratelimit.js';
+import { limitCodeSend } from '../_ratelimit.js';
 import { isValidPromoEmail } from '../_promotions.js';
-import { normalizeEmail, generateAndStoreCode, ASSEMBLECASH } from '../_assemblecash.js';
+import { normalizeEmail, generateAndStoreCode, hasOpenCode, ASSEMBLECASH } from '../_assemblecash.js';
 
 /**
  * POST /api/track/request-code  { email }
@@ -20,25 +20,29 @@ export default async function handler(req, res) {
   const email = normalizeEmail((req.body || {}).email);
   if (!isValidPromoEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
 
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
-  const okEmail = await rateLimitKey('track-code:' + email, 'setup_intent_email');
-  const okIp = await rateLimitKey('track-code:' + ip, 'setup_intent');
-  if (!okEmail || !okIp) {
-    return res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
-  }
-
+  // An inbox past its hourly allowance whose last code still works: the
+  // answer stays "sent" and nothing more is emailed (api/_ratelimit.js).
   const sb = getSupabase();
+  const sendable = await limitCodeSend(req, res, {
+    scope: 'track-code', email, route: '/api/track/request-code',
+    hasOpenCode: () => hasOpenCode(sb, email, 'track'),
+  });
+  if (!sendable) return;
+  if (sendable === 'quiet') return res.status(200).json({ ok: true });
+
   let code = null;
   try {
     code = await generateAndStoreCode(sb, email, 'track');
   } catch (e) {
-    // Missing table / DB error — stay generic, never leak details.
+    // Stored for any email, so a failure reveals nothing about bookings. The
+    // page must not say a code was sent when none was (owner, 2026-12-20).
     console.error('Track request-code error:', e && (e.message || e));
-    return res.status(200).json({ ok: true });
+    return res.status(503).json({ error: 'We could not send a code. Try again in a minute, or call (979) 232-5139.' });
   }
 
+  let sent = null;
   try {
-    await sendEmail({
+    sent = await sendEmail({
       to: email,
       subject: `Your booking code: ${code}`,
       replyTo: ownerEmail(),
@@ -59,6 +63,8 @@ export default async function handler(req, res) {
   } catch (e) {
     console.error('Track code email error:', e && (e.message || e));
   }
+  // A send queued for a retry still arrives; only a send that went nowhere is refused.
+  if (!sent || (sent.ok === false && !sent.deferred && !sent.retryScheduled)) return res.status(503).json({ error: 'We could not send a code. Try again in a minute, or call (979) 232-5139.' });
 
   return res.status(200).json({ ok: true });
 }

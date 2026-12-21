@@ -306,7 +306,8 @@ async function loadRoute(path, extra) {
 }
 const { handler: tipRoute } = await loadRoute('api/booking/tip.js', {
   verifyReviewToken: token => token === 'good-token',
-  rateLimit: async () => true,
+  limitOrRespond: async () => true,
+  clientIp: req => req.headers?.['x-forwarded-for'] || 'unknown',
   customerAccountUser: async () => null,
   usesCustomerAccount: () => false,
   customerOwnsBooking: () => false,
