@@ -650,8 +650,11 @@ struct PayoutsView: View {
 
                     if let quote = store.instantQuote, quote.available {
                         Section {
-                            LabeledContent("Available now", value: Format.money(cents: quote.grossCents))
-                            LabeledContent("Instant fee (\(String(format: "%g", quote.feePct))%)", value: "−" + Format.money(cents: quote.feeCents))
+                            // With no fee, one line: what they receive. Never the same amount twice.
+                            if quote.feeCents > 0 {
+                                LabeledContent("Available now", value: Format.money(cents: quote.grossCents))
+                                LabeledContent("Instant fee", value: "−" + Format.money(cents: quote.feeCents))
+                            }
                             LabeledContent("You receive") {
                                 Text(Format.money(cents: quote.netCents)).fontWeight(.bold)
                             }
@@ -664,7 +667,20 @@ struct PayoutsView: View {
                         } header: {
                             Text("Get paid now")
                         } footer: {
-                            Text("Arrives in about 30 minutes. Standard payouts are free.")
+                            if quote.feeCents > 0 {
+                                Text("Usually arrives within 30 minutes. Standard payouts are free.")
+                            } else {
+                                Text("No fee. Usually arrives within 30 minutes.")
+                            }
+                        }
+                    } else if let reason = store.instantQuote?.reason {
+                        // The server's reason in place of the offer: never a button Stripe would refuse.
+                        Section {
+                            Text(reason)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } header: {
+                            Text("Get paid now")
                         }
                     }
                 } else {
@@ -725,7 +741,7 @@ struct PayoutsView: View {
                 }
             }
         } message: {
-            if let quote = store.instantQuote {
+            if let quote = store.instantQuote, quote.feeCents > 0 {
                 Text("A \(Format.money(cents: quote.feeCents)) instant fee applies.")
             }
         }
