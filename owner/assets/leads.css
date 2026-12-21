@@ -1,0 +1,101 @@
+/* Leads board on Live Ops (owner/assets/leads.js). Colors are the console
+   tokens (owner/assets/console.css); one meaning per color, as there:
+   bad = needs the owner, brand = in motion, warn = waiting on someone,
+   info = neutral, ok = done. Desktop-first; on a phone the lanes stack. */
+
+.lead-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.lead-notes { border-bottom: 1px solid var(--c-line); }
+
+.lead-board {
+  display: grid;
+  /* 190px x 5 lanes + gaps fits the 1366px desktop next to the sidebar. */
+  grid-template-columns: repeat(var(--lead-lanes, 5), minmax(190px, 1fr));
+  gap: 12px;
+  padding: 14px 16px 16px;
+  overflow-x: auto;
+}
+.lead-lane {
+  background: var(--c-sunken);
+  border: 1px solid var(--c-line);
+  border-top: 3px solid var(--c-line-strong);
+  border-radius: var(--c-radius);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lead-lane--needs_you { border-top-color: var(--c-bad); }
+.lead-lane--agent_working { border-top-color: var(--c-brand); }
+.lead-lane--waiting_customer { border-top-color: var(--c-warn); }
+.lead-lane--held { border-top-color: var(--c-info); }
+.lead-lane--likely_booked { border-top-color: var(--c-ok); }
+.lead-lane-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 12px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-soft);
+}
+.lead-lane-count {
+  min-width: 22px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--c-surface); border: 1px solid var(--c-line);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--c-text);
+}
+.lead-lane-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 10px; max-height: 560px; overflow-y: auto; }
+.lead-lane-empty { margin: 2px 4px 6px; font-size: 12.5px; color: var(--c-muted); }
+
+.lead-card {
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 13px; line-height: 1.45;
+  overflow-wrap: break-word;
+}
+.lead-card.is-overdue { border-left: 3px solid var(--c-bad); }
+.lead-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.lead-name { font-size: 13.5px; color: var(--c-text); }
+.lead-source { font-size: 11.5px; color: var(--c-muted); white-space: nowrap; }
+.lead-item { font-weight: 600; color: var(--c-text); }
+.lead-meta { font-size: 12px; color: var(--c-muted); }
+/* What the customer asked for, in their words: three lines, the rest on hover. */
+.lead-detail {
+  font-size: 12.5px; color: var(--c-soft);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+/* A ref is copied and searched: one line, never split, selectable in one go. */
+.lead-ref {
+  font-size: 11.5px; color: var(--c-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all;
+}
+.lead-due { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--c-soft); }
+.lead-due.is-overdue { color: var(--c-bad); font-weight: 600; }
+.lead-risk { display: flex; flex-direction: column; gap: 4px; }
+.lead-risk-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.lead-risk-score { font-size: 11.5px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.lead-risk-note { display: block; font-size: 11.5px; color: var(--c-muted); }
+.lead-signals { margin: 0; padding-left: 16px; font-size: 12px; color: var(--c-soft); }
+.lead-signals li { margin: 1px 0; }
+.lead-evidence { display: block; font-size: 11.5px; color: var(--c-muted); }
+.lead-proposal { display: flex; align-items: center; gap: 6px; }
+.lead-match { border: 1px solid var(--c-line); border-left: 3px solid var(--c-ok); border-radius: 4px; padding: 6px 8px; background: var(--c-ok-wash); }
+.lead-match.is-hint { border-left-color: var(--c-warn); background: var(--c-warn-wash); }
+.lead-match-summary { font-weight: 500; color: var(--c-text); }
+.lead-match-head { font-size: 12.5px; font-weight: 600; color: var(--c-text); }
+.lead-match-status { font-weight: 500; color: var(--c-muted); text-transform: capitalize; }
+.lead-link {
+  border: 0; background: none; padding: 0; cursor: pointer;
+  font: inherit; font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 12.5px;
+  color: var(--c-brand-ink); text-decoration: underline; text-underline-offset: 2px;
+}
+.lead-next { font-size: 12.5px; color: var(--c-soft); }
+.lead-error { font-size: 12px; color: var(--c-bad); background: var(--c-bad-wash); border-radius: 4px; padding: 6px 8px; }
+.lead-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+/* .lead-actions .btn.c-sm outranks console.css .btn.c-sm (fixed 28px height,
+   loaded after this file), so a two-line label grows the button instead of
+   spilling out of it. */
+.lead-actions .btn, .lead-actions .btn.c-sm { white-space: normal; height: auto; min-height: var(--c-h-sm); line-height: 1.3; padding: 4px 10px; text-align: left; }
+.lead-actions .btn[disabled] { opacity: .6; cursor: not-allowed; }
+.lead-mail { text-decoration: none; display: inline-flex; align-items: center; }
+.lead-foot { padding: 0 16px 12px; font-size: 12px; color: var(--c-muted); }
+
+@media (max-width: 900px) {
+  .lead-board { grid-template-columns: minmax(0, 1fr); }
+  .lead-lane-body { max-height: none; }
+}

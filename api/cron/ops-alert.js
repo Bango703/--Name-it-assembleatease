@@ -7,6 +7,7 @@ import { formatUsPhone } from '../_phone.js';
 import { isOwnerManualOfflineBooking } from '../_owner-easer.js';
 import { isOpenCustomQuote, isQuoteAwaitingPrice, quoteSlotStillOpen } from '../booking/_quote-state.js';
 import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
+import { buildLeadQueue, householdHintLine, leadAlarmDue, leadDisplayName, LEAD_ALERT_EVENT, OVERDUE_REPEAT_HOURS } from '../_lead-queue.js';
 
 /**
  * GET /api/cron/ops-alert  — every 30 min.
@@ -19,7 +20,8 @@ import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
  *   CRITICAL  today's job, no Pro assigned, appointment within 6 hours
  *   HIGH      needs_manual_dispatch — auto-dispatch gave up, owner must assign
  *   MEDIUM    Pro assigned but hasn't accepted 45+ min after assignment
- *   HIGH      custom quote waiting 1h+ for the owner's price, or sent but its
+ *   HIGH      a request waiting for a reply: the lead ladder, after the constants
+ *   HIGH      custom quote sent to the customer, but its
  *             requested time has passed (it cannot be approved until re-dated)
  *
  * A custom quote is never "no Pro assigned": it is not a job until the customer
@@ -29,7 +31,18 @@ import { bookingStage, BOOKING_STAGE } from '../booking/_booking-stage.js';
  */
 const NO_ACCEPT_MIN   = 45;
 const CRITICAL_WINDOW_HRS = 6;
-const QUOTE_UNPRICED_MIN = 60;
+
+/*
+ * The lead ladder (owner, 2026-12-19: a contact-form request sat 46 days with
+ * no alarm). Every request in api/_lead-queue.js that owes a reply is emailed
+ * at 60 minutes, at 75% of its reply deadline, at the deadline, then every six
+ * hours: quote bookings, contact-form and phone requests alike. Held, waiting
+ * and likely-booked requests never page. A request that may already be booked
+ * (an "Already booked?" hint) still pages, and its row carries the hint. The
+ * queue decides which requests page; this file only sends, and it needs no AI,
+ * so the alarms keep running when the agent is down. Each step is recorded as
+ * an activity_logs 'lead_alert_sent' row once the email is accepted.
+ */
 
 /** The urgent issue on one booking, or null. Pure, for scripts/test-quote-not-a-job.mjs. */
 export function classifyOpsIssue(b, { now = Date.now(), todayStr = chicagoTodayIso(new Date(now)) } = {}) {
@@ -43,11 +56,10 @@ export function classifyOpsIssue(b, { now = Date.now(), todayStr = chicagoTodayI
 
   if (isOpenCustomQuote(b)) {
     const asked = `${b.date || 'no date'}${b.time ? ' ' + b.time : ''}`;
-    const waitingMin = (now - Date.parse(b.created_at || '')) / 60000;
+    // Waiting for the owner's price is a request owed a reply: the lead
+    // ladder (api/_lead-queue.js) owns it, so it is never alerted twice.
     if (isQuoteAwaitingPrice(b)) {
-      if (waitingMin >= QUOTE_UNPRICED_MIN) {
-        issue = { sev: 'HIGH', label: `Quote request waiting for your price — customer asked for ${asked}` };
-      }
+      issue = null;
     } else if (!quoteSlotStillOpen(b, new Date(now))) {
       issue = { sev: 'HIGH', label: `Quote not approved yet and the requested time (${asked}) has passed — resend it with a new date` };
     }
@@ -132,9 +144,13 @@ export default async function handler(req, res) {
     issues.push({ b, ...issue });
   }
 
+  // ── The lead ladder: every request owed a reply, from the one queue ──
+  const { leadIssues, leadWarning } = await leadLadderIssues(sb, now);
+  issues.push(...leadIssues);
+
   if (!issues.length) {
-    await logCron('ops-alert', { status: 'ok', records: 0, duration: Date.now() - t });
-    return res.status(200).json({ alerted: 0 });
+    await logCron('ops-alert', { status: leadWarning ? 'warning' : 'ok', records: 0, error: leadWarning, duration: Date.now() - t });
+    return res.status(200).json({ alerted: 0, leadWarning });
   }
 
   // Sort by severity for the digest
@@ -142,20 +158,39 @@ export default async function handler(req, res) {
   issues.sort((x, y) => order[x.sev] - order[y.sev]);
 
   const sevColor = { CRITICAL: '#dc2626', HIGH: '#ea580c', MEDIUM: '#b45309' };
-  const rows = issues.map(({ b, sev, label }) => `
+  const rows = issues.map(({ b, lead, sev, label }) => {
+    const ref = lead ? lead.ref : b.ref;
+    const what = lead ? `${esc(lead.sourceLabel)} &bull; ${esc(lead.item || '')}` : esc(b.service || '');
+    // An alert names a customer by first name and last initial, never in full.
+    const who = lead ? lead.customer.displayName : (b.customer_name ? leadDisplayName(b.customer_name) : '');
+    const phone = lead ? lead.contact?.phone : b.customer_phone;
+    // "Already booked? AAE-..., H. family, same city Fischer": a look first, never a silence.
+    const hint = lead ? householdHintLine(lead.hint) : '';
+    return `
     <tr>
       <td style="padding:10px 12px;border-bottom:1px solid #f0f0f0;vertical-align:top">
         <span style="display:inline-block;font-size:10px;font-weight:800;letter-spacing:0.5px;color:#fff;background:${sevColor[sev]};border-radius:4px;padding:2px 6px">${sev}</span>
       </td>
       <td style="padding:10px 12px;border-bottom:1px solid #f0f0f0">
-        <div style="font-size:14px;font-weight:700;color:#111">${esc(b.ref)} &bull; ${esc(b.service || '')}</div>
-        <div style="font-size:13px;color:#52525b;margin-top:2px">${esc(label)}</div>
-        <div style="font-size:12px;color:#71717a;margin-top:2px">${esc(b.customer_name || '')}${formatUsPhone(b.customer_phone) ? ' &bull; <a href="tel:' + esc(b.customer_phone) + '" style="color:#00BFFF">' + esc(formatUsPhone(b.customer_phone)) + '</a>' : ''}</div>
+        <div style="font-size:14px;font-weight:700;color:#111">${esc(ref || '')} &bull; ${what}</div>
+        <div style="font-size:13px;color:#52525b;margin-top:2px">${esc(label)}</div>${hint ? `
+        <div style="font-size:13px;color:#b45309;margin-top:2px">${esc(hint)}. Check it on the Leads board.</div>` : ''}
+        <div style="font-size:12px;color:#71717a;margin-top:2px">${esc(who)}${formatUsPhone(phone) ? ' &bull; <a href="tel:' + esc(phone) + '" style="color:#00BFFF">' + esc(formatUsPhone(phone)) + '</a>' : ''}</div>
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 
   const critCount = issues.filter(i => i.sev === 'CRITICAL').length;
-  const subject = `${critCount ? 'Urgent: ' : ''}${issues.length} booking${issues.length === 1 ? '' : 's'} need your attention`;
+  const leadCount = issues.filter(i => i.lead).length;
+  const bookingCount = issues.length - leadCount;
+  const noun = leadCount && bookingCount
+    ? `${issues.length} bookings and requests need`
+    : leadCount
+      ? `${leadCount} request${leadCount === 1 ? '' : 's'} need${leadCount === 1 ? 's' : ''} a reply`
+      : `${bookingCount} booking${bookingCount === 1 ? '' : 's'} need`;
+  const subject = leadCount && !bookingCount
+    ? `${critCount ? 'Urgent: ' : ''}${noun}`
+    : `${critCount ? 'Urgent: ' : ''}${noun} your attention`;
 
   let alerted = 0;
   let deliveryError = null;
@@ -167,10 +202,10 @@ export default async function handler(req, res) {
 <div style="max-width:600px;margin:0 auto;padding:24px 16px">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;border:1px solid #e4e4e7;border-top:4px solid #dc2626"><tr><td style="padding:22px 20px">
     <p style="margin:0 0 4px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#dc2626">Action Needed</p>
-    <p style="margin:0 0 16px;font-size:19px;font-weight:700">${issues.length} booking${issues.length === 1 ? '' : 's'} need attention</p>
+    <p style="margin:0 0 16px;font-size:19px;font-weight:700">${esc(subject.replace(/^Urgent: /, ''))}</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #f0f0f0;border-radius:8px;border-collapse:separate">${rows}</table>
     <a href="https://www.assembleatease.com/owner/" style="display:inline-block;margin-top:18px;background:#00BFFF;color:#fff;padding:11px 26px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:700">Open Live Ops</a>
-    <p style="margin:14px 0 0;font-size:11px;color:#a1a1aa">Unresolved booking alerts may repeat after six hours. Routine unassigned jobs are handled by dispatch.</p>
+    <p style="margin:14px 0 0;font-size:11px;color:#a1a1aa">Unresolved alerts may repeat after six hours. Routine unassigned jobs are handled by dispatch.</p>
   </td></tr></table>
 </div></body></html>`,
       replyTo: ownerEmail(),
@@ -179,7 +214,19 @@ export default async function handler(req, res) {
 
     if (emailResult?.ok && !emailResult?.suppressed) {
       // Mark only confirmed delivery attempts so failed alerts remain retryable.
-      for (const { b, sev, label } of issues) {
+      for (const { b, lead, stage, sev, label } of issues) {
+        if (lead) {
+          await logActivity(sb, {
+            bookingId: lead.bookingId || null,
+            eventType: LEAD_ALERT_EVENT,
+            actorType: 'system',
+            actorName: 'ops_alert',
+            description: `Owner alerted [${sev}]: ${lead.ref || lead.key} ${label}`,
+            metadata: { severity: sev, leadKey: lead.key, stage, clockStartedAt: lead.clockStartedAt, source: lead.source, ref: lead.ref || null },
+          });
+          alerted++;
+          continue;
+        }
         await logActivity(sb, {
           bookingId: b.id,
           eventType: 'ops_alert_sent',
@@ -201,6 +248,53 @@ export default async function handler(req, res) {
     deliveryError = e?.message || String(e);
   }
 
-  await logCron('ops-alert', { status: deliveryError ? 'warning' : 'ok', records: alerted, error: deliveryError, duration: Date.now() - t });
-  return res.status(200).json({ alerted, refs: issues.map(i => i.b.ref), deliveryError });
+  const cronError = [deliveryError, leadWarning].filter(Boolean).join(' | ') || null;
+  await logCron('ops-alert', { status: cronError ? 'warning' : 'ok', records: alerted, error: cronError, duration: Date.now() - t });
+  return res.status(200).json({ alerted, refs: issues.map(i => (i.lead ? i.lead.ref : i.b.ref)), deliveryError, leadWarning });
+}
+
+/**
+ * The lead ladder's rows for this run. Membership and the step come from
+ * api/_lead-queue.js; this reads which steps were already emailed.
+ * Returns { leadIssues, leadWarning }; never throws, so a lead read failure
+ * cannot stop the booking alerts.
+ */
+export async function leadLadderIssues(sb, now = Date.now(), { buildQueue = buildLeadQueue } = {}) {
+  let queue;
+  try {
+    queue = await buildQueue(sb, { now: new Date(now) });
+  } catch (error) {
+    return { leadIssues: [], leadWarning: `Leads could not be read: ${error?.message || error}` };
+  }
+  const warnings = (queue.unavailable || []).map(u => `${u.source}: ${u.reason}`);
+  const paging = queue.paging || [];
+  if (!paging.length) return { leadIssues: [], leadWarning: warnings.length ? `Leads partly read (${warnings.join('; ')})` : null };
+
+  const since = Math.min(...paging.map(lead => Date.parse(lead.clockStartedAt || '') || now), now - OVERDUE_REPEAT_HOURS * 3600 * 1000);
+  let sent = [];
+  try {
+    const { data, error } = await sb.from('activity_logs')
+      .select('metadata, created_at')
+      .eq('event_type', LEAD_ALERT_EVENT)
+      .gte('created_at', new Date(since).toISOString())
+      .order('created_at', { ascending: false })
+      .limit(5000);
+    if (error) throw error;
+    sent = (data || []).map(row => ({
+      leadKey: row.metadata?.leadKey,
+      stage: row.metadata?.stage,
+      clockStartedAt: row.metadata?.clockStartedAt,
+      created_at: row.created_at,
+    }));
+  } catch (error) {
+    // Same rule as the booking alerts: better a repeat than a miss.
+    warnings.push(`earlier lead alerts could not be read: ${error?.message || error}`);
+  }
+
+  const leadIssues = [];
+  for (const lead of paging) {
+    const due = leadAlarmDue(lead, sent, now);
+    if (due) leadIssues.push({ lead, stage: due.stage, sev: due.severity, label: due.label });
+  }
+  return { leadIssues, leadWarning: warnings.length ? `Leads partly read (${warnings.join('; ')})` : null };
 }

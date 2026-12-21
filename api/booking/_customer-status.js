@@ -20,6 +20,21 @@ function arrivingText(b) {
   return `Arriving ${day}.`;
 }
 
+/** A custom quote the owner has not priced yet (scripts/test-quote-customer-copy.mjs). */
+export const QUOTE_REQUESTED_STATUS = Object.freeze({
+  label: 'Quote requested',
+  detail: "We'll email your price, usually within one business day.",
+});
+
+/**
+ * The same quote after we wrote to the customer and they have not answered:
+ * the owner's Leads board shows it as waiting on them (booking/_quote-turn.js).
+ */
+export const QUOTE_REPLY_NEEDED_STATUS = Object.freeze({
+  label: 'Quote requested',
+  detail: "We sent you a message about your request. Reply to it and we'll email your price.",
+});
+
 /**
  * A declined row is not always a booking the business turned away
  * (decline_reason, written by api/owner/quote-approve.js and
@@ -52,15 +67,21 @@ const DECLINED_WORDS = Object.freeze({
  * screen) and api/booking/customer-bookings.js (the app's booking list), so a
  * booking never reads one way in the list and another when opened.
  *
- * Needs: status, payment_status, payment_collected, return_visit_required,
- * return_visit_date, return_visit_time, assembler_id, assembler_accepted_at,
- * assembler_name, date, time, easer_no_show_confirmed_at, payment_method_type,
- * decline_reason.
+ * Needs: status, payment_status, payment_method_type, payment_collected,
+ * return_visit_required, return_visit_date, return_visit_time, assembler_id,
+ * assembler_accepted_at, assembler_name, date, time, easer_no_show_confirmed_at,
+ * decline_reason. (payment_method_type tells a custom quote waiting for its
+ * price from any other pending booking: booking/_quote-state.js
+ * isQuoteAwaitingPrice.)
+ *
+ * context.quoteWaitingOnCustomer: for a quote waiting for its price, whether
+ * our last message is newer than theirs (booking/_quote-turn.js
+ * quoteStatusContexts, the rule the Leads board uses). Unknown reads as no.
  *
  * Customer words only (owner, 2026-12-20): what is booked and what happens
  * next. Never matching, staffing, holds or bank checks.
  */
-export function customerStatusLabel(b) {
+export function customerStatusLabel(b, context = {}) {
   if (b.status === BOOKING_STATUS.CANCELLED) return { label: 'Booking cancelled', detail: null };
   if (b.status === BOOKING_STATUS.DECLINED)  return { ...DECLINED_WORDS[declinedKind(b)] };
   if (b.return_visit_required) {
@@ -87,7 +108,10 @@ export function customerStatusLabel(b) {
     const first = (b.assembler_name || '').split(' ')[0];
     return { label: `${first} is confirmed for your job`, detail: arrivingText(b) };
   }
-  if (isQuoteAwaitingPrice(b)) return { label: 'Quote requested', detail: 'We will email you a price to approve.' };
+  // A custom quote waiting for its price is not an appointment yet. The reply
+  // time is the one the owner's alarm ladder holds (api/_lead-queue.js); once
+  // we wrote and wait on them, the board stops that clock and so do these words.
+  if (isQuoteAwaitingPrice(b)) return { ...(context?.quoteWaitingOnCustomer === true ? QUOTE_REPLY_NEEDED_STATUS : QUOTE_REQUESTED_STATUS) };
   if (isOpenCustomQuote(b)) return { label: 'Your price is ready', detail: 'Approve it from the email we sent you.' };
   if (b.status === BOOKING_STATUS.CONFIRMED && b.payment_status === 'card_saved') {
     return { label: 'Booked', detail: 'Nothing has been charged. You pay after the job is done.' };

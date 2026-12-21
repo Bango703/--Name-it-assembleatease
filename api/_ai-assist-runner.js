@@ -1,5 +1,5 @@
 import { messageNeedsOwner } from './_owner-inbox.js';
-import { createOwnerSessionToken } from './_email.js';
+import { createOwnerSessionToken, ownerEmail } from './_email.js';
 import { loadBookingItems } from './booking/_booking-items.js';
 import { appendOperationCaseEvent, canTransitionOperationCase, transitionOperationCase } from './_operation-cases.js';
 import {
@@ -15,6 +15,8 @@ import {
 } from './_ai-assist.js';
 import { researchMessage, researchCase, verifyCaseClose, laterBookingsFor, softStopsOnly, AI_RESEARCH_CLOSE_REASONS } from './_ai-agent.js';
 import { findSmsContact } from './_sms-conversations.js';
+import { isAiOutage } from './_ai-outage.js';
+import { caseSpamContext } from './_intake-risk.js';
 
 // AI assist, the database side: which messages, texts and cases need a
 // suggestion, saving it, and recording what the owner did with it. The rules
@@ -202,9 +204,13 @@ async function retryFailed(sb, draft) {
 }
 
 async function saveFailure(sb, draft, error) {
+  // An outage (no credit, key rejected) is not this draft's fault: it keeps
+  // its tries, so it is written once the AI works again.
+  const keepTry = isAiOutage(error) && Number.isFinite(Number(draft?.attempts));
   await sb.from('ai_assist_drafts').update({
     status: 'failed',
     error_text: String(error?.message || error || 'Unknown error').slice(0, 500),
+    ...(keepTry ? { attempts: Math.max(1, Number(draft.attempts) - 1) } : {}),
     updated_at: new Date().toISOString(),
   }).eq('id', draft.id).eq('status', 'pending');
 }
@@ -259,7 +265,7 @@ export async function draftForMessage(sb, { message, audience }, { client = aiAs
     return saved || draft;
   } catch (error) {
     await saveFailure(sb, draft, error);
-    return { ...draft, status: 'failed', error_text: error?.message || String(error) };
+    return { ...draft, status: 'failed', error_text: error?.message || String(error), error_code: error?.code || null };
   }
 }
 
@@ -326,7 +332,7 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
     return saved || draft;
   } catch (error) {
     await saveFailure(sb, draft, error);
-    return { ...draft, status: 'failed', error_text: error?.message || String(error) };
+    return { ...draft, status: 'failed', error_text: error?.message || String(error), error_code: error?.code || null };
   }
 }
 
@@ -370,7 +376,7 @@ export async function draftForCase(sb, operationCase, { client = aiAssistClient(
     return saved || draft;
   } catch (error) {
     await saveFailure(sb, draft, error);
-    return { ...draft, status: 'failed', error_text: error?.message || String(error) };
+    return { ...draft, status: 'failed', error_text: error?.message || String(error), error_code: error?.code || null };
   }
 }
 
@@ -477,15 +483,25 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
   if (!summary.enabled) return summary;
 
   // Close the easy cases first, so no suggestion is written for a case that is about to close.
+  // An outage (no credit, key rejected) stops every AI call for the rest of the
+  // run; the cron tells the owner (api/_ai-outage.js).
+  const outage = (draftOrError) => {
+    const code = draftOrError?.error_code || draftOrError?.code;
+    if (!isAiOutage({ code })) return false;
+    summary.aiOutage = { code, message: String(draftOrError.error_text || draftOrError.message || '').slice(0, 300) };
+    return true;
+  };
   if (summary.autoClose) {
     const closing = await reviewCasesForClosing(sb, { client, limit: limits.closeReviews ?? 3, timeLeft, deadline: () => Date.now() - started < deadlineMs });
     summary.casesReviewed = closing.reviewed;
     summary.casesClosed = closing.closed;
     summary.failed += closing.failed;
     summary.errors.push(...closing.errors);
+    if (closing.aiOutage) outage(closing.aiOutage);
   }
 
   summary.reconciled = await reconcileDrafts(sb);
+  if (summary.aiOutage) return summary;
   const since = new Date(Date.now() - LOOKBACK_HOURS * 3600 * 1000).toISOString();
 
   // Booking messages.
@@ -513,6 +529,7 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     } else if (draft?.status === 'failed') {
       summary.failed += 1;
       summary.errors.push(draft.error_text);
+      if (outage(draft)) return summary;
     }
   }
 
@@ -537,7 +554,11 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
       summary.drafted += 1;
       const auto = await maybeAutoSend(sb, draft, { env });
       if (auto.sent) summary.autoSent += 1;
-    } else if (draft?.status === 'failed') { summary.failed += 1; summary.errors.push(draft.error_text); }
+    } else if (draft?.status === 'failed') {
+      summary.failed += 1;
+      summary.errors.push(draft.error_text);
+      if (outage(draft)) return summary;
+    }
   }
 
   // Open cases without a suggestion.
@@ -558,7 +579,11 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     caseBudget -= 1;
     const draft = await draftForCase(sb, operationCase, { client });
     if (draft?.status === 'drafted') summary.drafted += 1;
-    else if (draft?.status === 'failed') { summary.failed += 1; summary.errors.push(draft.error_text); }
+    else if (draft?.status === 'failed') {
+      summary.failed += 1;
+      summary.errors.push(draft.error_text);
+      if (outage(draft)) return summary;
+    }
   }
   return summary;
 }
@@ -595,8 +620,8 @@ export function aiCloseNote(reason, note) {
  * function the owner's Close uses (transitionOperationCase), as the system
  * actor "AI assistant", and sends nobody a message.
  */
-export async function reviewCasesForClosing(sb, { client = aiAssistClient(), limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor } = {}) {
-  const result = { reviewed: 0, closed: 0, failed: 0, errors: [], closedRefs: [] };
+export async function reviewCasesForClosing(sb, { client = aiAssistClient(), limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor, spamContext = caseSpamContext, ownerAddress } = {}) {
+  const result = { reviewed: 0, closed: 0, failed: 0, errors: [], closedRefs: [], aiOutage: null };
   // Every case, whatever its age: an open case from two months ago is exactly
   // the kind that needed closing (owner, 2026-11-27: seven open cases from
   // October sat outside a 30-day window and were never reviewed). Closed cases
@@ -623,9 +648,17 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
     const { data: booking } = operationCase.booking_id
       ? await sb.from('bookings').select('*').eq('id', operationCase.booking_id).maybeSingle()
       : { data: null };
-    const proof = caseCloseCandidate({ operationCase, booking, events: events || [], earlierCases: all, now });
+    let proof = caseCloseCandidate({ operationCase, booking, events: events || [], earlierCases: all, now });
     const blockers = proof.blockers.filter((b) => !(softOnly && /mentions/.test(b)));
     if (blockers.length) continue;
+    // Spam is proven only by the intake check or the owner's own verdicts
+    // (api/_intake-risk.js), never by where the case came from. Read only for
+    // a case that could close as spam.
+    let spam = null;
+    if (proof.spamProof) {
+      spam = await spamContext(sb, operationCase, { text: callerWords(operationCase.description), now, ownerAddress: ownerAddress ?? ownerEmail() });
+      proof = caseCloseCandidate({ operationCase, booking, events: events || [], earlierCases: all, now, risk: spam?.risk || null, ownerSpamBefore: spam?.ownerSpamBefore === true });
+    }
     if (alreadyReviewed(events || [], proof.reasons, now)) continue;
 
     result.reviewed += 1;
@@ -638,10 +671,17 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
     } catch (reviewError) {
       result.failed += 1;
       result.errors.push(`${operationCase.case_ref}: ${reviewError?.message || reviewError}`);
+      // No credit or a rejected key: every later case would fail the same way.
+      if (isAiOutage(reviewError)) { result.aiOutage = reviewError; break; }
       continue;
     }
     const checked = [...review.seen.bookings.keys(), ...review.seen.cases.keys()].filter((r) => r !== operationCase.case_ref).slice(0, 6);
-    const metadata = { aiReview: true, researched: true, decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, evidence: review.evidence, checked, model: review.model };
+    const household = Array.isArray(review.household) ? review.household : [];
+    const metadata = {
+      aiReview: true, researched: true, decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, evidence: review.evidence, checked, model: review.model,
+      ...(proof.spamProof ? { spamProof: { proven: proof.spamProof.proven, why: proof.spamProof.why, riskSource: spam?.source || null, riskLevel: spam?.risk?.level || null, missing145: spam?.missing145 === true } } : {}),
+      ...(household.length ? { householdBookings: household.map((m) => ({ ref: m.ref, strength: m.strength, evidence: m.evidence })) } : {}),
+    };
     try {
       if (verdict.ok && canTransitionOperationCase(operationCase.status, 'closed')) {
         await transitionOperationCase(sb, {
@@ -667,13 +707,17 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
         result.closedRefs.push(operationCase.case_ref);
       } else {
         const why = review.close ? ` Not closed: ${verdict.why}` : '';
+        // A household booking is named for the owner every time, whatever the AI wrote.
+        const householdLine = household.length && !/same household/i.test(verdict.why || '')
+          ? ` Possible booking by the same household: ${household.map((m) => `${m.ref} (${m.evidence})`).join('; ')} Confirm it to close the case.`
+          : '';
         const next = review.nextStep ? ` Next: ${review.nextStep}` : '';
         await appendOperationCaseEvent(sb, {
           caseId: operationCase.id,
           eventType: 'internal_note',
           actorType: 'system',
           actorName: AI_REVIEW_ACTOR,
-          note: `AI review: left open. ${review.note || 'The AI was not certain it needs nothing more.'}${why}${next}${checked.length ? ` Checked ${checked.join(', ')}.` : ''}`.slice(0, 2000),
+          note: `AI review: left open. ${review.note || 'The AI was not certain it needs nothing more.'}${why}${householdLine}${next}${checked.length ? ` Checked ${checked.join(', ')}.` : ''}`.slice(0, 2000),
           metadata,
         });
       }
