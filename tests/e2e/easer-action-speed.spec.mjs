@@ -220,7 +220,19 @@ test('On my way closes the job and says Saved before the job list finishes reloa
   await expect(card).toContainText('On the Way', { timeout: 8000 });
   expect(state.listReloadReturned).toBe(true);
   await expect(page.locator('.e-section-header', { hasText: 'In Progress' })).toBeVisible();
-  await expect(pageAlert).toHaveText('On the way. Saved.');
+  // The reload never replaces the confirmation. The page's own timer clears
+  // it 6 seconds after the tap; under a loaded test run the held reload can
+  // return after that, so a cleared alert passes only once 6 seconds have gone.
+  const alertAfterReload = await pageAlert.evaluate((el) => ({
+    text: el.textContent.trim(),
+    hidden: el.classList.contains('hidden'),
+  }));
+  if (alertAfterReload.hidden) {
+    expect(alertAfterReload.text).toBe('');
+    expect(Date.now() - tappedAt).toBeGreaterThanOrEqual(6000);
+  } else {
+    expect(alertAfterReload.text).toBe('On the way. Saved.');
+  }
 });
 
 test('a status the server refuses keeps the job open with the server reason', async ({ page }) => {
