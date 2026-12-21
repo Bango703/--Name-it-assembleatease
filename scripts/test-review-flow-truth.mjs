@@ -261,7 +261,8 @@ const booking = (overrides = {}) => ({
   const submit = page.slice(page.indexOf('async function submitReview'));
   const saved = submit.indexOf('// The review is saved.');
   const early = submit.indexOf('showReviewReward(data.reward, data.rewardPending)');
-  const tip = submit.indexOf('sendTipAfterReview');
+  // The tip step (fix/tips-platform-charges) starts with startTip().
+  const tip = submit.indexOf('startTip(');
   assert.ok(saved > -1 && early > saved && early < tip, 'the code shows as soon as the review saves, before the tip');
   // The code box lives outside the success screen, so it can show while the
   // form (and a tip) is still open.

@@ -9,6 +9,7 @@ import { loadAcceptanceTallies } from '../_easer-acceptance.js';
 import { loadOpenWork, workActivityFor } from '../_easer-work-activity.js';
 import { serviceNames } from '../_easer-work-preferences.js';
 import { inactivityReasons, inactivityNoticeState, loadJobHistory, loadInactivityNotices } from '../_easer-inactivity.js';
+import { loadAgreementUpdateNotices } from '../_agreement-standing.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
 import { describeEaserServiceArea } from '../_market-area.js';
 
@@ -60,15 +61,18 @@ export default async function handler(req, res) {
   // (api/_easer-inactivity.js). Approved Easers only; unreadable → null, never
   // a confident "inactive".
   const approvedIds = profiles.filter(p => ['active', 'suspended'].includes(p.status)).map(p => p.id);
-  const [jobHistory, inactivityNotices] = await Promise.all([
+  const [jobHistory, inactivityNotices, agreementNotices] = await Promise.all([
     loadJobHistory(sb, approvedIds).catch(error => { console.error('Assembler list job history error:', error.message); return null; }),
     loadInactivityNotices(sb, approvedIds).catch(error => { console.error('Assembler list inactivity notice error:', error.message); return null; }),
+    // When each was emailed the agreement update: the prior version counts for
+    // 30 days after (api/_agreement-standing.js).
+    loadAgreementUpdateNotices(sb, approvedIds).catch(error => { console.error('Assembler list agreement notice error:', error.message); return null; }),
   ]);
   const inactivityFor = profile => {
-    if (!approvedIds.includes(profile.id) || !jobHistory || !inactivityNotices) return null;
+    if (!approvedIds.includes(profile.id) || !jobHistory || !inactivityNotices || !agreementNotices) return null;
     const history = jobHistory.get(profile.id) || { acceptedJobs: 0, lastAcceptedAt: null };
     return {
-      reasons: inactivityReasons(profile, history),
+      reasons: inactivityReasons(profile, history, { agreementNoticeSentAt: agreementNotices.get(profile.id) || null }),
       acceptedJobs: history.acceptedJobs,
       lastAcceptedAt: history.lastAcceptedAt,
       notice: inactivityNoticeState(inactivityNotices.get(profile.id) || null, profile, history),
@@ -88,7 +92,10 @@ export default async function handler(req, res) {
       ...assembler,
       // Display normalization may infer active status from a legacy tier. Job
       // readiness must use the stored approval evidence, as dispatch does.
-      readiness: await getEaserReadiness(profile, { connectRequired: requireConnect }),
+      readiness: await getEaserReadiness(profile, {
+        connectRequired: requireConnect,
+        agreementNoticeSentAt: agreementNotices && approvedIds.includes(profile.id) ? (agreementNotices.get(profile.id) || null) : undefined,
+      }),
       approvalReadiness: getEaserApprovalReadiness(assembler),
       // Same verdict the approve action enforces (api/assembler/update.js).
       applicationScreen: inspectApplicationText(profile.bio),

@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { logCron } from './_cron-logger.js';
+import { reconcileTip, listTipsWithUnsentShares, SETTLED_TIP_STATUSES, TIP_STATUS } from '../booking/_tips.js';
 
 /**
  * GET /api/cron/stripe-reconciliation — daily at 11:00 UTC.
@@ -22,15 +23,23 @@ import { logCron } from './_cron-logger.js';
  * Rule 5 says Stripe is financial truth. This is the only thing in the platform
  * that actually verifies that claim rather than assuming it.
  *
- * IT NEVER WRITES. Reconciliation decides nothing and repairs nothing — a cron
- * silently rewriting money because it believed an API is far worse than a
- * disagreement it reports. It tells the owner, with both numbers, and a human
- * decides.
+ * IT NEVER WRITES BOOKING MONEY. For a booking, reconciliation decides nothing
+ * and repairs nothing: a cron silently rewriting money because it believed an
+ * API is far worse than a disagreement it reports. It tells the owner, with both
+ * numbers, and a human decides.
+ *
+ * TIPS ARE THE ONE EXCEPTION (owner ruling 2026-12-20). A tip's only truth is
+ * Stripe's, and the repair is always the same one the webhook would have made:
+ * record a tip Stripe took, send an Easer's share that was waiting, take back
+ * a refunded or lost share. This file never writes; it asks the tip service
+ * (api/booking/_tips.js reconcileTip), which writes only through the paths the
+ * webhook uses. Every repair is listed in the owner's email.
  */
 
 const LOOKBACK_DAYS = 120;
 const TOLERANCE_CENTS = 0;   // money either matches or it does not
 const STALE_TIP_MINUTES = 30;   // longer than any honest checkout takes
+const FAILED_TIP_DAYS = 14;     // a tip marked failed that Stripe says went through
 
 export default async function handler(req, res) {
   const cronSecret = process.env.CRON_SECRET;
@@ -122,44 +131,61 @@ export default async function handler(req, res) {
       }
     }
 
-    // ── 5. Tips stuck mid-flight ─────────────────────────────────────────
-    // A tip row is written as 'pending' when the PaymentIntent is created and
-    // promoted only after the server re-reads Stripe. If the customer closes
-    // the tab between those two steps the row never resolves. Usually that
-    // means nothing was paid — but if Stripe says the money DID land, an Easer
-    // is owed a tip nobody knows about, which is the case worth an alert.
-    const staleBefore = new Date(Date.now() - STALE_TIP_MINUTES * 60000).toISOString();
-    const { data: stuckTips } = await sb
-      .from('booking_tips')
-      .select('id, booking_id, amount_cents, stripe_account_id, stripe_payment_intent_id, created_at')
-      .eq('status', 'pending')
-      .lt('created_at', staleBefore);
+    // ── 5. Tips, compared with Stripe and repaired through the tip service ──
+    // pending   older than any honest checkout: did Stripe take it after all?
+    // failed    recent: an app that reported failure on a tip that went through
+    // settled   recent: refunds and disputes the webhook may have missed
+    // unsent    any age: a share waiting for an Easer, sent once they can receive
+    const fixed = [];
+    const tipSince = new Date(Date.now() - LOOKBACK_DAYS * 86400000).toISOString();
+    const failedSince = new Date(Date.now() - FAILED_TIP_DAYS * 86400000).toISOString();
+    const tipCols = 'id, booking_id, easer_id, amount_cents, stripe_fee_cents, easer_net_cents, stripe_account_id, stripe_payment_intent_id, status, refunded_cents, customer_email, created_at';
+    const [pendingTips, failedTips, settledTips] = await Promise.all([
+      sb.from('booking_tips').select(tipCols).eq('status', TIP_STATUS.PENDING),
+      sb.from('booking_tips').select(tipCols).eq('status', TIP_STATUS.FAILED).gte('created_at', failedSince),
+      sb.from('booking_tips').select(tipCols).in('status', SETTLED_TIP_STATUSES).gte('created_at', tipSince),
+    ]);
+    const tipsById = new Map();
+    for (const result of [pendingTips, failedTips, settledTips]) {
+      if (result.error) throw result.error;
+      for (const tip of result.data || []) tipsById.set(tip.id, tip);
+    }
+    const unsentIds = (await listTipsWithUnsentShares(sb)).filter(id => !tipsById.has(id));
+    if (unsentIds.length) {
+      const { data: older, error: olderErr } = await sb.from('booking_tips').select(tipCols).in('id', unsentIds);
+      if (olderErr) throw olderErr;
+      for (const tip of older || []) tipsById.set(tip.id, tip);
+    }
 
-    for (const tip of stuckTips || []) {
+    for (const tip of tipsById.values()) {
       checked += 1;
-      let tipIntent;
       try {
-        tipIntent = await stripe.paymentIntents.retrieve(
-          tip.stripe_payment_intent_id, {}, { stripeAccount: tip.stripe_account_id },
-        );
+        const result = await reconcileTip({ sb, stripe, tip, staleMinutes: STALE_TIP_MINUTES });
+        findings.push(...result.findings);
+        fixed.push(...result.fixed);
       } catch (err) {
         findings.push({
-          ref: 'tip ' + tip.id.slice(0, 8),
+          ref: 'tip ' + String(tip.id).slice(0, 8),
           kind: 'tip_unreadable',
-          detail: `Pending tip of ${money(tip.amount_cents)} could not be read from Stripe: ${err?.message || 'unknown error'}`,
-        });
-        continue;
-      }
-      if (tipIntent.status === 'succeeded') {
-        findings.push({
-          ref: 'tip ' + tip.id.slice(0, 8),
-          kind: 'tip_paid_but_unrecorded',
-          detail: `Stripe took ${money(tipIntent.amount_received || tipIntent.amount)} for this tip but the row still says pending`
-            + ' — an Easer has money the books do not show',
+          detail: `The ${money(tip.amount_cents)} tip could not be checked against Stripe: ${err?.message || 'unknown error'}`,
         });
       }
-      // Any other status means no money moved. The send path reuses or replaces
-      // the row, so it blocks nothing and does not need reporting as a problem.
+    }
+    // tip_paid_but_unrecorded (a tip Stripe took that the books call pending)
+    // is recorded by reconcileTip and listed under "fixed"; it is a finding
+    // only when the record itself fails.
+
+    if (fixed.length && !findings.length) {
+      await sendEmail({
+        to: ownerEmail(),
+        subject: `Stripe reconciliation: ${fixed.length} tip record(s) brought in line with Stripe`,
+        html: `<div style="font-family:sans-serif;max-width:760px;margin:0 auto;padding:2rem">
+          <h2>Tips brought in line with Stripe</h2>
+          <table style="width:100%;border-collapse:collapse;font-size:14px"><tbody>${fixedRows(fixed)}</tbody></table>
+          <p style="font-size:13px;color:#52525b;margin-top:16px">Nothing was changed on any booking. Every booking agrees with Stripe.</p>
+        </div>`,
+        meta: { notificationType: 'stripe_reconciliation', recipientType: 'owner', disableDedupe: true },
+      }).catch(err => console.error('[stripe-reconciliation] alert failed:', err?.message || err));
     }
 
     if (findings.length) {
@@ -169,12 +195,13 @@ export default async function handler(req, res) {
         + `<td style="padding:6px 10px;border-bottom:1px solid #e4e4e7;font-size:13px">${esc(f.detail)}</td></tr>`).join('');
       await sendEmail({
         to: ownerEmail(),
-        subject: `Stripe reconciliation — ${findings.length} booking(s) disagree with Stripe`,
+        subject: `Stripe reconciliation — ${findings.length} record(s) disagree with Stripe`,
         html: `<div style="font-family:sans-serif;max-width:760px;margin:0 auto;padding:2rem">
           <h2 style="color:#dc2626">The books and Stripe do not agree</h2>
-          <p>${findings.length} of ${checked} checked booking(s) hold a different number than Stripe does. Stripe is financial truth — where they differ, the database is wrong.</p>
+          <p>${findings.length} of ${checked} checked record(s) hold a different number than Stripe does. Stripe is financial truth — where they differ, the database is wrong.</p>
           <table style="width:100%;border-collapse:collapse;font-size:14px"><tbody>${rows}</tbody></table>
-          <p style="font-size:13px;color:#52525b;margin-top:16px">Nothing was changed. Reconciliation only reports — a job that rewrites money because it believed an API is worse than a disagreement you can see.</p>
+          ${fixed.length ? `<h3 style="margin-top:20px">Tips brought in line with Stripe</h3><table style="width:100%;border-collapse:collapse;font-size:14px"><tbody>${fixedRows(fixed)}</tbody></table>` : ''}
+          <p style="font-size:13px;color:#52525b;margin-top:16px">Nothing was changed on any booking. Reconciliation only reports booking money — a job that rewrites money because it believed an API is worse than a disagreement you can see.</p>
         </div>`,
         meta: { notificationType: 'stripe_reconciliation', recipientType: 'owner', disableDedupe: true },
       }).catch(err => console.error('[stripe-reconciliation] alert failed:', err?.message || err));
@@ -186,7 +213,7 @@ export default async function handler(req, res) {
       errorText: findings.length ? `${findings.length} disagreement(s)` : null,
       duration: Date.now() - startedAt,
     });
-    return res.status(200).json({ ok: true, checked, findings });
+    return res.status(200).json({ ok: true, checked, findings, fixed });
   } catch (err) {
     console.error('[stripe-reconciliation] failed:', err?.message || err);
     await logCron('stripe-reconciliation', { status: 'error', records: checked, errorText: err?.message || String(err), duration: Date.now() - startedAt });
@@ -196,4 +223,10 @@ export default async function handler(req, res) {
 
 function money(cents) {
   return '$' + (Number(cents || 0) / 100).toFixed(2);
+}
+
+function fixedRows(fixed) {
+  return fixed.map(f =>
+    `<tr><td style="padding:6px 10px;border-bottom:1px solid #e4e4e7"><strong>${esc(f.ref)}</strong></td>`
+    + `<td style="padding:6px 10px;border-bottom:1px solid #e4e4e7;font-size:13px">${esc(f.detail)}</td></tr>`).join('');
 }

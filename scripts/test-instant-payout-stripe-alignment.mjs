@@ -29,7 +29,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { INSTANT_PAYOUT_CODE, INSTANT_PAYOUT_RULES, instantQuoteVerdict, priceInstantPayout, readInstantBalance } from '../api/_instant-payout.js';
+import { EASER_INSTANT_WORDS, INSTANT_PAYOUT_CODE, INSTANT_PAYOUT_RULES, instantQuoteVerdict, priceInstantPayout, readInstantBalance } from '../api/_instant-payout.js';
 
 const src = (await fs.readFile(new URL('../api/assembler/instant-payout.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const bank = (id, instant = true) => ({ id, default_for_currency: true, available_payout_methods: instant ? ['standard', 'instant'] : ['standard'] });
@@ -87,6 +87,35 @@ const bank = (id, instant = true) => ({ id, default_for_currency: true, availabl
   assert.equal(bigWithFee.eligible, false, "with a fee, the fee on a smaller amount is Stripe's to say: not offered");
   assert.ok(INSTANT_PAYOUT_RULES.minPayoutCents >= 50, "never below Stripe's $0.50 minimum");
   console.log("PASS floor and ceiling match Stripe's published US figures");
+}
+
+// ── A refused amount is described truthfully, fee or no fee ─────────────────
+// Agreement 2026-12-20 clause 3.14: 1.5% with a $1.00 minimum, set in Stripe's
+// Platform Pricing Tool. Once that fee is on, an $8 balance is refused for the
+// fee share and a $5.50 balance pays out $4.50; "starts at $5.00" would be
+// false for both (review finding 2026-12-21).
+{
+  const quote = (gross, net) => instantQuoteVerdict(readInstantBalance({
+    available: [{ currency: 'usd', amount: 0 }],
+    instant_available: [{ currency: 'usd', amount: gross, net_available: [{ amount: net, destination: 'ba_1' }] }],
+  }, [bank('ba_1')]));
+
+  const noFee = quote(499, 499);
+  assert.equal(noFee.eligible, false);
+  assert.equal(noFee.code, INSTANT_PAYOUT_CODE.BELOW_MINIMUM, 'no fee: the balance is the payout, so the floor is named');
+  assert.match(noFee.reason, /starts at \$5\.00/);
+
+  for (const [gross, net, why] of [[800, 700, 'fee share over 10%'], [550, 450, 'payout under the floor after the fee']]) {
+    const v = quote(gross, net);
+    assert.equal(v.eligible, false, why);
+    assert.equal(v.code, INSTANT_PAYOUT_CODE.NOT_FOR_THIS_AMOUNT, why);
+    assert.equal(v.reason, EASER_INSTANT_WORDS[INSTANT_PAYOUT_CODE.NOT_FOR_THIS_AMOUNT]);
+    assert.doesNotMatch(v.reason, /\$\d/, `${why}: no amount is named when a fee is in the quote`);
+  }
+
+  const atTen = quote(1000, 900);
+  assert.equal(atTen.eligible, true, 'a $1.00 minimum fee is offered from $10.00');
+  console.log('PASS a refused amount never names a floor the fee makes false');
 }
 
 console.log('\nInstant payout Stripe-alignment tests passed.');

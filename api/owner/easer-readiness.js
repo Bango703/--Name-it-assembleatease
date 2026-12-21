@@ -4,6 +4,7 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
+import { loadAgreementUpdateNotice } from '../_agreement-standing.js';
 import { isSmsEnabled, smsEligibility } from '../_sms.js';
 
 function taxReadinessFromAccount(account) {
@@ -89,6 +90,9 @@ export default async function handler(req, res) {
   const readiness = await getEaserReadiness(profile, {
     connectRequired,
     stripeAccount: connectRequired ? account : null,
+    // When the owner emailed the agreement update, which starts its 30 days
+    // (api/_agreement-standing.js). Unreadable: the panel claims neither way.
+    agreementNoticeSentAt: await loadAgreementUpdateNotice(sb, profile.id),
   });
   const w9Labels = {
     not_requested: 'W-9 Not Requested',

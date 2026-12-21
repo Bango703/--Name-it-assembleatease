@@ -6,6 +6,7 @@ import { chicagoTodayIso } from '../booking/_appt-date.js';
 import { loadLedgerFirstFinanceRows } from './_finance-ledger.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
 import { loadReviews, summarizeReviews } from '../_reviews-truth.js';
+import { loadOwnerTips, summarizeOwnerTips } from '../booking/_tips.js';
 
 const DEFAULT_ASSUMPTIONS = Object.freeze({
   reserveRate: 0.05,
@@ -70,6 +71,7 @@ export default async function handler(req, res) {
   const contractorTax = await loadContractorTaxYear(sb);
   const clawbacks = await loadOpenClawbacks(sb);
   const assemblecashMetrics = await loadAssembleCashMetrics(sb, range);
+  const tips = await loadTipFinance(sb, range);
   const completedJobs = rows.length;
   const grossCustomerRevenue = sum(financeRows, row => row.charged);
   const refunds = sum(financeRows, row => row.refund);
@@ -94,9 +96,13 @@ export default async function handler(req, res) {
     - payoutForProfit(row));
   const reworkRefundReserve = Math.round(completedCustomerRevenue * DEFAULT_ASSUMPTIONS.reserveRate);
   const operatingExpenses = expenseSummary.paidInPeriodCents;
+  // Tips are the Easers' money, never revenue and never taxed. The Stripe fee
+  // on a tip we charge is ours to pay: a platform cost line, nothing more.
+  const tipProcessingFees = tips.platformFeeCents;
   const estimatedNetOperatingProfit = platformGrossProfit
     - reworkRefundReserve
-    - operatingExpenses;
+    - operatingExpenses
+    - tipProcessingFees;
 
   let activeEasers = 0;
   let ownerEaserIds = new Set();
@@ -224,6 +230,8 @@ export default async function handler(req, res) {
       reworkRefundReserve: 'estimated',
       operatingExpenses: expenseSummary.available ? 'owner_entered_paid_expenses' : 'unavailable_expense_migration_required',
       estimatedNetOperatingProfit: expenseSummary.available ? 'estimated_reserve_plus_owner_entered_paid_expenses' : 'incomplete_expenses_unavailable',
+      tipProcessingFees: tips.available ? 'actual_stripe_fee_on_tips_we_charged' : 'unavailable',
+      tips: 'paid_to_easers_not_revenue',
     },
     summary: {
       completedJobs,
@@ -251,6 +259,7 @@ export default async function handler(req, res) {
       platformGrossProfit,
       reworkRefundReserve,
       operatingExpenses,
+      tipProcessingFees,
       expenseDataAvailable: expenseSummary.available,
       upcomingExpenses: expenseSummary.outstandingCents,
       expensesDueNext30Days: expenseSummary.dueNext30DaysCents,
@@ -319,6 +328,7 @@ export default async function handler(req, res) {
     easerEarnings,
     contractorTax,
     clawbacks,
+    tips,
     assemblecash: assemblecashMetrics,
     addOnMetrics: {
       tableAvailable: itemMetrics.tableAvailable,
@@ -336,6 +346,27 @@ export default async function handler(req, res) {
     periodTimeZone: 'America/Chicago',
     reconciliation: finance.reconciliation,
   });
+}
+
+/**
+ * Tips paid in the period (Central dates), from the one tip module. Tips are
+ * shown as paid to Easers; only the Stripe fee on tips we charged is ours.
+ */
+async function loadTipFinance(sb, range = {}) {
+  const empty = { available: false, count: 0, customerPaidCents: 0, refundedCents: 0, disputeLostCents: 0, paidToEasersCents: 0, owedBackByEasersCents: 0, platformFeeCents: 0, platformFeeUnknownCount: 0, sharesWaitingCount: 0 };
+  try {
+    const from = range.from ? String(range.from).slice(0, 10) : null;
+    const to = range.to ? String(range.to).slice(0, 10) : null;
+    const inRange = t => {
+      const day = chicagoTodayIso(new Date(t.createdAt));
+      return (!from || day >= from) && (!to || day <= to);
+    };
+    const tips = (await loadOwnerTips(sb)).filter(inRange);
+    return { available: true, ...summarizeOwnerTips(tips) };
+  } catch (error) {
+    console.warn('Financial dashboard tips unavailable:', error?.message || error);
+    return empty;
+  }
 }
 
 function emptyExpenseSummary() {

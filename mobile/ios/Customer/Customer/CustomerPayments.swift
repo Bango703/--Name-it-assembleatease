@@ -23,7 +23,8 @@ enum CardSheet {
     /// Registered under CFBundleURLTypes so a bank's verification page can return here.
     static let returnURL = "assembleatease-customer://stripe-redirect"
 
-    /// `stripeAccount` is set for a tip: the intent lives on the Easer's own account.
+    /// `stripeAccount` is set only for a tip charged the old way, on the Easer's own
+    /// account. Tips since 2026-12-20 are platform charges: the server sends none.
     /// `customer` offers the account's saved cards (api/customer/payment-methods.js);
     /// never with `stripeAccount`, whose intent is not on our Stripe account.
     static func present(_ intent: CardSheetIntent, publishableKey: String, name: String, email: String, phone: String,

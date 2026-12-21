@@ -1,9 +1,12 @@
 import Stripe from 'stripe';
 import { createPersonaInquiry, generatePersonaLink, identityProvider, personaInquiryResumable, retrievePersonaInquiry } from './_persona.js';
 import { randomBytes } from 'crypto';
+import { CONTRACTOR_AGREEMENT_CONTENT_HASH, CONTRACTOR_AGREEMENT_VERSION } from './_agreement-standing.js';
+import { preserveProfileAcceptance, recordAgreementAcceptance as recordAgreementLedger } from './_agreement-versions.js';
 
 export const SITE = 'https://www.assembleatease.com';
-export const CONTRACTOR_AGREEMENT_VERSION = '2026-10-18';
+// The version lives in api/_agreement-standing.js with the rule that reads it.
+export { CONTRACTOR_AGREEMENT_VERSION };
 // Applications still open for a decision. A waitlisted application is a
 // decision about a submitted application, not a withdrawal of it, so the owner
 // can still finish its onboarding (the same set api/_easer-readiness.js treats
@@ -229,6 +232,21 @@ export async function recordAgreementAcceptance(sb, {
   rotateResumeToken = false,
   expectedResumeToken = null,
 }) {
+  // History first (owner, 2026-12-20): the acceptance ledger is the evidence,
+  // the profile columns are a cache of the newest row. The version signed
+  // before is copied to the ledger, then the new one is added; a failure stops
+  // here, before the profile is overwritten or claims an acceptance with no
+  // record behind it. Before migration 090 the ledger table is missing and
+  // both are no-ops.
+  await preserveProfileAcceptance(sb, profileId, { newVersion: CONTRACTOR_AGREEMENT_VERSION });
+  await recordAgreementLedger(sb, {
+    profileId,
+    version: CONTRACTOR_AGREEMENT_VERSION,
+    contentHash: CONTRACTOR_AGREEMENT_CONTENT_HASH,
+    signedName: signedName || null,
+    ip: String(agreementIp || 'unknown').slice(0, 120),
+    userAgent: String(agreementUserAgent || '').slice(0, 500) || null,
+  });
   const acceptedAt = new Date().toISOString();
   const updates = {
     code_of_conduct_agreed_at: acceptedAt,

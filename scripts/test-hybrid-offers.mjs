@@ -167,7 +167,8 @@ ok('the Easer is texted when their price is approved, once, after the quote is s
 // ── 3. Endpoints: scoping and server pricing ─────────────────────────────────
 ok('every Easer read and write of an offer is scoped to that Easer', () => {
   const src = read('api/assembler/price-requests.js');
-  assert.match(src, /requireActiveApprovedEaser\(req\)/);
+  // The guard quote invitations agree with: authenticated Easer, no agreement-version gate.
+  assert.match(src, /requireJobOfferEaser\(req\)/);
   const offerQueries = src.match(/from\('quote_price_offers'\)[\s\S]*?;/g) || [];
   assert.ok(offerQueries.length >= 2);
   offerQueries.forEach(q => assert.match(q, /\.eq\('easer_id', easerId\)/, 'unscoped offer query: ' + q.slice(0, 80)));

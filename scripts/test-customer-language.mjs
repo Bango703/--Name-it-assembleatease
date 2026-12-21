@@ -245,6 +245,54 @@ for (const page of ['track.html', 'book.html']) {
   }
 }
 
+// ── The tip (api/booking/_tips.js) ──────────────────────────────────────────
+// Its customer messages are constants and its receipt is built outside the
+// send call, so neither is reached by the scan above. Read them here, with the
+// review page's own tip copy.
+{
+  const tips = await import('../api/booking/_tips.js');
+  const tipCopy = [
+    ...Object.values(tips.TIP_CUSTOMER_MESSAGES),
+    tips.tipDestinationSentence([]),
+    tips.tipDestinationSentence([{ firstName: 'Dana' }, { firstName: 'Sam' }]),
+    visibleCustomerText(tips.buildTipReceiptEmail({
+      booking: { customer_name: 'Pat Doe', ref: 'AAE-TEST', service: 'Furniture Assembly' },
+      tip: { amount_cents: 2000 }, crew: false, leadFirst: 'Dana',
+    })),
+  ];
+  const review = await readFile(join(ROOT, 'review.html'), 'utf8');
+  const tipScript = review.slice(review.indexOf('// ─── Tip'), review.indexOf('async function submitReview'));
+  for (const [, msg] of tipScript.matchAll(/'([^'\n]{12,})'/g)) {
+    // Sentences only: a capital first, no code punctuation.
+    if (!/^[A-Z][^=<>(){};]* [^=<>(){};]*$/.test(msg)) continue;
+    tipCopy.push(msg);
+  }
+  for (const text of tipCopy) {
+    for (const hit of findCustomerLanguageViolations(text)) {
+      failures.push(`tip copy says "${hit.term}" to a customer: say ${hit.say} ("${text}")`);
+    }
+    for (const hit of findJustifyingCopy(text)) {
+      failures.push(`tip copy explains itself with "${hit.phrase}": keep the fact ("${hit.sentence}")`);
+    }
+  }
+
+  // The Easer's side of the same tip (api/assembler/_easer-tips.js): states the
+  // fact, never the why, and promises no tax form the CPA has not settled.
+  const easerTips = await import('../api/assembler/_easer-tips.js');
+  const tip = { status: 'succeeded', amount_cents: 2000, stripe_account_id: 'platform', easer_id: 'e1' };
+  const easerTipCopy = [
+    easerTips.EASER_TIP_TAX_SENTENCE,
+    ...['sent', 'pending', 'sending', 'waiting'].map(status => easerTips.easerTipView(tip, { amountCents: 2000, basis: 'solo', status, statusReason: status === 'waiting' ? 'easer_cannot_receive:x' : null }, 'e1').line),
+    easerTips.easerTipView(tip, { amountCents: 800, basis: 'pay_share', status: 'pending' }, 'e1').line,
+  ];
+  for (const text of easerTipCopy) {
+    for (const hit of findJustifyingCopy(text)) {
+      failures.push(`Easer tip copy explains itself with "${hit.phrase}": keep the fact ("${hit.sentence}")`);
+    }
+    if (/1099|tax form|box 1/i.test(text)) failures.push(`Easer tip copy promises a tax form the CPA has not settled ("${text}")`);
+  }
+}
+
 // ── Server answers a customer reads (owner, 2026-12-20) ─────────────────────
 // The app shows a server's { error } as written, and the price box shows its
 // notes and labels. "Pros are limited near this ZIP" reached the app that way,

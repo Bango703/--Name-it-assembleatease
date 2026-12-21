@@ -8,24 +8,24 @@
 // offers Deactivate only after that date, and shows when the Easer answered by
 // signing the agreement or accepting a job. Notices are activity_logs rows
 // (easer_inactivity_notice, actor_id = Easer), so there is no migration.
-import { CONTRACTOR_AGREEMENT_VERSION } from './_assembler-onboarding.js';
+import { CONTRACTOR_AGREEMENT_VERSION, contractorAgreementStanding } from './_agreement-standing.js';
 
 export const INACTIVITY_NOTICE_DAYS = 14;
 export const NO_RECENT_ACCEPT_DAYS = 30;
 const DAY_MS = 86400000;
 
-function agreementCurrent(profile = {}) {
-  return Boolean(profile.contractor_agreement_signed_at)
-    && profile.contractor_agreement_version === CONTRACTOR_AGREEMENT_VERSION;
-}
-
 /**
  * The reasons this Easer is inactive, in the words the notice uses. Empty when
  * they are not. history: { acceptedJobs, lastAcceptedAt }.
+ *
+ * agreementNoticeSentAt is when the owner emailed this Easer the agreement
+ * update (loadAgreementUpdateNotices). The prior version counts until 30 days
+ * after that email (api/_agreement-standing.js), so until then it is not a
+ * reason to call anyone inactive; never emailed, it never is.
  */
-export function inactivityReasons(profile = {}, history = {}, { nowMs = Date.now() } = {}) {
+export function inactivityReasons(profile = {}, history = {}, { nowMs = Date.now(), agreementNoticeSentAt } = {}) {
   const reasons = [];
-  if (!agreementCurrent(profile)) {
+  if (!contractorAgreementStanding(profile, { now: nowMs, noticeSentAt: agreementNoticeSentAt }).inStanding) {
     reasons.push({ key: 'agreement', text: `You have not signed the updated contractor agreement (version ${CONTRACTOR_AGREEMENT_VERSION}).` });
   }
   const accepted = Number(history.acceptedJobs || 0);
@@ -54,7 +54,8 @@ export function inactivityNoticeState(notice, profile = {}, history = {}, { nowM
   const signed = Date.parse(profile.contractor_agreement_signed_at || '');
   const acceptedAt = Date.parse(history.lastAcceptedAt || '');
   const respondedAt = [
-    agreementCurrent(profile) && signed > sent ? signed : null,
+    // Answered by signing the version in force after the notice.
+    contractorAgreementStanding(profile).current && signed > sent ? signed : null,
     acceptedAt > sent ? acceptedAt : null,
   ].filter(Boolean).sort((a, b) => a - b)[0];
   if (respondedAt) return { status: 'responded', sentAt: notice.sentAt, deadline, respondedAt: new Date(respondedAt).toISOString() };
