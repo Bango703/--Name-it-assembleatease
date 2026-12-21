@@ -924,7 +924,8 @@ final class EaserStore: ObservableObject {
             connect = status
             payoutsProblem = nil
             if status.enabled {
-                let data = try? await api.call("POST", "/api/assembler/instant-payout", body: ["action": "quote"])
+                // This build shows a zero fee as no fee line, so a fee-free offer may be sent.
+                let data = try? await api.call("POST", "/api/assembler/instant-payout", body: ["action": "quote", "rendersZeroFee": true])
                 instantQuote = data.flatMap { try? JSONDecoder().decode(InstantQuote.self, from: $0) }
             } else {
                 instantQuote = nil
@@ -970,16 +971,21 @@ final class EaserStore: ObservableObject {
         return nil
     }
 
-    /// Sends the instant payout at the fee the Easer was shown; the server refuses a changed fee.
+    /// Sends the instant payout at the fee and amount the Easer was shown; the server refuses either if it changed.
     func sendInstantPayout(_ quote: InstantQuote) async {
+        var refusal: String?
         do {
-            let data = try await api.call("POST", "/api/assembler/instant-payout", body: ["action": "payout", "acknowledgedFeeCents": Int(quote.feeCents.rounded())])
+            let data = try await api.call("POST", "/api/assembler/instant-payout", body: ["action": "payout", "acknowledgedFeeCents": Int(quote.feeCents.rounded()), "acknowledgedNetCents": Int(quote.netCents.rounded())])
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             banner = Banner(text: (json?["message"] as? String) ?? String(localized: "Your payout is on its way."), kind: .success)
         } catch {
-            banner = Banner(text: error.localizedDescription, kind: .problem)
+            refusal = error.localizedDescription
         }
         await loadPayouts()
+        // Said once: when the Payouts screen now shows the same reason, no banner repeats it.
+        if let refusal, instantQuote?.reason != refusal {
+            banner = Banner(text: refusal, kind: .problem)
+        }
         await refresh()
     }
 

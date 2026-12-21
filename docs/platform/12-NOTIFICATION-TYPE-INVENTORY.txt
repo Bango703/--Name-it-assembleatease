@@ -89,6 +89,7 @@ identity_failed_owner
 identity_resume_link_reissued
 identity_verified_applicant
 identity_verified_owner
+instant_payout_paused_owner
 job_accepted
 job_dropped
 market_demand

@@ -979,13 +979,17 @@ struct ConnectStatus: Decodable {
     }
 }
 
-/// An instant payout offer, priced by the server. Shown only when Stripe says it can be sent.
+/// An instant payout offer, priced by the server from Stripe's own figures.
+/// Offered only when the server says Stripe will send it; otherwise the
+/// server's reason, when it says the Easer should see one.
 struct InstantQuote: Decodable {
     let available: Bool
     let grossCents: Double
     let feePct: Double
     let feeCents: Double
     let netCents: Double
+    /// The server's sentence in place of the offer, or nil when there is nothing to say.
+    let reason: String?
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
         available = (c.bool("instantAvailable") ?? false) && (c.bool("eligible") ?? false)
@@ -993,6 +997,7 @@ struct InstantQuote: Decodable {
         feePct = c.number("feePct") ?? 0
         feeCents = c.number("feeCents") ?? 0
         netCents = c.number("netCents") ?? 0
+        reason = !available && (c.bool("showReason") ?? false) ? c.string("reason") : nil
     }
 }
 
