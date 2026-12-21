@@ -3,6 +3,7 @@ import { logCron } from './_cron-logger.js';
 import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from '../_email.js';
 import { loadAcceptanceTallies, acceptanceWindowStart, acceptanceRateFor } from '../_easer-acceptance.js';
 import { loadConfirmedNoShows } from '../_easer-reliability.js';
+import { meetsTierRating } from '../_reviews-truth.js';
 
 /**
  * GET /api/cron/tier-check — daily 07:00 UTC.
@@ -38,17 +39,19 @@ function tierIndex(t) { const i = TIER_ORDER.indexOf(t); return i === -1 ? 0 : i
 
 // The tier an Easer currently qualifies for. acceptance_rate null (fewer than 3
 // scored offers) fails the reliability bar, so a brand-new Easer stays Starter.
-function deservedTier(p) {
+// The rating bar counts once an Easer has TIER_MIN_REVIEWS counted reviews
+// (meetsTierRating, api/_reviews-truth.js); before that it neither blocks nor
+// earns a tier. Before 2026-12-20 an Easer with no reviews failed 4.5 forever.
+export function deservedTier(p) {
   if (!p.identity_verified) return 'starter';
   const jobs = Number(p.completed_jobs || 0);
-  const rating = Number(p.rating || 0);
   const acc = p.acceptance_rate == null ? -1 : Number(p.acceptance_rate);
   // Reliability floor — you can't hold the top tier if you strand customers, no
   // matter your volume. null completion = no accepted-job failures yet = passes
   // (unlike acceptance, where no data means we can't yet vouch for them).
   const comp = p.completion_rate == null ? 100 : Number(p.completion_rate);
-  if (jobs >= 30 && rating >= 4.8 && acc >= 85 && comp >= 95) return 'elite';
-  if (jobs >= 10 && rating >= 4.5 && acc >= 80 && comp >= 90) return 'professional';
+  if (jobs >= 30 && meetsTierRating(p, 4.8) && acc >= 85 && comp >= 95) return 'elite';
+  if (jobs >= 10 && meetsTierRating(p, 4.5) && acc >= 80 && comp >= 90) return 'professional';
   return 'starter';
 }
 
@@ -306,7 +309,7 @@ export default async function handler(req, res) {
     notificationsSent: 0, notificationsAlreadySent: 0, notificationsQueued: 0, notificationsFailed: 0, notificationMarkerFailures: 0, notifications: [] };
   const { data: easers, error: loadErr } = await sb
     .from('profiles')
-    .select('id, full_name, email, tier, completed_jobs, rating, acceptance_rate, identity_verified, tier_grace_started_at, no_show_count, completion_rate, reliability_alert_count, acceptance_alert_at, coaching_email_at')
+    .select('id, full_name, email, tier, completed_jobs, rating, review_count, acceptance_rate, identity_verified, tier_grace_started_at, no_show_count, completion_rate, reliability_alert_count, acceptance_alert_at, coaching_email_at')
     .eq('role', 'assembler')
     .eq('status', 'active');
 

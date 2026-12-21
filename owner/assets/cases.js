@@ -640,6 +640,7 @@
       contact_form: 'Website contact form',
       booking: 'Booking workflow',
       customer_report: 'Customer report',
+      customer_review: 'Customer review',
       easer_report: 'Easer report',
       stripe: 'Stripe event',
       owner: 'Owner entry',

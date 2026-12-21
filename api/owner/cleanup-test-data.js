@@ -1,5 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
+import { recalcEaserRating } from '../_reviews-truth.js';
 
 const DEFAULT_KEEP_NAMES = ['barry b'];
 const CONFIRM_TOKEN = 'DELETE_TEST_DATA_KEEP_BARRY_B';
@@ -221,33 +222,18 @@ async function recalcAssemblerStats(sb, assemblerId) {
 
   if (bookingErr) return { assemblerId, error: bookingErr.message };
 
-  const bookingIds = (completedBookings || []).map(row => row.id).filter(Boolean);
-  let reviewCount = 0;
-  let rating = 0;
-
-  if (bookingIds.length) {
-    const { data: reviewRows, error: reviewErr } = await sb
-      .from('reviews')
-      .select('rating')
-      .eq('approved', true)
-      .in('booking_id', bookingIds);
-
-    if (reviewErr) return { assemblerId, error: reviewErr.message };
-    reviewCount = (reviewRows || []).length;
-    if (reviewCount) {
-      rating = Number(((reviewRows || []).reduce((sum, row) => sum + Number(row.rating || 0), 0) / reviewCount).toFixed(1));
-    }
-  }
-
+  const completedJobs = (completedBookings || []).map(row => row.id).filter(Boolean).length;
   const { error: updateErr } = await sb
     .from('profiles')
-    .update({
-      completed_jobs: bookingIds.length,
-      review_count: reviewCount,
-      rating,
-    })
+    .update({ completed_jobs: completedJobs })
     .eq('id', assemblerId);
-
   if (updateErr) return { assemblerId, error: updateErr.message };
-  return { assemblerId, completedJobs: bookingIds.length, reviewCount, rating };
+
+  // The rating has one writer and one rule (api/_reviews-truth.js).
+  try {
+    const { rating, reviewCount } = await recalcEaserRating(sb, assemblerId);
+    return { assemblerId, completedJobs, reviewCount, rating };
+  } catch (error) {
+    return { assemblerId, completedJobs, error: error?.message || String(error) };
+  }
 }

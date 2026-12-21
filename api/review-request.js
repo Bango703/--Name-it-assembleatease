@@ -4,12 +4,16 @@ import { issueReviewToken } from './_review-token.js';
 import { buildReviewEmail, completionPhotoUrl } from './_review-email.js';
 import { logActivity } from './booking/_activity.js';
 import { isBlockedSendResult } from './_contact-blocks.js';
+import { reviewAskStatus, REVIEW_ASK_RULES } from './_review-asks.js';
 
 // Owner-triggered manual review request ("Request Review" / "Resend Review Request"
-// in the dashboard). Deliberately OVERRIDES the automatic suppressions: the owner
-// can send even during an open dispute — that's the intended manual escape hatch.
-// Uses the same upgraded email (clickable stars + completion photo + pro name) as
-// the cron, via the shared api/_review-email.js builder.
+// in the dashboard). The owner may send while a case about the job is open (the
+// automatic sender waits), but only after confirming the warning the dashboard
+// shows. Never after the customer reviewed, and never past 3 asks in total,
+// automatic and manual together (api/_review-asks.js). AAE-URF7O9P3XY received
+// six review emails and AAE-JMVJPSQXFJ was one click from an ask in the middle
+// of a complaint before 2026-12-20. Uses the same email (clickable stars +
+// completion photo + pro name) as the cron, via api/_review-email.js.
 // Why a review request did not go out, in the owner's words. One generic line
 // for every cause hid the two that are working as intended (owner, 2026-11-17):
 // a customer who unsubscribed, and a booking marked as a test.
@@ -41,6 +45,7 @@ export default async function handler(req, res) {
   const bookingId = String(payload.bookingId || '').trim();
   const resend = payload.resend === true;
   const ownerAcknowledged = payload.ownerAcknowledged === true;
+  const caseAcknowledged = payload.caseAcknowledged === true;
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
 
   const sb = getSupabase();
@@ -53,6 +58,22 @@ export default async function handler(req, res) {
   if (error || !b) return res.status(404).json({ error: 'Booking not found' });
   if (b.status !== 'completed') return res.status(400).json({ error: 'Booking must be completed before requesting a review' });
   if (!b.customer_email) return res.status(400).json({ error: 'No customer email on this booking' });
+  // Whether this customer may be asked at all: a review already left, the
+  // 3-ask total, and an open case about the job, checked before anything else.
+  const askStatus = await reviewAskStatus(sb, b);
+  if (!askStatus.ok) {
+    return res.status(503).json({ error: `${askStatus.error} No review email was sent.`, code: 'REVIEW_ASK_UNVERIFIED' });
+  }
+  if (!askStatus.canSend) {
+    return res.status(409).json({ error: askStatus.blockedReason, code: askStatus.blockedCode, asks: askStatus.asks, maxAsks: askStatus.maxAsks });
+  }
+  if (askStatus.openCase && !caseAcknowledged) {
+    return res.status(409).json({
+      error: `${askStatus.caseWarning} Confirm in the dashboard to send it anyway.`,
+      code: 'REVIEW_CASE_OPEN',
+      caseRef: askStatus.openCase.caseRef || null,
+    });
+  }
   if (b.review_requested_at && (!resend || !ownerAcknowledged)) {
     return res.status(409).json({
       error: 'A review request was already sent. Confirm the resend from the owner dashboard before sending another email.',
@@ -60,13 +81,13 @@ export default async function handler(req, res) {
     });
   }
 
-  // One durable key per review-request step makes repeated owner clicks join
-  // the existing send instead of creating multiple quiet-hours queue entries.
-  // The key counts every confirmed send, so a third resend is a new email; the
-  // stored count stops at 2 because that is all the automatic sequence reads.
-  const priorCount = Number(b.review_request_count || (b.review_requested_at ? 1 : 0));
-  const sendNumber = priorCount + 1;
-  const nextCount = Math.min(sendNumber, 2);
+  // One durable key per ask makes repeated owner clicks join the existing send
+  // instead of creating multiple quiet-hours queue entries. The ask number is
+  // the count of earlier asks (stored or logged), so each allowed ask is a new
+  // email; the stored count stops at the automatic maximum, which is all the
+  // automatic sequence reads.
+  const sendNumber = askStatus.asks + 1;
+  const nextCount = Math.min(sendNumber, REVIEW_ASK_RULES.MAX_AUTOMATIC);
 
   let reviewToken;
   try {
@@ -96,6 +117,7 @@ export default async function handler(req, res) {
       recipientType: 'customer',
       notificationKey: `review_request_manual:${b.id}:${sendNumber}`,
       reviewRequestStep: nextCount,
+      reviewAskNumber: sendNumber,
     },
   });
 
@@ -140,12 +162,14 @@ export default async function handler(req, res) {
     description: resend
       ? 'Customer review request resent from the owner dashboard.'
       : 'Customer review request sent from the owner dashboard.',
-    metadata: { customerEmail: b.customer_email, sentAt, trackingUpdated: !updateError },
+    metadata: { customerEmail: b.customer_email, sentAt, trackingUpdated: !updateError, ask: sendNumber, openCase: askStatus.openCase?.caseRef || null },
   }).catch(activityError => console.warn('Review request activity log skipped:', activityError?.message || activityError));
 
   return res.status(200).json({
     success: true,
     resent: resend,
+    ask: sendNumber,
+    maxAsks: askStatus.maxAsks,
     trackingUpdated: !updateError,
     warning: updateError ? 'The email was sent, but the booking timestamp could not be updated.' : null,
   });

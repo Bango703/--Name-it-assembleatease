@@ -29,6 +29,56 @@ export async function issueReviewReward(sb, booking) {
   return { code, expiresAt: expiresAt.toISOString() };
 }
 
+// Said wherever a customer sees a pro's rating (tracking page, app): the
+// rating includes reviews that earned a thank-you code, so the code is disclosed.
+export const REVIEW_INCENTIVE_DISCLOSURE = 'Customers who leave a review get a $10 credit, whatever their rating.';
+
+// The thank-you terms in one line, for the email, the review page and the app.
+export function reviewRewardTerms(expiresAt) {
+  const at = expiresAt ? new Date(expiresAt) : null;
+  const expiry = at && !Number.isNaN(at.getTime())
+    ? at.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'America/Chicago' })
+    : '';
+  return `$10 off a future booking of $100 or more. One use, with the same email address.${expiry ? ` Expires ${expiry}.` : ' Expires in 1 year.'}`;
+}
+
+/**
+ * The booking's one reward code: the existing code when the booking already has
+ * one, otherwise a new one. Runs AFTER the review is saved (api/review.js), so a
+ * failure here can never stop a review; the daily heal
+ * (api/_review-reward-email.js healReviewRewards) issues any code still missing.
+ *
+ * booking_id is UNIQUE (migration 117). Before 2026-12-20 the code was issued
+ * BEFORE the review insert, so an insert failure or a timeout in between left
+ * an orphan code and every later attempt failed on the unique key: the
+ * customer could never review again. Reusing the existing code closes that.
+ */
+export async function ensureReviewReward(sb, booking, { attempts = 3, waitMs = 150 } = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const existing = await findReviewReward(sb, booking.id);
+      if (existing) return { ...existing, reused: true };
+      const issued = await issueReviewReward(sb, booking);
+      return { ...issued, status: 'issued', reused: false };
+    } catch (error) {
+      lastError = error;
+      // A unique-key race means another request issued it: read it next turn.
+      if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, waitMs * attempt));
+    }
+  }
+  throw lastError || new Error('Review reward could not be issued');
+}
+
+export async function findReviewReward(sb, bookingId) {
+  const { data, error } = await sb.from('review_reward_codes')
+    .select('code, expires_at, status')
+    .eq('booking_id', bookingId)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? { code: data.code, expiresAt: data.expires_at, status: data.status } : null;
+}
+
 export async function reserveReviewReward(sb, { code, email, bookingId }) {
   const { data, error } = await sb.rpc('reserve_review_reward_v1', {
     p_code: String(code || '').trim().toUpperCase(),

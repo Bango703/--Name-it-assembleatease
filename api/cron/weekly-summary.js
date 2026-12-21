@@ -1,5 +1,6 @@
 ﻿import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail } from '../_email.js';
+import { runLoggedCron } from './_cron-logger.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -9,6 +10,11 @@ const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
  * Schedule: 0 14 * * 1  (9 AM CT = 14:00 UTC)
  */
 export default async function handler(req, res) {
+  // Recorded in cron_log, so cron health sees a week the summary failed.
+  return runLoggedCron('weekly-summary', req, res, sendWeeklySummary);
+}
+
+async function sendWeeklySummary(req, res) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret || req.headers.authorization !== 'Bearer ' + cronSecret) {
     return res.status(401).json({ error: 'Unauthorized' });
@@ -76,12 +82,15 @@ export default async function handler(req, res) {
       recentBookings: (newBookings || []).slice(0, 10),
     });
 
-    await sendEmail({
+    const mail = await sendEmail({
       to: ownerEmail(),
       subject: `Weekly Revenue Summary — ${weekLabel}`,
       html,
       meta: { notificationType: 'weekly_summary', recipientType: 'owner' },
     });
+    if (!mail?.ok) {
+      return res.status(502).json({ error: `Weekly summary email was not sent: ${mail?.error || mail?.reason || 'no reason returned'}` });
+    }
 
     return res.status(200).json({ sent: true, week: weekLabel });
   } catch (err) {

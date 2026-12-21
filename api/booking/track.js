@@ -26,6 +26,7 @@ import { easerMissedVisit } from './_easer-no-show.js';
 import { paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
 import { privateLineConfig, privateLineOpen } from '../_private-line.js';
 import { BOOKING_WINDOW_DAYS } from './_booking-window.js';
+import { findReviewReward, reviewRewardTerms, REVIEW_INCENTIVE_DISCLOSURE } from '../_review-rewards.js';
 
 /**
  * POST /api/booking/track
@@ -246,6 +247,8 @@ export default async function handler(req, res) {
     pro_verified: proVerified,
     pro_photo: proPhoto,
     pro_rating: proRating,
+    // One line under any rating shown to a customer (FTC: incentives disclosed).
+    pro_rating_note: proRating ? REVIEW_INCENTIVE_DISCLOSURE : null,
     pro_jobs: proJobs,
     pro_tier: proTier,
     completion_photo_url: completionPhotoUrl,
@@ -283,13 +286,26 @@ export default async function handler(req, res) {
       .map(row => ({ id: row.id, description: row.description, subtotal_cents: row.subtotal_cents, tax_cents: row.tax_cents, total_cents: row.total_cents }));
   }
 
-  // A finished job can be rated once (api/review.js); the app shows the stars or the rating given.
+  // A finished job can be rated once (api/review.js); the app shows the stars
+  // or the rating given, and after a rating the thank-you code and its terms.
   if (booking.status === BOOKING_STATUS.COMPLETED) {
     const { data: review, error: reviewError } = await sb.from('reviews')
       .select('rating').eq('booking_id', booking.id).maybeSingle();
     safe.review = reviewError
       ? { can_review: false, rating: null }
       : { can_review: !review, rating: review?.rating ?? null };
+    if (review && !reviewError) {
+      try {
+        const reward = await findReviewReward(sb, booking.id);
+        // A used code is not shown again as something to spend.
+        if (reward?.code && reward.status !== 'redeemed') {
+          safe.review.reward_code = reward.code;
+          safe.review.reward_terms = reviewRewardTerms(reward.expiresAt);
+        }
+      } catch (rewardLookupError) {
+        console.error('[track] review reward lookup failed:', rewardLookupError?.message || rewardLookupError);
+      }
+    }
   } else {
     safe.review = { can_review: false, rating: null };
   }

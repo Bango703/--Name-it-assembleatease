@@ -981,7 +981,18 @@ function renderBooking(b) {
       var parts = [];
       if (b.pro_rating) parts.push('Rated ' + Number(b.pro_rating).toFixed(1) + ' / 5');
       if (b.pro_jobs && b.pro_jobs > 0) parts.push(b.pro_jobs + ' job' + (b.pro_jobs === 1 ? '' : 's') + ' completed');
-      if (parts.length) { metaEl.textContent = parts.join('  ·  '); metaEl.style.display = ''; }
+      if (parts.length) {
+        metaEl.textContent = parts.join('  ·  ');
+        // The server's one-line disclosure under any rating it shows.
+        if (b.pro_rating && b.pro_rating_note) {
+          var ratingNote = document.createElement('span');
+          ratingNote.id = 'bProRatingNote';
+          ratingNote.textContent = b.pro_rating_note;
+          ratingNote.style.cssText = 'display:block;margin-top:2px;font-size:0.72rem;opacity:0.8';
+          metaEl.appendChild(ratingNote);
+        }
+        metaEl.style.display = '';
+      }
       else { metaEl.style.display = 'none'; }
       // Private line: shown only when the server says calling is open for this booking.
       var proCall = document.getElementById('bProCall');

@@ -1427,7 +1427,7 @@ async function runIntelligence() {
     var urgent = (alerts.stalePendingCount||0) + (alerts.missedJobsCount||0) + (alerts.ownerManualNeedsAssignmentCount||0);
     document.getElementById('intel-urgent').textContent = urgent || 'Clear';
     document.getElementById('intel-velocity').textContent = pd.growth ? pd.growth.velocityTrendPct : '—';
-    document.getElementById('intel-needs-review').textContent = alerts.needsReviewCount || 0;
+    document.getElementById('intel-needs-review').textContent = ((pd.reviews || {}).requestsDue || []).length;
     document.getElementById('intel-payouts').textContent = '$' + (alerts.payablePayoutsDollars || '0.00');
 
     // Alert cards
@@ -1436,11 +1436,20 @@ async function runIntelligence() {
     if (alerts.stalePendingCount > 0) alertItems.push({ level:'red', msg: alerts.stalePendingCount + ' pending booking(s) unactioned for 2+ hours: ' + alerts.stalePendingRefs });
     if (alerts.missedJobsCount > 0) alertItems.push({ level:'red', msg: alerts.missedJobsCount + ' confirmed job(s) date has passed — not marked complete: ' + alerts.missedJobRefs });
     if (alerts.ownerManualNeedsAssignmentCount > 0) alertItems.push({ level:'red', msg: alerts.ownerManualNeedsAssignmentCount + ' owner-created job(s) still need an Easer: ' + alerts.ownerManualNeedsAssignmentRefs });
-    if (alerts.needsReviewCount > 0) alertItems.push({ level:'amber', msg: alerts.needsReviewCount + ' completed job(s) haven\'t had a review request sent yet.' });
+    // Review requests: the server ships the rows (api/_review-asks.js, the
+    // automatic sender's own rule); the count above is their length and each
+    // row opens its booking.
+    var reviewInfo = pd.reviews || {};
+    var dueRows = reviewInfo.requestsDue || [];
+    var heldRows = reviewInfo.requestsHeld || [];
+    var notSentRows = reviewInfo.requestsNotSent || [];
+    if (dueRows.length) alertItems.push({ level:'amber', msg: dueRows.length + ' review request' + (dueRows.length === 1 ? '' : 's') + ' due. The automatic sender sends ' + (dueRows.length === 1 ? 'it' : 'them') + ' on its next run.', rows: dueRows });
+    if (heldRows.length) alertItems.push({ level:'amber', msg: heldRows.length + ' review request' + (heldRows.length === 1 ? ' is' : 's are') + ' held until the open case closes.', rows: heldRows });
+    if (notSentRows.length) alertItems.push({ level:'amber', msg: notSentRows.length + ' review request' + (notSentRows.length === 1 ? ' was' : 's were') + ' not sent and will not be sent automatically: ' + notSentRows.map(function (row) { return (row.ref || 'Booking') + ' (' + String(row.reason || 'reason unknown').replace(/\.+$/, '') + ')'; }).join(', ') + '. Open the booking and use Request Review.', rows: notSentRows });
     if (parseFloat(alerts.payablePayoutsDollars) > 0) alertItems.push({ level:'amber', msg: 'Manual Easer payout action required: $' + alerts.payablePayoutsDollars + '.' });
     if (parseFloat(alerts.connectPendingPayoutsDollars) > 0) alertItems.push({ level:'amber', msg: '$' + alerts.connectPendingPayoutsDollars + ' is pending automatic Stripe transfer. No manual payout action is required.' });
     if (parseFloat(alerts.heldPayoutsDollars) > 0) alertItems.push({ level:'amber', msg: '$' + alerts.heldPayoutsDollars + ' in Easer earnings is on hold and requires review.' });
-    if (pd.reviews && pd.reviews.lowRatingCount > 0) alertItems.push({ level:'red', msg: pd.reviews.lowRatingCount + ' review(s) rated 2 stars or below — check and respond.' });
+    if (pd.reviews && pd.reviews.lowRatingCount > 0) alertItems.push({ level:'red', msg: pd.reviews.lowRatingCount + ' review(s) rated 2 stars or below: ' + (pd.reviews.lowRatingRefs || '') + '.' });
 
     if (!alertItems.length) {
       alertList.innerHTML = '<div class="c-note c-note--ok" style="border:1px solid var(--c-line);border-radius:8px">No alerts found in this intelligence check. Review Live Ops for operational health.</div>';
@@ -1448,7 +1457,10 @@ async function runIntelligence() {
       var colors = { red:'#ef4444', amber:'#f59e0b' };
       alertList.innerHTML = alertItems.map(function(a) {
         var safeLevel = a.level === 'red' ? 'red' : 'amber';
-        return '<div class="c-note ' + (safeLevel === 'red' ? 'c-note--bad' : 'c-note--warn') + '" style="border:1px solid var(--c-line);border-radius:8px">' + intelEsc(a.msg) + '</div>';
+        var rowButtons = (a.rows || []).filter(function (row) { return /^[0-9a-f-]{36}$/i.test(String(row.bookingId || '')); }).map(function (row) {
+          return '<button type="button" class="btn c-sm" style="margin:6px 6px 0 0" onclick="opsAction(\'review_timeline\',\'' + row.bookingId + '\')">' + intelEsc(row.ref || 'Booking') + (row.caseRef ? ' &middot; case ' + intelEsc(row.caseRef) : '') + '</button>';
+        }).join('');
+        return '<div class="c-note ' + (safeLevel === 'red' ? 'c-note--bad' : 'c-note--warn') + '" style="border:1px solid var(--c-line);border-radius:8px">' + intelEsc(a.msg) + (rowButtons ? '<div>' + rowButtons + '</div>' : '') + '</div>';
       }).join('');
     }
 
@@ -5699,12 +5711,24 @@ window.intelQuick = intelQuick;
   // Money-neutral post-completion customer actions — IDENTICAL for online and owner-
   // manual bookings, so a completed job always offers Review + Rebook regardless of lane.
   // (Neither touches payment/payout; both no-op safely when there's no customer email.)
-  function addCompletedCustomerActions(b, btns) {
+  function addCompletedCustomerActions(b, btns, notices) {
     if (!b.customer_email) return;
-    if (b.review_requested_at) {
+    // Whether a review may be asked for is the server's verdict
+    // (api/_review-asks.js via api/booking/list.js _review_ask): never after a
+    // review, never past 3 asks in total; an open case is shown, then confirmed.
+    var ask = b._review_ask || null;
+    if (ask && ask.canSend === false) {
+      if (notices) notices.push('<div style="flex-basis:100%;font-size:0.74rem;color:var(--muted)"><strong>Review request:</strong> ' + esc(ask.blockedReason || 'No more review requests can be sent.') + '</div>');
+    } else if (b.review_requested_at) {
       btns.push('<button class="btn" data-action="request-review" data-id="' + b.id + '">Resend Review Request</button>');
     } else {
       btns.push('<button class="btn btn-teal" data-action="request-review" data-id="' + b.id + '">Request Review</button>');
+    }
+    if (ask && ask.canSend !== false && ask.caseWarning && notices) {
+      notices.push('<div style="flex-basis:100%;font-size:0.74rem;color:#9a3412"><strong>Review request:</strong> ' + esc(ask.caseWarning) + '</div>');
+    }
+    if (ask && ask.unknown && notices) {
+      notices.push('<div style="flex-basis:100%;font-size:0.74rem;color:var(--muted)">Earlier review requests could not be checked. Sending re-checks them first.</div>');
     }
     btns.push('<button class="btn" onclick="rebookCustomer(\'' + jsAttr(b.customer_email) + '\',\'' + jsAttr(b.customer_name || '') + '\',\'' + jsAttr(b.customer_phone || '') + '\')">Email to Rebook</button>');
   }
@@ -5954,7 +5978,7 @@ window.intelQuick = intelQuick;
       }
       // Same money-neutral post-completion actions as an online completed booking, so
       // offline jobs can also request a review and rebook the customer.
-      if (b.status === 'completed') addCompletedCustomerActions(b, btns);
+      if (b.status === 'completed') addCompletedCustomerActions(b, btns, notices);
       pushTestBookingToggle(b, notices, btns);
       renderOwnerActionCollection(notices, btns);
       return;
@@ -6139,7 +6163,7 @@ window.intelQuick = intelQuick;
         notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Damage payout hold:</strong> review the saved damage evidence and document the outcome before any Easer payout. Resolving this review does not send money or change earnings.</div>');
         btns.push('<button class="btn btn-amber" data-action="damage-review" data-id="' + b.id + '">Resolve Damage Review</button>');
       }
-      addCompletedCustomerActions(b, btns);
+      addCompletedCustomerActions(b, btns, notices);
       if (b.assembler_id && !b.evidence_requested_at) {
         btns.push('<button class="btn btn-amber" data-action="request-evidence" data-id="' + b.id + '">Request Evidence</button>');
       } else if (b.evidence_requested_at) {
@@ -6484,7 +6508,9 @@ window.intelQuick = intelQuick;
         });
         var markBody = await markResp.json().catch(function(){ return {}; });
         if (!markResp.ok) { toast(markBody.error || 'The booking could not be updated.', 'error'); return; }
-        toast(markingTest ? 'Marked as a test booking. It no longer counts in your figures.' : 'Back in the business. It counts again.', 'success');
+        // The server recalculates the Easer's rating with the flag and says
+        // what it is now, or why it could not (api/owner/mark-test-booking.js).
+        toast((markingTest ? 'Marked as a test booking. It no longer counts in your figures.' : 'Back in the business. It counts again.') + (markBody.ratingNote ? ' ' + markBody.ratingNote : ''), markBody.ratingError ? 'error' : 'success');
         await loadBookings(true);
         await window.openPayoutBooking(id, 'booking');
       } catch (e) {
@@ -6768,10 +6794,13 @@ window.intelQuick = intelQuick;
       }
       var isReviewResend = !!reviewBooking.review_requested_at;
       var reviewRecipient = reviewBooking.customer_name || reviewBooking.customer_email;
+      var reviewAsk = reviewBooking._review_ask || {};
       if (!confirm(
-        (isReviewResend ? 'Resend' : 'Send') + ' the review request to '
+        (reviewAsk.caseWarning ? reviewAsk.caseWarning + '\n\n' : '')
+          + (isReviewResend ? 'Resend' : 'Send') + ' the review request to '
           + reviewRecipient + ' at ' + reviewBooking.customer_email + '?'
           + (isReviewResend ? ' This sends another email.' : '')
+          + (Number.isFinite(reviewAsk.asks) && reviewAsk.maxAsks ? ' This is ask ' + (reviewAsk.asks + 1) + ' of ' + reviewAsk.maxAsks + '.' : '')
       )) return;
       btn.disabled = true;
       var originalReviewText = btn.textContent;
@@ -6784,10 +6813,24 @@ window.intelQuick = intelQuick;
             bookingId: id,
             resend: isReviewResend,
             ownerAcknowledged: true,
+            // The confirm above showed any open-case warning the list carried.
+            caseAcknowledged: Boolean(reviewAsk.caseWarning),
           }),
         });
         var reviewData = await reviewRes.json().catch(function(){ return {}; });
-        if (!reviewRes.ok || reviewData.error) throw new Error(reviewData.error || 'Review request could not be sent');
+        if (reviewRes.status === 409 && reviewData.code === 'REVIEW_CASE_OPEN') {
+          // A case opened after the list loaded: show it and ask again.
+          if (confirm(reviewData.error)) {
+            reviewRes = await fetch('/api/review-request', { method: 'POST', headers: headers(), body: JSON.stringify({ bookingId: id, resend: isReviewResend, ownerAcknowledged: true, caseAcknowledged: true }) });
+            reviewData = await reviewRes.json().catch(function(){ return {}; });
+          } else {
+            return;
+          }
+        }
+        if (!reviewRes.ok || reviewData.error) {
+          if (reviewRes.status === 409 && ['REVIEW_EXISTS', 'REVIEW_ASK_LIMIT'].includes(reviewData.code)) await loadBookings();
+          throw new Error(reviewData.error || 'Review request could not be sent');
+        }
         if (reviewData.deferred) {
           var sendAt = reviewData.nextAttemptAt
             ? new Date(reviewData.nextAttemptAt).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' })
@@ -9952,7 +9995,7 @@ window.intelQuick = intelQuick;
       { key: 'all', id: 'rev-total', tone: 'brand', icon: 'star', value: counts.all, label: 'Reviews', sub: 'From finished jobs', active: reviewsTab === 'all' },
       { key: 'avg', id: 'rev-avg', tone: 'ok', icon: 'chart', value: sum.average != null ? Number(sum.average).toFixed(1) + ' / 5' : '\u2014', label: 'Average rating', sub: 'Across counted reviews', open: false },
       { key: 'five', id: 'rev-five', tone: 'ok', icon: 'check', value: counts.five, label: '5-star', sub: 'Top rating', active: reviewsTab === 'five' },
-      { key: 'hidden', id: 'rev-pending', tone: counts.hidden ? 'warn' : 'info', icon: 'eyeOff', value: counts.hidden, label: 'Hidden', sub: 'Not shown on the site', active: reviewsTab === 'hidden' },
+      { key: 'hidden', id: 'rev-pending', tone: counts.hidden ? 'warn' : 'info', icon: 'eyeOff', value: counts.hidden, label: 'Hidden', sub: 'Left out of the Easer\'s rating', active: reviewsTab === 'hidden' },
     ]);
     document.getElementById('reviews-tabs').innerHTML = window.OwnerFrame.tabs(REVIEW_TABS.filter(function (t) {
       return t.key !== 'test' || counts.test > 0 || reviewsTab === 'test';
@@ -9972,7 +10015,7 @@ window.intelQuick = intelQuick;
         + '<div class="v2-item-side">'
         + (r.is_test ? '<span class="c-tag" style="margin:0">Test booking, not counted</span>' : '')
         + cPill(r.approved ? 'ok' : 'warn', r.approved ? 'Visible' : 'Hidden')
-        + '<button onclick="toggleReview(\''+r.id+'\','+(r.approved ? 'false' : 'true')+')" class="btn c-sm">'+(r.approved ? 'Hide' : 'Show')+'</button>'
+        + '<button onclick="toggleReview(\''+r.id+'\','+(r.approved ? 'false' : 'true')+')" class="btn c-sm" title="'+(r.approved ? 'Takes it out of the Easer\'s reviews and rating' : 'Puts it back in the Easer\'s reviews and rating')+'">'+(r.approved ? 'Hide' : 'Show')+'</button>'
         + '</div></div>';
     }).join('');
   }
@@ -9986,11 +10029,13 @@ window.intelQuick = intelQuick;
     try {
       var r = await fetch('/api/owner/reviews', { method:'PATCH', headers:headers(), body:JSON.stringify({id:id,approved:approved}) });
       var d = await r.json();
-      if(d.error){toast(d.error,'error');return;}
+      if(!r.ok || d.error){toast(d.error || 'Failed to update review','error');return;}
+      // Only the server's confirmed answer changes the row; its message says
+      // what Hide or Show did to the Easer's rating (api/owner/reviews.js).
       var rev = allReviews.find(function(x){return x.id===id;});
-      if(rev) rev.approved = approved;
+      if(rev) rev.approved = d.approved === true;
       renderReviews();
-      toast(approved ? 'Review now visible on site' : 'Review hidden from site', 'success');
+      toast(d.message || (d.approved ? 'Review shown.' : 'Review hidden.'), /could not be recalculated/.test(d.message || '') ? 'error' : 'success');
     } catch { toast('Failed to update review','error'); }
   };
   // ─── CUSTOMERS VIEW ───
