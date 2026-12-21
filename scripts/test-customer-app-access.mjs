@@ -88,7 +88,10 @@ const req = (jwt) => ({ headers: jwt ? { authorization: 'Bearer ' + jwt } : {} }
   assert.match(list, /pro_first_name: b\.assembler_accepted_at && b\.assembler_name \? String\(b\.assembler_name\)\.split\(' '\)\[0\] : null/);
   assert.doesNotMatch(list, /assembler_name: assemblerMap/, 'no full name before acceptance');
   assert.doesNotMatch(list, /\.\.\.b,/, 'the list returns named fields, not the whole row');
-  assert.match(read('api/booking/track.js'), /const customerStatus = customerStatusLabel\(booking\);/, 'the booking page and the list share the words');
+  // Both pass the same quote-turn context (api/booking/_quote-turn.js), so an
+  // unpriced quote reads the same in the list and on the booking page.
+  assert.match(read('api/booking/track.js'), /const customerStatus = customerStatusLabel\(booking, \(await quoteStatusContexts\(sb, \[booking\]\)\)\.get\(booking\.id\)\);/, 'the booking page and the list share the words');
+  assert.match(list, /const status = customerStatusLabel\(b, quoteContexts\.get\(b\.id\)\);/, 'the list passes the same context');
   assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1' }).label, 'Booked');
   assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1', assembler_accepted_at: 'x', assembler_name: 'Pat Doe', date: '2026-10-20', time: '10:00 AM - 12:00 PM' }).label, 'Pat is confirmed for your job');
   assert.equal(customerStatusLabel({ status: 'confirmed', assembler_id: 'e1', assembler_accepted_at: 'x', assembler_name: 'Pat Doe', date: '2026-10-20', time: '10:00 AM - 12:00 PM' }).detail, 'Arriving Tue, Oct 20, between 10:00 AM and 12:00 PM.', 'the whole booked window, never only its start');

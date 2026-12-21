@@ -180,19 +180,22 @@ test('Live Ops: five cards, each the length of a list on the page; Need an Easer
   await expect(page.locator('#ops-active tbody tr')).toHaveCount(2);
   await expect(page.locator('#ops-today tbody tr')).toHaveCount(1);
   // Bookings needing action: tabs with counts; All is every group together.
+  // A quote waiting for its price (quoteNeedsPricing) is on the Leads board,
+  // not in these tabs (tests/e2e/owner-lead-queue.spec.mjs).
   const tab = key => page.locator(`#ops-action-tabs [data-ops-tab="${key}"] .tab-count`);
-  await expect(tab('all')).toHaveText('5');
+  await expect(tab('all')).toHaveText('4');
   await expect(tab('easer')).toHaveText('2');
   await expect(tab('offers')).toHaveText('1');
-  await expect(tab('payment')).toHaveText('2');
+  await expect(tab('payment')).toHaveText('1');
   await expect(tab('recon')).toHaveText('0');
-  await expect(page.locator('#ops-unassigned tbody tr')).toHaveCount(5);
+  await expect(page.locator('#ops-unassigned tbody tr')).toHaveCount(4);
+  await expect(page.locator('#ops-unassigned')).not.toContainText('AAE-L7');
   await shot(page, 'liveops');
   await page.click('#ops-summary [data-kpi="easer"]');
   await expect(page.locator('#ops-action-tabs .tab.active')).toHaveAttribute('data-ops-tab', 'easer');
   await expect(page.locator('#ops-unassigned tbody tr')).toHaveCount(2);
   await page.click('#ops-action-tabs [data-ops-tab="payment"]');
-  await expect(page.locator('#ops-unassigned tbody tr')).toHaveCount(2);
+  await expect(page.locator('#ops-unassigned tbody tr')).toHaveCount(1);
 });
 
 test('Today: cards and tabs are the same filters, and the rows match', async ({ page }) => {

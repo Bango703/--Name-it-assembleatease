@@ -14,6 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { isOpenCustomQuote, quoteSlotStillOpen, normalizeQuoteSlot } from '../api/booking/_quote-state.js';
 import { isStranded, strandedReason } from '../api/_stranded-bookings-core.js';
 import { classifyOpsIssue } from '../api/cron/ops-alert.js';
+import { computeLeadQueue, leadAlarmDue } from '../api/_lead-queue.js';
 import { buildApprovalPage } from '../api/owner/quote-approve.js';
 
 const read = rel => readFile(new URL(`../${rel}`, import.meta.url), 'utf8').then(s => s.replace(/\r\n/g, '\n'));
@@ -58,9 +59,21 @@ const quoteSent = { ...tyler, payment_status: 'quote_pending_approval', quote_am
 {
   const at8 = Date.parse('2026-10-28T13:00:00Z'); // 8:00 AM CDT, the first false alert
   assert.equal(classifyOpsIssue(tyler, { now: at8 }), null, 'six minutes old: nothing yet, and never "no Pro assigned"');
-  const later = classifyOpsIssue(tyler, { now: Date.parse('2026-10-28T14:00:00Z') });
-  assert.equal(later.sev, 'HIGH');
-  assert.equal(later.label, 'Quote request waiting for your price — customer asked for 2026-10-28 2:00 PM – 4:00 PM');
+  // Waiting for the owner's price is a request owed a reply. The lead ladder
+  // (api/_lead-queue.js) pages it from the same 60-minute mark, so the booking
+  // scan stays quiet and the owner is never emailed about it twice.
+  const at9 = Date.parse('2026-10-28T14:00:00Z');
+  assert.equal(classifyOpsIssue(tyler, { now: at9 }), null, 'the booking scan leaves an unpriced quote to the lead ladder');
+  const ladder = at => {
+    const queue = computeLeadQueue({ now: at, bookings: [{ ...tyler, id: 'tyler-quote' }] });
+    assert.equal(queue.paging.length, 1, 'an unpriced quote is a request owed a reply');
+    return leadAlarmDue(queue.paging[0], [], at);
+  };
+  assert.equal(ladder(at8), null, 'six minutes old: no page yet');
+  const later = ladder(at9);
+  assert.equal(later.severity, 'HIGH');
+  assert.equal(later.stage, 'waiting');
+  assert.equal(later.label, 'Quote request waiting for your price — customer asked for 2026-10-28 2:00 PM – 4:00 PM. Reply due by 6:00 PM today');
   assert.equal(classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T17:00:00Z') }), null,
     'a sent quote whose time is still open is the customer\'s move');
   const passed = classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T19:30:00Z') });

@@ -176,7 +176,7 @@ function releaseNowTiming(funding) {
     // A top-up is only made while the floor keeps it in Stripe.
     if (funding.floorActive && funding.topup === 'auto') return `${has} We move the rest from your bank automatically, and the Easer is paid when it arrives.`;
     if (funding.floorActive && funding.topup === 'retry_later') return `${has} Stripe refused the last bank transfer.${funding.topupNext ? ` ${funding.topupNext}` : ''}`;
-    if (funding.floorActive && ['try_again', 'covered', 'unchecked', 'in_flight', 'held', 'not_ready'].includes(funding.topup) && funding.topupNext) return `${has} ${funding.topupNext}`;
+    if (funding.floorActive && ['try_again', 'covered', 'unchecked', 'in_flight', 'held', 'not_ready', 'bank'].includes(funding.topup) && funding.topupNext) return `${has} ${funding.topupNext}`;
     if (funding.floorActive && funding.topup === 'needs_ok') return `${has} Moving the rest from your bank needs your OK in Live Ops.${funding.topupNext ? ` ${funding.topupNext}` : ''}`;
     if (funding.floorActive && funding.topup === 'none') return has;
     if (funding.floorActive) return `${has} Your Stripe deposits to the bank wait until it is covered, then the Easer is paid automatically.`;

@@ -13,6 +13,10 @@ import { formatAppointmentDate } from './booking/_appt-date.js';
 import { loadLossCauses, loadEaserLostJobs } from './booking/_loss-cause.js';
 import { loadEaserStrikeSummary, reliabilityWindowStartIso } from './_easer-reliability.js';
 import { operationCaseTypeLabel, operationCaseOwnerStatusLabel } from './_operation-cases.js';
+// The household rule has one owner (api/_lead-queue.js). Owner, 2026-12-19: a
+// Fischer request read "no bookings" nine times while the same household had
+// booked it under another name and email.
+import { householdLeadFromCase, householdLinks, loadHouseholdCandidates, exactEmailKey, exactPhoneKey, HOUSEHOLD_BEFORE_DAYS, HOUSEHOLD_WINDOW_DAYS } from './_lead-queue.js';
 
 const MAX_RESULT_CHARS = 6000;
 const NOISE_EVENTS = /email|notification|sms|push|reminder|viewed|tracking|ops_alert|terms|nudge|relay_sent|escalated/i;
@@ -108,8 +112,69 @@ export async function runResearchTool(sb, name, input = {}, seen = newSeen()) {
   }
 }
 
-export function newSeen() {
-  return { bookings: new Map(), cases: new Map() };
+export function newSeen({ focusCase = null } = {}) {
+  // households: case id -> householdBookingsForCase result, read once per run.
+  // focusCase: the case under review, so find_person also checks its household.
+  return { bookings: new Map(), cases: new Map(), households: new Map(), focusCase };
+}
+
+const DAY_MS = 86400000;
+
+/**
+ * Bookings linked to an unlinked case by the household rule
+ * (api/_lead-queue.js householdLinks, the same links the Leads board shows),
+ * best first, at most three. Never throws. Returns
+ *   { matches: [{ ref, status, created, strength, summary, evidence, items, matched_words }], unavailable: [reason] }
+ * strength 'exact': the same email or phone and the same kind of job. 'hint':
+ * any other link (the family name, the same place and items). An unavailable
+ * read means unknown, never none. Every match is for the owner to confirm;
+ * nothing here closes a case.
+ */
+export async function householdBookingsForCase(sb, operationCase, { seen = null, loadItems } = {}) {
+  const c = operationCase || {};
+  if (!c.id || c.booking_id) return { matches: [], unavailable: [] };
+  if (seen?.households?.has(c.id)) return seen.households.get(c.id);
+  let result;
+  const received = Date.parse(c.created_at || '');
+  if (!Number.isFinite(received)) {
+    result = { matches: [], unavailable: ['The case has no opening time.'] };
+  } else {
+    const ctx = { unavailable: [] };
+    try {
+      const candidates = await loadHouseholdCandidates(sb, new Date(received - HOUSEHOLD_BEFORE_DAYS * DAY_MS).toISOString(), ctx, {
+        untilIso: new Date(received + HOUSEHOLD_WINDOW_DAYS * DAY_MS).toISOString(),
+        ...(loadItems ? { loadItems } : {}),
+      });
+      const found = householdLinks(householdLeadFromCase(c), candidates).slice(0, 3);
+      result = {
+        matches: found.map((m) => ({
+          ref: m.booking.ref,
+          status: m.booking.status,
+          created: day(m.booking.createdAt),
+          strength: m.strength,
+          summary: m.summary,
+          evidence: clip(m.evidence, 300),
+          items: (m.booking.items || []).slice(0, 4).map((i) => clip(i, 60)),
+          matched_words: (m.matchedWords || []).slice(0, 6),
+        })),
+        unavailable: ctx.unavailable.map((u) => clip(`${u.source}: ${u.reason}`, 200)),
+      };
+    } catch (error) {
+      result = { matches: [], unavailable: [clip(error?.message || error, 200)] };
+    }
+  }
+  seen?.households?.set(c.id, result);
+  return result;
+}
+
+/** The household lines a tool result carries for an unlinked case. */
+function householdFields(household) {
+  if (!household) return {};
+  const fields = { possible_household_bookings: household.matches };
+  if (household.unavailable.length) {
+    fields.household_check = `Could not be completed (${household.unavailable.join('; ')}). Treat a household booking as unknown, not as none.`;
+  }
+  return fields;
 }
 
 function bookingSummary(booking, loss) {
@@ -163,13 +228,22 @@ async function findPerson(sb, rawQuery, seen) {
   else easersQuery = easersQuery.ilike('full_name', `%${name}%`);
   const { data: easers } = await easersQuery;
 
+  const focus = seen?.focusCase && !seen.focusCase.booking_id ? seen.focusCase : null;
+  const household = focus ? await householdBookingsForCase(sb, focus, { seen }) : null;
+  const householdCount = household?.matches.length || 0;
+
   return {
     searched_by: phone ? 'phone' : email ? 'email' : 'name',
     bookings: (bookings || []).map((b) => bookingSummary(b, losses.get(b.id))),
     price_requests: (requests || []).map((r) => ({ ref: r.request_ref, status: r.status, service: clip(r.requested_service, 60), city: r.city, created: day(r.created_at), became_booking: Boolean(r.converted_booking_id) })),
     support_cases: (cases || []).map((c) => ({ ref: c.case_ref, type: operationCaseTypeLabel(c.case_type), status: operationCaseOwnerStatusLabel(c.status), subject: clip(c.subject, 80), created: day(c.created_at) })),
     easer_accounts: (easers || []).map((e) => ({ id: e.id, name: e.full_name, status: e.status, application: e.application_status, city: e.city })),
-    note: (bookings || []).length ? undefined : 'No bookings found for this search. Try the other details you have before concluding they have none.',
+    ...(focus ? householdFields(household) : {}),
+    note: (bookings || []).length
+      ? undefined
+      : householdCount
+        ? `No bookings under this ${phone ? 'phone' : email ? 'email' : 'name'}, but ${householdCount === 1 ? 'a booking' : `${householdCount} bookings`} that may be the same household's ${householdCount === 1 ? 'is' : 'are'} listed in possible_household_bookings (each with why it is linked). The household may have booked under another name. Open ${householdCount === 1 ? 'it' : 'them'} with get_booking; do not say they have no bookings.`
+        : 'No bookings found for this search. Try the other details you have before concluding they have none.',
   };
 }
 
@@ -259,6 +333,7 @@ async function getCase(sb, rawRef, seen) {
     const { data: booking } = await sb.from('bookings').select('*').eq('id', c.booking_id).maybeSingle();
     if (booking) { bookingRef = booking.ref; seen.bookings.set(booking.ref, booking); }
   }
+  const household = c.booking_id ? null : await householdBookingsForCase(sb, c, { seen });
   return {
     ref: c.case_ref,
     type: operationCaseTypeLabel(c.case_type),
@@ -271,6 +346,7 @@ async function getCase(sb, rawRef, seen) {
     created: c.created_at,
     history: (events || []).filter((e) => e.event_type !== 'notification_attempted').slice(-15)
       .map((e) => `${String(e.created_at).slice(0, 16).replace('T', ' ')} ${e.event_type} by ${e.actor_name || e.actor_type}: ${clip(e.public_message || e.note, 300)}`),
+    ...householdFields(household),
   };
 }
 
@@ -289,19 +365,26 @@ async function getTexts(sb, rawPhone) {
   };
 }
 
-/** Does this booking belong to the person a case is about? Email, phone or the case's own booking. */
+/**
+ * Does this booking belong to the person a case is about? The case's own
+ * booking, or the exact same email or phone (api/_lead-queue.js exact keys: a
+ * placeholder phone is nobody's). It authorizes a close, so a near-miss email
+ * (sameEmail) never counts here; verifyCaseClose names it for the owner.
+ */
 export function bookingMatchesCasePerson(booking, operationCase) {
   if (!booking || !operationCase) return false;
   if (operationCase.booking_id && operationCase.booking_id === booking.id) return true;
-  if (sameEmail(operationCase.customer_email, booking.customer_email)) return true;
-  const phone = last10(operationCase.customer_phone);
-  return phone.length === 10 && phone === last10(booking.customer_phone);
+  const email = exactEmailKey(operationCase.customer_email);
+  if (email && email === exactEmailKey(booking.customer_email)) return true;
+  const phone = exactPhoneKey(operationCase.customer_phone);
+  return Boolean(phone) && phone === exactPhoneKey(booking.customer_phone);
 }
 
 /**
  * The same address, or the same name before the @ with a one- or two-letter
  * slip in the domain (live, 2026-11-30: a case typed leeb721@yhotmail.com for
  * the booking's leeb721@hotmail.com). The part before the @ must match exactly.
+ * A near miss is shown to the owner; it never closes a case on its own.
  */
 export function sameEmail(a, b) {
   const [localA, domainA] = String(a || '').trim().toLowerCase().split('@');

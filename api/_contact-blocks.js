@@ -60,6 +60,11 @@ export const PUBLIC_EMAIL_PROVIDERS = Object.freeze([
 ]);
 const PUBLIC_PROVIDER_SET = new Set(PUBLIC_EMAIL_PROVIDERS);
 
+// The two names of Gmail. Gmail delivers both, with or without dots or a +tag
+// in the local part, to one mailbox; the Leads board's exact-identity key
+// (exactEmailKey in api/_lead-queue.js) folds them with this list.
+export const GMAIL_DOMAINS = Object.freeze(['gmail.com', 'googlemail.com']);
+
 // Second-level labels that registries sell under a country code (co.uk,
 // com.au, gob.mx). A target that is only one of these is a public suffix,
 // not anybody's domain.
@@ -123,9 +128,16 @@ function isUnder(domain, parent) {
   return domain === parent || domain.endsWith(`.${parent}`);
 }
 
-function isPublicProvider(domain) {
-  return domainChain(domain).some(d => PUBLIC_PROVIDER_SET.has(d));
+/**
+ * A shared mailbox provider, or a subdomain of one (austin.rr.com is rr.com).
+ * THE rule for "is this domain somebody's own business": the block list, the
+ * intake check's "same sender" (api/_intake-risk.js) and the Leads board's
+ * household match (api/_lead-queue.js) all ask this one function.
+ */
+export function isPublicEmailProvider(domain) {
+  return domainChain(String(domain || '').trim().toLowerCase()).some(d => PUBLIC_PROVIDER_SET.has(d));
 }
+const isPublicProvider = isPublicEmailProvider;
 
 /** True for the owner's address (any case, any +tag) and anything at our own domain. */
 export function isProtectedAddress(email, { ownerAddress } = {}) {

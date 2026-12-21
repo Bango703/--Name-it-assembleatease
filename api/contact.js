@@ -3,6 +3,7 @@ import { upsertContact, addNote } from './_hubspot.js';
 import { clientIp, limitOrRespond } from './_ratelimit.js';
 import { sendEmail, ownerEmail, esc, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
+import { assessAndRecordIntakeRisk, intakeRiskEnabled, riskSummaryLine } from './_intake-risk.js';
 import {
   OPERATION_CASE_SOURCES,
   OPERATION_CASE_TYPES,
@@ -14,7 +15,7 @@ import {
 } from './_operation-cases.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const RECEIVED_MESSAGE = 'Your message was saved. We will follow up using the contact information you provided.';
+const RECEIVED_MESSAGE = "Your message was saved. We'll reply, usually within one business day.";
 const SITE = 'https://www.assembleatease.com';
 const LOGO = `${SITE}/images/logo.jpg`;
 
@@ -75,8 +76,32 @@ export default async function handler(req, res) {
     });
   }
 
+  // The intake check (api/_intake-risk.js) runs after the case is saved and
+  // never throws, so it cannot lose a request. A held request is saved and
+  // listed for the owner without an email; the sender gets the same
+  // acknowledgement as anyone else. Held is quiet only once the check itself
+  // is saved: before migration 145 the owner is still emailed, with the reason.
+  const intake = intakeRiskEnabled()
+    ? await assessAndRecordIntakeRisk(sb, {
+      channel: 'contact_form',
+      name: payload.name,
+      email: payload.email,
+      subject: payload.subject,
+      text: payload.message,
+      honeypot: payload.website,
+      formStartedAt: payload.formStartedAt,
+      formElapsedMs: payload.formElapsedMs,
+      receivedAt: operationCase.created_at || new Date().toISOString(),
+      selfId: operationCase.id,
+      checkBlock: false,
+    }, { sourceKind: 'case', caseId: operationCase.id, ownerAddress: ownerEmail() })
+    : null;
+  const risk = intake?.assessment || null;
+  const riskSaved = Boolean(intake?.stored || intake?.exists);
+  const heldQuietly = riskSaved && (risk?.level === 'hold' || risk?.level === 'block');
+
   const notificationResults = await Promise.allSettled([
-    sendEmail({
+    heldQuietly ? Promise.resolve({ ok: false, skipped: true, error: null }) : sendEmail({
       to: ownerEmail(),
       subject: `New support case ${caseRef}: ${payload.subject || 'General inquiry'}`,
       replyTo: payload.email,
@@ -85,7 +110,7 @@ export default async function handler(req, res) {
         notificationType: 'support_case_owner',
         recipientType: 'owner',
       },
-      html: buildOwnerEmail(payload, caseRef),
+      html: buildOwnerEmail(payload, caseRef, ownerRiskNote(risk, intake)),
     }),
     sendEmail({
       to: payload.email,
@@ -101,8 +126,9 @@ export default async function handler(req, res) {
   ]);
 
   const notificationSummary = {
-    owner: settledEmailResult(notificationResults[0]),
+    owner: heldQuietly ? { ok: false, skipped: true, reason: 'held' } : settledEmailResult(notificationResults[0]),
     customer: settledEmailResult(notificationResults[1]),
+    intake: intakeSummary(risk, intake, heldQuietly),
   };
 
   try {
@@ -111,7 +137,9 @@ export default async function handler(req, res) {
       eventType: 'notification_attempted',
       actorType: 'system',
       actorName: 'Notification Service',
-      note: 'Owner alert and customer confirmation were attempted.',
+      note: heldQuietly
+        ? `Held for review, so no owner alert was sent. Customer confirmation was attempted. ${riskSummaryLine(risk)}`
+        : 'Owner alert and customer confirmation were attempted.',
       metadata: notificationSummary,
     });
   } catch (eventError) {
@@ -145,6 +173,41 @@ export function normalizeContactRequest(body = {}) {
     subject: clean(body.subject, 180),
     message: cleanMultiline(body.message, 5000),
     requestId: normalizeRequestId(body.requestId),
+    // A hidden field people never see (contact.html) and when the form opened.
+    website: clean(body.website, 200),
+    formStartedAt: finiteNumber(body.formStartedAt),
+    formElapsedMs: finiteNumber(body.formElapsedMs),
+  };
+}
+
+function finiteNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/** The owner-email line for a request the intake check flagged; '' when normal. */
+function ownerRiskNote(risk, intake) {
+  if (!risk || risk.level === 'normal') return '';
+  const line = riskSummaryLine(risk);
+  if (risk.level === 'hold' && intake?.missing145) {
+    return `${line} This would be held without an email, but the risk table is not set up yet (migration 145).`;
+  }
+  return line;
+}
+
+function intakeSummary(risk, intake, heldQuietly) {
+  if (!intake) return { checked: false, reason: 'The intake check is off.' };
+  if (!risk) return { checked: false, reason: intake.reason || 'The intake check could not run.' };
+  return {
+    checked: true,
+    level: risk.level,
+    score: risk.score,
+    intent: risk.intent,
+    signals: (risk.signals || []).map(s => s.code),
+    saved: Boolean(intake.stored || intake.exists),
+    missing145: intake.missing145 === true,
+    ownerAlerted: !heldQuietly,
   };
 }
 
@@ -181,9 +244,10 @@ async function recordHubSpot(payload, caseRef) {
   });
 }
 
-function buildOwnerEmail(payload, caseRef) {
+function buildOwnerEmail(payload, caseRef, riskNote = '') {
   return emailShell(`
     <p style="margin:0 0 4px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#64748b">Support case ${esc(caseRef)}</p>
+    ${riskNote ? `<div style="margin:0 0 16px;padding:12px 14px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;color:#92400e;font-size:13px;line-height:1.6">${esc(riskNote)}</div>` : ''}
     <h1 style="margin:0 0 20px;font-size:24px;line-height:1.25;color:#111827">${esc(payload.subject || 'General inquiry')}</h1>
     <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;margin-bottom:20px">
       ${emailRow('Customer', payload.name)}
@@ -199,7 +263,7 @@ function buildOwnerEmail(payload, caseRef) {
 function buildCustomerEmail(payload, caseRef) {
   return emailShell(`
     <h1 style="margin:0 0 10px;font-size:24px;line-height:1.25;color:#111827">We received your message.</h1>
-    <p style="margin:0 0 22px;font-size:15px;color:#4b5563;line-height:1.7">Hello ${esc(payload.name)}, your request was saved. We will follow up using the contact information you provided.</p>
+    <p style="margin:0 0 22px;font-size:15px;color:#4b5563;line-height:1.7">Hello ${esc(payload.name)}, your request was saved. We'll reply, usually within one business day.</p>
     <div style="padding:18px 20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:20px">
       <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#64748b">Reference</div>
       <div style="font-size:18px;font-weight:800;color:#111827;margin-top:4px">${esc(caseRef)}</div>

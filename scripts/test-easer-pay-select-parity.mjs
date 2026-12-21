@@ -87,7 +87,9 @@ const F = ['row', 'r', 'latest', 'm', 'fundingRow', 'open', 'returned'];
 // `r`; these fields are theirs, not easer_pay_funding columns.
 const NOT_FUNDING = new Set(['owed_booking_ids', 'ref']);
 const fundingCols = name => columnsRead(functionBody(src, name), F).filter(c => !NOT_FUNDING.has(c));
-const RETRY_STATE = union(...['topupRetryState', 'latestFundingRow', 'returnedSinceLatest', 'topupRetryRunAt', 'refusalMayHaveMoved'].map(fundingCols));
+// A refusal only the owner fixes (topupBankReason) stands until they allow
+// bank pulls again after it (refusalClearedBySource reads the key and when).
+const RETRY_STATE = union(...['topupRetryState', 'latestFundingRow', 'returnedSinceLatest', 'topupRetryRunAt', 'refusalMayHaveMoved', 'topupBankReason', 'refusalClearedBySource'].map(fundingCols));
 // An earlier bank transfer the bank returned is named by its amount (returnedBefore, bankReturnedWords).
 const NEXT_SENTENCE = union(RETRY_STATE, ...['topupNextSentence', 'topupOutcomeUnknown', 'returnedBefore', 'bankReturnedWords'].map(fundingCols));
 // The owner sentences for one bank transfer (alert and booking line alike).
@@ -116,6 +118,7 @@ for (const col of ['seq', 'status', 'failure_code', 'failure_message', 'resolved
 }
 assert.ok(NEXT_SENTENCE.includes('stripe_topup_id') && NEXT_SENTENCE.includes('amount_cents'), 'sanity: the owner words read the top-up id and amount');
 assert.ok(PROVIDERS.openFundingByBooking.includes('idempotency_key'), 'sanity: adoption reads the row key');
+assert.ok(RETRY_STATE.includes('idempotency_key'), 'sanity: the retry rule reads the key that names the bank a refusal was given to');
 
 // ── Every select, resolved to its columns ───────────────────────────────────
 function resolveSelect(arg) {

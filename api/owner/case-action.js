@@ -11,8 +11,16 @@ import {
   operationCaseActionTarget,
   transitionOperationCase,
 } from '../_operation-cases.js';
+import { BOOKED_BY_HOUSEHOLD, confirmHouseholdBooking, householdCloseNote } from '../_lead-queue.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const BOOKING_REF_RE = /^AAE-[A-Z0-9]{6,20}$/;
+// Close reasons a resolve or close may carry. 'booked_by_household': the lead
+// queue (api/_lead-queue.js) linked the request to a booking, either exactly
+// (the same customer, the same job) or as a hint the owner confirms with this
+// tap; the server checks that link again before closing and writes the booking
+// into the record. A booking the queue never linked is refused.
+export const CASE_CLOSE_REASONS = Object.freeze([BOOKED_BY_HOUSEHOLD]);
 
 export default async function handler(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
@@ -25,7 +33,7 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: existing, error: loadError } = await sb
     .from('operations_cases')
-    .select('id, case_ref, case_type, status, subject, booking_id, customer_name, customer_email, easer_id')
+    .select('id, case_ref, case_type, source, source_ref, status, severity, subject, description, booking_id, customer_name, customer_email, customer_phone, easer_id, created_by_type, created_by_name, created_at')
     .eq('id', input.caseId)
     .maybeSingle();
 
@@ -125,16 +133,59 @@ export default async function handler(req, res) {
       }
     }
 
+    // One-tap close of a request a booking already covers ("Already booked,
+    // close"). The link, exact or hint, is decided again here from the
+    // database, never taken from the browser, and the booking reference goes
+    // into the resolution note itself.
+    let household = null;
+    let note = input.note;
+    if (input.reason === BOOKED_BY_HOUSEHOLD) {
+      household = await confirmHouseholdBooking(sb, existing, input.bookingRef);
+      if (!household) {
+        return res.status(409).json({
+          error: `${input.bookingRef} no longer matches this request. Refresh it, or close it with a note.`,
+          code: 'HOUSEHOLD_MATCH_NOT_CONFIRMED',
+        });
+      }
+      note = householdCloseNote(household, input.note);
+    }
+
     const updated = await transitionOperationCase(sb, {
       caseId: input.caseId,
       expectedStatus: input.expectedStatus,
       targetStatus,
       actorType: 'owner',
       actorName: 'Owner',
-      note: input.note,
+      note,
       publicMessage: input.publicMessage,
       confirmed: input.confirmed,
     });
+
+    let warning = null;
+    if (household) {
+      try {
+        await appendOperationCaseEvent(sb, {
+          caseId: input.caseId,
+          eventType: 'linkage_updated',
+          actorType: 'owner',
+          actorName: 'Owner',
+          note: `Matched to ${household.booking.ref}.`,
+          metadata: {
+            caseRef: existing.case_ref,
+            closeReason: BOOKED_BY_HOUSEHOLD,
+            bookingRef: household.booking.ref,
+            bookingId: household.booking.id,
+            // 'exact' (the same customer, the same job) or 'hint' (the owner confirmed it).
+            matchKind: household.strength,
+            evidence: household.evidence,
+          },
+        });
+      } catch (linkError) {
+        // The resolution note already names the booking; this event only adds structure.
+        console.error('Case household link event failed:', linkError?.message || linkError);
+        warning = `Closed. The link to ${household.booking.ref} is in the note; its separate record was not saved.`;
+      }
+    }
 
     return res.status(200).json({
       success: true,
@@ -145,6 +196,8 @@ export default async function handler(req, res) {
       notification: notification
         ? { providerAccepted: true, deliveryStatus: notification.deliveryStatus }
         : null,
+      household: household ? { bookingRef: household.booking.ref, matchKind: household.strength, evidence: household.evidence } : null,
+      warning,
       moneyMovementCreated: false,
     });
   } catch (error) {
@@ -161,6 +214,8 @@ export function normalizeCaseAction(body = {}) {
     publicMessage: String(body.publicMessage || '').trim().slice(0, 2001),
     recipientType: String(body.recipientType || '').trim().toLowerCase(),
     confirmed: body.confirmed === true,
+    reason: String(body.reason || '').trim().toLowerCase(),
+    bookingRef: String(body.bookingRef || '').trim().toUpperCase().slice(0, 40),
   };
 }
 
@@ -175,7 +230,14 @@ export function validateCaseAction(input) {
     if (!['customer', 'easer'].includes(input.recipientType)) return 'Choose the customer or Easer.';
     if (input.publicMessage.length < 5) return 'Enter the update to send.';
   }
-  if (['resolve', 'close', 'reopen'].includes(input.action) && input.note.length < 10) {
+  const reason = String(input.reason || '');
+  if (reason) {
+    if (!CASE_CLOSE_REASONS.includes(reason)) return 'That close reason is not available.';
+    if (!['resolve', 'close'].includes(input.action)) return 'A booked request is closed with Resolve or Close.';
+    if (!BOOKING_REF_RE.test(String(input.bookingRef || ''))) return 'A valid booking reference is required.';
+  }
+  // A booked-by-household close writes its own note naming the booking.
+  if (['resolve', 'close', 'reopen'].includes(input.action) && input.note.length < 10 && reason !== BOOKED_BY_HOUSEHOLD) {
     return 'A note of at least 10 characters is required for this action.';
   }
   if (['wait_customer', 'wait_easer'].includes(input.action) && input.note.length < 5) {
@@ -392,5 +454,6 @@ function actionError(res, error) {
   if (error?.code === '22023') return res.status(409).json({ error: error.message || 'Invalid case update' });
   if (error?.code === '42501') return res.status(403).json({ error: 'This case update is not authorized.' });
   if (error?.status === 409) return res.status(409).json({ error: error.message, code: error.code || 'CASE_CONTACT_MISSING' });
+  if (error?.status === 503) return res.status(503).json({ error: error.message, code: 'CASE_MATCH_UNAVAILABLE' });
   return res.status(500).json({ error: 'Failed to update the case' });
 }

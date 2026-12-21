@@ -351,7 +351,20 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
   const answered = [...created, { event_type: 'public_update', actor_type: 'owner', actor_name: 'Owner', public_message: 'Dana arrives at 10 AM.', created_at: at(50) }];
   assert.deepEqual(caseCloseCandidate({ operationCase: base, booking: { status: 'confirmed' }, events: answered, now }).reasons, ['answered']);
   assert.deepEqual(caseCloseCandidate({ operationCase: base, booking: { status: 'confirmed' }, events: [...created, { ...answered[1], created_at: at(20) }], now }).reasons, [], 'answered under 2 days ago: wait');
-  assert.deepEqual(caseCloseCandidate({ operationCase: { ...base, booking_id: null, source: 'contact_form' }, events: created, now }).reasons, ['spam']);
+  // Spam needs proof from the intake check or the owner (api/_intake-risk.js),
+  // never just "an unlinked contact-form case" (2026-12-19: Josh B.'s request
+  // carried the proven reason "spam" on every review).
+  const unlinked = { ...base, booking_id: null, source: 'contact_form' };
+  const noProof = caseCloseCandidate({ operationCase: unlinked, events: created, now });
+  assert.deepEqual(noProof.reasons, [], 'no risk check: spam is not proven');
+  assert.equal(noProof.spamProof.proven, false);
+  const heldBot = { level: 'hold', intent: 'unknown', signals: [{ code: 'honeypot_filled', hard: true }] };
+  assert.deepEqual(caseCloseCandidate({ operationCase: unlinked, events: created, now, risk: heldBot }).reasons, ['spam'], 'held on a hard signal');
+  assert.deepEqual(caseCloseCandidate({ operationCase: unlinked, events: created, now, risk: { ...heldBot, intent: 'quote' } }).reasons, [], 'a quote request never closes as spam without the owner');
+  assert.deepEqual(caseCloseCandidate({ operationCase: unlinked, events: created, now, risk: { level: 'review', intent: 'pitch', signals: [{ code: 'sales_pitch' }] } }).reasons, [], 'one pitch is not proof');
+  assert.deepEqual(caseCloseCandidate({ operationCase: unlinked, events: created, now, risk: { level: 'hold', intent: 'pitch', signals: [{ code: 'sales_pitch' }, { code: 'repeat_sender' }] } }).reasons, ['spam'], 'a pitch from a repeat sender');
+  assert.deepEqual(caseCloseCandidate({ operationCase: unlinked, events: created, now, ownerSpamBefore: true }).reasons, ['spam'], 'the owner called this sender spam before');
+  assert.deepEqual(caseCloseCandidate({ operationCase: unlinked, events: created, now, risk: { ...heldBot, owner_verdict: 'legit' }, ownerSpamBefore: true }).reasons, [], 'the owner said real: never spam');
   assert.deepEqual(caseCloseCandidate({ operationCase: base, booking: { status: 'confirmed' }, events: created, now }).reasons, [], 'nothing proven: nothing to ask the AI');
 
   const review = { event_type: 'internal_note', actor_type: 'system', actor_name: 'AI assistant', metadata: { aiReview: true, researched: true, reasons: ['answered'] }, created_at: at(5) };
@@ -431,7 +444,8 @@ console.log('PASS case closing: records prove a reason AND the AI is certain; ne
   const phoneCase = { id: 'p1', status: 'open', case_type: 'support', severity: 'normal', source: 'system', subject: 'Sora Customer: Scheduling or arrival help', created_by_type: 'system', booking_id: null, created_at: new Date(now - 72 * 3600e3).toISOString() };
   const clean = caseCloseCandidate({ operationCase: { ...phoneCase, description: intake('Wants to know if Saturday is open') }, events: [], now });
   assert.deepEqual(clean.blockers, [], 'the "payment taken" disclaimer is ours, not the caller');
-  assert.deepEqual(clean.reasons, ['spam'], 'a phone case with no booking can be asked about');
+  assert.deepEqual(clean.reasons, [], 'a phone case with no booking is not spam without proof');
+  assert.equal(clean.spamProof.proven, false);
   const refund = caseCloseCandidate({ operationCase: { ...phoneCase, description: intake('Wants a refund for last week') }, events: [], now });
   assert.ok(refund.blockers.some((b) => /mentions "refund"/.test(b)), 'what the caller said still counts');
   assert.match(read('api/ai/support.js'), /\.\.\.INTAKE_SYSTEM_LINES\);/, 'the intake writes the same lines the check skips');

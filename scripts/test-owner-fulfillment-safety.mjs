@@ -12,6 +12,7 @@ import * as leakage from '../api/booking/_leakage-signal.js';
 import * as arrival from '../api/booking/_arrival-follow-up.js';
 import * as bookingStageRules from '../api/booking/_booking-stage.js';
 import * as quoteState from '../api/booking/_quote-state.js';
+import * as leadQueue from '../api/_lead-queue.js';
 
 // Real route handlers and canonical helpers, with only the database/auth/clock
 // boundary substituted. Projection is honored: an unselected field stays absent.
@@ -82,6 +83,8 @@ function harness(source, booking, options = {}) {
     // Easer pay kept in Stripe (api/_easer-pay-in-stripe.js): Connect off here.
     loadEaserPayAlerts: async () => ({ ok: true, enabled: false, alerts: [], error: null }),
     getEaserReadiness: async () => { throw new Error('No Easer profiles expected in fixture'); },
+    // The real lead queue, reading the same fixture database.
+    buildLeadQueue: (sb, opts = {}) => leadQueue.buildLeadQueue(sb, { ...opts, env: {} }),
   });
   const executable = source.replace(/^import\s+[\s\S]*?;\r?\n/gm, '').replace('export default async function handler', 'async function handler').replace(/export (async )?function /g, '$1function ');
   vm.runInContext(executable + '\nglobalThis.handler = handler;', context);
