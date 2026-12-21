@@ -21,7 +21,10 @@
 -- 4. Publishes contractor agreement 2026-12-20: section 3.13 (tips charged by
 --    AssembleAtEase, passed in full, shared on a crew job in proportion to
 --    pay, recovered in proportion on a refund or lost dispute; the Easer's
---    income and tax) and new section 7.4 (review integrity). Nobody loses
+--    income and tax), new section 7.4 (review integrity), and section 3.14
+--    (Optional Instant Payout, moved out of the signature checklist: the
+--    Company charges 1.5% of the payout amount, minimum $1.00, deducted from
+--    the instant payout and retained by the Company). Nobody loses
 --    standing: an Easer who signed 2026-10-18 keeps it until 30 days after
 --    the owner emails them the update (agreement 14.2), and is asked to sign
 --    (api/_agreement-standing.js, the one rule; job offers and price requests
@@ -818,6 +821,11 @@ VALUES
         <span class="clause-num">3.13</span>
         <span class="clause-body"><strong>Tips.</strong> A customer may add a tip for a completed job. The Company charges the tip to the customer and passes the full amount to the Contractor, or to the Contractors who performed the job; the Company takes no fee from a tip and pays the card processing fee on it. When more than one Contractor performs a job, the tip is divided among them in proportion to each Contractor&rsquo;s Contractor Earnings for that job (in equal shares if those earnings are not recorded), and any remaining cent goes to the Contractor who led the job. A Contractor&rsquo;s share is held for that Contractor until the Contractor can receive payouts and is never paid to another Contractor. If a tip is refunded, disputed, or charged back, the Company may recover the amount refunded or lost by reversing each Contractor&rsquo;s share in the same proportion, never more than that Contractor received from the tip. Tips are the Contractor&rsquo;s income, and the Contractor is responsible for any tax on them under Section 4. The Company reports tips to tax authorities where the law requires.</span>
       </div>
+
+      <div class="ica-clause">
+        <span class="clause-num">3.14</span>
+        <span class="clause-body"><strong>Optional Instant Payout.</strong> When the Company&rsquo;s payment processor makes instant payout available for the Contractor&rsquo;s payout account and the debit card or bank account on file, the Contractor may choose to have an available balance paid out immediately instead of on the schedule in Section 3.7. Instant payout is optional, is made only at the Contractor&rsquo;s request, and is never required. Instant payout is subject to the minimum and maximum amounts that the payment processor and the Platform allow. For each instant payout, the Company charges a fee of one and one-half percent (1.5%) of the payout amount, with a minimum fee of one dollar ($1.00), and may waive or reduce that fee. The fee is deducted from the instant payout and retained by the Company, and the Company charges no other fee for an instant payout. Before the Contractor confirms an instant payout, the fee and the amount the Contractor will receive are shown. If an instant payout fails, the fee is refunded. Instant payouts typically arrive within thirty (30) minutes, including on weekends and holidays, but the receiving bank may delay them, and the Company does not guarantee an arrival time. Payouts on the schedule in Section 3.7 remain available at no cost. Section 3.3 applies to any change to this fee.</span>
+      </div>
     </div>
 
     <!-- Section 4 -->
@@ -1280,9 +1288,6 @@ VALUES
       <p id="agreement-signature-copy">To accept this Agreement, return to the secure application or account-update workflow and check the required acknowledgment box. By doing so, you confirm all of the following:</p>
       <ul class="sig-checklist">
         <li><span class="sig-check">&#10003;</span> I have read this entire Independent Contractor Agreement and understand its terms.</li>
-      <li class="clause">
-        <span class="clause-body"><strong>Optional Instant Payout.</strong> Where supported by the Contractor's bank or debit card, the Contractor may choose to receive an available payout immediately rather than waiting for the standard schedule. Instant payouts are optional, are initiated by the Contractor, and typically arrive within approximately thirty (30) minutes, including on weekends and holidays. The payment processor charges a fee of 1.5% of the payout amount (minimum $0.50) for this service, which is deducted from the payout and is shown to the Contractor before the Contractor confirms. <strong>The Company adds no fee or margin of its own to instant payouts and receives no part of this charge.</strong> The standard payout schedule described above remains available at no cost, and the Contractor is never required to use instant payout.</span>
-      </li>
         <li><span class="sig-check">&#10003;</span> I agree to be legally bound by this Agreement as an independent contractor.</li>
         <li><span class="sig-check">&#10003;</span> I am at least 18 years old and legally authorized to work in the United States.</li>
         <li><span class="sig-check">&#10003;</span> I understand I am not an employee of AssembleAtEase and am not entitled to employee benefits.</li>
@@ -1321,8 +1326,8 @@ VALUES
 </body>
 </html>
 $agreement_2026_12_20$,
-   '1fe3f538d60ba47952909e03b8641db3350f9ce768e6ea8ad954589443b4cf05',
-   'Tips are charged by the Company and passed in full to the Contractor or Contractors on the job, divided on a crew job in proportion to each Contractor''s earnings for that job, recovered in the same proportion on a refund or chargeback, and are the Contractor''s income (3.13); review integrity (7.4); Property Damage renumbered 7.5. Contractors who signed 2026-10-18 keep standing until 30 days after they are emailed the update (14.2; api/_agreement-standing.js).',
+   '22e6d59b0feb01faa0533fb1520cdf12b6de1072a071be917b7387fd8f0f671d',
+   'Tips are charged by the Company and passed in full to the Contractor or Contractors on the job, divided on a crew job in proportion to each Contractor''s earnings for that job, recovered in the same proportion on a refund or chargeback, and are the Contractor''s income (3.13); review integrity (7.4); Property Damage renumbered 7.5; Optional Instant Payout moved from the signature checklist to 3.14, where the Company charges 1.5% of the payout amount (minimum $1.00), deducted from the instant payout and retained by the Company, shown before the Contractor confirms, with standard payouts at no cost. Contractors who signed 2026-10-18 keep standing until 30 days after they are emailed the update (14.2; api/_agreement-standing.js).',
    NOW(), NOW(), 'migration_143')
 ON CONFLICT (document, version) DO UPDATE
    SET status = 'published',
@@ -1358,7 +1363,7 @@ SELECT version, status, content_hash, published_at
   FROM public.agreement_versions
  WHERE document = 'easer_agreement'
  ORDER BY published_at DESC NULLS LAST;
--- Expected: 2026-12-20 published (hash 1fe3f538d60ba47952909e03b8641db3350f9ce768e6ea8ad954589443b4cf05), every other version superseded.
+-- Expected: 2026-12-20 published (hash 22e6d59b0feb01faa0533fb1520cdf12b6de1072a071be917b7387fd8f0f671d), every other version superseded.
 
 SELECT public.current_required_agreement_version() AS required_now;
 -- Expected: 2026-12-20

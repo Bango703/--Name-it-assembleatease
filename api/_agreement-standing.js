@@ -4,9 +4,12 @@
 // comparison of that column).
 //
 // Owner, 2026-12-20: the agreement changed for platform-charged, shared tips
-// (3.13) and review integrity (7.4). Nobody who was ready loses anything on the
-// day it ships. An Easer who accepted the version immediately before it keeps
-// full standing and is asked to review and sign the update. Section 14.2 of the
+// (3.13) and review integrity (7.4); on 2026-12-21 the Optional Instant Payout
+// terms moved out of the signature checklist into 3.14 (the Company charges
+// 1.5% of the payout amount, minimum $1.00). Nobody who was ready loses
+// anything on the day it ships. An Easer who accepted the version immediately
+// before it keeps full standing and is asked to review and sign the update.
+// Section 14.2 of the
 // agreement allows a change "upon thirty (30) days' prior written notice ... by
 // email", so the 30 days are counted per Easer from the day the owner emails
 // them the update: the prior version counts until the end of the 30th day after
@@ -34,7 +37,7 @@
 export const CONTRACTOR_AGREEMENT_VERSION = '2026-12-20';
 
 /** SHA-256 of assembler/contractor-agreement.html (LF) for that version: what was accepted. */
-export const CONTRACTOR_AGREEMENT_CONTENT_HASH = '1fe3f538d60ba47952909e03b8641db3350f9ce768e6ea8ad954589443b4cf05';
+export const CONTRACTOR_AGREEMENT_CONTENT_HASH = '22e6d59b0feb01faa0533fb1520cdf12b6de1072a071be917b7387fd8f0f671d';
 
 /** The version immediately before it. Only this one gets the window. */
 export const CONTRACTOR_AGREEMENT_PRIOR_VERSION = '2026-10-18';
