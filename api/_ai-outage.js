@@ -1,9 +1,10 @@
 // When the AI account stops working for everyone (out of credit, or the key
 // is rejected), the owner hears once every six hours, from whichever job hit
 // it first. One email for the whole platform: partner outreach
-// (api/cron/partner-outreach.js) and AI assist (api/cron/ai-assist.js) both
-// send it from here, so the subject and body never differ by caller and the
-// send governor's six-hour window (meta.dedupeWindowMin) holds across them.
+// (api/cron/partner-outreach.js), AI assist (api/cron/ai-assist.js) and the
+// quote agent (api/cron/quote-agent.js) all send it from here, so the subject
+// and body never differ by caller and the send governor's six-hour window
+// (meta.dedupeWindowMin) holds across them.
 //
 // The error codes come from aiServiceError (api/_ai-assist.js). A busy or
 // unreachable service is not an outage: it retries on its own.
@@ -22,6 +23,7 @@ const PAUSED = `<ul><li>Partner outreach does not research or write to new partn
             <li>The website chat answers every question with "email or call us".</li>
             <li>A partner reply is passed to you instead of answered, and that partner's follow-ups stop.</li>
             <li>Message suggestions, automatic replies and AI case reviews stop. Open cases stay open for you.</li>
+            <li>The quote agent prepares no new drafts. Every request stays on the Leads board with its reply deadline.</li>
             <li>The other AI helpers (call summaries, the Monday blog draft) pause too.</li></ul>`;
 
 /**

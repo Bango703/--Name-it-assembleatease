@@ -23,7 +23,8 @@
 //                  them to wait and they have not booked since
 //                  (api/booking/_wait-lead.js; listed like a started quote)
 //   contact_form   operations_cases from the website contact form
-//   phone          operations_cases from the phone assistant asking for service
+//   phone          operations_cases from the phone assistant asking for service,
+//                  and from a price text sent by a number we have no record of
 // Never a lead: test bookings, cases the owner or an Easer opened, cases about
 // an existing booking, and anything the owner already closed.
 //
@@ -118,6 +119,12 @@ const ACTIVE_CASE_STATUSES = Object.freeze(['open', 'acknowledged', 'in_progress
 const PHONE_SERVICE_TOPICS = /^Topic: (New service request|Custom quote enquiry)$/m;
 const PHONE_SOURCE_REF = /^telnyx-ai:/;
 const RECEPTIONIST_CREATOR = 'Sora (AI intake)';
+// A text from a number we have no record of, asking what a job costs: AI assist
+// opens a case for it (openPriceCaseForText in api/_quote-agent.js, design
+// section 1). It is a request from a phone number, so it joins as a phone request.
+export const TEXT_PRICE_SOURCE_REF_PREFIX = 'sms:';
+export const TEXT_PRICE_CREATOR = 'Text intake';
+export const TEXT_PRICE_TOPIC = 'Custom quote enquiry';
 const AI_REVIEW_ACTOR = 'AI assistant';
 const NOT_BOOKED = new Set(['cancelled', 'declined', 'refunded']);
 // A booking that can silence a request: confirmed or further along. A pending
@@ -1210,6 +1217,11 @@ export function caseLeadSource(c = {}, { ownerAddress = '' } = {}) {
   if (c.source === 'system' && PHONE_SOURCE_REF.test(String(c.source_ref || '')) && (c.customer_name || c.customer_phone)) {
     if (c.created_by_name === RECEPTIONIST_CREATOR) return LEAD_SOURCES.PHONE;
     if (PHONE_SERVICE_TOPICS.test(String(c.description || ''))) return LEAD_SOURCES.PHONE;
+  }
+  if (c.source === 'system' && String(c.source_ref || '').startsWith(TEXT_PRICE_SOURCE_REF_PREFIX)
+    && c.created_by_name === TEXT_PRICE_CREATOR && c.customer_phone
+    && PHONE_SERVICE_TOPICS.test(String(c.description || ''))) {
+    return LEAD_SOURCES.PHONE;
   }
   return null;
 }

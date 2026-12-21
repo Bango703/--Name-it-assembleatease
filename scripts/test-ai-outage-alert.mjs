@@ -16,6 +16,9 @@
 //   3. AI assist stops its AI work for the run at the first outage, and the
 //      cron tells the owner; a draft that failed only because of the outage
 //      keeps its try.
+//   4. The quote agent (PR 2) does the same: one call, then no more drafts
+//      that run, the try given back, and its cron sends the same email. Off
+//      by its switch, its cron only logs "disabled".
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
@@ -24,6 +27,9 @@ import { AiAssistError, aiServiceError } from '../api/_ai-assist.js';
 import { reviewCasesForClosing, runAiAssist, draftForMessage } from '../api/_ai-assist-runner.js';
 import { createAiAssistCron } from '../api/cron/ai-assist.js';
 import { prepareNotification } from '../api/_notification-policy.js';
+import { runQuoteAgent } from '../api/_quote-agent.js';
+import { createQuoteAgentCron } from '../api/cron/quote-agent.js';
+import { agentDb, caseRow, contactFormLead, queueOf, ENABLED_ENV, NOW } from './lib/quote-agent-fixtures.mjs';
 
 const root = new URL('..', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8').replace(/\r\n/g, '\n');
@@ -191,6 +197,63 @@ await check('a draft that failed because of the outage keeps its try; any other 
   assert.equal(other.error_code, 'AI_API_ERROR');
   const save2 = db2.writes.filter((w) => w.table === 'ai_assist_drafts' && w.op === 'update').at(-1).payload;
   assert.equal('attempts' in save2, false, 'an ordinary failure counts');
+});
+
+await check('the quote agent: an outage stops its drafts, keeps the try, and its cron tells the owner', async () => {
+  // The outage email names what stops, the quote agent included.
+  assert.match(aiOutageEmail(credit).html, /The quote agent prepares no new drafts\. Every request stays on the Leads board with its reply deadline\./);
+  assert.match(aiOutageEmail(authError).html, /The quote agent prepares no new drafts\./);
+
+  // Two requests waiting, an empty account: one call, then no more this run.
+  const second = '44444444-4444-4444-8444-444444444444';
+  const sb = agentDb({ tables: { operations_cases: [caseRow(), caseRow({ id: second, case_ref: 'AAE-CS-TEST-0002' })] } });
+  const client = emptyAccount();
+  const summary = await runQuoteAgent(sb, {
+    env: ENABLED_ENV, client, now: NOW, clock: () => NOW, notify: async () => ({ ok: true }),
+    loadQueue: queueOf(contactFormLead(), contactFormLead({ key: `case:${second}`, caseId: second, ref: 'AAE-CS-TEST-0002' })),
+  });
+  assert.equal(client.calls.length, 1, 'the second request is not tried against an empty account');
+  assert.equal(summary.aiOutage.code, 'AI_CREDIT_EXHAUSTED');
+  assert.match(summary.aiOutage.message, /credit balance is too low/);
+  const [row] = sb.db.ai_quote_proposals;
+  assert.deepEqual([row.error_code, row.attempts], ['AI_CREDIT_EXHAUSTED', 1], 'the try is given back');
+  assert.equal(sb.db.ai_quote_proposals.length, 1);
+
+  process.env.CRON_SECRET = 'cron-test';
+  try {
+    const told = [];
+    const logs = [];
+    const res = () => ({ statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } });
+    const req = { headers: { authorization: 'Bearer cron-test' } };
+    const base = { enabled: true, paused: false, missing145: false, riskChecked: 0, triaged: 0, drafted: 0, superseded: 0, failed: 1, errors: ['x'], budgetStopped: null };
+    const handler = createQuoteAgentCron({ getSb: () => ({}), run: async () => ({ ...base, aiOutage: { code: credit.code, message: credit.message } }), log: async (...a) => { logs.push(a); }, notify: async (m) => { told.push(m); return { ok: true }; } });
+    const out = res();
+    await handler(req, out);
+    assert.equal(out.statusCode, 200);
+    assert.equal(told.length, 1);
+    assert.deepEqual(told[0], aiOutageEmail(credit), 'the same email AI assist and partner outreach send');
+    assert.equal(logs[0][0], 'quote-agent');
+    const thrown = createQuoteAgentCron({ getSb: () => ({}), run: async () => { throw authError; }, log: async () => {}, notify: async (m) => { told.push(m); } });
+    const failed = res();
+    await thrown(req, failed);
+    assert.equal(failed.statusCode, 500);
+    assert.equal(failed.body.error, 'The quote agent run failed. The reason is in the cron log.');
+    assert.equal(told.at(-1).subject, 'The AI key was rejected');
+    const denied = res();
+    await handler({ headers: { authorization: 'Bearer wrong' } }, denied);
+    assert.equal(denied.statusCode, 401);
+
+    // Off by its switch: the real sweep, which only logs "disabled" and calls nothing.
+    const offLogs = [];
+    const off = createQuoteAgentCron({ getSb: () => agentDb(), env: {}, log: async (...a) => { offLogs.push(a); }, notify: async (m) => { told.push(m); } });
+    const offOut = res();
+    await off(req, offOut);
+    assert.equal(offOut.statusCode, 200);
+    assert.equal(offOut.body.enabled, false);
+    assert.deepEqual(offLogs, [['quote-agent', { status: 'ok', records: 0, errorText: 'disabled: QUOTE_AGENT_ENABLED is not true.', duration: offLogs[0][1].duration }]]);
+  } finally {
+    delete process.env.CRON_SECRET;
+  }
 });
 
 console.log(`\nAI outage alert: ${passed} checks passed.`);

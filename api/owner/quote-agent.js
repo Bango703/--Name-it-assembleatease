@@ -1,9 +1,23 @@
+// GET  /api/owner/quote-agent?leadKey=<source>:<id>   the agent's drafts for one request
+// GET  /api/owner/quote-agent?view=agent              the agent's switches and today's AI spend
 // POST /api/owner/quote-agent  { action: 'release', riskId, leadKey, note? }
+// POST /api/owner/quote-agent  { action: 'dismiss', leadKey, proposalId, reason }
+// POST /api/owner/quote-agent  { action: 'rerun', leadKey }
+// POST /api/owner/quote-agent  { action: 'pause' | 'resume' }
 //
 // The owner's actions on the Leads board (Live Ops; owner/assets/leads.js).
-// Design section 8.5 gives the agent's owner actions this one route. PR 1 has
-// one action:
+// Design section 8.5 gives the agent's owner actions this one route.
 //
+//   GET       The proposal card's data: every draft for the request, newest
+//             first, with the server's price for it NOW (today's catalog and
+//             promo check, api/_quote-agent.js previewProposal). The browser
+//             renders it and never prices.
+//   dismiss   The owner's Dismiss, with a reason. A compare-and-set on the
+//             draft, so a stale card changes nothing.
+//   rerun     A fresh draft on the next run, for a request still on the
+//             queue that the agent drafts. Any open draft is replaced.
+//   pause /   The instant switch (ai_agent_controls). QUOTE_AGENT_ENABLED in
+//   resume    Vercel is the deploy-level switch above it.
 //   release   "Real customer". The owner's legit verdict on a request the
 //             intake check (api/_intake-risk.js) held or flagged. The verdict is
 //             written on that request's current risk row; api/_lead-queue.js
@@ -11,17 +25,19 @@
 //             a reply like any other, with its deadline. A later request from
 //             the same sender starts lower (owner_legit_before).
 //
-// Nothing is sent to the customer. No booking, case status, payment or payout
-// changes. A release on a request the owner's block list holds is refused: the
-// block is lifted in Cases, where it was set.
+// Nothing is sent to the customer: this route has no send action (sending a
+// draft is PR 3). No booking, case status, payment or Easer pay changes. A
+// release on a request the owner's block list holds is refused: the block is
+// lifted in Cases, where it was set.
 //
-// Before migration 145 there is no risk table and so nothing can be held; the
-// route says so instead of failing.
+// Before migration 145 there is no risk table and no drafts; every action says
+// "Migration 145 is not applied" instead of failing.
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { logActivity } from '../booking/_activity.js';
 import { appendOperationCaseEvent } from '../_operation-cases.js';
 import { INTAKE_RISK_TABLE, isMissingRiskSchema } from '../_intake-risk.js';
+import { loadLeadProposals, dismissProposal, rerunLead, setAgentPaused, agentStatus } from '../_quote-agent.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The lead keys api/_lead-queue.js gives a request: "<source>:<id>".
@@ -29,6 +45,8 @@ const LEAD_KEY_RE = /^(booking|case|market_request):([0-9a-f-]{36})$/i;
 const RISK_FIELDS = 'id, booking_id, case_id, market_request_id, level, signals, owner_verdict, owner_verdict_at, superseded_at';
 
 export const LEAD_ACTIONS = Object.freeze(['release']);
+/** The agent's actions (PR 2). None of them sends anything. */
+export const AGENT_ACTIONS = Object.freeze(['dismiss', 'rerun', 'pause', 'resume']);
 /** activity_logs event for an owner verdict on a lead. */
 export const LEAD_VERDICT_EVENT = 'lead_verdict_recorded';
 const RELEASE_NOTE = 'Marked a real customer on the Leads board.';
@@ -47,6 +65,37 @@ export function validateLeadAction(input = {}) {
   if (!UUID_RE.test(String(input.riskId || ''))) return 'This request has no risk check to release. Refresh Live Ops.';
   if (!LEAD_KEY_RE.test(String(input.leadKey || ''))) return 'The request is missing its reference. Refresh Live Ops.';
   return null;
+}
+
+export function normalizeAgentAction(body = {}) {
+  return {
+    action: String(body.action || '').trim().toLowerCase(),
+    leadKey: String(body.leadKey || '').trim(),
+    proposalId: String(body.proposalId || '').trim(),
+    reason: String(body.reason || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+  };
+}
+
+export function validateAgentAction(input = {}) {
+  if (!AGENT_ACTIONS.includes(input.action)) return 'That action is not available.';
+  if (input.action === 'pause' || input.action === 'resume') return null;
+  if (!LEAD_KEY_RE.test(String(input.leadKey || ''))) return 'The request is missing its reference. Refresh Live Ops.';
+  if (input.action === 'dismiss') {
+    if (!UUID_RE.test(String(input.proposalId || ''))) return 'The draft is missing its reference. Refresh Live Ops.';
+    if (String(input.reason || '').length < 3) return 'Say why you are dismissing it.';
+  }
+  return null;
+}
+
+/** One agent action, pure of HTTP: { ok, status, ... }. */
+export async function agentAction(sb, input, { env = process.env, now = Date.now() } = {}) {
+  switch (input.action) {
+    case 'dismiss': return dismissProposal(sb, { proposalId: input.proposalId, leadKey: input.leadKey, reason: input.reason }, { now });
+    case 'rerun': return rerunLead(sb, { leadKey: input.leadKey }, { env, now });
+    case 'pause': return setAgentPaused(sb, { paused: true }, { now });
+    case 'resume': return setAgentPaused(sb, { paused: false }, { now });
+    default: return refusal(400, 'BAD_ACTION', 'That action is not available.');
+  }
 }
 
 function rowBelongsToLead(row, leadKey) {
@@ -154,19 +203,46 @@ export async function releaseLead(sb, input, { now = new Date() } = {}) {
   };
 }
 
+function reply(res, result) {
+  if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+  const { ok, status, ...body } = result;
+  return res.status(200).json({ success: true, ...body });
+}
+
 export default async function handler(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
+  if (req.method === 'GET') {
+    const view = String(req.query?.view || '').trim().toLowerCase();
+    try {
+      if (view === 'agent') return reply(res, await agentStatus(getSupabase()));
+      const leadKey = String(req.query?.leadKey || '').trim();
+      if (!LEAD_KEY_RE.test(leadKey)) return res.status(400).json({ error: 'The request is missing its reference. Refresh Live Ops.' });
+      return reply(res, await loadLeadProposals(getSupabase(), leadKey));
+    } catch (error) {
+      console.error('[owner/quote-agent] read failed:', error?.message || error);
+      return res.status(500).json({ error: 'The drafts could not be read. Try again.' });
+    }
+  }
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+
+  const agentInput = normalizeAgentAction(req.body || {});
+  if (AGENT_ACTIONS.includes(agentInput.action)) {
+    const invalid = validateAgentAction(agentInput);
+    if (invalid) return res.status(400).json({ error: invalid });
+    try {
+      return reply(res, await agentAction(getSupabase(), agentInput));
+    } catch (error) {
+      console.error('[owner/quote-agent] action failed:', agentInput.action, error?.message || error);
+      return res.status(500).json({ error: 'The action could not be confirmed. Refresh Live Ops to see where the request stands.' });
+    }
+  }
 
   const input = normalizeLeadAction(req.body || {});
   const invalid = validateLeadAction(input);
   if (invalid) return res.status(400).json({ error: invalid });
 
   try {
-    const result = await releaseLead(getSupabase(), input);
-    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
-    const { ok, status, ...body } = result;
-    return res.status(200).json({ success: true, ...body });
+    return reply(res, await releaseLead(getSupabase(), input));
   } catch (error) {
     console.error('[owner/quote-agent] release failed:', error?.message || error);
     return res.status(500).json({ error: 'The release could not be confirmed. Refresh Live Ops to see where the request stands.' });

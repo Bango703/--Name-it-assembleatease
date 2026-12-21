@@ -494,7 +494,13 @@ async function call(req) {
 assert.equal((await call({ method: 'POST', body: input() })).status, 401, 'no owner credential');
 assert.equal((await call({ method: 'POST', headers: { 'x-owner-password': 'wrong' }, body: input() })).status, 401);
 const owner = { 'x-owner-password': 'quote-agent-test' };
-assert.equal((await call({ method: 'GET', headers: owner })).status, 405);
+// GET reads the agent's drafts (PR 2); without a request reference it is refused in plain words.
+{
+  const { status, payload } = await call({ method: 'GET', headers: owner, query: {} });
+  assert.equal(status, 400);
+  assert.equal(payload.error, 'The request is missing its reference. Refresh Live Ops.');
+}
+assert.equal((await call({ method: 'PUT', headers: owner, body: input() })).status, 405);
 {
   const { status, payload } = await call({ method: 'POST', headers: owner, body: input({ action: 'delete' }) });
   assert.equal(status, 400);
