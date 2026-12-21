@@ -14,6 +14,14 @@ import {
   restoreIdentityResumeTokenAfterFailedStart,
   rotateIdentityResumeToken,
 } from '../_assembler-onboarding.js';
+import { contractorAgreementStanding } from '../_agreement-standing.js';
+
+// The sign step shows until the version in force is signed, including for an
+// Easer whose prior version still counts inside its window
+// (api/_agreement-standing.js): they are asked, and can sign, during it.
+function requiresAgreementSignature(profile = {}) {
+  return !profile.code_of_conduct_agreed_at || !contractorAgreementStanding(profile).current;
+}
 
 function isEstablishedEaser(profile = {}) {
   return String(profile.status || '').trim().toLowerCase() === 'active'
@@ -127,9 +135,7 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'GET') {
-    const requiresAgreement = !profile.contractor_agreement_signed_at
-      || !profile.code_of_conduct_agreed_at
-      || profile.contractor_agreement_version !== CONTRACTOR_AGREEMENT_VERSION;
+    const requiresAgreement = requiresAgreementSignature(profile);
     const establishedEaser = isEstablishedEaser(profile);
     return res.status(200).json({
       ok: true,
@@ -147,9 +153,7 @@ export default async function handler(req, res) {
     });
   }
 
-  const requiresAgreement = !profile.contractor_agreement_signed_at
-    || !profile.code_of_conduct_agreed_at
-    || profile.contractor_agreement_version !== CONTRACTOR_AGREEMENT_VERSION;
+  const requiresAgreement = requiresAgreementSignature(profile);
   if (profile.identity_verified === true && !requiresAgreement) {
     try {
       await clearIdentityResumeToken(sb, profile.id);

@@ -20,6 +20,27 @@ function stripeObjectId(value) {
   return typeof value === 'string' ? value : value?.id || null;
 }
 
+/**
+ * PaymentIntents our own code makes for money that is not a customer's
+ * payment on a booking. A tip is the customer's thanks, passed in full to the
+ * Easers (api/booking/_tips.js); the others are Easer fees and pay funding.
+ * None of them can ever be recorded as an offline booking's payment, whatever
+ * its amount. Tap to Pay charges carry no type.
+ */
+export const NON_BOOKING_PAYMENT_TYPES = Object.freeze([
+  'tip', 'customer_tip', 'assembler_application_fee', 'easer_pay_funding', 'assembler_payout',
+]);
+
+/** True when a PaymentIntent belongs to something other than this booking's customer payment. */
+export function isOtherPurposePaymentIntent(intent, bookingId = null) {
+  const metadata = intent?.metadata || {};
+  const type = String(metadata.type || '').trim();
+  if (type && NON_BOOKING_PAYMENT_TYPES.includes(type)) return true;
+  // Our snake_case booking id (tips and other platform intents) names its booking.
+  const snakeBookingId = String(metadata.booking_id || '').trim();
+  return Boolean(snakeBookingId && bookingId && snakeBookingId !== bookingId);
+}
+
 export function expectedLiveMode() {
   const secret = String(process.env.STRIPE_SECRET_KEY || '');
   if (secret.startsWith('sk_live_')) return true;
@@ -284,7 +305,8 @@ export default async function handler(req, res) {
       || charge.refunded === true
       || charge.disputed === true
       || !chargeId
-      || (metadataBookingId && metadataBookingId !== booking.id)) {
+      || (metadataBookingId && metadataBookingId !== booking.id)
+      || isOtherPurposePaymentIntent(intent, booking.id)) {
     return res.status(409).json({
       error: 'Stripe payment truth does not match this booking, amount, currency, or successful unrefunded state.',
       code: 'STRIPE_PAYMENT_MISMATCH',

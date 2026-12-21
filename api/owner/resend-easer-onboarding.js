@@ -4,10 +4,10 @@ import { rateLimitKey } from '../_ratelimit.js';
 import { logActivity } from '../booking/_activity.js';
 import {
   buildIdentityResumeUrl,
-  CONTRACTOR_AGREEMENT_VERSION,
   OPEN_APPLICATION_STATUSES,
   ensureIdentityResumeToken,
 } from '../_assembler-onboarding.js';
+import { contractorAgreementStanding } from '../_agreement-standing.js';
 import { isApplicationFeeSatisfied } from '../_easer-application-fee.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
@@ -53,10 +53,9 @@ export default async function handler(req, res) {
   if (!isApplicationFeeSatisfied(profile)) {
     return res.status(409).json({ error: 'Application fee truth requires owner reconciliation before onboarding can continue.' });
   }
-  const agreementCurrent = Boolean(
-    profile.contractor_agreement_signed_at
-    && profile.contractor_agreement_version === CONTRACTOR_AGREEMENT_VERSION
-  );
+  // Signed the version in force (api/_agreement-standing.js). An applicant on
+  // an earlier version can be sent the link: it is how they sign the update.
+  const agreementCurrent = contractorAgreementStanding(profile).current;
   if (profile.identity_verified && agreementCurrent) {
     return res.status(409).json({ error: 'Identity and the current agreement are already complete. Review or approve the application instead.' });
   }

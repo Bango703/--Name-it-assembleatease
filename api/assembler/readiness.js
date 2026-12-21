@@ -1,11 +1,15 @@
 import { getSupabase } from '../_supabase.js';
 import { authenticateBearerUser, respondWithEaserAccessError } from '../_easer-access.js';
 import { getEaserReadiness, publicMissingItems } from '../_easer-readiness.js';
+import { loadAgreementUpdateNotice } from '../_agreement-standing.js';
 
 export function toPublicEaserReadiness(readiness = {}, profile = null) {
   return {
     isReady: readiness.isReady === true,
     agreementCurrent: readiness.agreementCurrent === true,
+    // The last day the prior version counts, once the Easer has been emailed
+    // the update and while it still does (api/_agreement-standing.js).
+    agreementUpdateDueDate: readiness.agreementStanding === 'window' ? (readiness.agreementUpdateDueDate || null) : null,
     codeOfConductAccepted: readiness.codeOfConductAccepted === true,
     missingItems: publicMissingItems(readiness),
     // Whether every step other than going online is done. The app needs this to
@@ -44,7 +48,10 @@ export default async function handler(req, res) {
   }
 
   try {
-    const readiness = await getEaserReadiness(profile, { requireAvailability: false });
+    const readiness = await getEaserReadiness(profile, {
+      requireAvailability: false,
+      agreementNoticeSentAt: await loadAgreementUpdateNotice(sb, profile.id),
+    });
     return res.status(200).json({ readiness: toPublicEaserReadiness(readiness, profile) });
   } catch (readinessError) {
     console.error('[easer-readiness] Verification failed:', readinessError?.message || readinessError);

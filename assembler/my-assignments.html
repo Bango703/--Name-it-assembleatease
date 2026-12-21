@@ -2214,7 +2214,7 @@
     }
     if (b._tips && b._tips.count > 0) {
       html += '<div style="' + LIFE_BOX + '"><div style="' + LIFE_TITLE + '">Tip</div><div style="font-size:0.95rem;font-weight:700;color:var(--pro-text)">' + formatMoneyCents(b._tips.amountCents) + '</div>'
-        + '<div style="font-size:0.75rem;color:var(--pro-muted)">' + (b._tips.feePending ? 'Paid to your Stripe account.' : 'You keep ' + formatMoneyCents(b._tips.netCents) + ' after Stripe\'s fee.') + '</div></div>';
+        + '<div style="font-size:0.75rem;color:var(--pro-muted)">' + esc(b._tips.line || '') + '</div></div>';
     }
     if (b._time_proposal && b._time_proposal.status === 'pending' && !isCompleted) {
       html += '<div style="' + LIFE_BOX + '"><div style="' + LIFE_TITLE + '">New time you proposed</div><div style="font-size:0.86rem;color:var(--pro-text)">' + esc(formatDate(b._time_proposal.date)) + ' &bull; ' + esc(b._time_proposal.time || '') + '</div>'

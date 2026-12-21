@@ -1,21 +1,24 @@
 #!/usr/bin/env node
 
 /**
- * Tips go DIRECTLY to the Easer, and a declined card never costs a review.
+ * Tips reach the Easers in full, and a declined card never costs a review.
  *
- * Two properties matter more than anything else here:
+ * Since 2026-12-20 (owner rulings) a tip is charged by AssembleAtEase on the
+ * platform account and passed in full to the Easers on the job by Stripe
+ * transfer (api/booking/_tips.js). The behaviour is locked in
+ * scripts/test-tips-platform-charges.mjs; this file guards the page and the
+ * route around it:
  *
- *   1. The platform takes nothing. Not "currently takes nothing" — there is no
- *      application fee in the charge and nowhere in the schema to record one.
+ *   1. Nobody takes a cut: no application fee, we pay Stripe's fee, the
+ *      Easers get every cent.
  *   2. The review is saved BEFORE the tip is charged and never depends on it.
- *      Losing a five-star review to a card decline is indefensible in both
- *      directions.
  */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 
 const api = await fs.readFile(new URL('../api/booking/tip.js', import.meta.url), 'utf8');
+const tips = await fs.readFile(new URL('../api/booking/_tips.js', import.meta.url), 'utf8');
 const sql = await fs.readFile(new URL('../api/migrations/081_booking_tips.sql', import.meta.url), 'utf8');
 const ui = await fs.readFile(new URL('../review.html', import.meta.url), 'utf8');
 
@@ -24,7 +27,7 @@ const ui = await fs.readFile(new URL('../review.html', import.meta.url), 'utf8')
   assert.ok(/\.tip-box\{[^}]*display:none/.test(ui),
     'the optional tip offer must stay hidden until the server says the Easer can receive it');
   assert.ok(/\.tip-chips\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/.test(ui),
-    'the four tip choices must render as a stable row');
+    'the tip choices must render as a stable row');
   assert.ok(/\.tip-chip\{[^}]*min-height:44px/.test(ui),
     'tip choices must remain touch-sized instead of falling back to raw browser buttons');
   assert.ok(/#tip-pay\{[^}]*display:none/.test(ui),
@@ -32,35 +35,30 @@ const ui = await fs.readFile(new URL('../review.html', import.meta.url), 'utf8')
   console.log('PASS the tip offer is styled, touch-sized, and initially hidden');
 }
 
-// ── 100% reaches the Easer ──────────────────────────────────────────────────
+// ── All of it reaches the Easers ────────────────────────────────────────────
 {
-  assert.ok(/stripeAccount: accountId/.test(api),
-    'the charge must be created ON the Easer\'s connected account — that is what makes the money theirs');
-  // Checked as an ASSIGNMENT, not as a word: the comment above the create call
-  // explains why there is no fee, and a naive word match would flag its own
-  // explanation and push someone to delete it.
-  const codeOnly = api.split(/\r?\n/).filter(l => !/^\s*(\/\/|\*)/.test(l)).join('\n');
-  assert.ok(!/application_fee_amount\s*:/.test(codeOnly),
+  const codeOnly = src => src.split(/\r?\n/).filter(l => !/^\s*(\/\/|\*)/.test(l)).join('\n');
+  assert.ok(!/application_fee_amount\s*:/.test(codeOnly(api)) && !/application_fee_amount\s*:/.test(codeOnly(tips)),
     'there must be NO application fee assigned: the platform takes nothing from a tip');
-  assert.ok(/No application_fee_amount/.test(api),
-    'and the reason must stay written down, so nobody adds one back without reading it');
+  assert.ok(!/stripeAccount:\s*accountId/.test(api),
+    'a new tip is a platform charge: no connected-account header on the create call');
+  assert.ok(/stripeAccount: null/.test(api), 'the browser and the app confirm on our own account');
+  assert.ok(!/receipt_email/.test(codeOnly(tips)) && !/receipt_email/.test(codeOnly(api)),
+    'Stripe sends no receipt: our own receipt names the business, not an Easer account');
   assert.ok(!/application_fee|platform_fee|platform_cut/i.test(sql),
     'the schema must offer nowhere to record a platform cut of a tip');
-  assert.ok(/100% goes to your pro/i.test(ui), 'the page must say so plainly');
-  console.log('PASS the platform takes nothing, and there is nowhere to put a cut');
+  assert.ok(!/100% goes to your pro/i.test(ui), 'the old claim is gone; the server sentence replaces it');
+  assert.ok(/id="tip-sub"/.test(ui) && /d\.sentence/.test(ui),
+    'the page shows the server\'s one sentence about where the tip goes');
+  console.log('PASS the platform takes nothing, pays the fee, and the page says what the server says');
 }
 
 // ── The customer sees one number ────────────────────────────────────────────
 {
-  // Telling someone their $20 thank-you is "really" $19.12 makes a generous act
-  // look diminished and invites them to wonder whether they should cover it.
-  assert.ok(/goes to/.test(ui), 'the customer is shown the amount they chose');
   const uiCode = ui.split(/\r?\n/).filter(l => !/^\s*(\/\/|\*|<!--)/.test(l)).join('\n');
-  assert.ok(!/Stripe fee/i.test(uiCode),
-    'the processing fee must never be rendered to the customer — it is between Stripe and the Easer');
-  assert.ok(/stripe_fee_cents/.test(sql) && /easer_net_cents/.test(sql),
-    'the fee and net are still RECORDED, because the Easer needs them');
-  console.log('PASS the customer sees one number; the fee is recorded for the Easer only');
+  assert.ok(!/Stripe fee/i.test(uiCode), 'the processing fee is never rendered to the customer');
+  assert.ok(!/res\.error\.message/.test(ui), 'Stripe\'s own error text never reaches the customer');
+  console.log('PASS the customer sees one number and plain words');
 }
 
 // ── The review is never at risk ─────────────────────────────────────────────
@@ -68,11 +66,11 @@ const ui = await fs.readFile(new URL('../review.html', import.meta.url), 'utf8')
   const at = ui.indexOf('async function submitReview');
   const body = ui.slice(at);
   const reviewPost = body.indexOf("fetch('/api/review'");
-  const tipCall = body.indexOf('sendTipAfterReview');
+  const tipCall = body.indexOf('startTip()');
   assert.ok(reviewPost > -1 && tipCall > reviewPost,
     'the review must be POSTed before the tip is ever attempted');
-  assert.ok(/Your review was still posted/.test(ui),
-    'a failed tip must tell the customer their review survived — that is what they will worry about');
+  assert.ok(/We have your review\. Thank you\./.test(ui),
+    'while the tip is finished, the page says the review is saved');
   assert.ok(/loadTipOffer/.test(ui) && /catch \(e\) \{ \/\* the review must work/.test(ui),
     'the tip offer must fail soft: a broken quote cannot break the review page');
   console.log('PASS the review is saved first and survives any tip failure');
@@ -90,123 +88,88 @@ const ui = await fs.readFile(new URL('../review.html', import.meta.url), 'utf8')
 
 // ── Money safety ────────────────────────────────────────────────────────────
 {
-  assert.ok(/MIN_TIP_CENTS = 100/.test(api) && /MAX_TIP_CENTS = 50000/.test(api),
-    'a fat-finger ceiling must exist');
+  assert.ok(/MIN_TIP_CENTS = 100/.test(tips) && /MAX_TIP_CENTS = 50000/.test(tips), 'a fat-finger ceiling must exist');
   assert.ok(/amount < MIN_TIP_CENTS \|\| amount > MAX_TIP_CENTS/.test(api),
     'the bounds must be enforced server-side, never trusted from the browser');
-  assert.ok(/idempotencyKey: `tip-\$\{booking\.id\}/.test(api),
-    'a double-tapped button must not charge twice');
-  assert.ok(/idx_booking_tips_one_per_booking/.test(sql),
-    'the database must also refuse a second tip on one booking');
-
-  // If recording fails, the intent must not be left chargeable.
-  assert.ok(/paymentIntents\.cancel\(intent\.id/.test(api),
+  assert.ok(/idempotencyKey: `tip-pi-\$\{tipId\}-\$\{attemptNonce\}`/.test(tips),
+    'every attempt has its own idempotency key: a booking+amount key replayed a cancelled intent for 24 hours');
+  assert.ok(!/`tip-\$\{booking\.id\}-\$\{amount\}`/.test(api), 'the old booking+amount key is gone');
+  assert.ok(/idx_booking_tips_one_per_booking/.test(sql), 'the database must also refuse a second tip on one booking');
+  assert.ok(/paymentIntents\.cancel\(intent\.id\)/.test(api),
     'a failed record must cancel the intent rather than leave money collectable with no row');
-  assert.ok(/nothing was charged/i.test(api),
-    'every failure must tell the customer nothing was taken');
-  console.log('PASS bounded, idempotent, and a failed record can never leave a chargeable intent');
+  assert.ok(/Nothing was charged/.test(tips), 'every failure before payment tells the customer nothing was taken');
+  console.log('PASS bounded, idempotent per attempt, and a failed record can never leave a chargeable intent');
 }
 
 // ── Declining is an answer, and it is remembered ───────────────────────────
 {
-  // Being asked twice for money you already declined reads as nagging, and makes
-  // the "completely optional" promise directly above it look untrue.
   assert.ok(/action === 'decline'/.test(api), 'the customer must be able to say no explicitly');
   assert.ok(/tip_declined_at/.test(api) && /tip_declined_at/.test(sql),
     'the decline must be recorded, not just handled in the browser');
   assert.ok(/declined: Boolean\(booking\.tip_declined_at\)/.test(api),
     'the quote must report a previous decline so the offer never returns');
-  assert.ok(/d\.declined\) return;/.test(ui), 'and the page must honour it by showing nothing');
+  assert.ok(/d\.declined\) \{ showThankYou\(null\); return; \}/.test(ui) || /d\.alreadyTipped \|\| d\.declined\)/.test(ui),
+    'and the page must honour it by showing nothing');
+  // "No thanks" is one static button, never inserted again on each render.
+  assert.equal((ui.match(/id="tip-decline"/g) || []).length, 1, '"No thanks" is rendered exactly once');
+  assert.ok(!/insertAdjacentHTML\([^)]*tip-decline/.test(ui), 'chips re-rendering must not add another "No thanks"');
 
-  assert.ok(/id="tip-decline"|id !== 'tip-decline'/.test(ui) || /No thanks/.test(ui),
-    '"No thanks" must be a visible control, not merely the absence of a choice');
-
-  // A decline stops us asking. It must never block someone who changes their mind.
   const sendPath = api.slice(api.indexOf("if (action !== 'send')"));
   assert.ok(!/tip_declined_at/.test(sendPath.slice(0, sendPath.indexOf('paymentIntents.create'))),
     'a previous decline must not block a customer who later chooses to tip');
-
-  // A decline is not a payment and must not sit in the payments table.
   assert.ok(/ALTER TABLE public\.bookings[\s\S]{0,120}tip_declined_at/.test(sql),
     'the decline belongs on bookings, not in booking_tips where amount_cents is CHECK > 0');
-  console.log('PASS declining is explicit, recorded, honoured, and never blocks a change of mind');
+  console.log('PASS declining is explicit, recorded, honoured, rendered once, and never blocks a change of mind');
 }
 
 // ── The library the page calls must actually be on the page ────────────────
-// review.html called Stripe(...) and never loaded js.stripe.com. The call threw
-// ReferenceError, the catch reported "the tip could not be sent", and no tip
-// could ever succeed — while the server had already created a PaymentIntent.
-//
-// The rule that generalises: a page may call Stripe(...) only if it loads the
-// library, OR guards with typeof so it degrades on purpose instead of by
-// accident. index.html and contact.html deliberately do the latter.
 {
   const pages = ['book.html', 'contact.html', 'index.html', 'review.html',
     'assembler/apply.html', 'assembler/verify-identity.html'];
   for (const page of pages) {
     const html = await fs.readFile(new URL('../' + page, import.meta.url), 'utf8');
-    // A real constructor call, not a function named continueToStripe().
     if (!/[^A-Za-z]Stripe\(/.test(html)) continue;
     const loadsLibrary = html.includes('js.stripe.com');
-    const guardsForAbsence = /typeof Stripe === ['"]undefined['"]/.test(html);
+    const guardsForAbsence = /typeof Stripe === ['"]undefined['"]/.test(html) || /typeof Stripe !== ['"]function['"]/.test(html);
     assert.ok(loadsLibrary || guardsForAbsence,
       `${page} calls Stripe(...) but neither loads js.stripe.com nor guards for its absence`);
   }
-
-  // The tip is not optional on this page: a guard that degrades silently would
-  // still mean no customer can ever tip. review.html must load it outright.
-  assert.ok(ui.includes('https://js.stripe.com/v3/'),
-    'review.html must load Stripe.js — the tip cannot work without it');
+  assert.ok(ui.includes('https://js.stripe.com/v3/'), 'review.html must load Stripe.js — the tip cannot work without it');
+  assert.ok(/var stripe = Stripe\(cfg\.publishableKey\);/.test(ui), 'the page confirms on our own account, not an Easer\'s');
   console.log('PASS every page that calls Stripe either loads it or guards for its absence');
 }
 
 // ── A tip claims money only after Stripe says money moved ──────────────────
-// The row used to be written 'succeeded' at intent-CREATION time, and the
-// browser never reported the outcome. Rule 5: Stripe is financial truth.
 {
-  assert.ok(api.includes("status: 'pending',"),
-    'a new tip row must be recorded as pending — nothing has been paid at that point');
-  assert.ok(!/status: 'succeeded',\s*\n\s*customer_email/.test(api),
-    'the insert path must not write succeeded before the customer has confirmed');
-
-  // Promotion re-reads Stripe rather than trusting the browser.
-  assert.ok(api.includes("if (action === 'confirm')"), 'there must be a confirm step');
-  assert.ok(api.includes('stripe.paymentIntents.retrieve('),
-    'confirm must re-read the intent from Stripe, not take the browser\'s word');
-  assert.ok(api.includes("if (intent.status !== 'succeeded')"),
-    'a tip may be promoted only when Stripe itself reports succeeded');
-  assert.ok(api.includes(".eq('status', 'pending')"),
-    'promotion must be a compare-and-set so two confirmations cannot double-write');
-
-  // And the browser must actually call it, or every real tip stays pending.
-  assert.ok(ui.includes("reportTip('confirm')"), 'the page must report a successful charge to the server');
-  assert.ok(ui.includes("reportTip('fail')"), 'the page must report a failed charge so the row is closed');
+  assert.ok(/status: TIP_STATUS\.PENDING,/.test(api), 'a new tip row is recorded as pending');
+  assert.ok(/settleTip\(/.test(api), 'confirm, the webhook and reconciliation share one promotion path');
+  assert.ok(/if \(live\.status !== 'succeeded'\) return/.test(tips), 'a tip is promoted only when Stripe reports succeeded');
+  assert.ok(/fromStatuses: \[TIP_STATUS\.PENDING, TIP_STATUS\.FAILED\]/.test(tips),
+    'promotion is a compare-and-set, and a tip wrongly marked failed is recovered');
+  assert.ok(ui.includes("tipPost('confirm')"), 'the page reports a successful charge to the server');
   console.log('PASS a tip is recorded only after Stripe confirms it');
 }
 
-// ── A pending tip is not a tip ─────────────────────────────────────────────
+// ── A pending tip is not a tip; an abandoned one is asked about first ──────
 {
-  assert.ok(api.includes("const SETTLED_STATUSES = ['succeeded', 'refunded', 'disputed'];"),
-    'the statuses that represent real money must be named in one place');
-  assert.ok(api.includes('alreadyTipped: settled ?'),
-    'a pending row must not tell the customer they already tipped — no money moved');
-  assert.ok(api.includes("if (action === 'fail')"),
-    'a failed confirmation must close the row, or it blocks the customer from retrying');
-  assert.ok(api.includes('stripe.paymentIntents.cancel('),
-    'an abandoned tip intent must be cancelled, not left chargeable on the Easer account');
+  assert.ok(/SETTLED_TIP_STATUSES = Object\.freeze\(\[/.test(tips), 'the statuses that represent real money are named in one place');
+  const failPath = api.slice(api.indexOf("if (action === 'fail')"), api.indexOf("if (action !== 'send')"));
+  assert.ok(failPath.indexOf('retrieveTipIntent(') > -1
+    && failPath.indexOf('retrieveTipIntent(') < failPath.indexOf('paymentIntents.cancel('),
+    'fail asks Stripe before it cancels anything: a payment that went through is recorded, never cancelled');
+  assert.ok(/intent\.status === 'succeeded'/.test(failPath), 'a succeeded payment reported as failed is promoted');
+  // A card error keeps the attempt open: the page never calls fail for it.
+  const confirmFn = ui.slice(ui.indexOf('async function confirmTip'), ui.indexOf("document.getElementById('tip-abandon').addEventListener"));
+  assert.ok(!/tipPost\('fail'\)/.test(confirmFn), 'a card or validation error never cancels the attempt');
+  assert.ok(/card_error/.test(confirmFn) && /validation_error/.test(confirmFn));
 
   const migration = await fs.readFile(new URL('../api/migrations/083_booking_tips_pending_state.sql', import.meta.url), 'utf8');
-  assert.ok(migration.includes("CHECK (status IN ('pending', 'succeeded', 'refunded', 'disputed', 'failed'))"),
-    'the database must allow the pending state');
   assert.ok(migration.includes("ALTER COLUMN status SET DEFAULT 'pending'"),
     'the default must understate rather than overstate whether money moved');
-
-  // A customer who closes the tab leaves a pending row. If Stripe took the
-  // money anyway, an Easer is owed a tip nobody knows about.
   const recon = await fs.readFile(new URL('../api/cron/stripe-reconciliation.js', import.meta.url), 'utf8');
-  assert.ok(recon.includes('tip_paid_but_unrecorded'),
-    'reconciliation must surface a tip Stripe took that the books still call pending');
-  console.log('PASS a stuck tip is visible and never blocks a retry');
+  assert.ok(recon.includes('tip_paid_but_unrecorded') && /reconcileTip\(/.test(recon),
+    'reconciliation asks Stripe about every open tip and records one Stripe took');
+  console.log('PASS a stuck tip is recorded from Stripe and never blocks a retry');
 }
 
 // ── Writing a review is optional; rating is not ────────────────────────────
