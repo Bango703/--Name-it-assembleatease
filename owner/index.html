@@ -9269,7 +9269,7 @@ window.intelQuick = intelQuick;
     // The count above is the length of this list, never a separate figure.
     var alertsEl = document.getElementById('ops-alerts-bar');
     var alerts = d.alerts || [];
-    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', allow_bank_pulls:'Allow bank pulls', verify_bank_pulls:'Enter deposits', open_case:'Open case', open_leads:'Open Leads' };
+    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', allow_bank_pulls:'Allow bank pulls', verify_bank_pulls:'Enter deposits', resume_instant_payouts:'Turn back on', open_case:'Open case', open_leads:'Open Leads' };
     var severityKind = { critical: 'bad', high: 'bad', medium: 'warn', low: 'info' };
     var severityLabel = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
     var alertRows = alerts.map(function(a) {
@@ -9661,6 +9661,24 @@ window.intelQuick = intelQuick;
         else toast(retryBody.message || 'The request was sent. The server did not say what happened.', retryBody.success === false ? 'error' : 'success');
       } catch (e) {
         toast('No answer from the server. Live Ops below shows whether a bank transfer started.', 'error');
+      }
+      loadLiveOps();
+      return;
+    }
+    if (action === 'resume_instant_payouts') {
+      // Pressed once Stripe has turned instant payouts on. The server lifts
+      // every pause; if Stripe refuses again, the alert comes back.
+      try {
+        var instantResp = await fetch('/api/owner/instant-payouts', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+          body: JSON.stringify({ action: 'resume' })
+        });
+        var instantBody = await instantResp.json().catch(function(){ return {}; });
+        if (!instantResp.ok) toast(instantBody.error || 'No answer from the server. Live Ops below shows whether instant payout is still off.', 'error');
+        else toast(instantBody.message || 'Done.', 'success');
+      } catch (e) {
+        toast('No answer from the server. Live Ops below shows whether instant payout is still off.', 'error');
       }
       loadLiveOps();
       return;

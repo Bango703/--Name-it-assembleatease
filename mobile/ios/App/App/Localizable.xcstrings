@@ -540,17 +540,6 @@
         }
       }
     },
-    "Arrives in about 30 minutes. Standard payouts are free." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Llega en unos 30 minutos. Los pagos estándar son gratis."
-          }
-        }
-      }
-    },
     "Ask each time" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1948,13 +1937,13 @@
         }
       }
     },
-    "Instant fee (%@%%)" : {
+    "Instant fee" : {
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tarifa instantánea (%@%%)"
+            "value" : "Tarifa instantánea"
           }
         }
       }
@@ -2483,6 +2472,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Todavía no hay ganancias."
+          }
+        }
+      }
+    },
+    "No fee. Usually arrives within 30 minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin tarifa. Normalmente llega en menos de 30 minutos."
           }
         }
       }
@@ -4936,6 +4936,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usar otro número"
+          }
+        }
+      }
+    },
+    "Usually arrives within 30 minutes. Standard payouts are free." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normalmente llega en menos de 30 minutos. Los pagos estándar son gratis."
           }
         }
       }

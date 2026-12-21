@@ -82,6 +82,8 @@ function harness(source, booking, options = {}) {
     loadDemoEaserIds: async () => new Set(),
     // Easer pay kept in Stripe (api/_easer-pay-in-stripe.js): Connect off here.
     loadEaserPayAlerts: async () => ({ ok: true, enabled: false, alerts: [], error: null }),
+    // Instant payout refusals (api/_instant-payout.js): none here.
+    loadInstantPayoutAlerts: async () => ({ ok: true, alerts: [], error: null }),
     getEaserReadiness: async () => { throw new Error('No Easer profiles expected in fixture'); },
     // The real lead queue, reading the same fixture database.
     buildLeadQueue: (sb, opts = {}) => leadQueue.buildLeadQueue(sb, { ...opts, env: {} }),
