@@ -3,6 +3,7 @@ import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { customerOwnsBooking, normalizeCustomerEmail } from './_customer-booking-auth.js';
 import { customerAccountBookings, customerAccountUser } from './_customer-access.js';
 import { customerCheckoutUnfinished, customerProgress, customerStatusLabel } from './_customer-status.js';
+import { quoteStatusContexts } from './_quote-turn.js';
 
 /**
  * GET /api/booking/customer-bookings
@@ -39,8 +40,9 @@ export default async function handler(req, res) {
 
   // What the customer sees of each booking: the same status words as the
   // booking page, and the pro's first name only once they have accepted.
+  const quoteContexts = await quoteStatusContexts(sb, bookings);
   const enriched = bookings.map(b => {
-    const status = customerStatusLabel(b);
+    const status = customerStatusLabel(b, quoteContexts.get(b.id));
     return {
       id: b.id,
       ref: b.ref,

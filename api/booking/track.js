@@ -18,6 +18,7 @@ function todayRescheduleOptions(now = new Date()) {
 import { customerMessageRecipient } from './_message-routing.js';
 import { loadOpenProposal } from './_time-proposals.js';
 import { customerProgress, customerStatusLabel } from './_customer-status.js';
+import { quoteStatusContexts } from './_quote-turn.js';
 import { customerPaymentSummary } from './_customer-payment-summary.js';
 import { loadBookingItems } from './_booking-items.js';
 import { TIME_SLOTS, MAX_RESCHEDULES, RESCHEDULABLE_STATUSES, rescheduleDateBounds } from './reschedule.js';
@@ -68,7 +69,9 @@ export default async function handler(req, res) {
     });
   }
 
-  const customerStatus = customerStatusLabel(booking);
+  // A quote we asked a question on reads as waiting on them, as the owner's
+  // Leads board does (booking/_quote-turn.js). Only unpriced quotes are read.
+  const customerStatus = customerStatusLabel(booking, (await quoteStatusContexts(sb, [booking])).get(booking.id));
 
   let amountCollectedCents = null;
   let grossPaymentCents = null;

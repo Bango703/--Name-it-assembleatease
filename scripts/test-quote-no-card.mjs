@@ -12,6 +12,8 @@ const { isLikelySpamQuote, MIN_HUMAN_FILL_MS } = await import('../api/booking/_q
 const { isQuoteAwaitingPrice, quoteNeedsCardAtApproval } = await import('../api/booking/_quote-state.js');
 const { createQuoteLeadHandler, normalizeQuoteLead, QUOTE_LEAD_SOURCE } = await import('../api/booking/quote-lead.js');
 const { createQuoteLeadAlert, buildQuoteLeadEmail } = await import('../api/cron/quote-lead-alert.js');
+const { computeLeadQueue } = await import('../api/_lead-queue.js');
+const { WAIT_LEAD_SOURCE } = await import('../api/booking/_wait-lead.js');
 const { buildApprovalPage } = await import('../api/owner/quote-approve.js');
 
 // ── Customer: the quote step asks for no card ───────────────────────────────
@@ -184,30 +186,61 @@ console.log('PASS decline: a quote without a card is never told about a card');
   assert.equal(normalizeQuoteLead({ phone: '512-555-0100' }).phone !== undefined, true);
 
   // Daily alert: leads older than two hours, once each, recorded after the email.
-  const leadRows = [{ id: 1, customer_name: 'Lindsay Phillips', customer_email: 'l@example.com', requested_service: 'Office Assembly', details: 'Six desks', city: 'Austin', zip_code: '78701' }, { id: 2, customer_name: 'Told Before', customer_email: 't@example.com' }];
+  // Which started quotes count is the lead queue's call (api/_lead-queue.js).
+  const ALERT_NOW = Date.parse('2026-10-22T17:30:00Z');
+  const hoursAgo = (h) => new Date(ALERT_NOW - h * 3600 * 1000).toISOString();
+  const leadRows = [
+    { id: 1, request_ref: 'MR-1', source: QUOTE_LEAD_SOURCE, status: 'new', customer_name: 'Lindsay Phillips', customer_email: 'l@example.com', requested_service: 'Office Assembly', details: 'Six desks', city: 'Austin', zip_code: '78701', created_at: hoursAgo(5) },
+    { id: 2, request_ref: 'MR-2', source: QUOTE_LEAD_SOURCE, status: 'new', customer_name: 'Told Before', customer_email: 't@example.com', created_at: hoursAgo(30) },
+    { id: 3, request_ref: 'MR-3', source: QUOTE_LEAD_SOURCE, status: 'new', customer_name: 'Still Typing', customer_email: 's@example.com', created_at: hoursAgo(1) },
+  ];
+  const loadQueue = async (sb, at) => computeLeadQueue({ now: at, startedQuotes: leadRows });
   const alertSb = { from: (t) => {
-    // .in() narrows the lead sources and, awaited, answers which leads were told before.
-    const q = { select: () => q, eq: () => q, lt: () => q, order: () => q, in: () => q, then: (resolve) => resolve({ data: [{ reason_detail: '2' }] }), limit: async () => ({ data: leadRows, error: null }) };
+    assert.equal(t, 'operational_events', 'the queue decides the leads; this cron only reads who was told');
+    const q = { select: () => q, eq: () => q, in: async () => ({ data: [{ reason_detail: '2' }] }) };
     return q;
   } };
   const sent = []; const recorded = [];
   process.env.CRON_SECRET = 'cron';
   r = res();
-  await createQuoteLeadAlert({ getSb: () => alertSb, send: async (m) => { sent.push(m); return { ok: true }; }, log: async () => {}, record: async (sb, rows) => { recorded.push(...rows); return { ok: true }; } })({ headers: { authorization: 'Bearer cron' } }, r);
-  assert.equal(r.body.alerted, 1, 'only the lead not already alerted');
+  await createQuoteLeadAlert({ getSb: () => alertSb, now: () => ALERT_NOW, loadQueue, send: async (m) => { sent.push(m); return { ok: true }; }, log: async () => {}, record: async (sb, rows) => { recorded.push(...rows); return { ok: true }; } })({ headers: { authorization: 'Bearer cron' } }, r);
+  assert.equal(r.body.alerted, 1, 'only the lead not already alerted, and not one still inside its two quiet hours');
   assert.match(sent[0].subject, /1 quote started and not sent/);
-  assert.match(sent[0].html, /Lindsay Phillips/);
+  assert.match(sent[0].html, /Lindsay P\./);
+  assert.doesNotMatch(sent[0].html, /Phillips/, 'first name and last initial, as on the Leads board');
+  assert.match(sent[0].html, /Six desks/);
+  assert.doesNotMatch(sent[0].html, /Still Typing/);
   assert.equal(recorded[0].reason_detail, '1');
   assert.equal(recorded[0].method, 'CRON', 'rows carry the fields operational_events requires');
   recorded.length = 0;
-  await createQuoteLeadAlert({ getSb: () => alertSb, send: async () => ({ ok: false }), log: async () => {}, record: async (sb, rows) => { recorded.push(...rows); return { ok: true }; } })({ headers: { authorization: 'Bearer cron' } }, res());
+  await createQuoteLeadAlert({ getSb: () => alertSb, now: () => ALERT_NOW, loadQueue, send: async () => ({ ok: false }), log: async () => {}, record: async (sb, rows) => { recorded.push(...rows); return { ok: true }; } })({ headers: { authorization: 'Bearer cron' } }, res());
   assert.equal(recorded.length, 0, 'a failed email is not marked as told, so it is retried tomorrow');
-  assert.match(buildQuoteLeadEmail([leadRows[0]]), /Reply with a price or a question/);
+  // A queue that could not read started quotes is a failed run, never "nothing to tell".
+  const logged = [];
+  r = res();
+  await createQuoteLeadAlert({ getSb: () => alertSb, now: () => ALERT_NOW, loadQueue: async () => computeLeadQueue({ now: ALERT_NOW, unavailable: [{ source: 'started quotes', reason: 'timeout' }] }), send: async () => ({ ok: true }), log: async (name, row) => { logged.push(row); }, record: async () => ({ ok: true }) })({ headers: { authorization: 'Bearer cron' } }, r);
+  assert.equal(r.code, 500);
+  assert.equal(logged[0].status, 'error');
+  assert.match(buildQuoteLeadEmail([{ id: 1, customer_name: 'Lindsay Phillips', customer_email: 'l@example.com' }]), /Reply with a price or a question/);
   // A customer asked to wait while booking, who never booked, is a lead in the same email.
   const waitEmail = buildQuoteLeadEmail([{ ...leadRows[0], source: 'booking_wait' }]);
   assert.match(waitEmail, /1 booking not finished after a wait/);
   assert.doesNotMatch(waitEmail, /quote started/);
-  assert.match(read('api/cron/quote-lead-alert.js'), /\.in\('source', \[QUOTE_LEAD_SOURCE, WAIT_LEAD_SOURCE\]\)/);
+  // The queue reads both sources (api/_lead-queue.js), so the Leads board and
+  // this email list the same unfinished bookings, after the same quiet hours.
+  const waitRows = [...leadRows,
+    { id: 4, request_ref: 'BW-4', source: WAIT_LEAD_SOURCE, status: 'new', customer_name: 'Wendy Waits', customer_email: 'w@example.com', requested_service: 'TV Mounting', details: 'Asked to wait at booking. 65 inch TV', city: 'Austin', zip_code: '78701', created_at: hoursAgo(3) },
+    { id: 5, request_ref: 'BW-5', source: WAIT_LEAD_SOURCE, status: 'new', customer_name: 'Just Waited', customer_email: 'j@example.com', requested_service: 'TV Mounting', created_at: hoursAgo(1) },
+  ];
+  sent.length = 0;
+  r = res();
+  await createQuoteLeadAlert({ getSb: () => alertSb, now: () => ALERT_NOW, loadQueue: async (sb, at) => computeLeadQueue({ now: at, startedQuotes: waitRows }), send: async (m) => { sent.push(m); return { ok: true }; }, log: async () => {}, record: async () => ({ ok: true }) })({ headers: { authorization: 'Bearer cron' } }, r);
+  assert.equal(r.body.alerted, 2, 'the started quote and the wait older than two hours');
+  assert.equal(sent[0].subject, '1 quote started and not sent and 1 booking not finished after a wait');
+  assert.match(sent[0].html, /Wendy W\./);
+  assert.doesNotMatch(sent[0].html, /Just W/, 'a wait inside its two quiet hours is not listed yet');
+  assert.match(read('api/_lead-queue.js'), /\.in\('source', Object\.keys\(MARKET_REQUEST_LEAD_SOURCES\)\)/);
+  assert.doesNotMatch(read('api/cron/quote-lead-alert.js'), /from\('market_requests'\)/, 'the cron lists what the queue lists');
   assert.match(read('vercel.json'), /"path": "\/api\/cron\/quote-lead-alert",\s*"schedule": "30 12 \* \* \*"/);
 }
 console.log('PASS leads: saved on the quote step, one per person per day, alerted once after two hours');

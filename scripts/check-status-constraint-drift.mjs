@@ -13,8 +13,9 @@
 //     `status` exists on bookings, profiles, payout_ledger, operations_cases and
 //     easer_announcements, and they permit completely different values. Allowed
 //     values are keyed by TABLE + column from `ALTER TABLE <t> ADD CONSTRAINT
-//     ... CHECK (<col> IN (...))`, and code literals are attributed to a table
-//     by the enclosing `.from('<table>')` chain.
+//     ... CHECK (<col> IN (...))` and from CHECKs written inside
+//     `CREATE TABLE <t> (...)`, and code literals are attributed to a table
+//     by the enclosing `.from('<table>')` (or `.from(TABLE_CONSTANT)`) chain.
 //
 //   - WRITE-AWARE. A bare `column: 'value'` sitting anywhere near a query is not
 //     evidence of a database write — that flagged Stripe customer metadata and a
@@ -66,27 +67,67 @@ function stringConstants(src) {
 // ── 1. Allowed values, keyed by table.column ─────────────────────────────────
 // Later migrations replace earlier ones for the same table.column, mirroring how
 // DROP CONSTRAINT / ADD CONSTRAINT actually behaves against the database.
+//
+// CHECKs come from two places: `ALTER TABLE ... ADD CONSTRAINT ... CHECK`, and
+// CHECKs written inside `CREATE TABLE (...)`. Migration 145 declares its new
+// tables' lists inline; read only from ALTER TABLE, those tables had no allowed
+// values here and code could write anything to them unchecked.
+
+// The text inside the parenthesis that opens at `openAt`, balanced so a nested
+// `CHECK (x IN (...))` cannot cut it short.
+function balancedParens(text, openAt) {
+  let depth = 0;
+  for (let i = openAt; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') {
+      depth--;
+      if (depth === 0) return text.slice(openAt + 1, i);
+    }
+  }
+  return '';
+}
+
+function createTableChecks(sql) {
+  const out = [];
+  const bare = sql.replace(/--[^\n]*/g, ''); // a comment's "(" must not unbalance a body
+  const create = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s*\(/gi;
+  let m;
+  while ((m = create.exec(bare)) !== null) {
+    const table = m[1].toLowerCase();
+    const body = balancedParens(bare, m.index + m[0].length - 1);
+    const check = /\bCHECK\s*\(/gi;
+    let c;
+    while ((c = check.exec(body)) !== null) {
+      out.push({ table, clause: balancedParens(body, c.index + c[0].length - 1) });
+    }
+  }
+  return out;
+}
+
 function allowedValues() {
   const allowed = new Map();
   const stmt = /ALTER\s+TABLE\s+(?:public\.)?([a-z_][a-z0-9_]*)[\s\S]*?ADD\s+CONSTRAINT\s+[a-z_][a-z0-9_]*\s+CHECK\s*\(([\s\S]*?)\)\s*;/gi;
 
+  const record = (table, clause, file) => {
+    const inClause = /\b([a-z_][a-z0-9_]*)\s+IN\s*\(([^)]*)\)/gi;
+    let c;
+    while ((c = inClause.exec(clause)) !== null) {
+      const column = c[1].toLowerCase();
+      if (column === 'not') continue; // `status NOT IN (...)` names no column
+      const values = [...c[2].matchAll(/'([^']*)'/g)].map(v => v[1]);
+      if (!values.length) continue;
+      const k = key(table, column);
+      const prior = allowed.get(k);
+      if (prior && prior.file === file) values.forEach(v => prior.values.add(v));
+      else allowed.set(k, { table, column, values: new Set(values), file });
+    }
+  };
+
   for (const file of walk(MIGRATIONS, '.sql').sort()) {
     const sql = readFileSync(file, 'utf8');
+    for (const { table, clause } of createTableChecks(sql)) record(table, clause, file);
     let m;
-    while ((m = stmt.exec(sql)) !== null) {
-      const table = m[1].toLowerCase();
-      const inClause = /\b([a-z_][a-z0-9_]*)\s+IN\s*\(([^)]*)\)/gi;
-      let c;
-      while ((c = inClause.exec(m[2])) !== null) {
-        const column = c[1].toLowerCase();
-        const values = [...c[2].matchAll(/'([^']*)'/g)].map(v => v[1]);
-        if (!values.length) continue;
-        const k = key(table, column);
-        const prior = allowed.get(k);
-        if (prior && prior.file === file) values.forEach(v => prior.values.add(v));
-        else allowed.set(k, { table, column, values: new Set(values), file });
-      }
-    }
+    while ((m = stmt.exec(sql)) !== null) record(m[1].toLowerCase(), m[2], file);
   }
   return allowed;
 }
@@ -120,14 +161,32 @@ function usedValues(allowed) {
     wanted.get(table).add(column);
   }
 
-  for (const file of walk(CODE_ROOT, '.js')) {
+  const files = walk(CODE_ROOT, '.js');
+  // A table named through a constant (`.from(INTAKE_RISK_TABLE)`) resolves the
+  // way values do: the module's own constants, then a constant exported by api/
+  // under that name with one value. An unresolved name stays unattributed.
+  const exported = new Map();
+  for (const file of files) {
+    const re = /^\s*export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*'([a-z0-9_]+)'\s*;/gm;
+    const src = readFileSync(file, 'utf8');
+    let e;
+    while ((e = re.exec(src)) !== null) {
+      const prior = exported.get(e[1]);
+      exported.set(e[1], prior === undefined || prior === e[2] ? e[2] : null);
+    }
+  }
+
+  for (const file of files) {
     const src = readFileSync(file, 'utf8');
     const lineOf = (idx) => src.slice(0, idx).split('\n').length;
     const consts = stringConstants(src);
-    const fromRe = /\.from\(\s*['"]([a-z_][a-z0-9_]*)['"]\s*\)/g;
+    const fromRe = /\.from\(\s*(?:['"]([a-z_][a-z0-9_]*)['"]|([A-Z_][A-Z0-9_]*))\s*\)/g;
     const marks = [];
     let f;
-    while ((f = fromRe.exec(src)) !== null) marks.push({ table: f[1].toLowerCase(), start: f.index });
+    while ((f = fromRe.exec(src)) !== null) {
+      const table = f[1] || consts.get(f[2]) || exported.get(f[2]);
+      if (table) marks.push({ table: table.toLowerCase(), start: f.index });
+    }
 
     for (let i = 0; i < marks.length; i++) {
       const { table, start } = marks[i];
