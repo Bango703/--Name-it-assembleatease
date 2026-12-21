@@ -1128,6 +1128,7 @@
           <div class="fin-card" id="fin-easer-pay-card" style="display:none">
             <div class="fin-card-head"><h3>Easer pay kept in Stripe</h3><span class="fin-card-note" id="fin-easer-pay-note"></span></div>
             <div id="fin-easer-pay-figures" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px"></div>
+            <div id="fin-easer-pay-bank" style="display:none;margin-top:0.6rem;font-size:0.85rem"></div>
             <div id="fin-easer-pay-errors" role="alert" style="display:none;color:var(--red);font-size:0.78rem;margin-top:0.6rem"></div>
             <div id="fin-easer-pay-rows" class="fin-table-wrap" style="display:none;margin-top:0.75rem"></div>
           </div>
@@ -9268,7 +9269,7 @@ window.intelQuick = intelQuick;
     // The count above is the length of this list, never a separate figure.
     var alertsEl = document.getElementById('ops-alerts-bar');
     var alerts = d.alerts || [];
-    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', open_case:'Open case', open_leads:'Open Leads' };
+    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', allow_bank_pulls:'Allow bank pulls', verify_bank_pulls:'Enter deposits', open_case:'Open case', open_leads:'Open Leads' };
     var severityKind = { critical: 'bad', high: 'bad', medium: 'warn', low: 'info' };
     var severityLabel = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
     var alertRows = alerts.map(function(a) {
@@ -9541,6 +9542,41 @@ window.intelQuick = intelQuick;
     window.OwnerFrame.reveal(target);
   });
 
+  // Allow bank pulls and Enter deposits (POST /api/owner/easer-pay-in-stripe),
+  // from Live Ops and the Finance card alike. info: the server's terms
+  // (consent) and the kind of deposit Stripe sent (microdepositType). The
+  // confirm is the owner's OK; the toast is the server's own sentence.
+  async function ownerBankPulls(action, info) {
+    var body;
+    if (action === 'allow_bank_pulls') {
+      if (!info || !info.consent) { toast('The terms for bank pulls did not load. Refresh the page and press Allow bank pulls again.', 'error'); return false; }
+      if (!confirm(info.consent)) return false;
+      body = { action: 'allow_bank_pulls' };
+    } else {
+      var isCode = info && info.microdepositType === 'descriptor_code';
+      var typed = prompt(isCode
+        ? 'Type the 6-character code from the deposit. It starts with SM.'
+        : 'Type both deposit amounts, for example 0.32 and 0.45.');
+      if (typed == null || !String(typed).trim()) return false;
+      body = isCode ? { action: 'verify_bank_pulls', code: String(typed).trim() } : { action: 'verify_bank_pulls', amounts: String(typed).trim() };
+    }
+    try {
+      var bankResp = await fetch('/api/owner/easer-pay-in-stripe', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+        body: JSON.stringify(body)
+      });
+      var bankBody = await bankResp.json().catch(function(){ return {}; });
+      // No body (a timeout page) says nothing about Stripe: never claim an outcome.
+      var said = bankBody.message || bankBody.error;
+      if (!bankResp.ok || bankBody.success === false) toast(said || 'No answer from the server. Live Ops shows whether Stripe may pull from your bank.', 'error');
+      else toast(said || 'The server did not say what happened. Live Ops shows whether Stripe may pull from your bank.', 'success');
+    } catch (e) {
+      toast('No answer from the server. Live Ops shows whether Stripe may pull from your bank.', 'error');
+    }
+    return true;
+  }
+
   async function opsAction(action, bookingId, encodedRecipient) {
     if (action === 'dispatch' || action === 'redispatch') {
       // Confirm before sending real notifications
@@ -9599,6 +9635,14 @@ window.intelQuick = intelQuick;
         toast('No answer from the server. Live Ops below shows whether a bank transfer started.', 'error');
       }
       loadLiveOps();
+      return;
+    }
+    if (action === 'allow_bank_pulls' || action === 'verify_bank_pulls') {
+      // The server's alert carries the terms the owner agrees to and the kind
+      // of deposit Stripe sent; the server checks and does the rest.
+      var bankAlert = ((lastOpsData && lastOpsData.alerts) || []).find(function (a) { return a.type === 'easer_pay_bank_pulls'; }) || {};
+      var bankPressed = await ownerBankPulls(action, bankAlert);
+      if (bankPressed) loadLiveOps();
       return;
     }
     if (action === 'retry_easer_pay_topup') {
@@ -10901,7 +10945,20 @@ window.intelQuick = intelQuick;
       figure('floor', 'Minimum balance', unknown(floor.currentCents) ? 'None set' : fmt$(floor.currentCents), floor.enabled ? 'On: kept to Easer pay owed' : 'Off: not changed by us', floor.enabled ? 'info' : 'warn'),
       figure('floor', 'Last change', floor.lastChangeAt ? formatDateTime(floor.lastChangeAt) : 'Never'),
       figure('topups', 'Open bank transfers', String(topups.count || 0), topups.enabled ? 'Automatic: on' : 'Automatic: off'),
+      d.bankPulls ? figure('', 'Bank pulls', d.bankPulls.value || 'Unknown', d.bankPulls.needsMigration ? 'Migration 146 is not applied' : '', d.bankPulls.state === 'active' ? 'info' : 'bad') : '',
     ].join('');
+    // Whether Stripe may pull from the bank: the server's sentence and the
+    // one button it honours. No button: the sentence says why.
+    var bankEl = document.getElementById('fin-easer-pay-bank');
+    var bank = d.bankPulls;
+    if (bankEl) {
+      if (bank && bank.state !== 'active' && bank.sentence) {
+        var bankLabels = { allow_bank_pulls: 'Allow bank pulls', verify_bank_pulls: 'Enter deposits' };
+        var bankBtn = bankLabels[bank.action] ? ' <button type="button" class="btn c-sm btn-teal" data-easer-pay-bank="' + bank.action + '">' + bankLabels[bank.action] + '</button>' : '';
+        bankEl.innerHTML = esc(bank.sentence) + (bank.step ? ' ' + esc(bank.step) : '') + bankBtn;
+        bankEl.style.display = '';
+      } else { bankEl.innerHTML = ''; bankEl.style.display = 'none'; }
+    }
     setText('fin-easer-pay-note', d.nextRunAt ? 'Next check ' + formatDateTime(d.nextRunAt) : '');
     var errEl = document.getElementById('fin-easer-pay-errors');
     var errors = Array.isArray(d.errors) ? d.errors.filter(Boolean) : [];
@@ -10952,6 +11009,11 @@ window.intelQuick = intelQuick;
     if (opener) {
       easerPayKeptOpen = easerPayKeptOpen === opener.dataset.easerPayOpen ? '' : opener.dataset.easerPayOpen;
       if (easerPayKept) renderEaserPayKept(easerPayKept);
+      return;
+    }
+    var bankBtn = event.target.closest('[data-easer-pay-bank]');
+    if (bankBtn && easerPayKept && easerPayKept.bankPulls) {
+      ownerBankPulls(bankBtn.dataset.easerPayBank, easerPayKept.bankPulls).then(function (pressed) { if (pressed) loadEaserPayKept(); });
       return;
     }
     var booking = event.target.closest('[data-easer-pay-booking]');
