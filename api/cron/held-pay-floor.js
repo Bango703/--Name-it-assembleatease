@@ -82,6 +82,8 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
   if (heldForFloor.length) problems.push(`top-up not made, minimum balance not on: ${heldForFloor.map(r => r.ref).join(', ')}`);
   const unreadable = (topups.skipped || []).filter(r => r.why === 'stripe_unreadable');
   if (unreadable.length) problems.push(`top-up not made, Stripe top-ups could not be read (${unreadable[0].error || 'no reason'}): ${unreadable.map(r => r.ref).join(', ')}`);
+  const balanceUnread = (topups.skipped || []).filter(r => r.why === 'balance_unreadable');
+  if (balanceUnread.length) problems.push(`top-up not made, Stripe's balance could not be read (${balanceUnread[0].error || 'no reason'}): ${balanceUnread.map(r => r.ref).join(', ')}`);
   if (topups.adopted?.length) problems.push(`top-up found in Stripe and recorded: ${topups.adopted.map(r => `${r.ref} (${r.topupId})`).join(', ')}`);
   const bankBlocked = (topups.skipped || []).filter(r => r.why === 'bank_pulls_needed');
   if (bankBlocked.length) {
