@@ -85,6 +85,8 @@ function harness(source, booking, options = {}) {
     loadEaserPayAlerts: async () => ({ ok: true, enabled: false, alerts: [], error: null }),
     // Low-rating review cases (api/_review-alerts.js).
     REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject,
+    // Instant payout refusals (api/_instant-payout.js): none here.
+    loadInstantPayoutAlerts: async () => ({ ok: true, alerts: [], error: null }),
     getEaserReadiness: async () => { throw new Error('No Easer profiles expected in fixture'); },
     // The real lead queue, reading the same fixture database.
     buildLeadQueue: (sb, opts = {}) => leadQueue.buildLeadQueue(sb, { ...opts, env: {} }),

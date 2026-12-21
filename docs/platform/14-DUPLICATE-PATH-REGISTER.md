@@ -34,7 +34,7 @@ No path is removed until the replacement has equivalent tests and production-saf
 
 - Automatic Connect release: `api/cron/release-payouts.js`.
 - Owner manual record: `api/booking/payout.js`.
-- Easer instant payout: `api/assembler/instant-payout.js`.
+- Easer instant payout: `api/assembler/instant-payout.js` (every rule in `api/_instant-payout.js`).
 - Required equivalence: earning snapshot, payout hold, dispute/evidence holds, Connect readiness, transfer idempotency, bank-payout distinction, and audit.
 
 ## Dispatch

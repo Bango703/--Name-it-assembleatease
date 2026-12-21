@@ -7,6 +7,7 @@ import {
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { loadEaserPayAlerts } from '../_easer-pay-in-stripe.js';
+import { loadInstantPayoutAlerts } from '../_instant-payout.js';
 import { notificationOwnerAction } from '../_notification-display.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
@@ -1117,6 +1118,20 @@ export default async function handler(req, res) {
     bookingId: '',
     message: 'Live Ops could not load Easer pay waiting in Stripe. Counts may be incomplete; do not treat zero as confirmed.',
     detail: payAlerts.error,
+    action: null,
+  });
+
+  // Instant payout Stripe refused for a reason the owner can fix (api/_instant-payout.js):
+  // the offer is withdrawn from Easers until Stripe allows it and the owner turns it back on.
+  const instantAlerts = await loadInstantPayoutAlerts(sb, { now });
+  if (instantAlerts.ok) alerts.push(...instantAlerts.alerts);
+  else alerts.push({
+    type: 'live_ops_partial_data',
+    severity: 'high',
+    ref: '',
+    bookingId: '',
+    message: 'Live Ops could not load instant payout status. Do not treat no alert as confirmed.',
+    detail: instantAlerts.error,
     action: null,
   });
 
