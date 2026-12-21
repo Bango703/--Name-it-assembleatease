@@ -87,7 +87,7 @@ export function buildAgreementUpdateNoticeHtml(standing = {}) {
     ? `${p(`We updated the AssembleAtEase Independent Contractor Agreement. The new version is dated ${esc(versionDay)}, and three sections changed:`)}
       <ul style="font-size:0.92rem;line-height:1.65;color:#374151;margin:0 0 12px;padding-left:20px">
         <li><strong>3.13 Tips.</strong> We charge a customer&rsquo;s tip and pass all of it to you. On a job with more than one Easer, the tip is shared in proportion to each Easer&rsquo;s pay for that job.</li>
-        <li><strong>3.14 Optional Instant Payout.</strong> If you choose an instant payout, we charge 1.5% of the payout amount (at least $1.00), taken from that payout, and standard payouts stay free.</li>
+        <li><strong>3.14 Optional Instant Payout.</strong> If you choose an instant payout, we charge 1.5% of the amount you pay out (at least $1.00), and the fee comes out of that amount. Standard payouts stay free.</li>
         <li><strong>7.4 Review Integrity.</strong> Reviews must reflect each customer&rsquo;s honest experience. Do not offer anything for a review, ask a customer to change one, or write reviews of your own work.</li>
       </ul>`
     : p(`We updated the AssembleAtEase Independent Contractor Agreement. The new version is dated ${esc(versionDay)}.`);

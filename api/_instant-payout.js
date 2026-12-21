@@ -78,7 +78,11 @@ export const INSTANT_PAYOUT_CODE = Object.freeze({
   NEEDS_DEBIT_CARD: 'INSTANT_PAYOUT_NEEDS_DEBIT_CARD',
   CARD_NOT_SUPPORTED: 'INSTANT_PAYOUT_CARD_NOT_SUPPORTED',
   NOTHING_AVAILABLE: 'INSTANT_PAYOUT_NOTHING_AVAILABLE',
+  // Under our floor with no fee in the quote, so the balance is the payout and the floor can be named.
   BELOW_MINIMUM: 'INSTANT_PAYOUT_BELOW_MINIMUM',
+  // Not offered for this amount once a fee is in the quote: under our floor or
+  // over the fee share. The fee is Stripe's number, so no floor can be named.
+  NOT_FOR_THIS_AMOUNT: 'INSTANT_PAYOUT_NOT_FOR_THIS_AMOUNT',
   QUOTE_STALE: 'QUOTE_STALE',
   // Stripe did not take the request (no answer, or too many at once) and no payout exists.
   NOT_SENT: 'INSTANT_PAYOUT_NOT_SENT',
@@ -100,6 +104,7 @@ export const EASER_INSTANT_WORDS = Object.freeze({
   [INSTANT_PAYOUT_CODE.CARD_NOT_SUPPORTED]: 'Instant payout cannot go to this card. Add a debit card that is not prepaid in your payout settings.',
   [INSTANT_PAYOUT_CODE.NOTHING_AVAILABLE]: 'No earnings are ready for instant payout yet.',
   [INSTANT_PAYOUT_CODE.BELOW_MINIMUM]: `Instant payout starts at ${money(INSTANT_PAYOUT_RULES.minPayoutCents)}. Your earnings still go to your bank on the standard schedule at no charge.`,
+  [INSTANT_PAYOUT_CODE.NOT_FOR_THIS_AMOUNT]: 'Instant payout is not available for this amount. Your earnings still go to your bank on the standard schedule at no charge.',
   [INSTANT_PAYOUT_CODE.QUOTE_STALE]: 'Your available amount changed. Check the new amount and try again.',
   [INSTANT_PAYOUT_CODE.NOT_SENT]: 'Instant payout did not go through. Try again in a few minutes.',
   [INSTANT_PAYOUT_CODE.UNCONFIRMED]: 'Your instant payout could not be confirmed yet. Check again in a few minutes.',
@@ -201,7 +206,12 @@ function stripeQuoteVerdict(reading) {
   if (!price.priced) return closed(INSTANT_PAYOUT_CODE.UNAVAILABLE, false);
   if (price.overMaximum) return closed(INSTANT_PAYOUT_CODE.UNAVAILABLE, true);
   if (!price.eligible) {
-    return { instantAvailable: true, eligible: false, code: INSTANT_PAYOUT_CODE.BELOW_MINIMUM, reason: EASER_INSTANT_WORDS[INSTANT_PAYOUT_CODE.BELOW_MINIMUM], showReason: false, ...amounts };
+    // "Starts at $5.00" is true only with no fee: then the balance the Easer
+    // sees is the payout. With a fee (agreement 3.14: 1.5%, $1.00 minimum) an
+    // $8 balance is refused for the fee share and a $5.50 one pays out $4.50,
+    // so naming $5.00 would be false (Article 16); no amount is named.
+    const code = price.feeCents === 0 ? INSTANT_PAYOUT_CODE.BELOW_MINIMUM : INSTANT_PAYOUT_CODE.NOT_FOR_THIS_AMOUNT;
+    return { instantAvailable: true, eligible: false, code, reason: EASER_INSTANT_WORDS[code], showReason: false, ...amounts };
   }
   return { instantAvailable: true, eligible: true, code: null, reason: null, showReason: false, ...amounts, payoutCents: price.payoutCents, destination: reading.destination };
 }

@@ -4,7 +4,8 @@
 // review-integrity clause 7.4, published so that no ready Easer loses standing.
 // Clause 3.14 (2026-12-21, owner delegated the instant payout decision): the
 // Optional Instant Payout terms moved out of the signature checklist; the
-// Company charges 1.5% of the payout amount, minimum $1.00, and keeps it.
+// Company charges 1.5% of the balance paid out instantly, measured before the
+// fee (never of the smaller amount received), minimum $1.00, and keeps it.
 //
 //   1. One rule (api/_agreement-standing.js): the prior version counts until
 //      the end of the 30th day after the owner emails the Easer the update
@@ -535,8 +536,8 @@ await check('instant payout is a numbered payment term (3.14) at the Company fee
     'When the Company’s payment processor makes instant payout available for the Contractor’s payout account and the debit card or bank account on file',
     'instead of on the schedule in Section 3.7',
     'Instant payout is optional, is made only at the Contractor’s request, and is never required.',
-    'the Company charges a fee of one and one-half percent (1.5%) of the payout amount, with a minimum fee of one dollar ($1.00)',
-    'The fee is deducted from the instant payout and retained by the Company',
+    'the Company charges a fee of one and one-half percent (1.5%) of the balance the Contractor chooses to pay out instantly, measured before the fee is deducted, with a minimum fee of one dollar ($1.00)',
+    'The fee is deducted from that balance before it is paid out and is retained by the Company',
     'and may waive or reduce that fee',
     'Before the Contractor confirms an instant payout, the fee and the amount the Contractor will receive are shown.',
     'If an instant payout fails, the fee is refunded.',
@@ -544,6 +545,10 @@ await check('instant payout is a numbered payment term (3.14) at the Company fee
     'Payouts on the schedule in Section 3.7 remain available at no cost.',
     'Section 3.3 applies to any change to this fee.',
   ]) assert.ok(instant.includes(phrase), `3.14 says: ${phrase}`);
+  // In Stripe's API a payout's amount is what reaches the bank, after the fee;
+  // a fee stated on "the payout amount" would read as a share of the smaller
+  // number. The base is the balance before the fee.
+  assert.doesNotMatch(instant, /of the payout amount/, '3.14 never states the fee on the payout amount');
   assert.doesNotMatch(text, /receives no part of this charge|adds no fee or margin|The payment processor charges a fee/, 'the processor-fee wording is gone');
   assert.equal((text.match(/Optional Instant Payout/g) || []).length, 1, 'the instant payout terms appear once');
 
@@ -603,7 +608,7 @@ await check('the notice states what changed and the one thing to do', () => {
   const text = windowHtml.replace(/<[^>]+>/g, ' ').replace(/&rsquo;/g, '’').replace(/\s+/g, ' ');
   assert.match(text, /dated December 20, 2026/);
   assert.match(text, /3\.13 Tips\./);
-  assert.match(text, /3\.14 Optional Instant Payout\. If you choose an instant payout, we charge 1\.5% of the payout amount \(at least \$1\.00\), taken from that payout, and standard payouts stay free\./);
+  assert.match(text, /3\.14 Optional Instant Payout\. If you choose an instant payout, we charge 1\.5% of the amount you pay out \(at least \$1\.00\), and the fee comes out of that amount\. Standard payouts stay free\./);
   assert.match(text, /three sections changed/);
   assert.match(text, /7\.4 Review Integrity\./);
   assert.match(text, /Please review and sign the updated agreement by January 21, 2027\./);

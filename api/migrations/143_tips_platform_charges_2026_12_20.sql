@@ -23,8 +23,9 @@
 --    pay, recovered in proportion on a refund or lost dispute; the Easer's
 --    income and tax), new section 7.4 (review integrity), and section 3.14
 --    (Optional Instant Payout, moved out of the signature checklist: the
---    Company charges 1.5% of the payout amount, minimum $1.00, deducted from
---    the instant payout and retained by the Company). Nobody loses
+--    Company charges 1.5% of the balance paid out instantly, measured before
+--    the fee, minimum $1.00, deducted from that balance and retained by the
+--    Company). Nobody loses
 --    standing: an Easer who signed 2026-10-18 keeps it until 30 days after
 --    the owner emails them the update (agreement 14.2), and is asked to sign
 --    (api/_agreement-standing.js, the one rule; job offers and price requests
@@ -824,7 +825,7 @@ VALUES
 
       <div class="ica-clause">
         <span class="clause-num">3.14</span>
-        <span class="clause-body"><strong>Optional Instant Payout.</strong> When the Company&rsquo;s payment processor makes instant payout available for the Contractor&rsquo;s payout account and the debit card or bank account on file, the Contractor may choose to have an available balance paid out immediately instead of on the schedule in Section 3.7. Instant payout is optional, is made only at the Contractor&rsquo;s request, and is never required. Instant payout is subject to the minimum and maximum amounts that the payment processor and the Platform allow. For each instant payout, the Company charges a fee of one and one-half percent (1.5%) of the payout amount, with a minimum fee of one dollar ($1.00), and may waive or reduce that fee. The fee is deducted from the instant payout and retained by the Company, and the Company charges no other fee for an instant payout. Before the Contractor confirms an instant payout, the fee and the amount the Contractor will receive are shown. If an instant payout fails, the fee is refunded. Instant payouts typically arrive within thirty (30) minutes, including on weekends and holidays, but the receiving bank may delay them, and the Company does not guarantee an arrival time. Payouts on the schedule in Section 3.7 remain available at no cost. Section 3.3 applies to any change to this fee.</span>
+        <span class="clause-body"><strong>Optional Instant Payout.</strong> When the Company&rsquo;s payment processor makes instant payout available for the Contractor&rsquo;s payout account and the debit card or bank account on file, the Contractor may choose to have an available balance paid out immediately instead of on the schedule in Section 3.7. Instant payout is optional, is made only at the Contractor&rsquo;s request, and is never required. Instant payout is subject to the minimum and maximum amounts that the payment processor and the Platform allow. For each instant payout, the Company charges a fee of one and one-half percent (1.5%) of the balance the Contractor chooses to pay out instantly, measured before the fee is deducted, with a minimum fee of one dollar ($1.00), and may waive or reduce that fee. The fee is deducted from that balance before it is paid out and is retained by the Company, and the Company charges no other fee for an instant payout. Before the Contractor confirms an instant payout, the fee and the amount the Contractor will receive are shown. If an instant payout fails, the fee is refunded. Instant payouts typically arrive within thirty (30) minutes, including on weekends and holidays, but the receiving bank may delay them, and the Company does not guarantee an arrival time. Payouts on the schedule in Section 3.7 remain available at no cost. Section 3.3 applies to any change to this fee.</span>
       </div>
     </div>
 
@@ -1326,8 +1327,8 @@ VALUES
 </body>
 </html>
 $agreement_2026_12_20$,
-   '22e6d59b0feb01faa0533fb1520cdf12b6de1072a071be917b7387fd8f0f671d',
-   'Tips are charged by the Company and passed in full to the Contractor or Contractors on the job, divided on a crew job in proportion to each Contractor''s earnings for that job, recovered in the same proportion on a refund or chargeback, and are the Contractor''s income (3.13); review integrity (7.4); Property Damage renumbered 7.5; Optional Instant Payout moved from the signature checklist to 3.14, where the Company charges 1.5% of the payout amount (minimum $1.00), deducted from the instant payout and retained by the Company, shown before the Contractor confirms, with standard payouts at no cost. Contractors who signed 2026-10-18 keep standing until 30 days after they are emailed the update (14.2; api/_agreement-standing.js).',
+   '83c647908ca1c32762ee86d8a9ab8db28682bfcfd0e4f72592b4af63304c1996',
+   'Tips are charged by the Company and passed in full to the Contractor or Contractors on the job, divided on a crew job in proportion to each Contractor''s earnings for that job, recovered in the same proportion on a refund or chargeback, and are the Contractor''s income (3.13); review integrity (7.4); Property Damage renumbered 7.5; Optional Instant Payout moved from the signature checklist to 3.14, where the Company charges 1.5% of the balance the Contractor chooses to pay out instantly, measured before the fee (minimum $1.00), deducted from that balance and retained by the Company, shown before the Contractor confirms, with standard payouts at no cost. Contractors who signed 2026-10-18 keep standing until 30 days after they are emailed the update (14.2; api/_agreement-standing.js).',
    NOW(), NOW(), 'migration_143')
 ON CONFLICT (document, version) DO UPDATE
    SET status = 'published',
@@ -1363,7 +1364,7 @@ SELECT version, status, content_hash, published_at
   FROM public.agreement_versions
  WHERE document = 'easer_agreement'
  ORDER BY published_at DESC NULLS LAST;
--- Expected: 2026-12-20 published (hash 22e6d59b0feb01faa0533fb1520cdf12b6de1072a071be917b7387fd8f0f671d), every other version superseded.
+-- Expected: 2026-12-20 published (hash 83c647908ca1c32762ee86d8a9ab8db28682bfcfd0e4f72592b4af63304c1996), every other version superseded.
 
 SELECT public.current_required_agreement_version() AS required_now;
 -- Expected: 2026-12-20
