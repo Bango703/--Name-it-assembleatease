@@ -1,24 +1,27 @@
 import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail } from '../_email.js';
 import { issueReviewToken } from '../_review-token.js';
-import { buildReviewEmail, completionPhotoUrl, bookingsWithOpenCase } from '../_review-email.js';
+import { buildReviewEmail, completionPhotoUrl } from '../_review-email.js';
 import { minSendIntervalMs, remainingDailyBudget } from '../_send-governor.js';
 import { broadcastFooter, unsubscribeUrl } from '../_broadcast.js';
-import { POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions } from '../_postjob-notifications.js';
+import { planReviewAsks, REVIEW_HELD_EVENT } from '../_review-asks.js';
+import { healReviewRewards } from '../_review-reward-email.js';
+import { logActivity } from '../booking/_activity.js';
+import { runLoggedCron } from './_cron-logger.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Up-to-2 spaced review requests. The customer gets a first ask, then one final
-// gentle follow-ups — but ONLY while no review has been logged AND no dispute/case
-// is open. As soon as a row exists in `reviews` for the booking, the sequence
-// stops. Requests are spaced, never back-to-back. The owner can always override
-// and send manually (api/review-request.js), even during a dispute.
-const FIRST_DELAY_DAYS = 2;      // request #1: 2 days after completion
-const FOLLOWUP_GAPS    = [5];    // #2: at least 5 days after #1 (normally day 7)
-const MAX_REQUESTS     = 2;
-const MAX_AGE_DAYS     = 30;     // stop chasing a booking older than this
+// Up to 2 spaced review requests, decided by api/_review-asks.js (the same rule
+// the owner's "Review requests due" tile reads). A case about the job holds the
+// ask until it closes, and the booking timeline says so once. The owner can
+// still send by hand (api/review-request.js), within the same 3-ask total.
+// The run is recorded in cron_log, so cron health sees a failed or skipped day.
 
 export default async function handler(req, res) {
+  return runLoggedCron('review-request', req, res, sendReviewRequests);
+}
+
+async function sendReviewRequests(req, res) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret || req.headers.authorization !== 'Bearer ' + cronSecret) {
     return res.status(401).json({ error: 'Unauthorized' });
@@ -43,92 +46,65 @@ export default async function handler(req, res) {
     return res.status(503).json({ error: 'Send budget could not be verified; no review requests were sent.' });
   }
 
-  // Candidates: completed within the age window, not yet at the request cap.
-  const COLS_BASE = 'id, ref, service, customer_name, customer_email, completed_at, review_requested_at, assembler_id, assembler_name, job_started_at, evidence_requested_at, source, payment_status, status, return_visit_required, is_test_booking, ' + POSTJOB_GATE_FIELDS;
-  const cutoff = new Date(now - MAX_AGE_DAYS * 86400000).toISOString();
-
-  // Deploy-order-safe: review_request_count (migration 064) may not be applied yet.
-  // Try with it; if the column is missing, fall back to single-send behavior so the
-  // cron never errors — the 2-send cadence activates automatically once 064 is run.
-  let hasCount = true;
-  let { data: bookings, error } = await sb
-    .from('bookings')
-    .select(COLS_BASE + ', review_request_count')
-    .eq('status', 'completed')
-    .gte('completed_at', cutoff)
-    .or(`review_request_count.is.null,review_request_count.lt.${MAX_REQUESTS}`)
-    .limit(100);
-  if (error && (error.code === '42703' || /review_request_count/.test(error.message || ''))) {
-    hasCount = false;
-    ({ data: bookings, error } = await sb
-      .from('bookings')
-      .select(COLS_BASE)
-      .eq('status', 'completed')
-      .gte('completed_at', cutoff)
-      .limit(100));
-  }
-
-  if (error) {
-    console.error('Review request cron error:', error);
-    return res.status(500).json({ error: 'Query failed' });
-  }
-  if (!bookings || !bookings.length) {
-    return res.status(200).json({ sent: 0, message: 'No bookings need review requests' });
-  }
-
-  const ids = bookings.map((b) => b.id);
-
-  // One batched lookup: which of these bookings already have a review? Those stop.
-  const { data: reviewRows, error: revErr } = await sb
-    .from('reviews')
-    .select('booking_id')
-    .in('booking_id', ids);
-  if (revErr) {
-    console.error('Review lookup error:', revErr);
-    return res.status(500).json({ error: 'Review lookup failed' });
-  }
-  const reviewed = new Set((reviewRows || []).map((r) => r.booking_id));
-
-  // Which bookings have an OPEN dispute/damage/case? Never auto-ask for a public
-  // review mid-dispute. null = the lookup failed → skip this whole run (fail safe).
-  const openCase = await bookingsWithOpenCase(sb, ids);
-  if (openCase === null) {
-    return res.status(200).json({ sent: 0, skipped: 'open_case_lookup_failed' });
-  }
-  let suppressed;
+  // A review whose thank-you code or email did not go out gets it now.
+  let rewards = null;
   try {
-    suppressed = await loadPostjobSuppressions(sb);
-  } catch (error) {
-    console.error('Review preferences lookup failed:', error.message);
-    return res.status(503).json({ error: 'Email preferences could not be verified; no requests were sent.' });
+    rewards = await healReviewRewards(sb, { now, sendEmail });
+  } catch (healError) {
+    console.error('[review-request] reward heal failed:', healError?.message || healError);
+    rewards = { error: healError?.message || 'reward heal failed' };
+  }
+
+  let plan;
+  try {
+    plan = await planReviewAsks(sb, { now });
+  } catch (planError) {
+    console.error('[review-request] plan failed:', planError?.code, planError?.message || planError);
+    // Fail safe toward the customer: an unreadable case or preference list
+    // never becomes permission to ask.
+    if (planError?.code === 'open_case_lookup_failed') {
+      return res.status(200).json({ sent: 0, skipped: 'open_case_lookup_failed', rewards });
+    }
+    if (planError?.code === 'preferences_failed') {
+      return res.status(503).json({ error: 'Email preferences could not be verified; no requests were sent.' });
+    }
+    return res.status(500).json({ error: planError?.code === 'review_lookup_failed' ? 'Review lookup failed' : 'Query failed' });
+  }
+
+  // Held by an open case: say so on the booking timeline, once per booking.
+  let heldLogged = 0;
+  if (plan.held.length) {
+    const heldIds = plan.held.map(item => item.booking.id);
+    const { data: priorHolds, error: priorError } = await sb.from('activity_logs')
+      .select('booking_id')
+      .eq('event_type', REVIEW_HELD_EVENT)
+      .in('booking_id', heldIds);
+    if (!priorError) {
+      const already = new Set((priorHolds || []).map(row => row.booking_id));
+      for (const item of plan.held) {
+        if (already.has(item.booking.id)) continue;
+        await logActivity(sb, {
+          bookingId: item.booking.id,
+          eventType: REVIEW_HELD_EVENT,
+          actorType: 'system',
+          actorName: 'Review requests',
+          description: `Review request held: open case${item.openCase?.caseRef ? ` ${item.openCase.caseRef}` : ''}. It goes out after the case closes.`,
+          metadata: { caseRef: item.openCase?.caseRef || null, caseType: item.openCase?.caseType || null, ask: item.step },
+        });
+        heldLogged++;
+      }
+    }
+  }
+
+  if (!plan.candidates.length) {
+    return res.status(200).json({ sent: 0, message: 'No bookings need review requests', rewards });
   }
 
   let sent = 0;
   const breakdown = { 1: 0, 2: 0 };
 
-  for (const b of bookings) {
+  for (const { booking: b, step } of plan.due) {
     try {
-      if (reviewed.has(b.id)) continue;               // customer already reviewed → stop
-      if (!canSendPostjobMessage(b, { openCases: openCase, suppressed })) continue;
-
-      // How many have we already sent? Without the counter column (064 not applied),
-      // degrade to single-send: send once, then stop.
-      const count = hasCount
-        ? Number(b.review_request_count ?? (b.review_requested_at ? 1 : 0))
-        : (b.review_requested_at ? MAX_REQUESTS : 0);
-      if (count >= MAX_REQUESTS) continue;
-
-      const lastSent = b.review_requested_at ? new Date(b.review_requested_at).getTime() : null;
-      let due;
-      if (count === 0) {
-        due = new Date(b.completed_at).getTime() <= now - FIRST_DELAY_DAYS * 86400000;
-      } else {
-        const gapDays = FOLLOWUP_GAPS[count - 1];
-        due = lastSent != null && lastSent <= now - gapDays * 86400000;
-      }
-      if (!due) continue;
-
-      const step = count + 1;                        // 1 or 2
       const reviewToken = issueReviewToken({ bookingId: b.id, ref: b.ref, email: b.customer_email });
       const url = `https://www.assembleatease.com/review?ref=${encodeURIComponent(b.ref)}&email=${encodeURIComponent(b.customer_email)}&token=${encodeURIComponent(reviewToken)}`;
       const photoUrl = await completionPhotoUrl(sb, b);
@@ -160,18 +136,18 @@ export default async function handler(req, res) {
       if (emailResult?.deferred) continue;
       if (!emailResult?.ok) throw new Error(emailResult?.error || 'Review email delivery failed');
 
-      const upd = hasCount
+      const upd = plan.hasCount
         ? { review_requested_at: new Date().toISOString(), review_request_count: step }
         : { review_requested_at: new Date().toISOString() };
       const { error: updErr } = await sb.from('bookings').update(upd).eq('id', b.id);
       if (updErr) throw updErr;
 
       sent++;
-      breakdown[step]++;
+      breakdown[step] = (breakdown[step] || 0) + 1;
     } catch (err) {
       console.error('Review email error for ' + b.ref + ':', err);
     }
   }
 
-  return res.status(200).json({ sent, breakdown, candidates: bookings.length });
+  return res.status(200).json({ sent, breakdown, candidates: plan.candidates.length, due: plan.due.length, held: plan.held.length, heldLogged, rewards });
 }
