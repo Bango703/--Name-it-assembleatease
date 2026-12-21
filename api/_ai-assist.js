@@ -7,6 +7,10 @@ import { findCustomerLanguageViolations, findJustifyingCopy } from './_customer-
 import { operationCaseTypeLabel, operationCaseOwnerStatusLabel } from './_operation-cases.js';
 import { INTAKE_ITEMS_NOTE, INTAKE_SYSTEM_LINES } from './_ai-intake-validation.js';
 import { spamCloseProof } from './_intake-risk.js';
+import {
+  CASE_TIMERS, REQUEST_LAPSED_MS, HOLD_RELEASED_MS, playbookSummaryLines,
+  easerPayState, customerPaymentState, bookingMoneyOpen,
+} from './_case-playbook.js';
 
 /** A case description without the lines our own intake writes into every case. */
 export function callerWords(description) {
@@ -171,6 +175,8 @@ How replies are written:
 - A customer who only says thanks gets a short, warm line and nothing more.
 - Replies to an Easer are short and practical: what we need from them, or what we will do.
 
+${playbookSummaryLines().join('\n')}
+
 Categories that the booking record can answer:
 ${categoryList(AI_ROUTINE_CATEGORIES)}
 
@@ -205,6 +211,11 @@ function bookingLines(booking, audience) {
     booking.details ? `Customer notes: ${String(booking.details).slice(0, 600)}` : null,
   ];
   if (audience !== 'customer' && booking.status) lines.push(`Internal status: ${booking.status}`);
+  // The team's view only: money in plain words, never an old "Easer due" line.
+  if (audience === 'owner') {
+    lines.push(`Customer payment: ${customerPaymentState(booking).words}`);
+    lines.push(`Easer pay: ${easerPayState(booking).words}`);
+  }
   return lines.filter(Boolean);
 }
 
@@ -418,21 +429,28 @@ export async function assessCase({ client, operationCase, booking, events = [] }
 // marked high or critical, are never closed by the AI. A close writes an
 // internal note and sends no message; the owner can reopen it.
 
+// request_lapsed and hold_released (owner, 2026-12-21: "why is ai not closing
+// these cases pertaining to jobs thats already completed?"): a finished job
+// whose case waited on an ask nobody answered, and a complaint whose hold on the
+// Easer's pay the owner already decided. Both are proven here from the records;
+// the AI must still agree after research, and verifyCaseClose re-checks them.
 export const AI_CASE_CLOSE_REASONS = Object.freeze({
   test: 'Raised on a test booking',
   duplicate: 'Duplicate of an earlier case',
   booking_finished: 'The booking it was about is finished',
-  answered: 'Answered, with no reply for 2 days',
+  answered: `Answered, with no reply for ${CASE_TIMERS.answeredHours / 24} days`,
   spam: 'Spam or not a real request',
+  request_lapsed: `We asked for something and got no reply in ${CASE_TIMERS.requestLapsedDays} days`,
+  hold_released: 'The owner decided the hold on the Easer\'s pay',
 });
 
 export const AI_CASE_NEVER_CLOSE_TYPES = Object.freeze(['damage', 'quality', 'payment', 'dispute', 'safety', 'no_show']);
 export const AI_CASE_CLOSE_PREFIX = 'Closed by AI';
 export const AI_REVIEW_ACTOR = 'AI assistant';
 
-const CLOSE_MIN_AGE_MS = 2 * 3600 * 1000;
-const FINISHED_WAIT_MS = 24 * 3600 * 1000;
-const ANSWERED_WAIT_MS = 48 * 3600 * 1000;
+const CLOSE_MIN_AGE_MS = CASE_TIMERS.minCaseAgeHours * 3600 * 1000;
+const FINISHED_WAIT_MS = CASE_TIMERS.bookingFinishedHours * 3600 * 1000;
+const ANSWERED_WAIT_MS = CASE_TIMERS.answeredHours * 3600 * 1000;
 const DUPLICATE_WINDOW_MS = 24 * 3600 * 1000;
 const ACTIVE_CASE = new Set(['open', 'acknowledged', 'in_progress', 'waiting_customer', 'waiting_easer']);
 const FINISHED_BOOKING = new Set(['completed', 'cancelled', 'declined', 'refunded']);
@@ -448,24 +466,63 @@ const fromPerson = (e) => Boolean(e) && ['customer', 'easer'].includes(e.actor_t
 const fromUs = (e) => Boolean(e) && (e.actor_type === 'owner' || (e.actor_type === 'system' && e.actor_name !== AI_REVIEW_ACTOR));
 
 /**
+ * Our last answer the person could see: a public message from the owner or
+ * the system (not the AI reviewer's notes), or the case's last public update.
+ * The same reading the Leads board uses (api/_lead-queue.js caseConversation).
+ * Read by request_lapsed here and by stale_lead (api/_ai-agent.js).
+ */
+export function lastAnswerToPerson(operationCase, events = []) {
+  const ours = events.filter((e) => e.event_type !== 'created'
+    && ['owner', 'system'].includes(e.actor_type)
+    && e.actor_name !== AI_REVIEW_ACTOR
+    && String(e.public_message || '').trim())
+    .map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
+  if (ours.length) return Math.max(...ours);
+  const fallback = Date.parse(operationCase?.last_public_update_at || '');
+  return Number.isFinite(fallback) ? fallback : null;
+}
+
+/**
+ * The owner's latest resume of the Easer's pay on this booking after the case
+ * opened, from the payout_resumed rows api/_payout-pause.js writes to
+ * activity_logs (logActivity). Null when there is none.
+ */
+export function payoutResumeAfter(operationCase, payoutResumes = []) {
+  const opened = ms(operationCase?.created_at);
+  const after = (payoutResumes || [])
+    .filter((row) => row?.event_type === 'payout_resumed')
+    .map((row) => ({ row, at: ms(row?.created_at) }))
+    .filter(({ at }) => at !== null && opened !== null && at > opened)
+    .sort((a, b) => b.at - a.at);
+  return after.length ? { ...after[0].row, at: after[0].at } : null;
+}
+
+/**
  * What the records prove about closing this case. Returns { reasons, blockers,
- * duplicateOf }: a case with any blocker, or no reason, is never shown to the
- * AI for closing.
+ * duplicateOf, spamProof, adviseOnly, lastAskAt, resume }: a case with any
+ * blocker, or no reason, is never closed. adviseOnly: open, at least 2 hours
+ * old, and of a type or severity only the owner may close, so the AI may
+ * research it and write the owner one recommendation (never a close).
  *   events:       its operations_case_events, oldest first
  *   earlierCases: other cases (any status) to find the one this duplicates
  *   risk, ownerSpamBefore: the intake check and the owner's earlier verdicts
  *                 (api/_intake-risk.js caseSpamContext). "spam" is proven only
  *                 by them (spamCloseProof), never by the source of the case or
  *                 by the model's word.
+ *   payoutResumes: the booking's payout_resumed activity rows (hold_released).
  */
-export function caseCloseCandidate({ operationCase, booking = null, events = [], earlierCases = [], now = Date.now(), risk = null, ownerSpamBefore = false }) {
+export function caseCloseCandidate({ operationCase, booking = null, events = [], earlierCases = [], now = Date.now(), risk = null, ownerSpamBefore = false, payoutResumes = [] }) {
   const blockers = [];
   const c = operationCase || {};
   if (!ACTIVE_CASE.has(c.status)) blockers.push('The case is not open.');
-  if (AI_CASE_NEVER_CLOSE_TYPES.includes(c.case_type)) blockers.push(`${operationCaseTypeLabel(c.case_type)} cases always wait for you.`);
-  if (['high', 'critical'].includes(c.severity)) blockers.push('High and critical cases always wait for you.');
+  const ownerOnlyType = AI_CASE_NEVER_CLOSE_TYPES.includes(c.case_type);
+  const ownerOnlySeverity = ['high', 'critical'].includes(c.severity);
+  if (ownerOnlyType) blockers.push(`${operationCaseTypeLabel(c.case_type)} cases always wait for you.`);
+  if (ownerOnlySeverity) blockers.push('High and critical cases always wait for you.');
   const created = ms(c.created_at);
-  if (created === null || now - created < CLOSE_MIN_AGE_MS) blockers.push('The case is less than 2 hours old.');
+  const oldEnough = created !== null && now - created >= CLOSE_MIN_AGE_MS;
+  if (!oldEnough) blockers.push('The case is less than 2 hours old.');
+  const adviseOnly = ACTIVE_CASE.has(c.status) && oldEnough && (ownerOnlyType || ownerOnlySeverity);
   const personText = [c.subject, callerWords(c.description), ...events.filter(fromPerson).map((e) => `${e.note || ''} ${e.public_message || ''}`)].join(' ');
   const stop = hardStopIn(personText);
   if (stop) blockers.push(`It mentions "${stop}".`);
@@ -506,7 +563,30 @@ export function caseCloseCandidate({ operationCase, booking = null, events = [],
     spamProof = spamCloseProof({ risk, ownerSpamBefore });
     if (spamProof.proven) reasons.push('spam');
   }
-  return { reasons, blockers, duplicateOf: earlier ? (earlier.case_ref || earlier.id) : null, spamProof };
+
+  // request_lapsed: we asked for something on a finished, settled job, the ask
+  // is the last word on the case, and 14 days passed. Whether they answered in
+  // the booking messages or by text is checked by the AI and by the runner
+  // (verifyCaseClose: repliesAfterAsk) before anything closes.
+  const linkedFinished = Boolean(booking && c.booking_id && FINISHED_BOOKING.has(booking.status));
+  const moneyOpen = booking ? bookingMoneyOpen(booking) : 'No booking is linked.';
+  const lastAskAt = lastAnswerToPerson(c, events);
+  const personTimes = events.filter(fromPerson).map((e) => ms(e.created_at)).filter((t) => t !== null);
+  const personLastAt = personTimes.length ? Math.max(...personTimes) : null;
+  if (linkedFinished && !moneyOpen && lastAskAt !== null && (personLastAt === null || lastAskAt > personLastAt)
+      && now - lastAskAt >= REQUEST_LAPSED_MS) {
+    reasons.push('request_lapsed');
+  }
+
+  // hold_released: the owner resumed the Easer's pay after this case opened,
+  // nothing holds it now, a day has passed and nobody wrote on the case since.
+  const resume = booking && c.booking_id ? payoutResumeAfter(c, payoutResumes) : null;
+  if (resume && booking.status === 'completed' && String(booking.payment_status || '').toLowerCase() === 'captured'
+      && !moneyOpen && now - resume.at >= HOLD_RELEASED_MS
+      && !events.some((e) => fromPerson(e) && ms(e.created_at) > resume.at)) {
+    reasons.push('hold_released');
+  }
+  return { reasons, blockers, duplicateOf: earlier ? (earlier.case_ref || earlier.id) : null, spamProof, adviseOnly, lastAskAt, resume };
 }
 
 // The AI's half of closing a case is api/_ai-agent.js (researchCase): it looks

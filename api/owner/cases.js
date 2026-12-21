@@ -1,7 +1,7 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { notificationNeedsAttention, notificationOwnerAction } from '../_notification-display.js';
-import { isAiClosure } from '../_ai-assist.js';
+import { isAiClosure, AI_REVIEW_ACTOR } from '../_ai-assist.js';
 import {
   availableOperationCaseActions,
   isMissingOperationCasesError,
@@ -164,7 +164,7 @@ async function loadCaseDetail({ sb, res, caseId }) {
       easer: easerMap.get(row.easer_id) || null,
       notifications: notificationMap.get(row.id) || emptyNotificationSummary(),
     }),
-    events: (eventsResult.data || []).map(formatCaseEvent),
+    events: formatCaseEvents(eventsResult.data || []),
   });
 }
 
@@ -322,6 +322,25 @@ export function formatOperationCase(row, context = {}) {
     availableActions: actions,
     requiresBookingDamageResolution,
   };
+}
+
+/**
+ * The case timeline, oldest first, with the AI's checks marked: the latest is
+ * shown in full and the earlier ones fold behind "N earlier AI checks" (owner,
+ * 2026-12-21: eleven near-identical AI notes buried what the case needed). The
+ * server decides which events are AI checks; the screen only folds them.
+ */
+export function formatCaseEvents(rows = []) {
+  const events = rows.map(formatCaseEvent);
+  const checks = events.filter(isAiCheck);
+  const latest = checks[checks.length - 1] || null;
+  return events.map((event) => (isAiCheck(event)
+    ? { ...event, aiCheck: event === latest ? 'latest' : 'earlier', aiMode: event.metadata?.mode === 'advise' ? 'advise' : 'review' }
+    : event));
+}
+
+function isAiCheck(event) {
+  return event.type === 'internal_note' && event.actor?.name === AI_REVIEW_ACTOR;
 }
 
 function formatCaseEvent(row) {

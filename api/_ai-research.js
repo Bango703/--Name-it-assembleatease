@@ -17,6 +17,10 @@ import { operationCaseTypeLabel, operationCaseOwnerStatusLabel } from './_operat
 // Fischer request read "no bookings" nine times while the same household had
 // booked it under another name and email.
 import { householdLeadFromCase, householdLinks, loadHouseholdCandidates, exactEmailKey, exactPhoneKey, HOUSEHOLD_BEFORE_DAYS, HOUSEHOLD_WINDOW_DAYS } from './_lead-queue.js';
+// Money in plain, true words has one owner (api/_case-playbook.js). Owner,
+// 2026-12-21: the AI wrote "Phil Hawkins is due $105.00" ten times from the
+// timeline's "Easer due" line while the payout had been paid in October.
+import { customerPaymentState, easerPayState } from './_case-playbook.js';
 
 const MAX_RESULT_CHARS = 6000;
 const NOISE_EVENTS = /email|notification|sms|push|reminder|viewed|tracking|ops_alert|terms|nudge|relay_sent|escalated/i;
@@ -279,6 +283,10 @@ async function getBooking(sb, rawRef, seen) {
       charged: money(booking.amount_charged),
       refunded: money(booking.refund_amount ?? booking.amount_refunded),
     },
+    // Where the money stands now, in plain words. A timeline line such as
+    // "Easer due" is what was owed at that moment, not now.
+    customer_payment: customerPaymentState(booking).words,
+    easer_pay: booking.assembler_id || booking.assembler_name ? easerPayState(booking).words : 'No Easer is assigned.',
     customer_notes: booking.details ? clip(booking.details, 500) : null,
     timeline,
     messages: (messages || []).slice(-15).map((m) => `${String(m.created_at).slice(0, 16).replace('T', ' ')} ${m.sender} to ${m.recipient_type || 'team'}: ${clip(m.body, 300)}`),

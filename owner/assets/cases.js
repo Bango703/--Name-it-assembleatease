@@ -484,22 +484,44 @@
       '<div class="cases-original-text">' + esc(original) + '</div></details>';
   }
 
+  // The server marks the AI's checks (aiCheck): the latest is shown in full,
+  // the earlier ones fold behind one line just above it.
   function renderEvents(events) {
     if (!events.length) return '<div class="cases-empty" style="min-height:100px">No timeline events recorded.</div>';
+    var earlier = events.filter(function(event) { return event.aiCheck === 'earlier'; });
     return events.map(function(event) {
-      var title = eventTitle(event);
-      var note = event.note ? '<div class="cases-event-note">' + esc(event.note) + '</div>' : '';
-      var publicMessage = event.publicMessage ? '<div class="cases-event-public"><strong>Customer-visible update:</strong> ' + esc(event.publicMessage) + '</div>' : '';
-      return '<div class="cases-event">' +
-        '<div class="cases-event-title">' + esc(title) + '</div>' +
-        '<div class="cases-event-meta">' + esc(event.actor && event.actor.name || event.actor && event.actor.type || 'System') + ' &middot; ' + esc(formatDate(event.createdAt)) + '</div>' +
-        note +
-        publicMessage +
-      '</div>';
+      if (event.aiCheck === 'earlier') return '';
+      var html = renderEvent(event);
+      if (event.aiCheck === 'latest' && earlier.length) {
+        html = '<details class="cases-ai-earlier">' +
+          '<summary>' + earlier.length + ' earlier AI check' + (earlier.length === 1 ? '' : 's') + '</summary>' +
+          '<div class="cases-ai-earlier-list">' + earlier.map(renderEvent).join('') + '</div>' +
+        '</details>' + html;
+      }
+      return html;
     }).join('');
   }
 
+  function renderEvent(event) {
+    var title = eventTitle(event);
+    var note = event.note ? '<div class="cases-event-note">' + esc(event.note) + '</div>' : '';
+    // A check that found nothing new is one line; the latest one also shows
+    // the review it repeated, in full.
+    var full = event.aiCheck === 'latest' && event.metadata && event.metadata.unchanged && event.metadata.fullNote
+      ? '<div class="cases-event-note cases-ai-full">' + esc(event.metadata.fullNote) + '</div>'
+      : '';
+    var publicMessage = event.publicMessage ? '<div class="cases-event-public"><strong>Customer-visible update:</strong> ' + esc(event.publicMessage) + '</div>' : '';
+    return '<div class="cases-event' + (event.aiCheck ? ' cases-ai-check' : '') + '">' +
+      '<div class="cases-event-title">' + esc(title) + '</div>' +
+      '<div class="cases-event-meta">' + esc(event.actor && event.actor.name || event.actor && event.actor.type || 'System') + ' &middot; ' + esc(formatDate(event.createdAt)) + '</div>' +
+      note +
+      full +
+      publicMessage +
+    '</div>';
+  }
+
   function eventTitle(event) {
+    if (event.aiCheck) return event.aiMode === 'advise' ? 'AI recommendation' : 'AI check';
     if (event.type === 'created') return 'Case received';
     if (event.type === 'status_changed') return (event.fromStatusLabel || 'Status') + ' to ' + (event.toStatusLabel || 'Updated');
     if (event.type === 'internal_note') return 'Internal note added';

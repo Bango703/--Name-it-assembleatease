@@ -126,6 +126,14 @@ console.log('PASS research loop: tools called, records returned as data, what wa
   const text = await runResearchTool(broken, 'get_booking', { ref: 'AAE-KGHIYYXOOY' }, newSeen());
   assert.match(text, /could not be read.*unknown, not as none/);
   assert.match(await runResearchTool(database(tables), 'get_booking', { ref: 'nonsense; drop table' }, newSeen()), /booking reference like/);
+  // Where the money stands now, in plain words (2026-12-21: a timeline line
+  // "Easer due: $105.00" was repeated for weeks after the Easer was paid).
+  const opened = JSON.parse(await runResearchTool(database(tables), 'get_booking', { ref: 'AAE-KGHIYYXOOY' }, newSeen()));
+  assert.equal(opened.easer_pay, 'No Easer is assigned.');
+  assert.equal(typeof opened.customer_payment, 'string');
+  const paid = JSON.parse(await runResearchTool(database({ ...tables, bookings: [{ ...andreBooking, status: 'completed', cancelled_at: null, payment_status: 'captured', payout_status: 'paid', paid_out_at: '2026-11-02T00:00:00Z', stripe_transfer_id: 'tr_1', assembler_id: 'tom', assembler_name: 'Tom W.', assembler_due: 10500 }] }), 'get_booking', { ref: 'AAE-KGHIYYXOOY' }, newSeen()));
+  assert.match(paid.easer_pay, /^Paid: the Easer's \$105\.00 was paid on 2026-11-02\./);
+  assert.equal(paid.customer_payment, 'Customer charged.');
   assert.match(await runResearchTool(database(tables), 'find_person', { query: 'ab' }, newSeen()), /at least 3 characters/);
   assert.match(await runResearchTool(database(tables), 'nope', {}, newSeen()), /Unknown tool/);
   const research = read('api/_ai-research.js');

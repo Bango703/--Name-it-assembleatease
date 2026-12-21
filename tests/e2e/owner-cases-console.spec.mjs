@@ -3,10 +3,12 @@
 //     cases it counts;
 //   - the list shows priority, status and age; the case opens beside it with
 //     Overview, Communication and Timeline;
-//   - the page does not scroll on a desktop window.
+//   - the page does not scroll on a desktop window;
+//   - the timeline shows the latest AI check in full and folds the earlier
+//     ones behind "N earlier AI checks" (owner, 2026-12-21).
 // /api/* is answered here with the server's own view rules (CASE_VIEWS).
 import { test, expect } from '@playwright/test';
-import { CASE_VIEWS, countCaseViews, summarizeOperationCases } from '../../api/owner/cases.js';
+import { CASE_VIEWS, countCaseViews, formatCaseEvents, summarizeOperationCases } from '../../api/owner/cases.js';
 
 const SHOTS = process.env.HYBRID_SHOTS || '';
 const row = (i, over) => ({
@@ -30,7 +32,7 @@ function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function openCases(page, requests) {
+async function openCases(page, requests, eventsFor = () => null) {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.clock.install({ time: new Date('2026-11-13T15:00:00Z') });
   await page.route(/^(?!http:\/\/127\.0\.0\.1)/, route => route.abort());
@@ -41,7 +43,7 @@ async function openCases(page, requests) {
       const q = url.searchParams;
       if (q.get('caseId')) {
         const found = ROWS.find(r => r.id === q.get('caseId'));
-        return json(route, { case: withLabels(found), events: [{ id: 'ev1', eventType: 'created', createdAt: '2026-11-10T15:00:00Z', summary: 'Case received' }] });
+        return json(route, { case: withLabels(found), events: eventsFor(found) || [{ id: 'ev1', eventType: 'created', createdAt: '2026-11-10T15:00:00Z', summary: 'Case received' }] });
       }
       requests.push(Object.fromEntries(q.entries()));
       const type = q.get('caseType') || 'all', severity = q.get('severity') || 'all', view = q.get('view') || 'all', status = q.get('status') || 'all';
@@ -108,4 +110,44 @@ test('the case opens beside the list with Overview, Communication and Timeline',
   expect(sizes.w).toBeLessThanOrEqual(sizes.vw);
   expect(sizes.h).toBeLessThanOrEqual(sizes.vh + 1);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-cases-detail.png` });
+});
+
+test('the timeline shows the latest AI check in full and folds the earlier ones', async ({ page }) => {
+  const at = (day, hour = 15) => `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00Z`;
+  const ai = (id, day, note, metadata = {}) => ({ id, event_type: 'internal_note', actor_type: 'system', actor_name: 'AI assistant', note, metadata: { aiReview: true, researched: true, ...metadata }, created_at: at(day) });
+  // The rows as the database returns them; the server marks the AI checks.
+  const rows = [
+    { id: 'e1', event_type: 'created', actor_type: 'easer', actor_name: 'Phil H.', note: 'Easer asked about the job.', metadata: {}, created_at: at(1) },
+    { id: 'e2', event_type: 'public_update', actor_type: 'owner', actor_name: 'Owner', public_message: 'Send us a photo of the finished wall, please.', metadata: {}, created_at: at(1, 16) },
+    ai('e3', 2, 'AI review: left open. First look. Next: wait for the photo.', { decision: 'keep_open', nextStep: 'wait for the photo' }),
+    ai('e4', 3, 'AI review: left open. Second look. Next: wait for the photo.', { decision: 'keep_open', nextStep: 'wait for the photo' }),
+    { id: 'e5', event_type: 'internal_note', actor_type: 'system', actor_name: 'Payouts', note: 'Payout resumed: $96.00 to Phil H. The Easer corrected the work.', metadata: {}, created_at: at(4) },
+    ai('e6', 5, 'AI review (the weekly check): same as the check on 2026-11-03, left open. Next: wait for the photo.', { decision: 'keep_open', unchanged: true, fullNote: 'AI review: left open. The full review the one-line check repeated.' }),
+  ];
+  const events = formatCaseEvents(rows);
+  expect(events.filter((e) => e.aiCheck === 'earlier').map((e) => e.id)).toEqual(['e3', 'e4']);
+  expect(events.find((e) => e.aiCheck === 'latest').id).toBe('e6');
+  expect(events.find((e) => e.id === 'e5').aiCheck).toBeUndefined();
+
+  await openCases(page, [], (found) => (found.case_ref === 'AAE-CS-2' ? events : null));
+  await page.locator('#cases-list .cases-row', { hasText: 'Case 2' }).click();
+  const detail = page.locator('#cases-detail');
+  await detail.locator('[data-case-tab="timeline"]').click();
+  const timeline = detail.locator('.cases-timeline');
+  const folded = timeline.locator('details.cases-ai-earlier');
+  await expect(folded).toHaveCount(1);
+  await expect(folded.locator('summary')).toHaveText('2 earlier AI checks');
+  await expect(timeline.getByText('First look.', { exact: false })).toBeHidden();
+  // The latest check is shown in full, with the review it repeated.
+  const latest = timeline.locator('> .cases-ai-check');
+  await expect(latest).toHaveCount(1);
+  await expect(latest.locator('.cases-event-title')).toHaveText('AI check');
+  await expect(latest).toContainText('same as the check on 2026-11-03');
+  await expect(latest.locator('.cases-ai-full')).toHaveText('AI review: left open. The full review the one-line check repeated.');
+  // Everyone else's events stay in the timeline.
+  await expect(timeline).toContainText('Payout resumed: $96.00 to Phil H.');
+  await expect(timeline).toContainText('Send us a photo of the finished wall, please.');
+  await folded.locator('summary').click();
+  await expect(timeline.getByText('First look.', { exact: false })).toBeVisible();
+  await expect(folded.locator('.cases-ai-check')).toHaveCount(2);
 });
