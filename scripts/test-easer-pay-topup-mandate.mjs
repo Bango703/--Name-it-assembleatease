@@ -46,6 +46,10 @@
 //   BG3 Approve with no bank OK: covered says covered, short says the step
 //   BG4 a refusal only the owner fixes never names a covered payout
 //   BG5 Stripe unread: fail closed, and no screen says the bank holds it
+// Review of that fix (2026-12-21): the balance is now read with no bank OK
+// too, and a read that failed reached the owner as Stripe's own text. One block:
+//   BG6 Stripe's balance unread: nothing asked, no payout covered or held by
+//       the bank, the owner reads our words, the cron and the press name it
 // Every block runs; the file fails if any did, naming them.
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
@@ -1287,6 +1291,74 @@ await rule('BG5', 'Stripe unread or a top-up Stripe did not place: still fail cl
   t3.sb.from = (table) => { if (table === 'platform_topup_funding_source') reads++; return realFrom(table); };
   await pay.planAndCreateTopups(t3.sb, t3.stripe, { now: NOW });
   assert.equal(reads, 1, 'one read of the bank OK per run');
+});
+
+await rule('BG6', 'Stripe\'s balance unread: nothing asked, never covered or held by the bank, the owner reads our words', async () => {
+  const STRIPE_TEXT = 'An error occurred with our connection to Stripe. Request was retried 2 times.';
+  const BALANCE_UNREAD = 'Nothing was moved. Stripe\'s balance could not be read. Try again in a minute.';
+  const unread = (t) => { t.stripe.balance.retrieve = async () => { throw noAnswer(STRIPE_TEXT); }; return t; };
+  const { runHeldPayFloor } = await import('../api/cron/held-pay-floor.js');
+  const active = { ok: true, state: 'active', paymentMethodId: BA, activatedAt: iso(NOW - 24 * H) };
+  // No bank OK (production today) and bank pulls allowed; covered by the Add
+  // funds and short: one answer, since without the balance neither is known.
+  for (const [label, source, due] of [['no OK, covered', undefined, 35237], ['no OK, short', undefined, 45237], ['allowed, covered', active, 35237], ['allowed, short', active, 45237]]) {
+    const { luis, funding } = luisCase();
+    luis.assembler_due = due;
+    const t = unread(setup({ bookings: [luis], funding, stripeTopups: [addFunds()] }));
+    const out = await pay.planAndCreateTopups(t.sb, t.stripe, { now: NOW, source });
+    assert.equal(out.ok, true, `${label}: ${out.error}`);
+    assert.deepEqual(out.skipped.map(s => [s.ref, s.why, s.error]), [[luis.ref, 'balance_unreadable', STRIPE_TEXT]], label);
+    const retried = await pay.retryTopup(t.sb, t.stripe, luis.id, 'owner', { now: NOW, source });
+    said(retried.error);
+    assert.deepEqual([retried.ok, retried.bankPulls, retried.error], [false, undefined, BALANCE_UNREAD], label);
+    assert.equal(t.calls.topups.length, 0, `${label}: nothing is asked`);
+    assert.equal(t.rows().length, 2, `${label}: nothing is written`);
+  }
+
+  // Approve: the same words; the row keeps waiting for the OK.
+  const b = waiting({ ref: 'AAE-OKU' });
+  const okRow = {
+    id: `f-${b.id}-1`, booking_id: b.id, seq: 1, due_cents: 35237, amount_cents: 33237, available_cents_at_request: 2000,
+    status: 'needs_owner_ok', stripe_topup_id: null, idempotency_key: `easer-pay-topup-${b.id}-1`,
+    failure_code: null, failure_message: null, created_at: iso(NOW - 5 * H), updated_at: iso(NOW - 5 * H), resolved_at: null,
+  };
+  const ta = unread(setup({ bookings: [b], funding: [okRow], stripeTopups: [addFunds()] }));
+  const approved = await pay.approveTopup(ta.sb, ta.stripe, b.id, 'owner', { now: NOW });
+  said(approved.error);
+  assert.deepEqual([approved.ok, approved.bankPulls, approved.error], [false, undefined, BALANCE_UNREAD]);
+  assert.equal(ta.calls.topups.length, 0);
+  assert.equal(ta.rows()[0].status, 'needs_owner_ok');
+
+  // The hourly run names what could not be read, never the bank.
+  const { luis, funding } = luisCase();
+  const tc = unread(setup({ bookings: [luis], funding, stripeTopups: [addFunds()] }));
+  const run = await runHeldPayFloor({ sb: tc.sb, stripe: tc.stripe, now: NOW });
+  assert.equal(run.status, 'partial');
+  assert.ok(run.summary.includes(`top-up not made, Stripe's balance could not be read (${STRIPE_TEXT}): AAE-JMVJPSQXFJ`), run.summary);
+  assert.doesNotMatch(run.summary, /Allow bank pulls|top-ups: /);
+  assert.equal(tc.calls.topups.length, 0);
+
+  // Live Ops: no payout is named as held by the bank or as covered.
+  const loaded = await pay.loadEaserPayAlerts(tc.sb, { now: NOW, stripe: tc.stripe });
+  assert.equal(loaded.ok, true, loaded.error);
+  for (const a of loaded.alerts) said(a.message);
+  assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), []);
+  const own = loaded.alerts.find(a => a.ref === luis.ref);
+  assert.doesNotMatch(own.message, /Allow bank pulls|does not have your OK|covers/);
+  assert.notEqual(own.action, 'allow_bank_pulls');
+
+  // Allow bank pulls: the press says the waiting pay was not asked for, and
+  // when it is, whichever Stripe read failed (the balance or the list).
+  for (const [label, fail] of [['balance', t => unread(t)], ['list', (t) => { t.stripe.topups.list = async () => { throw noAnswer(STRIPE_TEXT); }; return t; }]]) {
+    const c = luisCase();
+    const tp = fail(setup({ bookings: [c.luis], funding: c.funding }));
+    const pressed = await pay.allowBankPulls(tp.sb, tp.stripe, { now: NOW });
+    said(pressed.message, pressed.error);
+    assert.equal(pressed.ok, true, `${label}: ${pressed.error}`);
+    assert.match(pressed.message, /^Bank pulls are allowed\. Waiting Easer pay could not be asked for just now; we ask at [^.]+\.$/, label);
+    assert.equal(tp.calls.topups.length, 0, label);
+  }
+  for (const text of ownerSaid) assert.ok(!text.includes(STRIPE_TEXT), `Stripe's text reached the owner: ${text}`);
 });
 
 // The review blocks' owner sentences pass the same scan as M10's.

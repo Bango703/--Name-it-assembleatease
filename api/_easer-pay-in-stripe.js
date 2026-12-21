@@ -109,6 +109,7 @@ const SMALLEST_TOPUP_CENTS = 100;
 
 const TOPUPS_OFF_REFUSAL = 'Nothing was moved. Automatic bank transfers are off (EASER_PAY_AUTO_TOPUP_ENABLED).';
 const STRIPE_UNREADABLE_REFUSAL = 'Nothing was moved. Stripe could not be checked for an earlier bank transfer for this booking. Try again in a minute.';
+const BALANCE_UNREADABLE_REFUSAL = 'Nothing was moved. Stripe\'s balance could not be read. Try again in a minute.';
 // Said instead of a time or a button when Stripe's top-up list could not be
 // read for an owner screen about to promise a bank transfer.
 const STRIPE_UNCHECKED_SENTENCE = 'Stripe could not be checked just now.';
@@ -1625,7 +1626,9 @@ export async function planAndCreateTopups(sb, stripe, { enabled, now, config, ba
  * (with its need and onItsWayAt), whatever the bank. Until the owner allows
  * bank pulls nothing is written and Stripe is not asked, and only a payout
  * that still needs a pull is 'bank_pulls_needed' ('bank_pulls_unchecked'
- * when the bank could not be read).
+ * when the bank could not be read). A balance Stripe did not give is
+ * 'balance_unreadable' for every planned payout, whatever the bank: nothing
+ * is asked, and none is called covered or held by the bank.
  */
 async function runTopupPlanner(sb, stripe, { nowMs, cfg, balance, floorActive, target = null, eventSource = 'cron_held_pay_floor', source }) {
   const out = { ok: true, enabled: true, floorActive: null, bankPulls: null, created: [], needsOk: [], refused: [], adopted: [], skipped: [], weekCents: null, error: null };
@@ -1683,7 +1686,18 @@ async function runTopupPlanner(sb, stripe, { nowMs, cfg, balance, floorActive, t
         });
       }
     }
-    const platform = balance || await readPlatformBalance(stripe);
+    // Unread, whether a payout still needs a pull is not known: nothing is
+    // asked this run, and no payout is called covered or held by the bank.
+    let platform = balance;
+    if (!platform) {
+      try {
+        platform = await readPlatformBalance(stripe);
+      } catch (err) {
+        const error = err?.message || String(err);
+        out.skipped = planned.map(b => ({ ref: b.ref, bookingId: b.id, why: 'balance_unreadable', error }));
+        return out;
+      }
+    }
 
     // One coverage formula (topupCoverage): the available balance plus the
     // top-ups Stripe lists whose money is still on its way, each once; every
@@ -2297,6 +2311,7 @@ export async function approveTopup(sb, stripe, bookingId, actor, { now, floorAct
     no_waiting_row: 'There is no bank transfer waiting for your OK on this booking.',
     floor_not_active: FLOOR_NOT_ACTIVE_REFUSAL,
     stripe_unreadable: STRIPE_UNREADABLE_REFUSAL,
+    balance_unreadable: BALANCE_UNREADABLE_REFUSAL,
   };
   return { ok: false, status: 'skipped', error: SKIPPED[skipped.why] || `Nothing was moved: ${String(skipped.why).replace(/_/g, ' ')}.` };
 }
@@ -2488,6 +2503,7 @@ export async function retryTopup(sb, stripe, bookingId, actor, { now, floorActiv
     not_retriable: NOTHING_TO_TRY_AGAIN,
     floor_not_active: FLOOR_NOT_ACTIVE_REFUSAL,
     stripe_unreadable: STRIPE_UNREADABLE_REFUSAL,
+    balance_unreadable: BALANCE_UNREADABLE_REFUSAL,
     stripe_topup_found: `Nothing new was asked. Stripe already has a bank transfer for this booking${skipped.topupId ? ` (${skipped.topupId})` : ''}.`,
   };
   return { ok: false, status: 'skipped', error: SKIPPED[skipped.why] || `Nothing was moved: ${String(skipped.why).replace(/_/g, ' ')}.` };
@@ -2550,12 +2566,14 @@ async function waitingOutsidePlanner(sb, reached) {
  */
 async function fundAfterBankPulls(sb, stripe, { nowMs, cfg, source, actor }) {
   const out = { ok: true, lines: [], created: 0, needsOk: 0, refused: 0, unanswered: 0 };
+  // The pass asked nothing: the hourly run asks next.
+  const notAskedLine = at => `Waiting Easer pay could not be asked for just now; we ask at ${ownerRunTime(nextFloorRunAt(at))}.`;
   const floorActive = await heldPayFloorActive(sb);
   const plan = await runTopupPlanner(sb, stripe, { nowMs, cfg, source, floorActive, eventSource: 'owner_dashboard' });
   if (!plan.ok) {
     console.error('[easer-pay-in-stripe] allow bank pulls: the waiting payouts could not be asked for:', plan.error);
     out.ok = false;
-    out.lines.push(`Waiting Easer pay could not be asked for just now; we ask at ${ownerRunTime(nextFloorRunAt(nowMs))}.`);
+    out.lines.push(notAskedLine(nowMs));
     return out;
   }
   const reached = new Set([...plan.created, ...plan.needsOk, ...plan.refused, ...plan.skipped].map(e => e.bookingId).filter(Boolean));
@@ -2569,6 +2587,11 @@ async function fundAfterBankPulls(sb, stripe, { nowMs, cfg, source, actor }) {
     // Said only when a payout waits for it.
     if (plan.skipped.length || outside.length) out.lines.push(FLOOR_WAIT_SENTENCE);
     return out;
+  }
+  // Stripe's top-up list or balance could not be read: the pass asked nothing.
+  if (plan.skipped.some(k => k.why === 'stripe_unreadable' || k.why === 'balance_unreadable')) {
+    out.ok = false;
+    out.lines.push(notAskedLine(nowMs));
   }
   // The owner's own buttons for payouts this press does not ask for.
   const approveRefs = plan.skipped.filter(k => k.why === 'open' && k.waitsForOk).map(k => k.ref);
