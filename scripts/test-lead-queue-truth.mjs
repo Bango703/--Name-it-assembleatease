@@ -1649,7 +1649,8 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
       { id: 'q4', case_id: 'h4', level: 'block', score: 95 },
     ],
   });
-  assert.equal(byKey(heldQueue, 'case:h1').nextStep, 'Held for review. Mark it a real customer, or open it and close it.');
+  // A held contact-form request offers all three verdicts (Spam and Scam close its case).
+  assert.equal(byKey(heldQueue, 'case:h1').nextStep, 'Held for review. Mark it a real customer, spam or scam.');
   assert.equal(byKey(heldQueue, 'case:h2').nextStep, 'The sender is on your block list. Close it, or remove the block in Cases to release it.');
   assert.equal(byKey(heldQueue, 'case:h3').nextStep, 'You marked it scam. Close it.');
   assert.equal(byKey(heldQueue, 'case:h4').nextStep, 'Blocked. Open it and close it.');

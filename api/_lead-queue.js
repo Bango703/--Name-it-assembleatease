@@ -115,6 +115,29 @@ export const FIRST_ALARM_MINUTES = 60;
 export const OVERDUE_REPEAT_HOURS = 6;
 export const AGENT_STALL_MINUTES = 30;
 
+// The words for a quote agent draft's status and outcome (ai_quote_proposals,
+// migration 145). One map for the Leads board card (proposalView below) and the
+// proposal card (api/_quote-agent.js proposalOwnerView); the browser never
+// turns a code into words of its own.
+export const PROPOSAL_STATUS_LABELS = Object.freeze({
+  pending: 'The agent is working on it',
+  drafted: 'Draft ready',
+  sent: 'Sent',
+  edited_sent: 'Sent with your changes',
+  auto_sent: 'Sent automatically',
+  dismissed: 'Dismissed',
+  superseded: 'Replaced by a newer draft',
+  failed: 'The agent could not prepare this',
+});
+export const PROPOSAL_OUTCOME_LABELS = Object.freeze({
+  priced: 'Priced',
+  needs_info: 'Needs answers first',
+  out_of_scope: 'Not a job we do',
+  not_a_quote: 'Not a price request',
+});
+// A failed draft whose stored reason is missing still gets words, never a code.
+export const PROPOSAL_FAILED_TEXT = 'The agent could not prepare this.';
+
 const ACTIVE_CASE_STATUSES = Object.freeze(['open', 'acknowledged', 'in_progress', 'waiting_customer', 'waiting_easer']);
 const PHONE_SERVICE_TOPICS = /^Topic: (New service request|Custom quote enquiry)$/m;
 const PHONE_SOURCE_REF = /^telnyx-ai:/;
@@ -1400,7 +1423,11 @@ function proposalView(row, now) {
     confidence: row.confidence || null,
     updatedAt: row.updated_at || null,
     stalled: row.status === 'pending' && now - updated > AGENT_STALL_MINUTES * MINUTE_MS,
-    error: row.status === 'failed' ? (row.error_code || 'failed') : null,
+    statusLabel: PROPOSAL_STATUS_LABELS[row.status] || null,
+    outcomeLabel: row.outcome ? PROPOSAL_OUTCOME_LABELS[row.outcome] || null : null,
+    // The owner reads words: the stored reason (api/_quote-agent.js failureText
+    // wrote it), never the error code.
+    error: row.status === 'failed' ? (String(row.error_text || '').trim() || PROPOSAL_FAILED_TEXT) : null,
   };
 }
 
@@ -1422,17 +1449,19 @@ function laneStepFor(lead) {
     // step says only what the owner would not otherwise know. A started quote
     // or an unfinished booking has no close (it is not a case): nothing to do.
     case 'likely_booked': return lead.close ? 'No reply needed.' : 'No reply needed. Nothing to close.';
-    // PR 1 has one verdict on the board ("Real customer", api/owner/quote-agent.js);
-    // spam and scam come with the risk panel, so the step names what exists.
-    // A blocked request cannot be released from the board, so its step never
-    // offers that.
+    // The board's verdicts (api/owner/quote-agent.js): "Real customer" on any
+    // held request, and Spam and Scam on a contact-form or phone request (they
+    // close its case), so the step names what the card offers. A blocked
+    // request cannot be released from the board, so its step never offers that.
     case 'held': {
       if (lead.risk?.level === 'block') {
         if ((lead.risk.signals || []).includes('contact_blocked')) return 'The sender is on your block list. Close it, or remove the block in Cases to release it.';
         if (['spam', 'scam'].includes(lead.risk.ownerVerdict)) return `You marked it ${lead.risk.ownerVerdict}. Close it.`;
         return 'Blocked. Open it and close it.';
       }
-      return 'Held for review. Mark it a real customer, or open it and close it.';
+      return lead.caseId && lead.risk?.id
+        ? 'Held for review. Mark it a real customer, spam or scam.'
+        : 'Held for review. Mark it a real customer, or open it and close it.';
     }
     case 'waiting_customer':
       return lead.source === LEAD_SOURCES.BOOKING_QUOTE && lead.priced ? 'Quote sent. Waiting for their approval.' : 'Waiting for their reply.';
@@ -1755,7 +1784,7 @@ export async function buildLeadQueue(sb, { now = new Date(), env = process.env, 
       : [],
     earliestIso
       ? readRows('ai_quote_proposals', () => sb.from('ai_quote_proposals')
-        .select('id, booking_id, case_id, market_request_id, status, outcome, total_cents, confidence, error_code, updated_at, created_at')
+        .select('id, booking_id, case_id, market_request_id, status, outcome, total_cents, confidence, error_text, updated_at, created_at')
         .in('status', ['pending', 'drafted', 'failed'])
         .gte('created_at', earliestIso)
         .limit(1000), ctx, { schema145: true })

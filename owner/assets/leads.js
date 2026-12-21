@@ -19,6 +19,15 @@
 //   Real customer             the owner's "legit" verdict on a held or flagged
 //                             request: POST /api/owner/quote-agent
 //                             { action: 'release' }. Nothing is sent to the customer.
+//   Spam / Scam               the owner's spam or scam verdict on a held or
+//                             flagged contact-form or phone request: POST
+//                             /api/owner/quote-agent { action: 'spam' | 'scam' }.
+//                             The server marks it and closes the case; nothing
+//                             is sent. After Scam the board offers the sender
+//                             block, which lives in Cases.
+//   Review draft              opens the quote agent's draft for the request
+//                             (owner/assets/quote-agent.js), with the server's
+//                             price, its sources, Dismiss and Re-run.
 //   Open booking / Open case  the record behind the request.
 // A card is never removed or relabelled from hope: after an action the board
 // reloads Live Ops and draws what the server says (Article 16).
@@ -31,7 +40,8 @@
   // Words for a level the server decided (api/_intake-risk.js RISK_LEVELS).
   var RISK_LABELS = { review: ['warn', 'Check before sending'], hold: ['bad', 'Held'], block: ['bad', 'Blocked'] };
 
-  var state = { leads: null, relativeAge: null, busy: {}, errors: {} };
+  var state = { leads: null, relativeAge: null, busy: {}, errors: {}, notice: null };
+  var VERDICT_BUSY = { release: 'Releasing...', spam: 'Marking spam...', scam: 'Marking scam...' };
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -144,15 +154,22 @@
       + '</div>';
   }
 
+  // The agent's draft for the request, in the server's words (api/_lead-queue.js
+  // proposalView). The total is the one stored with the draft; the draft window
+  // shows today's server price beside it.
+  function hasDraft(p) {
+    return Boolean(p && (p.status === 'drafted' || p.status === 'failed' || p.stalled));
+  }
   function proposalBlock(p) {
-    if (!p) return '';
-    if (p.status === 'drafted' && p.totalCents != null) {
-      return '<div class="lead-proposal">' + pill('brand', 'Draft ' + money(p.totalCents)) + (p.confidence ? '<span class="lead-risk-note">Confidence ' + esc(p.confidence) + '</span>' : '') + '</div>';
+    if (!hasDraft(p)) return '';
+    if (p.status === 'drafted') {
+      var label = p.totalCents != null ? 'Draft ' + money(p.totalCents) : 'Draft: ' + (p.outcomeLabel || 'ready');
+      return '<div class="lead-proposal" data-lead-proposal="drafted">' + pill('brand', label) + (p.confidence ? '<span class="lead-risk-note">Confidence ' + esc(p.confidence) + '</span>' : '') + '</div>';
     }
-    if (p.status === 'failed' || p.stalled) {
-      return '<div class="lead-proposal">' + pill('warn', 'No draft') + (p.error ? '<span class="lead-risk-note">' + esc(p.error) + '</span>' : '') + '</div>';
+    if (p.status === 'failed') {
+      return '<div class="lead-proposal" data-lead-proposal="failed">' + pill('warn', 'No draft') + '<span class="lead-risk-note">' + esc(p.error || 'The agent could not prepare this.') + '</span></div>';
     }
-    return '';
+    return '<div class="lead-proposal" data-lead-proposal="stalled">' + pill('warn', 'No draft yet') + '<span class="lead-risk-note">The agent has not finished this one.</span></div>';
   }
 
   function actionButtons(lead) {
@@ -168,10 +185,18 @@
     // A blocked request gets no release button: its next step (the server's)
     // says what to do instead.
     var risk = lead.risk;
-    if (risk && risk.id && (risk.level === 'hold' || risk.level === 'review') && risk.ownerVerdict !== 'legit') {
-      out.push(busy === 'release'
-        ? '<button type="button" class="btn c-sm" disabled aria-busy="true">Releasing...</button>'
-        : '<button type="button" class="btn c-sm' + (risk.level === 'hold' ? ' btn-teal' : '') + '" data-lead-action="release" data-lead-key="' + esc(key) + '"' + (busy ? ' disabled' : '') + '>Real customer</button>');
+    if (risk && risk.id && (risk.level === 'hold' || risk.level === 'review') && !risk.ownerVerdict) {
+      var verdicts = [['release', 'Real customer']];
+      // Spam and Scam close a case; a booking quote is declined from Bookings.
+      if (UUID_RE.test(String(lead.caseId || ''))) verdicts.push(['spam', 'Spam'], ['scam', 'Scam']);
+      verdicts.forEach(function (v) {
+        out.push(busy === v[0]
+          ? '<button type="button" class="btn c-sm" disabled aria-busy="true">' + VERDICT_BUSY[v[0]] + '</button>'
+          : '<button type="button" class="btn c-sm' + (v[0] === 'release' && risk.level === 'hold' ? ' btn-teal' : '') + '" data-lead-action="' + v[0] + '" data-lead-key="' + esc(key) + '"' + (busy ? ' disabled' : '') + '>' + v[1] + '</button>');
+      });
+    }
+    if (hasDraft(lead.proposal)) {
+      out.push('<button type="button" class="btn c-sm' + (lead.proposal.status === 'drafted' ? ' btn-teal' : '') + '" data-lead-action="draft" data-lead-key="' + esc(key) + '">Review draft</button>');
     }
     if (UUID_RE.test(String(lead.bookingId || ''))) {
       out.push('<button type="button" class="btn c-sm" data-lead-open-booking="' + esc(lead.bookingId) + '">Open booking</button>');
@@ -277,8 +302,14 @@
     }
 
     var notes = notesFor(leads);
-    var notesHtml = notes.length
-      ? '<div class="lead-notes">' + notes.map(function (n) { return '<div class="c-note c-note--' + n[0] + '" role="status">' + esc(n[1]) + '</div>'; }).join('') + '</div>'
+    // After Scam: the sender block, which lives in Cases, offered once.
+    var notice = state.notice
+      ? '<div class="c-note c-note--warn lead-notice" role="status" data-lead-notice>' + esc(state.notice.text)
+        + (state.notice.caseId ? ' <button type="button" class="btn c-sm" data-lead-open-case="' + esc(state.notice.caseId) + '">Open case to block the sender</button>' : '')
+        + ' <button type="button" class="btn c-sm" data-lead-notice-close>Dismiss</button></div>'
+      : '';
+    var notesHtml = notes.length || notice
+      ? '<div class="lead-notes">' + notice + notes.map(function (n) { return '<div class="c-note c-note--' + n[0] + '" role="status">' + esc(n[1]) + '</div>'; }).join('') + '</div>'
       : '';
     if (!known) { body.innerHTML = notesHtml; return; }
 
@@ -316,7 +347,7 @@
     var data = await response.json().catch(function () { return {}; });
     // The server's own reason when it gave one; otherwise say the outcome is unknown.
     if (!response.ok || data.error) {
-      throw new Error(data.error || ('The server did not confirm this (HTTP ' + response.status + '). Refresh to see where this request stands.'));
+      throw new Error(data.error || 'The server did not confirm this. Refresh to see where this request stands.');
     }
     return data;
   }
@@ -359,6 +390,19 @@
     });
   }
 
+  function markLead(lead, verdict) {
+    var ref = lead.ref || 'the request';
+    return run(lead.key, verdict, function () {
+      return post(LEAD_ACTION_PATH, { action: verdict, riskId: lead.risk.id, leadKey: lead.key });
+    }, function (data) {
+      var closed = data && data.caseClosed ? ' and closed' : '';
+      if (verdict === 'scam' && data && data.offerBlock) {
+        state.notice = { text: 'Marked ' + ref + ' scam' + closed + '. Nothing was sent. Block the sender in Cases so they cannot write again.', caseId: data.caseId || lead.caseId };
+      }
+      return data && data.warning ? data.warning : 'Marked ' + ref + ' ' + verdict + closed + '. Nothing was sent.';
+    });
+  }
+
   function releaseLead(lead) {
     return run(lead.key, 'release', function () {
       return post(LEAD_ACTION_PATH, { action: 'release', riskId: lead.risk.id, leadKey: lead.key });
@@ -375,6 +419,7 @@
       if (typeof window.opsAction === 'function') window.opsAction('review_timeline', openBooking.getAttribute('data-lead-open-booking'));
       return;
     }
+    if (event.target.closest('[data-lead-notice-close]')) { state.notice = null; render(state.leads); return; }
     var openCase = event.target.closest('[data-lead-open-case]');
     if (openCase) {
       if (typeof window.opsAction === 'function') window.opsAction('open_case', openCase.getAttribute('data-lead-open-case'));
@@ -385,8 +430,14 @@
     var lead = findLead(button.getAttribute('data-lead-key'));
     if (!lead) { toast('This request is no longer on the board. Refresh Live Ops.', 'error'); return; }
     var action = button.getAttribute('data-lead-action');
+    if (action === 'draft') {
+      if (window.OwnerQuoteAgent) window.OwnerQuoteAgent.open(lead.key, lead);
+      else toast('The draft window did not load. Refresh the page.', 'error');
+      return;
+    }
     if (action === 'close' && lead.close) closeLead(lead);
     else if (action === 'release' && lead.risk && lead.risk.id) releaseLead(lead);
+    else if ((action === 'spam' || action === 'scam') && lead.risk && lead.risk.id) markLead(lead, action);
   });
 
   window.OwnerLeads = { render: render };

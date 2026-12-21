@@ -346,12 +346,13 @@ function fakeSb({ row = heldRow(), readError = null, updateRows, updateError = n
 }
 const input = (over = {}) => ({ action: 'release', riskId: RISK_ID, leadKey: caseKey, note: '', ...over });
 
-assert.deepEqual(LEAD_ACTIONS, ['release'], 'PR 1 has one lead action; spam and scam come with the risk panel');
+assert.deepEqual(LEAD_ACTIONS, ['release', 'spam', 'scam'], 'the Leads board verdicts: Real customer, and Spam and Scam from the risk panel (PR 2)');
 assert.equal(LEAD_VERDICT_EVENT, 'lead_verdict_recorded');
 assert.deepEqual(normalizeLeadAction({ action: ' Release ', riskId: ` ${RISK_ID} `, leadKey: caseKey, note: ' a\n  b ' }),
   { action: 'release', riskId: RISK_ID, leadKey: caseKey, note: 'a b' });
 assert.equal(validateLeadAction(input()), null);
-assert.equal(validateLeadAction(input({ action: 'spam' })), 'That action is not available.');
+assert.equal(validateLeadAction(input({ action: 'spam' })), null);
+assert.equal(validateLeadAction(input({ action: 'block' })), 'That action is not available.', 'only the owner blocks, in Cases');
 assert.match(validateLeadAction(input({ riskId: 'nope' })), /no risk check/);
 assert.match(validateLeadAction(input({ leadKey: 'case:abc' })), /missing its reference/);
 assert.match(validateLeadAction(input({ leadKey: `easer:${CASE_ID}` })), /missing its reference/);

@@ -61,7 +61,7 @@ export function caseRow(overrides = {}) {
 }
 
 /** The database the agent reads and writes, with migration 145's open-draft rule. */
-export function agentDb({ tables = {}, controls = [{ agent: 'quote_agent', paused: false, autosend_paused: true, updated_at: new Date(NOW - 86400000).toISOString() }], missing145 = false, failOn = {} } = {}) {
+export function agentDb({ tables = {}, controls = [{ agent: 'quote_agent', paused: false, autosend_paused: true, updated_at: new Date(NOW - 86400000).toISOString() }], missing145 = false, failOn = {}, rpc = {} } = {}) {
   const events = [];
   const sb = createFakeSupabase({
     tables: {
@@ -85,6 +85,7 @@ export function agentDb({ tables = {}, controls = [{ agent: 'quote_agent', pause
         events.push(args);
         return { data: [{ id: `evt-${events.length}` }], error: null };
       },
+      ...rpc,
     },
   });
   sb.caseEvents = events;

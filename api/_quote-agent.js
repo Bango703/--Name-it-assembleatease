@@ -39,8 +39,9 @@ import {
 } from './_ai-cost.js';
 import {
   buildLeadQueue, householdHoldsAutomation, isMissingSchemaError, withoutContactDetails, leadDisplayName,
-  requestFields, bookedItems, caseLeadSource, LEAD_SOURCES, LEAD_SOURCE_LABELS, LEAD_STATES,
+  requestFields, bookedItems, caseLeadSource, effectiveRisk, LEAD_SOURCES, LEAD_SOURCE_LABELS, LEAD_STATES,
   TEXT_PRICE_SOURCE_REF_PREFIX, TEXT_PRICE_CREATOR, TEXT_PRICE_TOPIC,
+  PROPOSAL_STATUS_LABELS, PROPOSAL_OUTCOME_LABELS, PROPOSAL_FAILED_TEXT,
 } from './_lead-queue.js';
 import {
   assessAndRecordIntakeRisk, intakeRiskEnabled, intakeIntent, INTAKE_INTENTS, INTAKE_RISK_TABLE, SOFT_HOLD_HOURS,
@@ -1290,6 +1291,17 @@ const SPEND_AGENTS_LABELS = Object.freeze({
   blog: 'Blog',
 });
 
+// ai_runs.status (migration 145) in the owner's words.
+const RUN_STATUS_LABELS = Object.freeze({
+  running: 'Running',
+  ok: 'Finished',
+  failed: 'Failed',
+  refused: 'Declined by the AI',
+  no_decision: 'Finished without a decision',
+  budget_stopped: 'Stopped at the budget',
+  timeout: 'Timed out',
+});
+
 function runView(r) {
   return {
     id: r.id,
@@ -1297,6 +1309,8 @@ function runView(r) {
     label: SPEND_AGENTS_LABELS[r.agent] || r.agent,
     step: r.step,
     status: r.status,
+    statusLabel: RUN_STATUS_LABELS[r.status] || 'Unknown',
+    capped: QUOTE_BUDGET_AGENTS.includes(r.agent),
     model: r.model_used || r.model_requested || null,
     fallbackServed: Boolean(r.model_used && r.model_requested && r.model_used !== r.model_requested),
     costMicrousd: Number(r.cost_microusd) || 0,
@@ -1316,6 +1330,42 @@ async function runsSince(sb, sinceMs) {
   if (error) throw error;
   const rows = data || [];
   return { rows, complete: rows.length < STATUS_RUN_LIMIT };
+}
+
+/** Booking and case refs for the panel's draft lists, key -> ref. Empty when they cannot be read. */
+async function leadRefs(sb, rows = []) {
+  const refs = new Map();
+  const bookingIds = [...new Set(rows.map((r) => r.booking_id).filter(Boolean))].slice(0, 200);
+  const caseIds = [...new Set(rows.map((r) => r.case_id).filter(Boolean))].slice(0, 200);
+  try {
+    if (bookingIds.length) {
+      const { data } = await sb.from('bookings').select('id, ref').in('id', bookingIds);
+      for (const b of data || []) if (b.ref) refs.set(`booking:${b.id}`, b.ref);
+    }
+    if (caseIds.length) {
+      const { data } = await sb.from('operations_cases').select('id, case_ref').in('id', caseIds);
+      for (const c of data || []) if (c.case_ref) refs.set(`case:${c.id}`, c.case_ref);
+    }
+  } catch { /* the list names the kind of request instead */ }
+  return refs;
+}
+
+/**
+ * The last cron run in the owner's words. The cron log keeps the technical
+ * text (api/cron/quote-agent.js); the owner never sees a raw error from it.
+ */
+export function lastRunSummary(row = {}) {
+  const records = Number(row.records_processed) || 0;
+  const note = String(row.error_text || '');
+  if (/^disabled:/i.test(note)) {
+    const why = note.replace(/^disabled:\s*/i, '').trim();
+    const known = ['QUOTE_AGENT_ENABLED is not true.', 'Paused from the dashboard.', 'Migration 145 is not applied.', 'The pause switch could not be read, so the agent did not run.'];
+    return `Did not run: ${known.includes(why) ? why : 'it was off.'}`;
+  }
+  if (row.status === 'error') return 'The run stopped on an error. The next run is within 5 minutes.';
+  if (/^budget:/i.test(note)) return `Ran and stopped at the AI budget. ${records} handled.`;
+  if (row.status === 'partial') return `Ran with problems: ${records} handled; the rest are retried on later runs.`;
+  return records ? `Ran: ${records} handled.` : 'Ran: nothing was waiting.';
 }
 
 /**
@@ -1371,7 +1421,7 @@ export async function agentStatus(sb, { env = process.env, now = Date.now() } = 
       atLabel: chicagoStamp(row.ran_at),
       status: row.status,
       records: Number(row.records_processed) || 0,
-      note: row.error_text ? clip(row.error_text, 300) : null,
+      summary: lastRunSummary(row),
     } : null;
   } catch {
     status.notes.push('The last run could not be read.');
@@ -1435,11 +1485,24 @@ export async function agentStatus(sb, { env = process.env, now = Date.now() } = 
     const { data, error } = await sb.from(PROPOSALS_TABLE).select('id, status, booking_id, case_id, market_request_id, updated_at')
       .in('status', ['pending', 'drafted', 'failed']).order('updated_at', { ascending: false }).limit(500);
     if (error) throw error;
-    const rows = (data || []).map((r) => ({ id: r.id, status: r.status, label: STATUS_LABELS[r.status] || r.status, leadKey: keyOfRow(r), updatedAt: r.updated_at }));
+    const found = data || [];
+    const refs = await leadRefs(sb, found);
+    const rows = found.map((r) => ({
+      id: r.id,
+      status: r.status,
+      label: STATUS_LABELS[r.status] || r.status,
+      leadKey: keyOfRow(r),
+      leadLabel: refs.get(keyOfRow(r)) || (r.booking_id ? 'A booking quote' : r.case_id ? 'A contact-form or phone request' : 'A request'),
+      updatedAt: r.updated_at,
+      updatedLabel: r.updated_at ? chicagoStamp(r.updated_at) : null,
+    }));
     const byStatus = {};
     for (const r of rows) (byStatus[r.status] ||= []).push(r);
+    // Each group is the list its number counts (the panel draws a group's length).
+    const order = ['drafted', 'failed', 'pending'];
     status.drafts = {
       rows,
+      groups: order.filter((k) => byStatus[k]).map((k) => ({ status: k, label: STATUS_LABELS[k] || k, rows: byStatus[k] })),
       counts: Object.fromEntries(Object.entries(byStatus).map(([k, list]) => [k, list.length])),
       complete: rows.length < 500,
     };
@@ -1452,22 +1515,25 @@ export async function agentStatus(sb, { env = process.env, now = Date.now() } = 
 
 // ── The owner's card ─────────────────────────────────────────────────────────
 
-const STATUS_LABELS = Object.freeze({
-  pending: 'The agent is working on it',
-  drafted: 'Draft ready',
-  sent: 'Sent',
-  edited_sent: 'Sent with your changes',
-  auto_sent: 'Sent automatically',
-  dismissed: 'Dismissed',
-  superseded: 'Replaced by a newer draft',
-  failed: 'The agent could not prepare this',
+// One map for the board card and this one (api/_lead-queue.js owns the words).
+const STATUS_LABELS = PROPOSAL_STATUS_LABELS;
+const OUTCOME_LABELS = PROPOSAL_OUTCOME_LABELS;
+
+// What each market check found, in the owner's words (verifyEvidence sets check).
+const ANCHOR_CHECK_LABELS = Object.freeze({
+  opened_price_found: 'Price confirmed on the page',
+  opened_price_not_found: 'Page opened, price not found on it',
+  search_result_not_opened: 'Search result only, page not opened',
+  not_a_price: 'Not a price',
 });
-const OUTCOME_LABELS = Object.freeze({
-  priced: 'Priced',
-  needs_info: 'Needs answers first',
-  out_of_scope: 'Not a job we do',
-  not_a_quote: 'Not a price request',
+const MARKET_POSITION_LABELS = Object.freeze({
+  in_band: 'Inside the market range',
+  below_band: 'Below comparable market prices',
+  above_band: 'More than 15% above the highest comparable price',
+  no_band: 'No comparable market price was confirmed',
 });
+const RISK_VIEW_LABELS = Object.freeze({ normal: 'Looks like a real request', review: 'Check before sending', hold: 'Hold it' });
+const RISK_LEVEL_LABELS = Object.freeze({ normal: 'No concerns', review: 'Check before sending', hold: 'Held', block: 'Blocked' });
 
 /** The input to re-price a stored draft with today's catalog. */
 export function storedPriceInput(row = {}) {
@@ -1503,6 +1569,25 @@ export async function previewProposal(sb, row, { lead, env = process.env, now = 
   };
 }
 
+/**
+ * What the owner should check before using a price, in plain words, from the
+ * pricer's own result (api/booking/_quote-draft.js). Empty when nothing is off.
+ */
+export function priceChecks(priced) {
+  if (!priced?.ok) return [];
+  const out = [];
+  if (priced.zipAssumed) out.push('No Texas ZIP code is known, so it is priced at a sample Texas ZIP. Confirm the ZIP before using it.');
+  if (priced.meetsProfitFloor === false) {
+    out.push(`Below the profit floor: we keep ${formatCents(priced.contributionCents)} after the card fee, under the ${formatCents(priced.minContributionCents)} minimum.`);
+  }
+  if (priced.meetsCrewFloor === false) {
+    out.push(`Under-priced for the crew: ${formatCents(priced.perPersonHourCents)} per person-hour, under the ${formatCents(priced.crewFloorCents)} floor.`);
+  }
+  if (priced.marketPosition === 'below_band') out.push(`${MARKET_POSITION_LABELS.below_band}.`);
+  if (priced.marketPosition === 'above_band') out.push(`${MARKET_POSITION_LABELS.above_band}.`);
+  return out;
+}
+
 function moneyView(priced) {
   if (!priced?.ok) return null;
   return {
@@ -1526,16 +1611,54 @@ function moneyView(priced) {
     minContributionCents: priced.minContributionCents,
     meetsProfitFloor: priced.meetsProfitFloor,
     marketPosition: priced.marketPosition,
+    marketLabel: MARKET_POSITION_LABELS[priced.marketPosition] || null,
     market: priced.market,
     zipAssumed: priced.zipAssumed,
     flags: priced.flags,
+    checks: priceChecks(priced),
   };
 }
 
+/**
+ * Which "use" button the card offers for a draft, decided here so the browser
+ * never guesses (design section 6; PR 2 sends nothing):
+ *   price  a booking quote: "Use this price" fills the owner's quote window with
+ *          today's server total; the owner sends it through that window.
+ *   reply  a contact-form or phone request: "Use this reply" fills the case's
+ *          update box with the server-rendered message; the owner sends it there.
+ * { kind, ok, reason }: kind null means no button; ok false means the button is
+ * shown disabled with the reason.
+ */
+export function proposalUseVerdict(row, { preview = null, rendered = null } = {}) {
+  const kind = row?.source_kind === 'booking' ? 'price' : row?.source_kind === 'case' ? 'reply' : null;
+  if (!kind || row.status !== 'drafted') return { kind: null, ok: false, reason: null };
+  if (kind === 'price') {
+    if (!['priced', 'needs_info'].includes(row.outcome)) return { kind, ok: false, reason: 'This draft has no price.' };
+    if (!preview) return { kind, ok: false, reason: 'Today\'s price could not be checked. Re-run it, or price it yourself.' };
+    if (!preview.ok) return { kind, ok: false, reason: preview.reason || 'It no longer prices. Re-run it, or price it yourself.' };
+    return { kind, ok: true, reason: null, totalCents: preview.priced.totalCents };
+  }
+  const message = preview?.message || rendered;
+  if (!row.customer_message) return { kind, ok: false, reason: 'The draft has no message. Write your own.' };
+  if (preview && !preview.ok) return { kind, ok: false, reason: preview.reason || 'It no longer prices. Re-run it, or write your own.' };
+  if (!message) return { kind, ok: false, reason: 'The message could not be checked. Re-run it, or write your own.' };
+  if (!message.ok) return { kind, ok: false, reason: `The message needs your words: ${(message.problems || []).join(' ')}` };
+  return { kind, ok: true, reason: null };
+}
+
+/** The line under a failed draft: when the agent tries again, or that it will not. */
+export function retryLine(row = {}) {
+  if (row.status !== 'failed') return null;
+  if (row.next_attempt_at) return `The agent tries again after ${chicagoStamp(row.next_attempt_at)}.`;
+  return 'The agent will not try again on its own. Re-run it, or price it yourself.';
+}
+
 /** One stored proposal as the owner's card reads it. */
-export function proposalOwnerView(row, { runCostMicrousd = null, preview = null } = {}) {
+export function proposalOwnerView(row, { runCostMicrousd = null, preview = null, rendered = null } = {}) {
+  const message = preview?.message || rendered;
   return {
     id: row.id,
+    sourceKind: row.source_kind || null,
     status: row.status,
     statusLabel: STATUS_LABELS[row.status] || row.status,
     outcome: row.outcome || null,
@@ -1550,6 +1673,7 @@ export function proposalOwnerView(row, { runCostMicrousd = null, preview = null 
     priceChanged: preview?.ok ? preview.changed : false,
     catalogChanged: preview?.ok ? preview.catalogChanged : false,
     previewProblem: preview && !preview.ok ? preview.reason : null,
+    promoUnknown: preview?.ok ? preview.promoUnknown === true : false,
     catalogLines: row.catalog_lines || [],
     labor: row.labor || null,
     crewSize: row.crew_size ?? null,
@@ -1559,12 +1683,12 @@ export function proposalOwnerView(row, { runCostMicrousd = null, preview = null 
     questions: row.questions || [],
     easerNotes: row.easer_notes || [],
     productFacts: row.product_facts || [],
-    marketAnchors: row.market_anchors || [],
+    marketAnchors: (row.market_anchors || []).map((a) => ({ ...a, checkLabel: ANCHOR_CHECK_LABELS[a?.check] || null })),
     sources: row.sources || [],
     rationale: row.rationale || null,
     messageTemplate: row.customer_message || null,
-    message: preview?.message?.ok ? preview.message.text : null,
-    messageProblems: preview?.message && !preview.message.ok ? preview.message.problems : [],
+    message: message?.ok ? message.text : null,
+    messageProblems: message && !message.ok ? message.problems : [],
     bookLink: preview?.bookLink || null,
     confidence: row.confidence || null,
     confidenceReasons: row.confidence_reasons || [],
@@ -1573,13 +1697,43 @@ export function proposalOwnerView(row, { runCostMicrousd = null, preview = null 
     fallbackModel: Boolean(row.model) && row.model !== QUOTE_AGENT_MODEL,
     runCost: runCostMicrousd == null ? null : dollarsFromMicrousd(runCostMicrousd),
     attempts: row.attempts,
-    error: row.status === 'failed' ? (row.error_text || 'The agent could not prepare this.') : null,
+    error: row.status === 'failed' ? (String(row.error_text || '').trim() || PROPOSAL_FAILED_TEXT) : null,
+    retryLine: retryLine(row),
     nextAttemptAt: row.next_attempt_at || null,
     dismissReason: row.dismiss_reason || null,
     decidedBy: row.decided_by || null,
     decidedAt: row.decided_at || null,
+    use: proposalUseVerdict(row, { preview, rendered }),
     createdAt: row.created_at,
+    createdLabel: row.created_at ? chicagoStamp(row.created_at) : null,
     updatedAt: row.updated_at,
+    updatedLabel: row.updated_at ? chicagoStamp(row.updated_at) : null,
+  };
+}
+
+/**
+ * The request's current risk check, as the card's risk panel reads it: the
+ * level the queue applies (api/_lead-queue.js effectiveRisk), each signal with
+ * its evidence, and the AI check's view when it ran. null when there is none.
+ */
+export function riskOwnerView(row, { now = Date.now() } = {}) {
+  if (!row) return null;
+  const risk = effectiveRisk(row, now);
+  const view = row.model_view && typeof row.model_view === 'object' ? row.model_view : null;
+  return {
+    id: risk.id,
+    level: risk.level,
+    levelLabel: RISK_LEVEL_LABELS[risk.level] || risk.level,
+    score: risk.score,
+    ownerVerdict: risk.ownerVerdict,
+    holdExpiresAt: risk.holdExpiresAt,
+    signals: risk.signalDetails.map((s) => ({ label: s.label || 'A check on this request', evidence: s.evidence || null, hard: s.hard === true })),
+    aiView: view ? {
+      label: RISK_VIEW_LABELS[view.risk_view] || null,
+      summary: clip(view.summary, 300) || null,
+      reasons: strings(view.reasons, 6, 160),
+      at: view.at || null,
+    } : null,
   };
 }
 
@@ -1599,9 +1753,12 @@ async function contactFor(sb, parts) {
   return null;
 }
 
+const RISK_VIEW_FIELDS = 'id, booking_id, case_id, market_request_id, intent, score, level, signals, model_view, hold_expires_at, owner_verdict, superseded_at';
+
 /**
  * The owner's card data for one lead: every proposal, newest first, with a
- * fresh server price for the newest priced one. Never a send action.
+ * fresh server price for the open one, and the request's risk check. Never a
+ * send action.
  */
 export async function loadLeadProposals(sb, leadKey, { env = process.env, now = Date.now(), limit = 10 } = {}) {
   const parts = leadKeyParts(leadKey);
@@ -1627,8 +1784,11 @@ export async function loadLeadProposals(sb, leadKey, { env = process.env, now = 
     } catch { /* the cost shows as unknown */ }
   }
   let preview = null;
+  let rendered = null;
   let previewNote = null;
-  const head = rows.find((r) => ['drafted', 'pending', 'failed'].includes(r.status) && (r.catalog_lines || []).length + (r.labor ? 1 : 0) > 0);
+  // At most one draft per request is open (drafted, pending or failed); it is the one re-priced.
+  const open = rows.find((r) => ['drafted', 'pending', 'failed'].includes(r.status));
+  const head = open && (open.catalog_lines || []).length + (open.labor ? 1 : 0) > 0 ? open : null;
   if (head) {
     try {
       const lead = await contactFor(sb, parts);
@@ -1637,19 +1797,42 @@ export async function loadLeadProposals(sb, leadKey, { env = process.env, now = 
     } catch {
       previewNote = 'The draft could not be re-priced just now. The stored numbers are shown.';
     }
+  } else if (open?.status === 'drafted' && open.customer_message) {
+    // A draft with nothing to price (questions only, or not a job we do): its message still gets the server's check.
+    rendered = renderCustomerMessage(open.customer_message, { priced: null, bookLink: null, outcome: open.outcome });
+  }
+  let risk = null;
+  let riskNote = null;
+  try {
+    const { data, error } = await sb.from(INTAKE_RISK_TABLE).select(RISK_VIEW_FIELDS).eq(parts.column, parts.id)
+      .is('superseded_at', null).order('created_at', { ascending: false }).limit(1);
+    if (error) throw error;
+    risk = riskOwnerView((data || [])[0] || null, { now });
+  } catch (error) {
+    if (!isMissingSchemaError(error)) riskNote = 'The risk check could not be read.';
   }
   return {
     ok: true,
     status: 200,
     leadKey: `${parts.kind}:${parts.id}`,
     agent: { enabled: flags.enabled, paused: control.paused === true, pauseKnown: control.known, autosendPaused: control.autosendPaused !== false },
-    proposals: rows.map((r) => proposalOwnerView(r, { runCostMicrousd: r.run_id && costs.has(r.run_id) ? costs.get(r.run_id) : null, preview: r === head ? preview : null })),
+    proposals: rows.map((r) => proposalOwnerView(r, {
+      runCostMicrousd: r.run_id && costs.has(r.run_id) ? costs.get(r.run_id) : null,
+      preview: r === head ? preview : null,
+      rendered: r === open && !head ? rendered : null,
+    })),
     previewNote,
+    risk,
+    riskNote,
   };
 }
 
-/** The owner's Dismiss, with a reason. A compare-and-set: a stale card changes nothing. */
-export async function dismissProposal(sb, { proposalId, leadKey, reason }, { now = Date.now() } = {}) {
+/**
+ * The owner's Dismiss, with a reason. A compare-and-set: a stale card changes
+ * nothing. expectedUpdatedAt is the draft's updatedAt as the owner's card showed
+ * it; when given, a draft that changed since is refused before any write.
+ */
+export async function dismissProposal(sb, { proposalId, leadKey, reason, expectedUpdatedAt = null }, { now = Date.now() } = {}) {
   const parts = leadKeyParts(leadKey);
   const why = clip(reason, 300);
   if (!parts) return refusal(400, 'BAD_LEAD', 'The request is missing its reference. Refresh Live Ops.');
@@ -1668,6 +1851,9 @@ export async function dismissProposal(sb, { proposalId, leadKey, reason }, { now
   if (String(row[parts.column] || '').toLowerCase() !== parts.id) return refusal(409, 'PROPOSAL_LEAD_MISMATCH', 'This draft belongs to another request. Refresh Live Ops.');
   if (row.status === 'dismissed') return { ok: true, status: 200, alreadyDismissed: true, proposalId: row.id };
   if (!['drafted', 'failed', 'pending'].includes(row.status)) return refusal(409, 'PROPOSAL_CLOSED', `This draft is ${STATUS_LABELS[row.status]?.toLowerCase() || row.status}. Refresh Live Ops.`);
+  if (expectedUpdatedAt && ms(expectedUpdatedAt) !== ms(row.updated_at)) {
+    return refusal(409, 'PROPOSAL_CHANGED', 'This draft changed while you were looking. Refresh Live Ops.');
+  }
   const at = isoAt(now);
   let updated;
   try {

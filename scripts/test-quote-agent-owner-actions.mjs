@@ -13,11 +13,24 @@
 //   4. Pause and resume are the instant switch; a paused agent drafts nothing.
 //   5. Before migration 145 every action says so and changes nothing.
 //   6. None of it sends anything to anyone.
+//   7. Spam and Scam: a contact-form or phone request only, a compare-and-set
+//      on the current risk check, the case closed through its domain service
+//      with no message to the sender (PR 2, owner card).
+//   8. The card's words: which "use" button a draft gets and why not, the price
+//      checks, the risk panel, the retry line and the last run, all in plain
+//      words with no raw error code.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { loadLeadProposals, dismissProposal, rerunLead, setAgentPaused, runQuoteAgent, PROPOSALS_TABLE } from '../api/_quote-agent.js';
-import { normalizeAgentAction, validateAgentAction, agentAction, AGENT_ACTIONS } from '../api/owner/quote-agent.js';
-import { agentDb, scriptedClient, x16Script, contactFormLead, queueOf, ENABLED_ENV, NOW, CASE_ID, X16 } from './lib/quote-agent-fixtures.mjs';
+import {
+  loadLeadProposals, dismissProposal, rerunLead, setAgentPaused, runQuoteAgent, PROPOSALS_TABLE,
+  proposalUseVerdict, priceChecks, riskOwnerView, retryLine, lastRunSummary,
+} from '../api/_quote-agent.js';
+import {
+  normalizeAgentAction, validateAgentAction, agentAction, AGENT_ACTIONS,
+  normalizeLeadAction, validateLeadAction, markLeadVerdict, LEAD_ACTIONS, LEAD_VERDICT_EVENT,
+} from '../api/owner/quote-agent.js';
+import { computeLeadQueue } from '../api/_lead-queue.js';
+import { agentDb, scriptedClient, x16Script, contactFormLead, queueOf, ENABLED_ENV, NOW, CASE_ID, RISK_ID, X16 } from './lib/quote-agent-fixtures.mjs';
 
 let passed = 0;
 async function check(name, fn) { await fn(); passed += 1; console.log(`PASS  ${name}`); }
@@ -98,6 +111,13 @@ await check('dismiss: a reason, a compare-and-set, the right request, noted on t
   assert.deepEqual([changed.status, changed.code], [409, 'PROPOSAL_CHANGED']);
   assert.equal(live.db.ai_quote_proposals[0].status, 'drafted', 'a stale card changes nothing');
   assert.equal(live.caseEvents.length, 0, 'and notes nothing');
+  // The card sends the draft's updatedAt; a draft that changed since is refused before any write.
+  const moved = agentDb({ tables: { ai_quote_proposals: [drafted({ updated_at: iso(NOW - 5 * MIN) })] } });
+  const behind = await agentAction(moved, normalizeAgentAction({ action: 'dismiss', leadKey: LEAD_KEY, proposalId: PROPOSAL_ID, reason: 'Old screen', updatedAt: iso(NOW - 30 * MIN) }), { now: NOW });
+  assert.deepEqual([behind.status, behind.code, behind.error], [409, 'PROPOSAL_CHANGED', 'This draft changed while you were looking. Refresh Live Ops.']);
+  assert.equal(moved.db.ai_quote_proposals[0].status, 'drafted', 'an out-of-date card changes nothing');
+  const current = await agentAction(moved, normalizeAgentAction({ action: 'dismiss', leadKey: LEAD_KEY, proposalId: PROPOSAL_ID, reason: 'Current screen', updatedAt: iso(NOW - 5 * MIN) }), { now: NOW });
+  assert.equal(current.ok, true, 'the card that matches the draft dismisses it');
   const missing = await dismissProposal(agentDb({ missing145: true }), { proposalId: PROPOSAL_ID, leadKey: LEAD_KEY, reason: 'Anything' }, { now: NOW });
   assert.deepEqual([missing.status, missing.error], [503, 'Migration 145 is not applied. Nothing was changed.']);
 });
@@ -144,6 +164,135 @@ await check('pause and resume: the instant switch; a paused agent drafts nothing
   assert.deepEqual([missing.status, missing.error], [503, 'Migration 145 is not applied. Nothing was changed.']);
 });
 
+// The case-status RPC as migration 130 runs it: a compare-and-set on the status.
+function transitionRpc(calls) {
+  return (args, db) => {
+    calls.push(args);
+    const row = (db.operations_cases || []).find((c) => c.id === args.p_case_id);
+    if (!row || row.status !== args.p_expected_status) return { data: null, error: { message: 'The case changed.' } };
+    row.status = args.p_target_status;
+    return { data: [{ ...row }], error: null };
+  };
+}
+const heldRisk = (over = {}) => ({
+  id: RISK_ID, case_id: CASE_ID, booking_id: null, market_request_id: null, intent: 'quote', score: 70, level: 'hold',
+  signals: [{ code: 'link_in_message', label: 'A link in the message', evidence: 'example.net/offer', hard: false }],
+  owner_verdict: null, owner_verdict_at: null, hold_expires_at: iso(NOW + 60 * MIN), superseded_at: null, model_view: null, ...over,
+});
+
+await check('spam and scam: a case only, a compare-and-set, the case closed with no message, nothing sent', async () => {
+  assert.deepEqual([...LEAD_ACTIONS], ['release', 'spam', 'scam']);
+  assert.equal(validateLeadAction(normalizeLeadAction({ action: ' SCAM ', riskId: RISK_ID, leadKey: LEAD_KEY })), null);
+  assert.equal(validateLeadAction(normalizeLeadAction({ action: 'spam', riskId: 'x', leadKey: LEAD_KEY })), 'This request has no risk check to mark. Refresh Live Ops.');
+  assert.equal(validateLeadAction(normalizeLeadAction({ action: 'block', riskId: RISK_ID, leadKey: LEAD_KEY })), 'That action is not available.');
+
+  const calls = [];
+  const sb = agentDb({ tables: { intake_risk_assessments: [heldRisk()], activity_logs: [] }, rpc: { transition_operations_case_v1: transitionRpc(calls) } });
+  const r = await markLeadVerdict(sb, normalizeLeadAction({ action: 'scam', riskId: RISK_ID, leadKey: LEAD_KEY }), { now: new Date(NOW) });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual([r.verdict, r.previousLevel, r.caseClosed, r.caseRef, r.offerBlock, r.warning, r.alreadyMarked], ['scam', 'hold', true, 'AAE-CS-TEST-0001', true, null, false]);
+  const risk = sb.db.intake_risk_assessments[0];
+  assert.deepEqual([risk.owner_verdict, risk.level, risk.hold_expires_at, risk.owner_verdict_at], ['scam', 'block', null, iso(NOW)]);
+  assert.equal(sb.db.operations_cases[0].status, 'closed');
+  assert.equal(calls.length, 1);
+  assert.deepEqual([calls[0].p_expected_status, calls[0].p_target_status, calls[0].p_public_message, calls[0].p_confirmed], ['open', 'closed', null, true], 'closed with no message to the sender');
+  assert.equal(calls[0].p_note, 'Closed as scam on the Leads board. Nothing was sent to the sender.');
+  const logged = sb.db.activity_logs.find((a) => a.event_type === LEAD_VERDICT_EVENT);
+  assert.deepEqual([logged.metadata.verdict, logged.metadata.previousLevel, logged.metadata.caseClosed], ['scam', 'hold', true]);
+
+  // Before: the request sits in Held. After: the closed case is off the board.
+  const before = computeLeadQueue({ cases: [{ ...sb.db.operations_cases[0], status: 'open' }], risks: [heldRisk()], now: NOW });
+  assert.deepEqual(before.lanes.held.map((l) => l.caseId), [CASE_ID]);
+  const after = computeLeadQueue({ cases: [{ ...sb.db.operations_cases[0] }], risks: [risk], now: NOW });
+  assert.equal(after.leads.filter((l) => l.caseId === CASE_ID).length, 0, 'a closed case is off the board');
+
+  // A second tap: no second write, no second close.
+  const again = await markLeadVerdict(sb, normalizeLeadAction({ action: 'scam', riskId: RISK_ID, leadKey: LEAD_KEY }), { now: new Date(NOW + MIN) });
+  assert.deepEqual([again.ok, again.alreadyMarked, again.caseClosed, again.verdictAt], [true, true, true, iso(NOW)]);
+  assert.equal(calls.length, 1, 'an already closed case is not closed again');
+  // A different verdict is refused with the one already given.
+  const other = await markLeadVerdict(sb, normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }), { now: new Date(NOW) });
+  assert.deepEqual([other.status, other.code, other.error], [409, 'RISK_VERDICT_EXISTS', 'You already marked this request scam. Nothing was changed.']);
+  const legit = agentDb({ tables: { intake_risk_assessments: [heldRisk({ owner_verdict: 'legit', level: 'normal' })] } });
+  assert.equal((await markLeadVerdict(legit, normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }))).error, 'You already marked this request a real customer. Nothing was changed. To drop it, close it in Cases.');
+
+  // A booking quote is declined from Bookings, never closed as spam here.
+  const booking = await markLeadVerdict(agentDb(), normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: 'booking:33333333-3333-4333-8333-333333333333' }));
+  assert.deepEqual([booking.status, booking.code, booking.error], [409, 'VERDICT_NEEDS_CASE', 'Spam and Scam close a contact-form or phone request. Decline a booking from Bookings.']);
+  // Another request's check, a replaced check, a missing check: refused, nothing written.
+  const wrong = await markLeadVerdict(agentDb({ tables: { intake_risk_assessments: [heldRisk()] } }), normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: 'case:77777777-7777-4777-8777-777777777777' }));
+  assert.equal(wrong.code, 'RISK_LEAD_MISMATCH');
+  const replaced = agentDb({ tables: { intake_risk_assessments: [heldRisk({ superseded_at: iso(NOW - MIN) })] } });
+  assert.equal((await markLeadVerdict(replaced, normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }))).code, 'RISK_SUPERSEDED');
+  assert.equal(replaced.db.intake_risk_assessments[0].owner_verdict, null);
+  assert.equal((await markLeadVerdict(agentDb({ tables: { intake_risk_assessments: [] } }), normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }))).code, 'RISK_NOT_FOUND');
+  const missing = await markLeadVerdict(agentDb({ missing145: true }), normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }));
+  assert.deepEqual([missing.status, missing.error], [503, 'Migration 145 is not applied, so there is no risk check to mark. Nothing was changed.']);
+
+  // The mark holds when the close does not; the owner is told to close it in Cases.
+  const stuck = agentDb({ tables: { intake_risk_assessments: [heldRisk()], activity_logs: [] }, rpc: { transition_operations_case_v1: () => ({ data: null, error: { message: 'boom' } }) } });
+  const warned = await markLeadVerdict(stuck, normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }), { now: new Date(NOW) });
+  assert.deepEqual([warned.ok, warned.caseClosed, warned.offerBlock, warned.warning], [true, false, false, 'Marked spam, but the case did not close. Close it in Cases.']);
+  assert.equal(stuck.db.intake_risk_assessments[0].owner_verdict, 'spam');
+  const waiting = agentDb({ tables: { operations_cases: [{ ...sb.db.operations_cases[0], status: 'resolved' }], intake_risk_assessments: [heldRisk()], activity_logs: [] } });
+  assert.equal((await markLeadVerdict(waiting, normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }))).caseClosed, true, 'a resolved case needs no close');
+  const escalated = agentDb({ tables: { operations_cases: [{ ...sb.db.operations_cases[0], status: 'escalated' }], intake_risk_assessments: [heldRisk()], activity_logs: [] } });
+  assert.equal((await markLeadVerdict(escalated, normalizeLeadAction({ action: 'spam', riskId: RISK_ID, leadKey: LEAD_KEY }))).warning, 'Marked spam, but the case is escalated. Close it in Cases.');
+
+  // Nothing reaches the sender: no email, text or push, and only the closing RPC and the case's own event log run.
+  for (const db of [sb, stuck]) {
+    for (const entry of db.log || []) if (entry.rpc) assert.ok(['transition_operations_case_v1', 'append_operations_case_event_v1'].includes(entry.rpc), entry.rpc);
+  }
+});
+
+await check('the card\'s words: the use button, the price checks, the risk panel, the retry line, the last run', async () => {
+  const okPreview = { ok: true, priced: { totalCents: 32908 }, message: { ok: true, text: 'Hi', problems: [] } };
+  assert.deepEqual(proposalUseVerdict(drafted({ source_kind: 'booking' }), { preview: okPreview }), { kind: 'price', ok: true, reason: null, totalCents: 32908 });
+  assert.deepEqual(proposalUseVerdict(drafted({ source_kind: 'booking' }), {}), { kind: 'price', ok: false, reason: 'Today\'s price could not be checked. Re-run it, or price it yourself.' });
+  assert.equal(proposalUseVerdict(drafted({ source_kind: 'booking', outcome: 'out_of_scope' }), { preview: okPreview }).reason, 'This draft has no price.');
+  assert.equal(proposalUseVerdict(drafted({ source_kind: 'booking' }), { preview: { ok: false, reason: 'The item is no longer in the catalog.' } }).reason, 'The item is no longer in the catalog.');
+  assert.deepEqual(proposalUseVerdict(drafted(), { preview: okPreview }), { kind: 'reply', ok: true, reason: null });
+  assert.equal(proposalUseVerdict(drafted(), { preview: { ok: true, priced: {}, message: { ok: false, problems: ['It promises hardware.'] } } }).reason, 'The message needs your words: It promises hardware.');
+  assert.equal(proposalUseVerdict(drafted({ customer_message: null }), { preview: okPreview }).reason, 'The draft has no message. Write your own.');
+  for (const status of ['pending', 'failed', 'dismissed', 'sent']) assert.deepEqual(proposalUseVerdict(drafted({ status }), { preview: okPreview }).kind, null, `${status}: no use button`);
+
+  assert.deepEqual(priceChecks({ ok: false }), []);
+  assert.deepEqual(priceChecks({ ok: true, meetsProfitFloor: true, meetsCrewFloor: true, marketPosition: 'in_band' }), []);
+  const checks = priceChecks({ ok: true, zipAssumed: true, meetsProfitFloor: false, contributionCents: 1500, minContributionCents: 2500, meetsCrewFloor: false, perPersonHourCents: 3000, crewFloorCents: 4000, marketPosition: 'above_band' });
+  assert.equal(checks.length, 4);
+  assert.match(checks[0], /No Texas ZIP code is known/);
+  assert.equal(checks[1], 'Below the profit floor: we keep $15.00 after the card fee, under the $25.00 minimum.');
+  assert.equal(checks[2], 'Under-priced for the crew: $30.00 per person-hour, under the $40.00 floor.');
+  assert.equal(checks[3], 'More than 15% above the highest comparable price.');
+
+  const risk = riskOwnerView(heldRisk({ model_view: { risk_view: 'hold', summary: 'Asks for payment by gift card.', reasons: ['Gift card'], at: iso(NOW) } }), { now: NOW });
+  assert.deepEqual([risk.level, risk.levelLabel, risk.ownerVerdict], ['hold', 'Held', null]);
+  assert.deepEqual(risk.signals, [{ label: 'A link in the message', evidence: 'example.net/offer', hard: false }]);
+  assert.equal(risk.aiView.summary, 'Asks for payment by gift card.');
+  assert.equal(riskOwnerView(heldRisk({ hold_expires_at: iso(NOW - MIN) }), { now: NOW }).level, 'review', 'an expired hold reads as review');
+  assert.equal(riskOwnerView(heldRisk({ signals: ['contact_blocked'] }), { now: NOW }).signals[0].label, 'A check on this request', 'a bare code is never shown');
+  assert.equal(riskOwnerView(null), null);
+
+  assert.equal(retryLine(drafted()), null);
+  assert.equal(retryLine(drafted({ status: 'failed', next_attempt_at: '2026-12-21T20:00:00Z' })), 'The agent tries again after 2026-12-21 2:00 PM CT.');
+  assert.equal(retryLine(drafted({ status: 'failed', next_attempt_at: null })), 'The agent will not try again on its own. Re-run it, or price it yourself.');
+
+  assert.equal(lastRunSummary({ status: 'success', error_text: 'disabled: QUOTE_AGENT_ENABLED is not true.' }), 'Did not run: QUOTE_AGENT_ENABLED is not true.');
+  assert.equal(lastRunSummary({ status: 'success', error_text: 'disabled: something new' }), 'Did not run: it was off.');
+  assert.equal(lastRunSummary({ status: 'error', error_text: 'TypeError: x is undefined at line 12' }), 'The run stopped on an error. The next run is within 5 minutes.');
+  assert.equal(lastRunSummary({ status: 'partial', records_processed: 2, error_text: 'case:1 HTTP 529' }), 'Ran with problems: 2 handled; the rest are retried on later runs.');
+  assert.equal(lastRunSummary({ status: 'success', records_processed: 0 }), 'Ran: nothing was waiting.');
+  assert.equal(lastRunSummary({ status: 'success', records_processed: 3 }), 'Ran: 3 handled.');
+
+  // A failed draft: the owner reads what happened, never the stored code.
+  const failedRow = drafted({ status: 'failed', outcome: null, total_cents: null, error_code: 'AI_CREDIT_EXHAUSTED', error_text: 'The AI account is out of credit. Add credit, then re-run it.', next_attempt_at: null });
+  const card = await loadLeadProposals(agentDb({ tables: { ai_quote_proposals: [failedRow] } }), LEAD_KEY, { env: ENABLED_ENV, now: NOW });
+  assert.equal(card.proposals[0].error, 'The AI account is out of credit. Add credit, then re-run it.');
+  assert.doesNotMatch(JSON.stringify(card.proposals[0]), /AI_CREDIT_EXHAUSTED/);
+  const bare = await loadLeadProposals(agentDb({ tables: { ai_quote_proposals: [{ ...failedRow, error_text: null }] } }), LEAD_KEY, { env: ENABLED_ENV, now: NOW });
+  assert.equal(bare.proposals[0].error, 'The agent could not prepare this.');
+});
+
 await check('the route: four agent actions, plain refusals, no send action anywhere', async () => {
   assert.deepEqual([...AGENT_ACTIONS], ['dismiss', 'rerun', 'pause', 'resume']);
   assert.equal(validateAgentAction(normalizeAgentAction({ action: 'send', leadKey: LEAD_KEY })), 'That action is not available.');
@@ -162,6 +311,10 @@ await check('the route: four agent actions, plain refusals, no send action anywh
     const body = agent.slice(start, agent.indexOf('\nexport ', start + 10));
     assert.doesNotMatch(body, /\b(sendEmail|sendSms|sendText|sendPushToUser|sendCustomerPush|notify|tell)\(/, `${fn} sends nothing`);
   }
+  // The owner route imports no way to reach a customer or an Easer.
+  const route = read('api/owner/quote-agent.js');
+  assert.doesNotMatch(route, /\b(sendEmail|sendSms|sendText|sendPushToUser|sendCustomerPush|sendOperationCaseUpdate)\b/, 'the owner route sends nothing');
+  assert.doesNotMatch(route, /publicMessage\s*:/, 'no case transition here carries a message to the sender');
 });
 
 console.log(`\nQuote agent owner actions: ${passed} checks passed.`);

@@ -32,6 +32,9 @@
   <script src="/owner/assets/console-frame.js"></script>
   <!-- Leads board on Live Ops. Not deferred: Live Ops can render before deferred scripts run. -->
   <script src="/owner/assets/leads.js"></script>
+  <!-- Quote agent drafts and its panel (Leads board, cases, quote window). Not
+       deferred, for the same reason as leads.js. -->
+  <script src="/owner/assets/quote-agent.js"></script>
   <script src="/owner/assets/cases.js" defer></script>
   <script src="/owner/assets/voice-calls.js" defer></script>
   <script src="/owner/assets/acquisition.js" defer></script>
@@ -47,6 +50,7 @@
   <link rel="stylesheet" href="/owner/assets/owner.css" />
   <link rel="stylesheet" href="/owner/assets/website-photos.css" />
   <link rel="stylesheet" href="/owner/assets/leads.css" />
+  <link rel="stylesheet" href="/owner/assets/quote-agent.css" />
   <link rel="stylesheet" href="/owner/assets/console.css" />
 <style>
 /* Easer prices in the quote window (owner, 2026-11-13). Dashboard tokens only. */
@@ -93,6 +97,7 @@
 .qo-error { font-size: 0.78rem; color: var(--red); margin: 0.5rem 0 0; }
 .qo-divider { display: flex; align-items: center; gap: 0.6rem; margin: 0.2rem 0 0.9rem; font-size: 0.72rem; color: var(--muted); text-transform: none; }
 .qo-divider::before, .qo-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+.qo-divider[hidden] { display: none; }
 
 </style>
 </head>
@@ -215,6 +220,9 @@
               </div>
               <div class="lead-chips" id="ops-leads-chips"></div>
             </div>
+            <!-- The quote agent's switch and spend (owner/assets/quote-agent.js,
+                 GET /api/owner/quote-agent?view=agent). -->
+            <div id="ops-quote-agent"></div>
             <div id="ops-leads">&mdash;</div>
           </div>
 
@@ -1648,6 +1656,10 @@ window.intelQuick = intelQuick;
          hand: the amount below is PRE-FILLED from the customer's actual line
          items and add-ons, and this strip says what that number is made of. -->
     <div id="qm-scope" style="background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:0.6rem 0.75rem;margin-bottom:0.9rem"></div>
+    <!-- The quote agent's draft for this booking (owner/assets/quote-agent.js).
+         "Use this price" fills the amount and the strip above with the server's
+         price for the draft today; Send below still sends it. -->
+    <div id="qm-agent" hidden></div>
     <!-- Easer prices (api/owner/quote-offers.js). Shown only when
          PRIVATE_EASER_OFFERS_ENABLED is on. Sending at an Easer's price prices
          the quote on the server from that offer; the amount box below is for
@@ -4881,24 +4893,46 @@ window.intelQuick = intelQuick;
   };
 
   // ─── Quote modal ───
-  window.openQuoteModal = function(bookingId) {
+  // The quote agent's draft at today's server price, when the owner pressed
+  // "Use this price" (owner/assets/quote-agent.js). For that window it replaces
+  // the browser's own total (OWNER-QUOTE-PREFILL): the strip shows the server's
+  // lines and the amount is the server's total. Sending still goes through the
+  // owner's amount below and api/owner/quote-approve.js, unchanged.
+  var quoteAgentPrefill = null;
+  function applyAgentQuotePrefill(prefill) {
+    if (!prefill || !(Number(prefill.totalCents) > 0)) return;
+    quoteAgentPrefill = prefill;
+    var scopeBox = document.getElementById('qm-scope');
+    if (scopeBox && window.OwnerQuoteAgent) scopeBox.innerHTML = window.OwnerQuoteAgent.prefillScopeHtml(prefill);
+    // Display conversion of the server's cents for the input box, no arithmetic.
+    document.getElementById('qm-amount').value = (Number(prefill.totalCents) / 100).toFixed(2);
+    document.getElementById('qm-note').textContent = 'Filled in from the agent\'s draft at today\'s price. Check the date and time, then send.';
+    updateQuoteBreakdown();
+  }
+  window.applyAgentQuotePrefill = applyAgentQuotePrefill;
+
+  window.openQuoteModal = function(bookingId, options) {
+    var prefill = options && options.agentPrefill ? options.agentPrefill : null;
+    quoteAgentPrefill = null;
     var quoteBooking = allBookings.find(function(item){ return item.id === bookingId; });
     // Repricing an outstanding quote issues a brand-new approval link at a new
     // amount, so start from what the customer was last quoted rather than blank.
     var existingCents = Number(quoteBooking && quoteBooking.quote_amount_cents || 0);
     var reissuing = existingCents > 0;
-    var quoted = quoteItemTotals(quoteBooking);
-    var scopeBox = document.getElementById('qm-scope');
-    if (scopeBox) scopeBox.innerHTML = quoteScopeSummaryHtml(quoteBooking, quoted);
     document.getElementById('qm-id').value = bookingId;
-    // Pre-fill from real line items so the owner adjusts a number instead of
-    // deriving one. Showing the add-ons without doing this arithmetic just moved
-    // the work onto the owner, which is worse than not showing them at all.
-    // A re-issue keeps the amount already quoted.
-    document.getElementById('qm-amount').value = reissuing
-      ? (existingCents / 100).toFixed(2)
-      : (quoted.totalCents > 0 ? (quoted.totalCents / 100).toFixed(2) : '');
-    updateQuoteBreakdown();
+    if (!prefill) {
+      var quoted = quoteItemTotals(quoteBooking);
+      var scopeBox = document.getElementById('qm-scope');
+      if (scopeBox) scopeBox.innerHTML = quoteScopeSummaryHtml(quoteBooking, quoted);
+      // Pre-fill from real line items so the owner adjusts a number instead of
+      // deriving one. Showing the add-ons without doing this arithmetic just moved
+      // the work onto the owner, which is worse than not showing them at all.
+      // A re-issue keeps the amount already quoted.
+      document.getElementById('qm-amount').value = reissuing
+        ? (existingCents / 100).toFixed(2)
+        : (quoted.totalCents > 0 ? (quoted.totalCents / 100).toFixed(2) : '');
+      updateQuoteBreakdown();
+    }
     var askedTime = String(quoteBooking && quoteBooking.time || '').replace(/\s*[-–—]\s*/g, ' – ');
     document.getElementById('qm-date').value = quoteBooking && quoteBooking.date ? String(quoteBooking.date).slice(0, 10) : '';
     var timeSelect = document.getElementById('qm-time');
@@ -4911,6 +4945,11 @@ window.intelQuick = intelQuick;
       ? 'Sending replaces the quote the customer already has, at a new amount, with a fresh approval link and expiry. The previous link stops working.'
       : 'Enter the total quote, including tax. The customer must review the itemized amount, accept the cancellation terms, and authorize their card before the booking is confirmed.';
     document.getElementById('qm-submit').textContent = reissuing ? 'Resend for Customer Approval' : 'Send for Customer Approval';
+    if (prefill) applyAgentQuotePrefill(prefill);
+    var agentBox = document.getElementById('qm-agent');
+    if (agentBox && window.OwnerQuoteAgent) {
+      window.OwnerQuoteAgent.mount(agentBox, { leadKey: 'booking:' + bookingId, context: 'quote', onUsePrice: applyAgentQuotePrefill });
+    }
     document.getElementById('quote-modal').classList.add('open');
     loadQuoteOffers(bookingId);
     setTimeout(function(){ document.getElementById('qm-amount').focus(); }, 50);
@@ -8048,6 +8087,11 @@ window.intelQuick = intelQuick;
     if (!isFinite(amount) || amount <= 0) { el.textContent = ''; return; }
     var taxRate = (window.AAE_RATES && window.AAE_RATES.SALES_TAX_RATE) || 0.0825;
     var totalCents = Math.round(amount * 100);
+    // The agent's draft, untouched: the server's own subtotal and tax.
+    if (quoteAgentPrefill && totalCents === Number(quoteAgentPrefill.totalCents)) {
+      el.innerHTML = 'Customer sees ' + fmt$(quoteAgentPrefill.subtotalCents) + ' + ' + fmt$(quoteAgentPrefill.taxCents) + ' tax = <strong>' + fmt$(quoteAgentPrefill.totalCents) + '</strong>, the server\'s price for the draft';
+      return;
+    }
     var subtotal = Math.round(totalCents / (1 + taxRate));
     el.innerHTML = 'Customer sees ' + fmt$(subtotal) + ' + ' + fmt$(totalCents - subtotal) + ' tax = <strong>' + fmt$(totalCents) + '</strong>';
   }
@@ -9258,6 +9302,7 @@ window.intelQuick = intelQuick;
     // Leads board: the server's lanes, drawn as sent (owner/assets/leads.js).
     try {
       if (window.OwnerLeads) window.OwnerLeads.render(d.leads, { relativeAge: relativeAge });
+      if (window.OwnerQuoteAgent) window.OwnerQuoteAgent.renderAgentPanel(document.getElementById('ops-quote-agent'));
     } catch (e) {
       console.error('Leads board render failed:', e);
       var leadsEl = document.getElementById('ops-leads');

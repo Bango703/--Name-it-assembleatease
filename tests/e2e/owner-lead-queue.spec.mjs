@@ -8,6 +8,10 @@
 //   - the "Needs you" chip is the number of cards in the Needs you lane;
 //   - a held request shows why it is held, and "Real customer" releases it
 //     through POST /api/owner/quote-agent (no card moves until the server says so);
+//   - "Scam" on a held contact-form request is decided by the server's own
+//     markLeadVerdict: the case closes with no message to the sender, the card
+//     leaves the board, and the board offers the sender block in Cases; a
+//     booking quote gets no Spam or Scam button;
 //   - a request the same customer already booked (the same phone or email,
 //     the same job) sits in Likely booked and closes in one tap through the
 //     audited case path, with the booking the server matched;
@@ -25,6 +29,8 @@ import { test, expect } from '@playwright/test';
 import { computeLeadQueue, describeError } from '../../api/_lead-queue.js';
 import { supportHours } from '../../api/_business-hours.js';
 import { leadBoardPayload, leadNeedsYouAlert } from '../../api/owner/live-ops.js';
+import { markLeadVerdict, normalizeLeadAction } from '../../api/owner/quote-agent.js';
+import { createFakeSupabase } from '../../scripts/lib/fake-supabase.mjs';
 
 const SHOTS = process.env.HYBRID_SHOTS || '';
 // Monday Dec 21, 2026, 11:00 AM Central.
@@ -353,6 +359,73 @@ test('Real customer releases a held request; it moves only when the server says 
   const posted = sent.filter(s => s.path === '/api/owner/quote-agent');
   expect(posted).toHaveLength(1);
   expect(posted[0].body).toEqual({ action: 'release', riskId: u(41), leadKey: `case:${heldCase.id}` });
+});
+
+// The Spam and Scam route as api/owner/quote-agent.js runs it, against the
+// world's rows; the case-status RPC is a compare-and-set like migration 130's.
+async function verdictRoute(body, w, transitions) {
+  const sb = createFakeSupabase({
+    tables: { operations_cases: w.cases, intake_risk_assessments: w.risks, activity_logs: [] },
+    rpc: {
+      transition_operations_case_v1(args, db) {
+        transitions.push(args);
+        const row = db.operations_cases.find(c => c.id === args.p_case_id);
+        if (!row || row.status !== args.p_expected_status) return { data: null, error: { message: 'The case changed.' } };
+        row.status = args.p_target_status;
+        return { data: [{ ...row }], error: null };
+      },
+    },
+  });
+  const result = await markLeadVerdict(sb, normalizeLeadAction(body), { now: NOW });
+  w.cases = sb.db.operations_cases;
+  w.risks = sb.db.intake_risk_assessments;
+  const { ok, status, ...rest } = result;
+  return ok ? { success: true, ...rest } : { __status: status, body: { error: result.error, code: result.code } };
+}
+
+test('Scam closes a held request through the server, sends nothing, and offers the sender block', async ({ page }) => {
+  const transitions = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const sent = await openLiveOps(page, {
+    posts: { '/api/owner/quote-agent': async (body, w) => { await gate; return verdictRoute(body, w, transitions); } },
+  });
+  const held = cardFor(page, 'AAE-CS-E2EHELD');
+  await expect(held.getByRole('button', { name: 'Spam' })).toBeVisible();
+  // A booking quote is declined from Bookings: no Spam or Scam on it.
+  await expect(cardFor(page, quoteBooking.ref).getByRole('button', { name: 'Scam' })).toHaveCount(0);
+  await held.getByRole('button', { name: 'Scam' }).click();
+  await expect(held.getByRole('button', { name: 'Marking scam...' })).toBeDisabled();
+  await expect(lane(page, 'held').locator('.lead-card')).toHaveCount(1);
+  release();
+
+  await expect(lane(page, 'held').locator('.lead-card')).toHaveCount(0);
+  await expect(page.locator('#ops-leads .lead-card', { hasText: 'AAE-CS-E2EHELD' })).toHaveCount(0);
+  const notice = page.locator('#ops-leads [data-lead-notice]');
+  await expect(notice).toContainText('Marked AAE-CS-E2EHELD scam and closed. Nothing was sent. Block the sender in Cases so they cannot write again.');
+  const posted = sent.filter(s => s.path === '/api/owner/quote-agent');
+  expect(posted).toHaveLength(1);
+  expect(posted[0].body).toEqual({ action: 'scam', riskId: u(41), leadKey: `case:${heldCase.id}` });
+  // The case closed through its domain service with no message to the sender.
+  expect(transitions).toHaveLength(1);
+  expect([transitions[0].p_target_status, transitions[0].p_public_message]).toEqual(['closed', null]);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/owner-leads-scam.png`, fullPage: true });
+
+  await notice.getByRole('button', { name: 'Open case to block the sender' }).click();
+  await expect(page.locator('.topbar-title')).toHaveText('Cases');
+  await expect.poll(() => sent.some(s => s.path === `/api/owner/cases?caseId=${heldCase.id}`)).toBe(true);
+});
+
+test('Spam on a request the owner already released is refused with the server\'s reason', async ({ page }) => {
+  const transitions = [];
+  const w = world();
+  await openLiveOps(page, { w, posts: { '/api/owner/quote-agent': (body, cur) => verdictRoute(body, cur, transitions) } });
+  // Released on another screen after this board loaded.
+  w.risks.find(r => r.id === u(41)).owner_verdict = 'legit';
+  const held = cardFor(page, 'AAE-CS-E2EHELD');
+  await held.getByRole('button', { name: 'Spam' }).click();
+  await expect(page.locator('#ops-leads .lead-error').first()).toHaveText('You already marked this request a real customer. Nothing was changed. To drop it, close it in Cases.');
+  expect(transitions).toHaveLength(0);
 });
 
 test('a refused release shows the server\'s reason and leaves the request held', async ({ page }) => {
