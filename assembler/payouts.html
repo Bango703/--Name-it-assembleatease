@@ -442,7 +442,8 @@
         var resp = await fetch('/api/assembler/instant-payout', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-          body: JSON.stringify({ action: 'quote' }),
+          // This page shows a zero fee as no fee line, so a fee-free offer may be sent.
+          body: JSON.stringify({ action: 'quote', rendersZeroFee: true }),
         });
         var d = await resp.json();
         if (!resp.ok) { card.style.display = 'none'; instantQuote = null; return false; }

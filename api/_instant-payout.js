@@ -80,6 +80,10 @@ export const INSTANT_PAYOUT_CODE = Object.freeze({
   NOTHING_AVAILABLE: 'INSTANT_PAYOUT_NOTHING_AVAILABLE',
   BELOW_MINIMUM: 'INSTANT_PAYOUT_BELOW_MINIMUM',
   QUOTE_STALE: 'QUOTE_STALE',
+  // Stripe did not take the request (no answer, or too many at once) and no payout exists.
+  NOT_SENT: 'INSTANT_PAYOUT_NOT_SENT',
+  // Stripe did not answer and whether the payout exists could not be looked up.
+  UNCONFIRMED: 'INSTANT_PAYOUT_UNCONFIRMED',
 });
 
 const money = cents => `$${(Math.max(0, Number(cents) || 0) / 100).toFixed(2)}`;
@@ -97,6 +101,8 @@ export const EASER_INSTANT_WORDS = Object.freeze({
   [INSTANT_PAYOUT_CODE.NOTHING_AVAILABLE]: 'No earnings are ready for instant payout yet.',
   [INSTANT_PAYOUT_CODE.BELOW_MINIMUM]: `Instant payout starts at ${money(INSTANT_PAYOUT_RULES.minPayoutCents)}. Your earnings still go to your bank on the standard schedule at no charge.`,
   [INSTANT_PAYOUT_CODE.QUOTE_STALE]: 'Your available amount changed. Check the new amount and try again.',
+  [INSTANT_PAYOUT_CODE.NOT_SENT]: 'Instant payout did not go through. Try again in a few minutes.',
+  [INSTANT_PAYOUT_CODE.UNCONFIRMED]: 'Your instant payout could not be confirmed yet. Check again in a few minutes.',
 });
 
 /** INSTANT_PAYOUTS_ENABLED: on unless set to "false". Off withdraws the offer with the same plain words. */
@@ -173,15 +179,12 @@ export function priceInstantPayout({ grossCents, netCents }) {
   };
 }
 
-/**
- * Pure: the answer to "can this Easer get paid now?", from the Stripe reading
- * and the gate (switch and remembered refusals). The body the quote returns.
- *   instantAvailable  the offer can be sent now
- *   eligible          the amount passes our rules (both must be true to offer)
- *   showReason        the screen states `reason` in place of the offer: only
- *                     when the Easer has money Stripe would pay instantly
- */
-export function instantQuoteVerdict(reading, gate = { open: true }) {
+const closedVerdict = (amounts, code, showReason) => ({
+  instantAvailable: false, eligible: false, code, reason: EASER_INSTANT_WORDS[code], showReason, ...amounts,
+});
+
+// The verdict from Stripe's numbers alone, before the switch and the remembered refusals.
+function stripeQuoteVerdict(reading) {
   const price = priceInstantPayout(reading);
   const amounts = {
     grossCents: price.grossCents,
@@ -189,16 +192,12 @@ export function instantQuoteVerdict(reading, gate = { open: true }) {
     netCents: price.netCents,
     feePct: price.feePct,
   };
-  const hasMoney = reading.grossCents > 0;
-  const closed = (code, showReason) => ({
-    instantAvailable: false, eligible: false, code, reason: EASER_INSTANT_WORDS[code], showReason, ...amounts,
-  });
-  if (!gate.open) return closed(gate.code || INSTANT_PAYOUT_CODE.UNAVAILABLE, hasMoney);
+  const closed = (code, showReason) => closedVerdict(amounts, code, showReason);
   // Not put on the card: asking an Easer to add a debit card for a payout
   // Stripe has never yet sent would be work bound to fail (Rule 16; backlog
   // INSTANT-PAYOUT-PLATFORM-LIMIT decides this once one succeeds).
   if (!reading.instantCapable) return closed(INSTANT_PAYOUT_CODE.NEEDS_DEBIT_CARD, false);
-  if (!hasMoney) return closed(INSTANT_PAYOUT_CODE.NOTHING_AVAILABLE, false);
+  if (!(reading.grossCents > 0)) return closed(INSTANT_PAYOUT_CODE.NOTHING_AVAILABLE, false);
   if (!price.priced) return closed(INSTANT_PAYOUT_CODE.UNAVAILABLE, false);
   if (price.overMaximum) return closed(INSTANT_PAYOUT_CODE.UNAVAILABLE, true);
   if (!price.eligible) {
@@ -207,19 +206,56 @@ export function instantQuoteVerdict(reading, gate = { open: true }) {
   return { instantAvailable: true, eligible: true, code: null, reason: null, showReason: false, ...amounts, payoutCents: price.payoutCents, destination: reading.destination };
 }
 
+/**
+ * Pure: the answer to "can this Easer get paid now?", from the Stripe reading
+ * and the gate (switch and remembered refusals). The body the quote returns.
+ *   instantAvailable  the offer can be sent now
+ *   eligible          the amount passes our rules (both must be true to offer)
+ *   showReason        the screen states `reason` in place of the offer: only
+ *                     where the offer itself would otherwise be. Never while
+ *                     the owner has the switch off: nobody was refused.
+ * rendersZeroFee: the app says it shows a zero fee as no fee line. iPhone
+ * builds made before 2026-12-21 print "Instant fee (0%) -$0.00" and "A $0.00
+ * instant fee applies.", so a fee-free offer is not sent to them.
+ */
+export function instantQuoteVerdict(reading, gate = { open: true }, { rendersZeroFee = true } = {}) {
+  const verdict = stripeQuoteVerdict(reading);
+  const amounts = { grossCents: verdict.grossCents, feeCents: verdict.feeCents, netCents: verdict.netCents, feePct: verdict.feePct };
+  const offerable = verdict.instantAvailable && verdict.eligible;
+  if (!gate.open) {
+    const showReason = !gate.switchedOff && (offerable || verdict.showReason);
+    return closedVerdict(amounts, gate.code || INSTANT_PAYOUT_CODE.UNAVAILABLE, showReason);
+  }
+  if (offerable && verdict.feeCents === 0 && !rendersZeroFee) return closedVerdict(amounts, INSTANT_PAYOUT_CODE.UNAVAILABLE, false);
+  return verdict;
+}
+
 // ── Stripe's refusals ───────────────────────────────────────────────────────
 
 export const REFUSAL_KIND = Object.freeze({
   PLATFORM_NOT_ACTIVATED: 'platform_limit_not_activated',
   PLATFORM_DAILY_LIMIT: 'platform_daily_limit_reached',
+  // One Easer's payout is larger than the platform's whole daily limit: it can never fit.
+  PLATFORM_LIMIT_BELOW_AMOUNT: 'platform_limit_below_amount',
   ACCOUNT_NOT_ENABLED: 'account_not_enabled',
   ACCOUNT_PAYOUTS_OFF: 'account_payouts_off',
   ACCOUNT_DAILY_LIMIT: 'account_daily_limit_reached',
   DESTINATION_UNSUPPORTED: 'destination_unsupported',
   CARD_NOT_SUPPORTED: 'card_not_supported',
+  // Stripe refused the amount AND a fresh read shows a different amount: the only time an Easer is told it changed.
   AMOUNT_CHANGED: 'amount_changed',
+  // Stripe refused the amount and its balance still shows the same amount.
+  AMOUNT_TOO_LARGE: 'amount_too_large',
+  AMOUNT_TOO_SMALL: 'amount_too_small',
+  BALANCE_SHORT: 'balance_short',
   UNKNOWN_REQUEST: 'unknown_request_refusal',
+  // Stripe said too many requests at once: it processed nothing.
+  RATE_LIMITED: 'rate_limited',
+  // Stripe did not answer (after the SDK's own retries). Never left as is:
+  // the endpoint looks for the payout, which makes it one of the two below.
   UNKNOWN: 'unknown',
+  NOT_SENT: 'not_sent',
+  UNCONFIRMED: 'unconfirmed',
 });
 
 // The words in the one refusal ever seen: "daily volume limit of $0.00 usd for
@@ -227,16 +263,28 @@ export const REFUSAL_KIND = Object.freeze({
 // which code carries it and our old handler never logged the code, so a
 // refusal that names the platform-wide limit is read as one whatever its code.
 const PLATFORM_WIDE = /across (?:all )?(?:of )?your connected accounts/i;
-// "$0", "$0.00" or "0.00 usd", never "$0.50": the zero must end the amount.
-const ZERO_LIMIT = /limit of \$?0(?:\.0+)?(?![\d.])/i;
+// The limit Stripe states: "$0", "$0.00", "$500.00", "$1,000.00 usd".
+const STATED_LIMIT = /limit of \$?(\d[\d,]*(?:\.\d+)?)/i;
+
+/** Pure: the daily limit Stripe names in its message, in cents, or null when it names none. */
+export function statedLimitCents(message) {
+  const match = STATED_LIMIT.exec(String(message || ''));
+  if (!match) return null;
+  const dollars = Number(match[1].replace(/,/g, ''));
+  return Number.isFinite(dollars) ? Math.round(dollars * 100) : null;
+}
 
 const KIND_RULES = Object.freeze({
   // scope: who stops being offered; until: when the offer may return on its
   // own (null = only the owner's Turn back on, or a payout that succeeds).
   // audit: 'failed' puts the refusal in Live Ops' recorded failures, for what
   // the owner should see that no alert below already says.
+  // amountBound: the pause holds only for amounts Stripe would refuse the same
+  // way ('at_or_above' / 'at_or_below' the refused amount, 'above_limit' the
+  // limit Stripe stated), so a different balance is offered again on its own.
   [REFUSAL_KIND.PLATFORM_NOT_ACTIVATED]: { scope: 'platform', until: null, ownerAlert: true, audit: 'refused', code: INSTANT_PAYOUT_CODE.UNAVAILABLE },
   [REFUSAL_KIND.PLATFORM_DAILY_LIMIT]: { scope: 'platform', until: 'midnight', ownerAlert: true, audit: 'refused', code: INSTANT_PAYOUT_CODE.UNAVAILABLE },
+  [REFUSAL_KIND.PLATFORM_LIMIT_BELOW_AMOUNT]: { scope: 'easer', until: null, ownerAlert: true, audit: 'refused', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, amountBound: 'above_limit' },
   [REFUSAL_KIND.ACCOUNT_NOT_ENABLED]: { scope: 'easer', until: null, ownerAlert: true, audit: 'refused', code: INSTANT_PAYOUT_CODE.UNAVAILABLE },
   // Our record said payouts were on and Stripe says they are off: standard payouts stop too, so the owner sees it.
   [REFUSAL_KIND.ACCOUNT_PAYOUTS_OFF]: { scope: 'easer', until: 'midnight', ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.ACCOUNT_PAYOUTS_OFF },
@@ -244,25 +292,59 @@ const KIND_RULES = Object.freeze({
   [REFUSAL_KIND.DESTINATION_UNSUPPORTED]: { scope: 'easer', until: 'midnight', ownerAlert: false, audit: 'refused', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, destinationSpecific: true },
   [REFUSAL_KIND.CARD_NOT_SUPPORTED]: { scope: 'easer', until: 'midnight', ownerAlert: false, audit: 'refused', code: INSTANT_PAYOUT_CODE.CARD_NOT_SUPPORTED, destinationSpecific: true },
   [REFUSAL_KIND.AMOUNT_CHANGED]: { scope: null, until: null, ownerAlert: false, audit: 'refused', code: INSTANT_PAYOUT_CODE.QUOTE_STALE },
+  // A cap Stripe set below our $9,999 ceiling: only Stripe can raise it, so the owner is told.
+  [REFUSAL_KIND.AMOUNT_TOO_LARGE]: { scope: 'easer', until: null, ownerAlert: true, audit: 'refused', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, amountBound: 'at_or_above' },
+  [REFUSAL_KIND.AMOUNT_TOO_SMALL]: { scope: 'easer', until: 'midnight', ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, amountBound: 'at_or_below' },
+  [REFUSAL_KIND.BALANCE_SHORT]: { scope: 'easer', until: 'midnight', ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, amountBound: 'at_or_above' },
   // A request Stripe would refuse again, for a reason not listed: that Easer waits a day; the owner sees it in Live Ops.
   [REFUSAL_KIND.UNKNOWN_REQUEST]: { scope: 'easer', until: 'midnight', ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, unrecognised: true },
-  // Stripe unreachable, rate limited or erroring: nothing is remembered; the next tap may work.
-  [REFUSAL_KIND.UNKNOWN]: { scope: null, until: null, ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.UNAVAILABLE, unrecognised: true },
+  // Nothing was processed or nothing could be confirmed: nothing is remembered; the next tap may work.
+  [REFUSAL_KIND.RATE_LIMITED]: { scope: null, until: null, ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.NOT_SENT },
+  [REFUSAL_KIND.NOT_SENT]: { scope: null, until: null, ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.NOT_SENT },
+  [REFUSAL_KIND.UNCONFIRMED]: { scope: null, until: null, ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.UNCONFIRMED },
+  [REFUSAL_KIND.UNKNOWN]: { scope: null, until: null, ownerAlert: false, audit: 'failed', code: INSTANT_PAYOUT_CODE.UNCONFIRMED, checkSent: true },
 });
+
+/** Pure: the same refusal read as another kind (after the endpoint checked Stripe again). */
+function asKind(refusal, kind) {
+  const rule = KIND_RULES[kind];
+  return {
+    ...refusal,
+    kind,
+    scope: rule.scope,
+    until: rule.until,
+    ownerAlert: rule.ownerAlert,
+    auditStatus: rule.audit,
+    destinationSpecific: rule.destinationSpecific === true,
+    amountBound: rule.amountBound || null,
+    unrecognised: rule.unrecognised === true,
+    checkSent: rule.checkSent === true,
+    code: rule.code,
+    easerMessage: EASER_INSTANT_WORDS[rule.code],
+  };
+}
 
 /**
  * Pure: a payouts.create error, read by Stripe's error code (docs.stripe.com/
  * error-codes; only codes on that page are named here) into what happens next.
+ * amountCents is the amount that was asked for: a limit Stripe states that is
+ * below it can never be met, so only that Easer stops being offered.
  * The Easer's words come from the result's `code`; Stripe's message is kept
  * for the logs and the audit only.
+ *   checkBalance  Stripe refused the amount: the endpoint reads the balance
+ *                 again and says "changed" only if it did (settleInstantPayoutError)
+ *   checkSent     Stripe did not answer: the endpoint looks for the payout
  */
-export function classifyInstantPayoutRefusal(err) {
+export function classifyInstantPayoutRefusal(err, { amountCents = null } = {}) {
   const stripeCode = String(err?.code || err?.raw?.code || '').trim();
   const stripeType = String(err?.rawType || err?.raw?.type || err?.type || '').trim();
   const stripeMessage = String(err?.message || err?.raw?.message || '').trim();
+  const limitCents = statedLimitCents(stripeMessage);
   let kind;
   if (stripeCode === 'instant_payouts_limit_exceeded' || PLATFORM_WIDE.test(stripeMessage)) {
-    kind = ZERO_LIMIT.test(stripeMessage) ? REFUSAL_KIND.PLATFORM_NOT_ACTIVATED : REFUSAL_KIND.PLATFORM_DAILY_LIMIT;
+    if (limitCents === 0) kind = REFUSAL_KIND.PLATFORM_NOT_ACTIVATED;
+    else if (limitCents != null && amountCents != null && cents(amountCents) > limitCents) kind = REFUSAL_KIND.PLATFORM_LIMIT_BELOW_AMOUNT;
+    else kind = REFUSAL_KIND.PLATFORM_DAILY_LIMIT;
   } else if (stripeCode === 'instant_payouts_config_disabled') {
     kind = REFUSAL_KIND.ACCOUNT_NOT_ENABLED;
   } else if (stripeCode === 'payouts_not_allowed') {
@@ -273,29 +355,90 @@ export function classifyInstantPayoutRefusal(err) {
     kind = REFUSAL_KIND.DESTINATION_UNSUPPORTED;
   } else if (stripeCode === 'invalid_card_type') {
     kind = REFUSAL_KIND.CARD_NOT_SUPPORTED;
-  } else if (['balance_insufficient', 'amount_too_large', 'amount_too_small'].includes(stripeCode)) {
-    kind = REFUSAL_KIND.AMOUNT_CHANGED;
+  } else if (stripeCode === 'amount_too_large') {
+    kind = REFUSAL_KIND.AMOUNT_TOO_LARGE;
+  } else if (stripeCode === 'amount_too_small') {
+    kind = REFUSAL_KIND.AMOUNT_TOO_SMALL;
+  } else if (stripeCode === 'balance_insufficient') {
+    kind = REFUSAL_KIND.BALANCE_SHORT;
+  } else if (stripeType === 'StripeRateLimitError' || stripeCode === 'rate_limit' || stripeCode === 'lock_timeout' || Number(err?.statusCode) === 429) {
+    kind = REFUSAL_KIND.RATE_LIMITED;
   } else if (/invalid_request_error|StripeInvalidRequestError|card_error|StripeCardError/.test(stripeType)) {
     kind = REFUSAL_KIND.UNKNOWN_REQUEST;
   } else {
     kind = REFUSAL_KIND.UNKNOWN;
   }
-  const rule = KIND_RULES[kind];
   return {
-    kind,
-    scope: rule.scope,
-    until: rule.until,
-    ownerAlert: rule.ownerAlert,
-    auditStatus: rule.audit,
-    destinationSpecific: rule.destinationSpecific === true,
-    unrecognised: rule.unrecognised === true,
-    code: rule.code,
-    easerMessage: EASER_INSTANT_WORDS[rule.code],
+    ...asKind({}, kind),
+    checkBalance: [REFUSAL_KIND.AMOUNT_TOO_LARGE, REFUSAL_KIND.AMOUNT_TOO_SMALL, REFUSAL_KIND.BALANCE_SHORT].includes(kind),
+    limitCents: kind === REFUSAL_KIND.PLATFORM_LIMIT_BELOW_AMOUNT || kind === REFUSAL_KIND.PLATFORM_DAILY_LIMIT ? limitCents : null,
     stripeCode: stripeCode || null,
     stripeType: stripeType || null,
     stripeMessage: stripeMessage || null,
     stripeRequestId: err?.requestId || err?.raw?.requestId || null,
   };
+}
+
+/**
+ * After a payouts.create error, check Stripe again before anyone is told
+ * anything (Article 16: never a cause the code did not check).
+ *   - Stripe refused the amount: read the balance again. Only a different
+ *     amount, fee or destination is "your available amount changed".
+ *   - Stripe did not answer: look for the payout. Found, it was sent (the
+ *     caller finishes it as a success); not found, it was not sent; the
+ *     lookup failing too, it is unconfirmed.
+ * sent: { amountCents, feeCents, destination } as requested.
+ * recheck: async () => readInstantBalance(...) now.
+ * findSent: async () => ({ checked, payout }) (findInstantPayout).
+ * Returns { refusal, payout }: payout set only when Stripe did make it.
+ */
+export async function settleInstantPayoutError(err, { sent = {}, recheck = null, findSent = null } = {}) {
+  let refusal = classifyInstantPayoutRefusal(err, { amountCents: sent.amountCents });
+  if (refusal.checkBalance && recheck) {
+    try {
+      const reading = await recheck();
+      const price = priceInstantPayout(reading);
+      const changed = price.payoutCents !== cents(sent.amountCents)
+        || price.feeCents !== cents(sent.feeCents)
+        || (reading.destination || null) !== (sent.destination || null);
+      if (changed) refusal = asKind(refusal, REFUSAL_KIND.AMOUNT_CHANGED);
+    } catch (recheckErr) {
+      // Unread, Stripe's refusal of this amount stands; the pause holds only for this amount.
+      console.error('[instant-payout] balance re-read after refusal failed:', recheckErr?.message || recheckErr);
+    }
+  }
+  if (refusal.checkSent) {
+    let found = { checked: false, payout: null };
+    if (findSent) {
+      try { found = await findSent(); } catch (findErr) { found = { checked: false, payout: null, error: findErr?.message || String(findErr) }; }
+    }
+    if (found.payout) return { refusal, payout: found.payout };
+    refusal = asKind(refusal, found.checked ? REFUSAL_KIND.NOT_SENT : REFUSAL_KIND.UNCONFIRMED);
+  }
+  return { refusal, payout: null };
+}
+
+/**
+ * Whether Stripe made this payout although it did not answer: the account's
+ * payouts since the request started, matched on method, amount, destination
+ * and the Easer it was made for. Returns { checked, payout, error }.
+ */
+export async function findInstantPayout(stripe, { accountId, easerId, amountCents, destination = null, since = new Date() }) {
+  try {
+    const list = await stripe.payouts.list(
+      { created: { gte: Math.floor(since.getTime() / 1000) - 120 }, limit: 20 },
+      { stripeAccount: accountId },
+    );
+    const payout = (list?.data || []).find(p => p
+      && p.method === 'instant'
+      && Number(p.amount) === cents(amountCents)
+      && (!destination || (typeof p.destination === 'string' ? p.destination : p.destination?.id) === destination)
+      && p.metadata?.easerId === easerId) || null;
+    return { checked: true, payout };
+  } catch (err) {
+    console.error('[instant-payout] payout lookup after no answer failed:', err?.message || err);
+    return { checked: false, payout: null, error: err?.message || String(err) };
+  }
 }
 
 // ── Time ────────────────────────────────────────────────────────────────────
@@ -323,9 +466,12 @@ const asMs = value => {
  * Pure: the pauses still in force. A pause ends when its `until` has passed,
  * or when a Turn back on (scope 'all') or a resume for its own scope was
  * recorded after its latest refusal. A pause tied to one destination binds
- * only while that destination is the one Stripe would pay.
+ * only while that destination is the one Stripe would pay; one tied to an
+ * amount (minBlockedCents / maxBlockedCents) only while the amount that would
+ * be paid (payoutCents) is in that range. Without destination or payoutCents
+ * (Live Ops, the owner's status) every pause in force is listed.
  */
-export function activePauses(pauseRows = [], resumeRows = [], { now = new Date(), easerId = null, destination = null } = {}) {
+export function activePauses(pauseRows = [], resumeRows = [], { now = new Date(), easerId = null, destination = null, payoutCents = null } = {}) {
   const nowMs = now.getTime();
   const latestResume = new Map();
   for (const row of resumeRows || []) {
@@ -352,11 +498,20 @@ export function activePauses(pauseRows = [], resumeRows = [], { now = new Date()
     if (p.until && untilMs != null && untilMs <= nowMs) continue;
     if (resumedAfter(scope, refusedAt)) continue;
     if (p.destination && destination && p.destination !== destination) continue;
+    if (payoutCents != null) {
+      const min = p.minBlockedCents == null ? null : Number(p.minBlockedCents);
+      const max = p.maxBlockedCents == null ? null : Number(p.maxBlockedCents);
+      if ((min != null && payoutCents < min) || (max != null && payoutCents > max)) continue;
+    }
     const kind = String(row?.reason_code || p.kind || '');
     const key = `${scope}|${kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    active.push({ scope, kind, until: p.until || null, refusedAt: new Date(refusedAt).toISOString(), easerId: p.easerId || null, easerLabel: p.easerLabel || null, amountCents: Number(p.amountCents) || 0 });
+    active.push({
+      scope, kind, until: p.until || null, refusedAt: new Date(refusedAt).toISOString(),
+      easerId: p.easerId || null, easerLabel: p.easerLabel || null, amountCents: Number(p.amountCents) || 0,
+      limitCents: p.limitCents == null ? null : Number(p.limitCents),
+    });
   }
   return active.sort((a, b) => (a.scope === 'platform' ? -1 : 0) - (b.scope === 'platform' ? -1 : 0) || b.refusedAt.localeCompare(a.refusedAt));
 }
@@ -379,11 +534,12 @@ async function readPauseRows(sb, scopes) {
 
 /**
  * Whether this Easer may be offered an instant payout now: the switch first,
- * then any refusal still remembered for the platform or for them.
+ * then any refusal still remembered for the platform or for them, for the
+ * destination and amount Stripe's balance (reading) would pay now.
  * Returns { open, code, pauses, error }. A failed read leaves the offer open
  * (Stripe still decides, and its refusal is handled) and is logged.
  */
-export async function instantPayoutGate(sb, { easerId, destination = null, now = new Date(), env = process.env } = {}) {
+export async function instantPayoutGate(sb, { easerId, reading = null, now = new Date(), env = process.env } = {}) {
   if (!instantPayoutsSwitchedOn(env)) return { open: false, code: INSTANT_PAYOUT_CODE.UNAVAILABLE, switchedOff: true, pauses: [] };
   let rows;
   try {
@@ -392,7 +548,12 @@ export async function instantPayoutGate(sb, { easerId, destination = null, now =
     console.error('[instant-payout] pause state unreadable:', err?.message || err);
     return { open: true, code: null, pauses: [], error: err?.message || String(err) };
   }
-  const pauses = activePauses(rows.pauses, rows.resumes, { now, easerId, destination });
+  const pauses = activePauses(rows.pauses, rows.resumes, {
+    now,
+    easerId,
+    destination: reading?.destination || null,
+    payoutCents: reading ? priceInstantPayout(reading).payoutCents : null,
+  });
   if (!pauses.length) return { open: true, code: null, pauses };
   return { open: false, code: KIND_RULES[pauses[0].kind]?.code || INSTANT_PAYOUT_CODE.UNAVAILABLE, pauses };
 }
@@ -402,6 +563,12 @@ export async function recordInstantPayoutPause(sb, { refusal, easerId, easerLabe
   if (!refusal?.scope) return { ok: true, recorded: false };
   const scope = scopeKey(refusal.scope, easerId);
   const until = refusal.until === 'midnight' ? nextCentralMidnight(now).toISOString() : null;
+  const amount = cents(amountCents);
+  const limit = refusal.limitCents == null ? null : cents(refusal.limitCents);
+  const minBlockedCents = refusal.amountBound === 'at_or_above' ? amount
+    : refusal.amountBound === 'above_limit' && limit != null ? limit + 1
+      : null;
+  const maxBlockedCents = refusal.amountBound === 'at_or_below' ? amount : null;
   const row = {
     request_id: `instant-payout-paused:${scope}:${refusal.kind}:${chicagoTodayIso(now)}`,
     event_type: INSTANT_PAUSED_EVENT,
@@ -419,7 +586,10 @@ export async function recordInstantPayoutPause(sb, { refusal, easerId, easerLabe
       until,
       lastRefusedAt: now.toISOString(),
       destination: refusal.destinationSpecific ? destination : null,
-      amountCents: cents(amountCents),
+      amountCents: amount,
+      limitCents: limit,
+      minBlockedCents,
+      maxBlockedCents,
       easerId: easerId || null,
       easerLabel,
       stripeCode: refusal.stripeCode,
@@ -487,47 +657,89 @@ export function easerAlertName(fullName) {
 }
 
 /**
- * The owner's sentence for a pause: what was refused, for whom, the amount,
- * and the one thing to do. Plain words; never Stripe's text.
+ * The owner's sentence for a pause in force: what was refused, for whom, the
+ * amount, who is affected until when, and the one thing to do. Plain words;
+ * never Stripe's text. supportUrl: false where the support link is a link of
+ * its own (the email), so it is given once.
  */
-export function ownerInstantPauseWords({ kind, easerLabel, amountCents } = {}) {
+export function ownerInstantPauseWords({ kind, easerLabel, amountCents, limitCents = null } = {}, { supportUrl = true } = {}) {
   const who = easerLabel || 'An Easer';
   const what = `Stripe refused ${who}'s instant payout of ${money(amountCents)}.`;
-  if (kind === REFUSAL_KIND.PLATFORM_NOT_ACTIVATED) {
-    return `${what} Your platform's daily Instant Payouts limit is $0, so instant payout is off for every Easer. Ask Stripe support to activate a daily Instant Payouts volume limit for your platform (${STRIPE_SUPPORT_URL}), then press Turn back on. Standard payouts are not affected.`;
+  const at = supportUrl ? ` (${STRIPE_SUPPORT_URL})` : '';
+  const limit = limitCents ? ` of ${money(limitCents)}` : '';
+  switch (kind) {
+    case REFUSAL_KIND.PLATFORM_NOT_ACTIVATED:
+      return `${what} Your platform's daily Instant Payouts limit is $0, so instant payout is off for every Easer. Ask Stripe support to activate a daily Instant Payouts volume limit for your platform${at}, then press Turn back on. Standard payouts are not affected.`;
+    case REFUSAL_KIND.PLATFORM_DAILY_LIMIT:
+      return `${what} Stripe says your platform's daily Instant Payouts limit${limit} is reached, so instant payout is off for every Easer until midnight Central. To raise the limit, ask Stripe support${at}. Standard payouts are not affected.`;
+    case REFUSAL_KIND.PLATFORM_LIMIT_BELOW_AMOUNT:
+      return `${what} That is more than your platform's whole daily Instant Payouts limit${limit}, so instant payout is off for ${who} while more than ${money(limitCents)} is ready. To raise the limit, ask Stripe support${at}, then press Turn back on. Standard payouts are not affected.`;
+    case REFUSAL_KIND.ACCOUNT_NOT_ENABLED:
+      return `${what} Instant Payouts are not turned on for ${who}'s payout account. Ask Stripe support to turn on Instant Payouts for your connected accounts${at}, then press Turn back on. Standard payouts are not affected.`;
+    case REFUSAL_KIND.ACCOUNT_PAYOUTS_OFF:
+      // Live Ops shows a recorded failure's first 240 characters: the action must fit.
+      return `${what} Stripe turned off payouts on ${who}'s account, so standard payouts to ${who} are stopped too. See what it needs under Connect in the Stripe Dashboard.`;
+    case REFUSAL_KIND.AMOUNT_TOO_LARGE:
+      return `${what} Stripe says that is more than it allows in one instant payout, so instant payout is off for ${who} while ${money(amountCents)} or more is ready. To raise the limit, ask Stripe support${at}, then press Turn back on. Standard payouts are not affected.`;
+    case REFUSAL_KIND.AMOUNT_TOO_SMALL:
+      return `${what} Stripe says that is less than it allows in one instant payout, so instant payout is off for ${who} until midnight Central or until more is ready.`;
+    case REFUSAL_KIND.BALANCE_SHORT:
+      return `${what} Stripe said the balance was too low though it still shows that amount ready, so instant payout is off for ${who} until midnight Central.`;
+    case REFUSAL_KIND.ACCOUNT_DAILY_LIMIT:
+      return `${what} Stripe says ${who}'s payout account reached its daily limit for instant payouts, so instant payout is off for ${who} until midnight Central. Standard payouts are not affected.`;
+    case REFUSAL_KIND.DESTINATION_UNSUPPORTED:
+      return `${what} Stripe says instant payout is not available for that request, so instant payout to that destination is off for ${who} until midnight Central. Standard payouts are not affected.`;
+    case REFUSAL_KIND.CARD_NOT_SUPPORTED:
+      return `${what} Stripe cannot send instant payouts to ${who}'s card, so instant payout to that card is off for ${who} until midnight Central. ${who} was asked to add a debit card that is not prepaid.`;
+    case REFUSAL_KIND.UNKNOWN_REQUEST:
+      return `${what} Stripe gave a reason this platform does not recognise, so instant payout is off for ${who} until midnight Central.`;
+    default:
+      return what;
   }
-  if (kind === REFUSAL_KIND.PLATFORM_DAILY_LIMIT) {
-    return `${what} Your platform reached its daily Instant Payouts limit, so instant payout is off for every Easer until midnight Central. To raise the limit, ask Stripe support (${STRIPE_SUPPORT_URL}). Standard payouts are not affected.`;
-  }
-  if (kind === REFUSAL_KIND.ACCOUNT_NOT_ENABLED) {
-    return `${what} Instant Payouts are not turned on for ${who}'s payout account. Ask Stripe support to turn on Instant Payouts for your connected accounts (${STRIPE_SUPPORT_URL}), then press Turn back on. Standard payouts are not affected.`;
-  }
-  if (kind === REFUSAL_KIND.ACCOUNT_PAYOUTS_OFF) {
-    return `${what} Stripe has turned off payouts on ${who}'s payout account, so standard payouts to ${who} are stopped too. Open ${who}'s account under Connect in the Stripe Dashboard to see what it needs.`;
-  }
-  return `${what} Instant payout is off for ${who} until midnight Central. Standard payouts are not affected.`;
 }
 
-/** The plain line written to the financial audit (shown in Live Ops when its audit status is 'failed'). */
-export function ownerRefusalAuditLine(refusal, { easerLabel, amountCents } = {}) {
+/**
+ * The plain line written to the financial audit (shown in Live Ops when its
+ * audit status is 'failed'). It states the pause only when one was saved.
+ */
+export function ownerRefusalAuditLine(refusal, { easerLabel, amountCents, pause = { recorded: true } } = {}) {
+  const who = easerLabel || 'An Easer';
+  const amount = money(amountCents);
+  switch (refusal.kind) {
+    case REFUSAL_KIND.RATE_LIMITED:
+      return `Stripe turned away ${who}'s instant payout of ${amount} as too many requests at once, so nothing was sent. ${who} was told it did not go through and can try again.`;
+    case REFUSAL_KIND.NOT_SENT:
+      return `Stripe did not answer ${who}'s instant payout of ${amount}, and no such payout was found in Stripe afterwards. ${who} was told it did not go through and can try again.`;
+    case REFUSAL_KIND.UNCONFIRMED:
+    case REFUSAL_KIND.UNKNOWN:
+      return `Stripe did not answer ${who}'s instant payout of ${amount}, and whether it was sent could not be checked. ${who} was told it could not be confirmed yet. Check ${who}'s payouts in Stripe.`;
+    case REFUSAL_KIND.AMOUNT_CHANGED:
+      return `Stripe refused ${who}'s instant payout of ${amount}, and Stripe's balance had changed since ${who} was shown it. ${who} was asked to check the new amount and try again.`;
+    default:
+      break;
+  }
+  if (refusal.scope && pause?.recorded !== true) {
+    return `Stripe refused ${who}'s instant payout of ${amount}. The refusal could not be saved, so instant payout is still offered and Stripe may refuse it again.`;
+  }
   if (refusal.unrecognised) {
-    const who = easerLabel || 'an Easer';
-    const after = refusal.scope
-      ? `Instant payout is off for ${who} until midnight Central.`
-      : `${who} can try again.`;
-    return `Stripe refused ${who}'s instant payout of ${money(amountCents)} for a reason this platform does not recognise. ${who} was told instant payout is not available right now. ${after}`;
+    return `Stripe refused ${who}'s instant payout of ${amount} for a reason this platform does not recognise. ${who} was told instant payout is not available right now. Instant payout is off for ${who} until midnight Central.`;
   }
-  return ownerInstantPauseWords({ kind: refusal.kind, easerLabel, amountCents });
+  return ownerInstantPauseWords({ kind: refusal.kind, easerLabel, amountCents, limitCents: refusal.limitCents });
 }
 
-export function buildOwnerInstantAlertEmail({ kind, easerLabel, amountCents }) {
-  const sentence = ownerInstantPauseWords({ kind, easerLabel, amountCents });
-  const subject = kind === REFUSAL_KIND.PLATFORM_DAILY_LIMIT
-    ? 'Instant payout is off until midnight'
-    : 'Instant payout is off: Stripe needs to turn it on';
+export function buildOwnerInstantAlertEmail({ kind, easerLabel, amountCents, limitCents = null }) {
+  const sentence = ownerInstantPauseWords({ kind, easerLabel, amountCents, limitCents }, { supportUrl: false });
+  const who = easerLabel || 'An Easer';
+  const subject = {
+    [REFUSAL_KIND.PLATFORM_DAILY_LIMIT]: 'Instant payout is off until midnight',
+    [REFUSAL_KIND.PLATFORM_LIMIT_BELOW_AMOUNT]: `Instant payout is off for ${who}: over your Stripe limit`,
+    [REFUSAL_KIND.AMOUNT_TOO_LARGE]: `Instant payout is off for ${who}: over your Stripe limit`,
+    [REFUSAL_KIND.ACCOUNT_NOT_ENABLED]: `Instant payout is off for ${who}: Stripe needs to turn it on`,
+  }[kind] || 'Instant payout is off: Stripe needs to turn it on';
+  // Only an Easer whose money the offer would otherwise show is told (instantQuoteVerdict).
   const seen = KIND_RULES[kind]?.scope === 'platform'
-    ? 'Every Easer sees that instant payout is not available right now, and their earnings still go to their bank on the standard schedule.'
-    : `${easerLabel || 'The Easer'} sees that instant payout is not available right now, and their earnings still go to their bank on the standard schedule.`;
+    ? 'Easers with earnings ready for instant payout are told it is not available right now.'
+    : `${who} is told instant payout is not available right now.`;
   const html = `<div style="font-family:sans-serif;max-width:640px;margin:0 auto;padding:2rem">
     <h2 style="color:#0099CC;margin:0 0 0.5rem">${esc(subject)}</h2>
     <p style="color:#3f3f46;line-height:1.6">${esc(sentence)}</p>
@@ -537,9 +749,13 @@ export function buildOwnerInstantAlertEmail({ kind, easerLabel, amountCents }) {
   return { subject, html };
 }
 
-/** Email the owner, at most once per Central day (notification_log durable key). */
-export async function sendOwnerInstantAlert({ kind, easerLabel, amountCents, now = new Date() }, { send = null } = {}) {
-  const { subject, html } = buildOwnerInstantAlertEmail({ kind, easerLabel, amountCents });
+/**
+ * Email the owner at most once per problem per Central day: the durable
+ * notification_log key names the kind and who it stops, so one alert never
+ * hides a different one sent the same day.
+ */
+export async function sendOwnerInstantAlert({ kind, scope = 'platform', easerLabel, amountCents, limitCents = null, now = new Date() }, { send = null } = {}) {
+  const { subject, html } = buildOwnerInstantAlertEmail({ kind, easerLabel, amountCents, limitCents });
   const message = {
     to: ownerEmail(),
     subject,
@@ -547,7 +763,7 @@ export async function sendOwnerInstantAlert({ kind, easerLabel, amountCents, now
     meta: {
       notificationType: 'instant_payout_paused_owner',
       recipientType: 'owner',
-      notificationKey: `instant-payout-paused:${chicagoTodayIso(now)}`,
+      notificationKey: `instant-payout-paused:${kind}:${scope}:${chicagoTodayIso(now)}`,
     },
   };
   try {
@@ -562,39 +778,52 @@ export async function sendOwnerInstantAlert({ kind, easerLabel, amountCents, now
 /**
  * Everything a Stripe refusal sets in motion: the server log with Stripe's
  * code and words, the remembered pause, the financial audit row and the
- * owner's alert. Returns the Easer's answer: { status, body }. Nothing here
- * can change that answer: every write fails soft.
+ * owner's alert. Takes the refusal settleInstantPayoutError settled (or the
+ * raw error, read as is). Returns the Easer's answer: { status, body }.
+ * Nothing here can change that answer: every write fails soft.
  */
-export async function handleInstantPayoutRefusal(sb, { err, easerId, easerName, accountId, destination, amountCents, now = new Date() }, deps = {}) {
-  const refusal = classifyInstantPayoutRefusal(err);
+export async function handleInstantPayoutRefusal(sb, { refusal: settled = null, err = null, easerId, easerName, accountId, destination, amountCents, now = new Date() }, deps = {}) {
+  const refusal = settled || classifyInstantPayoutRefusal(err, { amountCents });
   const easerLabel = easerAlertName(easerName);
   console.error('[instant-payout] Stripe refused the payout', JSON.stringify({
     kind: refusal.kind, stripeCode: refusal.stripeCode, stripeType: refusal.stripeType,
     stripeMessage: refusal.stripeMessage, stripeRequestId: refusal.stripeRequestId, easerId, accountId,
   }));
   const pause = await recordInstantPayoutPause(sb, { refusal, easerId, easerLabel, destination, amountCents, now });
-  const auditLine = ownerRefusalAuditLine(refusal, { easerLabel, amountCents });
+  const auditLine = ownerRefusalAuditLine(refusal, { easerLabel, amountCents, pause });
+  // A pause that could not be saved is neither an alert nor in force: the
+  // owner sees the refusal in Live Ops' recorded failures instead, and is not
+  // emailed that instant payout is off when it is not.
+  const unsaved = Boolean(refusal.scope) && pause.recorded !== true;
   await Promise.allSettled([
     writeFinancialAudit(sb, {
       eventType: 'easer_instant_payout_refused',
       // 'failed' puts it in Live Ops' recorded failures; a refusal that is
       // already its own Live Ops alert (or the Easer's to fix) is 'refused'.
-      status: refusal.auditStatus,
+      status: unsaved ? 'failed' : refusal.auditStatus,
       metadata: {
         easerId, accountId, destination: destination || null, amountCents: cents(amountCents),
         kind: refusal.kind, stripeCode: refusal.stripeCode, stripeType: refusal.stripeType,
         stripeMessage: refusal.stripeMessage, stripeRequestId: refusal.stripeRequestId,
+        limitCents: refusal.limitCents ?? null,
         pausedUntil: pause.until ?? null, pauseRecorded: pause.recorded === true,
       },
       error: auditLine,
     }),
-    refusal.ownerAlert
-      ? sendOwnerInstantAlert({ kind: refusal.kind, easerLabel, amountCents, now }, deps)
+    refusal.ownerAlert && !unsaved
+      ? sendOwnerInstantAlert({
+        kind: refusal.kind, scope: scopeKey(refusal.scope, easerId), easerLabel, amountCents, limitCents: refusal.limitCents ?? null, now,
+      }, deps)
       : Promise.resolve(null),
   ]);
+  // Stripe took nothing (no answer, or too many requests): 502, as for any
+  // answer Stripe did not give. A refused request: 402. A changed amount: 409.
+  const status = refusal.code === INSTANT_PAYOUT_CODE.QUOTE_STALE ? 409
+    : [INSTANT_PAYOUT_CODE.NOT_SENT, INSTANT_PAYOUT_CODE.UNCONFIRMED].includes(refusal.code) ? 502
+      : 402;
   return {
     refusal,
-    status: refusal.code === INSTANT_PAYOUT_CODE.QUOTE_STALE ? 409 : 402,
+    status,
     body: { error: refusal.easerMessage, code: refusal.code, instantAvailable: false },
   };
 }
@@ -609,7 +838,8 @@ export async function loadInstantPayoutAlerts(sb, { now = new Date() } = {}) {
       .filter(p => KIND_RULES[p.kind]?.ownerAlert)
       .map(p => ({
         type: 'instant_payouts_paused',
-        severity: p.kind === REFUSAL_KIND.PLATFORM_DAILY_LIMIT ? 'low' : 'medium',
+        // Ends on its own at midnight: low. Everything else waits on the owner: medium.
+        severity: p.until ? 'low' : 'medium',
         ref: '',
         bookingId: '',
         message: ownerInstantPauseWords(p),

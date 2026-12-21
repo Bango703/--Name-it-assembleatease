@@ -924,7 +924,8 @@ final class EaserStore: ObservableObject {
             connect = status
             payoutsProblem = nil
             if status.enabled {
-                let data = try? await api.call("POST", "/api/assembler/instant-payout", body: ["action": "quote"])
+                // This build shows a zero fee as no fee line, so a fee-free offer may be sent.
+                let data = try? await api.call("POST", "/api/assembler/instant-payout", body: ["action": "quote", "rendersZeroFee": true])
                 instantQuote = data.flatMap { try? JSONDecoder().decode(InstantQuote.self, from: $0) }
             } else {
                 instantQuote = nil

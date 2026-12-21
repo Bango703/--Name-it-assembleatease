@@ -7,10 +7,12 @@ import {
   EASER_INSTANT_WORDS,
   INSTANT_PAYOUT_CODE,
   clearPausesAfterSuccess,
+  findInstantPayout,
   handleInstantPayoutRefusal,
   instantPayoutGate,
   instantQuoteVerdict,
   readInstantBalance,
+  settleInstantPayoutError,
 } from '../_instant-payout.js';
 
 /**
@@ -18,7 +20,9 @@ import {
  * their bank in about thirty minutes instead of waiting for the standard
  * schedule.
  *
- *   { action: 'quote' }   what can be sent now, priced by Stripe
+ *   { action: 'quote', rendersZeroFee? }   what can be sent now, priced by
+ *                         Stripe (a fee-free offer only to apps that send
+ *                         rendersZeroFee: true; see instantQuoteVerdict)
  *   { action: 'payout', acknowledgedFeeCents, acknowledgedNetCents? }
  *
  * WHOSE MONEY, WHOSE CHOICE
@@ -31,6 +35,23 @@ import {
  * refusal, and the pause that stops offering what Stripe would refuse. This
  * file only reads Stripe, asks the module, and moves the money.
  */
+
+// What Stripe says this account can take instantly now, read live: what is
+// genuinely withdrawable, and what the Easer would receive, are Stripe's
+// facts; a stale mirror here would offer a pro money that is not there.
+async function readStripeInstant(stripe, accountId) {
+  // stripeAccount is an OPTIONS argument, not a parameter: in the params
+  // position Stripe rejects the call with "Received unknown parameter".
+  // net_available is what Stripe says each instant destination would
+  // receive after any fee the platform set; Stripe returns it only when
+  // expanded, and only for connected accounts.
+  const balance = await stripe.balance.retrieve(
+    { expand: ['instant_available.net_available'] },
+    { stripeAccount: accountId },
+  );
+  const externals = await stripe.accounts.listExternalAccounts(accountId, { limit: 10 });
+  return readInstantBalance(balance, externals.data || []);
+}
 
 // The quote fields an app reads. Nothing else from the verdict leaves the server.
 function quoteBody(verdict, reading) {
@@ -94,32 +115,24 @@ export function createInstantPayoutHandler({
       });
     }
 
-    // The balance is read from Stripe, never from our own tables. What is
-    // genuinely withdrawable, and what the Easer would receive, are Stripe's
-    // facts; a stale mirror here would offer a pro money that is not there.
+    // The balance is read from Stripe, never from our own tables.
     let reading;
     try {
-      // stripeAccount is an OPTIONS argument, not a parameter: in the params
-      // position Stripe rejects the call with "Received unknown parameter".
-      // net_available is what Stripe says each instant destination would
-      // receive after any fee the platform set; Stripe returns it only when
-      // expanded, and only for connected accounts.
-      const balance = await stripe.balance.retrieve(
-        { expand: ['instant_available.net_available'] },
-        { stripeAccount: accountId },
-      );
-      const externals = await stripe.accounts.listExternalAccounts(accountId, { limit: 10 });
-      reading = readInstantBalance(balance, externals.data || []);
+      reading = await readStripeInstant(stripe, accountId);
     } catch (err) {
       console.error('[instant-payout] balance read failed:', err?.code || '', err?.message || err);
       return res.status(502).json({ error: 'Your balance could not be checked just now. Your earnings are safe. Try again shortly.' });
     }
 
     const now = clock();
-    const gate = await instantPayoutGate(sb, { easerId: user.id, destination: reading.destination, now, env });
-    const verdict = instantQuoteVerdict(reading, gate);
+    const gate = await instantPayoutGate(sb, { easerId: user.id, reading, now, env });
 
-    if (action === 'quote') return res.status(200).json(quoteBody(verdict, reading));
+    if (action === 'quote') {
+      // Apps that show a zero fee as no fee line say so; older iPhone builds do not.
+      const verdict = instantQuoteVerdict(reading, gate, { rendersZeroFee: req.body?.rendersZeroFee === true });
+      return res.status(200).json(quoteBody(verdict, reading));
+    }
+    const verdict = instantQuoteVerdict(reading, gate);
 
     // A payout is sent only when the quote would offer one. An app holding an
     // old screen gets the same plain reason the quote would have shown.
@@ -164,20 +177,36 @@ export function createInstantPayoutHandler({
         idempotencyKey: `instant-${user.id}-${verdict.destination}-${verdict.payoutCents}-${Math.floor(now.getTime() / 60000)}`,
       });
     } catch (err) {
-      // Never Stripe's words to the Easer: the module logs them, remembers the
-      // refusal, audits it and tells the owner when it is the platform's to fix.
-      const refused = await handleInstantPayoutRefusal(sb, {
-        err,
-        easerId: user.id,
-        easerName: profile.full_name,
-        accountId,
-        destination: verdict.destination,
-        amountCents: verdict.payoutCents,
-        // Stamped when Stripe answered, so a Turn back on pressed while this
-        // request was in flight cannot erase the refusal it never saw.
-        now: clock(),
-      }, sendOwnerEmail ? { send: sendOwnerEmail } : {});
-      return res.status(refused.status).json(refused.body);
+      // Before anyone is told anything, Stripe is asked again: a refused
+      // amount is "changed" only if the balance really changed, and a payout
+      // Stripe never answered for may exist (the SDK retried under our
+      // idempotency key, and the first attempt may have gone through).
+      const settled = await settleInstantPayoutError(err, {
+        sent: { amountCents: verdict.payoutCents, feeCents: verdict.feeCents, destination: verdict.destination },
+        recheck: () => readStripeInstant(stripe, accountId),
+        findSent: () => findInstantPayout(stripe, {
+          accountId, easerId: user.id, amountCents: verdict.payoutCents, destination: verdict.destination, since: now,
+        }),
+      });
+      if (settled.payout) {
+        console.error('[instant-payout] Stripe did not answer, but the payout exists:', settled.payout.id);
+        payout = settled.payout;
+      } else {
+        // Never Stripe's words to the Easer: the module logs them, remembers the
+        // refusal, audits it and tells the owner when it is the platform's to fix.
+        const refused = await handleInstantPayoutRefusal(sb, {
+          refusal: settled.refusal,
+          easerId: user.id,
+          easerName: profile.full_name,
+          accountId,
+          destination: verdict.destination,
+          amountCents: verdict.payoutCents,
+          // Stamped when Stripe answered, so a Turn back on pressed while this
+          // request was in flight cannot erase the refusal it never saw.
+          now: clock(),
+        }, sendOwnerEmail ? { send: sendOwnerEmail } : {});
+        return res.status(refused.status).json(refused.body);
+      }
     }
 
     await writeFinancialAudit(sb, {
