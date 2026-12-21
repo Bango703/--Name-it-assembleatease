@@ -1,5 +1,6 @@
 import { POSTJOB_GATE_FIELDS, loadPostjobSuppressions, canSendPostjobMessage } from './_postjob-notifications.js';
 import { bookingsWithOpenCase } from './_review-email.js';
+import { loadReviewCases, summarizeReviewCases, reviewAskStatus, REVIEW_ASK_RULES } from './_review-asks.js';
 import { ruleFor } from './_announcements.js';
 import { ASSEMBLECASH } from './_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from './_source-of-truth.js';
@@ -75,7 +76,14 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
       }
       const step = Math.max(1, Number(meta.reviewRequestStep) || 1);
       const recordedCount = Math.max(Number(booking.review_request_count || 0), booking.review_requested_at ? 1 : 0);
-      if (recordedCount >= step) return { ok: false, reason: 'review_request_already_recorded' };
+      // The owner's ask is re-checked against the same rule the button used
+      // (api/_review-asks.js): no ask after a review, none past the total.
+      const status = await reviewAskStatus(sb, booking);
+      if (!status.ok) return { ok: false, reason: 'review_ask_unverified', retryable: true };
+      if (status.reviewed) return { ok: false, reason: 'review_already_recorded' };
+      const askNumber = Number(meta.reviewAskNumber) || 0;
+      if (askNumber ? status.asks >= askNumber : recordedCount >= step) return { ok: false, reason: 'review_request_already_recorded' };
+      if (status.asks >= REVIEW_ASK_RULES.MAX_TOTAL) return { ok: false, reason: 'review_ask_limit' };
       return { ok: true };
     }
     if (type === 'followup' || /^review_request_\d+$/.test(type)) {
@@ -86,14 +94,35 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
         .eq('id', bookingId).maybeSingle();
       if (error) throw error;
       if (!current) return { ok: false, reason: 'postjob_booking_missing' };
-      const openCases = await bookingsWithOpenCase(sb, [bookingId]);
-      if (openCases === null) return { ok: false, reason: 'open_case_lookup_failed', retryable: true };
+      const isReview = type !== 'followup';
+      // A review ask is held only by a case about the work, and its 30 days run
+      // from the later of completion and that case closing (api/_review-asks.js).
+      let openCases;
+      let lastClosedAt = null;
+      if (isReview) {
+        let cases;
+        try {
+          cases = summarizeReviewCases(await loadReviewCases(sb, [bookingId]));
+        } catch {
+          return { ok: false, reason: 'open_case_lookup_failed', retryable: true };
+        }
+        const info = cases.get(bookingId);
+        openCases = new Set(info?.openCase ? [bookingId] : []);
+        lastClosedAt = info?.lastClosedAt ?? null;
+      } else {
+        openCases = await bookingsWithOpenCase(sb, [bookingId]);
+        if (openCases === null) return { ok: false, reason: 'open_case_lookup_failed', retryable: true };
+      }
       const suppressed = await loadPostjobSuppressions(sb);
       if (!canSendPostjobMessage(current, { openCases, suppressed })) {
         return { ok: false, reason: 'postjob_no_longer_eligible' };
       }
-      const ageDays = (new Date(now).getTime() - new Date(current.completed_at).getTime()) / 86400000;
-      if (!Number.isFinite(ageDays) || ageDays < (type === 'followup' ? 21 : 2) || ageDays > (type === 'followup' ? 35 : 30)) {
+      const nowMs = new Date(now).getTime();
+      const completedMs = new Date(current.completed_at).getTime();
+      const ageDays = (nowMs - completedMs) / 86400000;
+      const windowDays = (nowMs - Math.max(completedMs, lastClosedAt || 0)) / 86400000;
+      if (!Number.isFinite(ageDays) || ageDays < (isReview ? REVIEW_ASK_RULES.FIRST_DELAY_DAYS : 21)
+          || (isReview ? windowDays > REVIEW_ASK_RULES.MAX_AGE_DAYS : ageDays > 35)) {
         return { ok: false, reason: 'postjob_window_ended' };
       }
       if (type !== 'followup') {

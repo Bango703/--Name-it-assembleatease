@@ -8,6 +8,8 @@ import { normalizeEmail } from '../api/_broadcast.js';
 import { cleanAcquisitionAttribution } from '../api/_attribution.js';
 import { matchContactBlock } from '../api/_contact-blocks.js';
 import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
+import { planReviewAsks, REVIEW_HELD_EVENT, REVIEW_NOT_SENT_EVENT, reviewAskKey, loadReviewCases, summarizeReviewCases, reviewAskStatus, REVIEW_ASK_RULES } from '../api/_review-asks.js';
+import { runLoggedCron as realRunLoggedCron } from '../api/cron/_cron-logger.js';
 
 // Execute the real cron/handler bodies with isolated in-memory persistence and
 // provider doubles. No environment file, network, live DB, or message is used.
@@ -80,8 +82,15 @@ process.env.CRON_SECRET = 'offline-test';
 process.env.EMAIL_MIN_SEND_INTERVAL_MS = '1';
 const response = () => ({ statusCode: null, body: null, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } });
 const esc = value => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+// Every cron run these handlers make, as cron_log would record it.
+const cronRuns = [];
 const dependencies = sb => ({
   getSupabase: () => sb, ownerEmail: () => 'owner@example.com', esc, EMAIL_SIGN_OFF_SLOT,
+  runLoggedCron: (name, req, res, run) => realRunLoggedCron(name, req, res, run, { log: async (cron, summary) => { cronRuns.push({ cron, ...summary }); } }),
+  planReviewAsks, REVIEW_HELD_EVENT, REVIEW_NOT_SENT_EVENT, reviewAskKey, loadReviewCases, summarizeReviewCases, reviewAskStatus, REVIEW_ASK_RULES,
+  healReviewRewards: async () => ({ checked: 0, issued: 0, emailed: 0, failed: 0 }),
+  healReviewCases: async () => ({ checked: 0, opened: 0, failed: [] }),
+  healEaserRatings: async () => ({ checked: 0, fixed: [], failed: [] }),
   issueReviewToken: () => 'offline-token',
   buildReviewEmail: step => ({ subject: `Review ${step}`, html: '<body>Review</body>' }),
   completionPhotoUrl: async () => null,
@@ -153,6 +162,20 @@ for (const fixture of [
   const messages = [];
   const { handler } = await loadHandler('api/cron/followup.js', { ...dependencies(sb), sendEmail: async message => { messages.push(message); return outcome; } });
   await handler(request, response());
+  assert.equal(sb.rows.activity_logs.length, 0);
+  // Cron health names what was not sent and promises no retry it cannot make
+  // (2026-12-21 review pass): a key the sender refused is answered "blocked"
+  // from then on, which is not reported again as a new failure.
+  const followupRun = () => cronRuns.filter(run => run.cron === 'followup').at(-1);
+  assert.equal(followupRun().status, 'partial');
+  assert.match(followupRun().errorText, /^Follow-up email not sent for /);
+  assert.doesNotMatch(followupRun().errorText, /retries/);
+  outcome = { ok: false, deferred: false, skipped: 'expired_or_retry_limit', error: 'expired_or_retry_limit', logged: true };
+  await handler(request, response());
+  assert.equal(followupRun().status, 'ok', 'an earlier refusal is not a new failure');
+  outcome = { ok: false, error: 'provider down', retryScheduled: true, logged: true };
+  await handler(request, response());
+  assert.equal(followupRun().status, 'ok', 'a send the retry worker holds is not a failure');
   assert.equal(sb.rows.activity_logs.length, 0);
   outcome = { ok: false, deferred: true };
   await handler(request, response());

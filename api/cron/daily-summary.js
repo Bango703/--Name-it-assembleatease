@@ -6,6 +6,7 @@ import Stripe from 'stripe';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { computeShortfallCents, loadEaserPayInStripe, money, readPlatformBalance } from '../_easer-pay-in-stripe.js';
 import { buildLeadQueue, householdHintLine } from '../_lead-queue.js';
+import { runLoggedCron } from './_cron-logger.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -15,6 +16,11 @@ const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
  * Schedule: 0 13 * * *  (8 AM CT = 13:00 UTC)
  */
 export default async function handler(req, res) {
+  // Recorded in cron_log, so cron health sees a day the summary failed.
+  return runLoggedCron('daily-summary', req, res, sendDailySummary);
+}
+
+async function sendDailySummary(req, res) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret || req.headers.authorization !== 'Bearer ' + cronSecret) {
     return res.status(401).json({ error: 'Unauthorized' });
@@ -83,6 +89,9 @@ export default async function handler(req, res) {
     })).filter(r => r.cents > 0).sort((a, b) => (b.daysWaiting || 0) - (a.daysWaiting || 0));
     const owedTotalCents = owed.reduce((sum, r) => sum + r.cents, 0);
     const easerPayInStripe = await easerPayInStripeLine(sb);
+    // Every review left yesterday, whatever the rating (a 1-2 star review
+    // also opened a case and emailed the owner when it arrived).
+    const reviews = await loadReviewsLeft(sb, yStart, yEnd);
 
     // Revenue: sum captured amounts from yesterday's completed bookings
     const revenueYesterday = (completedBookings || []).reduce((sum, b) => {
@@ -107,19 +116,59 @@ export default async function handler(req, res) {
       owedTotalCents,
       leads: dailyLeadSummary(leadQueue),
       easerPayInStripe,
+      reviews,
     });
 
-    await sendEmail({
+    const mail = await sendEmail({
       to: ownerEmail(),
       subject: `Daily Summary — ${yesterdayLabel}`,
       html,
       meta: { notificationType: 'daily_summary', recipientType: 'owner' },
     });
 
-    return res.status(200).json({ sent: true, date: yesterdayLabel });
+    if (!mail?.ok) {
+      return res.status(502).json({ error: `Daily summary email was not sent: ${mail?.error || mail?.reason || 'no reason returned'}` });
+    }
+    return res.status(200).json({ sent: true, date: yesterdayLabel, reviews: reviews.rows.length });
   } catch (err) {
     console.error('Daily summary cron error:', err);
     return res.status(500).json({ error: 'Summary failed' });
+  }
+}
+
+/**
+ * Reviews left in [since, until) on real bookings, oldest first:
+ * { rows: [{ ref, rating, comment, easer }], error }. Never throws; an
+ * unreadable list says so in the email rather than reading as "none".
+ */
+export async function loadReviewsLeft(sb, since, until) {
+  try {
+    const { data, error } = await sb.from('reviews')
+      .select('id, booking_id, rating, body, created_at')
+      .gte('created_at', since)
+      .lt('created_at', until)
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    const ids = [...new Set((data || []).map(r => r.booking_id).filter(Boolean))];
+    const byId = new Map();
+    if (ids.length) {
+      const { data: bookings, error: bookingError } = await sb.from('bookings')
+        .select('id, ref, assembler_name, is_test_booking').eq('is_test_booking', false)
+        .in('id', ids);
+      if (bookingError) throw bookingError;
+      for (const b of bookings || []) byId.set(b.id, b);
+    }
+    const rows = (data || [])
+      .filter(r => byId.has(r.booking_id))
+      .map(r => ({
+        ref: byId.get(r.booking_id)?.ref || 'Unknown booking',
+        rating: Number(r.rating),
+        comment: String(r.body || '').trim(),
+        easer: byId.get(r.booking_id)?.assembler_name || null,
+      }));
+    return { rows, error: null };
+  } catch (error) {
+    return { rows: [], error: error?.message || String(error) };
   }
 }
 
@@ -251,7 +300,24 @@ export async function easerPayInStripeLine(sb, { stripe = null, now } = {}) {
   }
 }
 
-function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null, leads = null }) {
+export function reviewsSummaryHtml(reviews = { rows: [], error: null }) {
+  if (reviews.error) {
+    return `<table width="100%" cellpadding="0" cellspacing="0" style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px;margin-bottom:14px"><tr><td style="padding:10px 16px">
+      <p style="margin:0;font-size:12px;color:#991b1b">Yesterday's reviews could not be read: ${esc(reviews.error)}. Open Reviews in the dashboard.</p>
+    </td></tr></table>`;
+  }
+  if (!reviews.rows.length) return '';
+  return `<p style="margin:0 0 10px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">Yesterday's Reviews (${reviews.rows.length})</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px">
+      ${reviews.rows.map(r => `<tr>
+        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;font-size:13px;font-weight:600;white-space:nowrap;vertical-align:top">${esc(r.ref)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;font-size:13px;white-space:nowrap;vertical-align:top;color:${r.rating <= 2 ? '#dc2626' : (r.rating === 3 ? '#9a3412' : '#065f46')};font-weight:700">${r.rating} of 5</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;font-size:13px;vertical-align:top">${esc(r.easer || 'No Easer recorded')}${r.comment ? `<br/><span style="color:#52525b">${esc(r.comment.slice(0, 280))}</span>` : '<br/><span style="color:#a1a1aa">No comment left.</span>'}</td>
+      </tr>`).join('')}
+    </table>`;
+}
+
+function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null, leads = null, reviews = { rows: [], error: null } }) {
   const bookingRows = newBookings.length
     ? newBookings.map(b => `
       <tr>
@@ -327,6 +393,7 @@ function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCo
     </td></tr></table>` : ''}
 
     ${leadSummaryHtml(leads)}
+    ${reviewsSummaryHtml(reviews)}
 
     <!-- Status row -->
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px"><tr><td style="padding:14px 18px">

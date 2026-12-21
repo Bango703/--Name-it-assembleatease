@@ -112,6 +112,17 @@ export function dispatchRatingPoints(profile = {}) {
   return Math.round(rankingRating(profile) * DISPATCH_POINTS_PER_STAR);
 }
 
+/**
+ * Sort comparator: the best ranked Easer first by rankingRating, then the most
+ * completed jobs. Quote price invites (api/booking/_quote-offer-invites.js) use
+ * it, so an unrated Easer is never asked after a badly reviewed one, the same
+ * order dispatch gives them.
+ */
+export function rankingOrder(a = {}, b = {}) {
+  return (rankingRating(b) - rankingRating(a))
+    || (Number(b.completed_jobs || 0) - Number(a.completed_jobs || 0));
+}
+
 /** Whether a profile clears a tier's rating bar (enforced from TIER_MIN_REVIEWS on). */
 export function meetsTierRating(profile = {}, threshold) {
   if (Number(profile.review_count || 0) < TIER_MIN_REVIEWS) return true;
@@ -148,6 +159,81 @@ export async function recalcEaserRating(sb, easerId) {
   const { error: uErr } = await sb.from('profiles').update(next).eq('id', easerId);
   if (uErr) throw new Error('Profile update failed: ' + (uErr.message || uErr));
   return { rating: next.rating, reviewCount: next.review_count };
+}
+
+const HEAL_PAGE = 1000;
+
+async function readAll(build) {
+  const rows = [];
+  for (let from = 0; ; from += HEAL_PAGE) {
+    const { data, error } = await build().range(from, from + HEAL_PAGE - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < HEAL_PAGE) return rows;
+  }
+}
+
+/**
+ * Self-heal, run daily by api/cron/review-request.js: every Easer whose stored
+ * rating or review count disagrees with the counted reviews is recalculated
+ * through recalcEaserRating. A recalculation that failed when a review was
+ * saved, hidden or shown, or when a booking was marked as a test, is repaired
+ * the next day. Looks at every Easer with a review and every profile holding a
+ * rating. Returns { checked, fixed: [easer id], failed: [{ easerId, name, error }] }.
+ */
+export async function healEaserRatings(sb) {
+  let reviews;
+  try {
+    reviews = await readAll(() => sb.from('reviews').select('booking_id, rating, approved').order('created_at', { ascending: true }));
+  } catch (error) {
+    throw new Error(`review lookup failed: ${error?.message || error}`);
+  }
+  const bookingIds = [...new Set(reviews.map(r => r.booking_id).filter(Boolean))];
+  const bookingById = new Map();
+  for (const chunk of chunks(bookingIds, 100)) {
+    const { data, error } = await sb.from('bookings').select('id, assembler_id, is_test_booking, status').in('id', chunk);
+    if (error) throw new Error(`review bookings lookup failed: ${error.message || error}`);
+    for (const b of data || []) bookingById.set(b.id, b);
+  }
+  const byEaser = new Map();
+  for (const review of reviews) {
+    const booking = bookingById.get(review.booking_id);
+    if (!booking?.assembler_id) continue;
+    const list = byEaser.get(booking.assembler_id) || [];
+    list.push({ ...review, is_test: booking.is_test_booking === true, booking_status: booking.status || null });
+    byEaser.set(booking.assembler_id, list);
+  }
+
+  const profiles = new Map();
+  const [{ data: rated, error: ratedError }, reviewed] = await Promise.all([
+    sb.from('profiles').select('id, full_name, rating, review_count').or('rating.gt.0,review_count.gt.0').limit(5000),
+    (async () => {
+      const rows = [];
+      for (const chunk of chunks([...byEaser.keys()], 100)) {
+        const { data, error } = await sb.from('profiles').select('id, full_name, rating, review_count').in('id', chunk);
+        if (error) throw new Error(`profile lookup failed: ${error.message || error}`);
+        rows.push(...(data || []));
+      }
+      return rows;
+    })(),
+  ]);
+  if (ratedError) throw new Error(`profile lookup failed: ${ratedError.message || ratedError}`);
+  for (const p of [...(rated || []), ...reviewed]) profiles.set(p.id, p);
+
+  const summary = { checked: profiles.size, fixed: [], failed: [] };
+  for (const profile of profiles.values()) {
+    const { count, average } = summarizeRating(byEaser.get(profile.id) || []);
+    const storedCount = Number(profile.review_count || 0);
+    const storedRating = Number(profile.rating || 0);
+    if (storedCount === count && Math.abs(storedRating - (average ?? 0)) < 0.05) continue;
+    try {
+      await recalcEaserRating(sb, profile.id);
+      summary.fixed.push(profile.id);
+    } catch (error) {
+      summary.failed.push({ easerId: profile.id, name: profile.full_name || null, error: error?.message || 'recalc failed' });
+    }
+  }
+  return summary;
 }
 
 function chunks(values, size) {

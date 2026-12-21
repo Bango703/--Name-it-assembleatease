@@ -364,7 +364,9 @@ const app = Object.values(customer).join('\n');
   const review = read('api/review.js');
   assert.match(review, /const viaApp = !token && usesCustomerAccount\(req\)/);
   assert.match(review, /customerOwnsBooking\(booking, appCustomer\)/, 'only the owner of the booking reviews it from the app');
-  assert.match(review, /notificationType: 'customer_review', recipientType: 'easer'/, 'the Easer hears about a review');
+  // The Easer's push is sent by api/_review-alerts.js, which api/review.js calls.
+  assert.match(review, /handleReviewAlerts\(sb, \{/, 'a saved review sets the alerts in motion');
+  assert.match(read('api/_review-alerts.js'), /notificationType: 'customer_review', recipientType: 'easer'/, 'the Easer hears about a review');
   const tip = read('api/booking/tip.js');
   assert.match(tip, /const viaApp = !token && usesCustomerAccount\(req\)/);
   assert.match(tip, /stripeAccount: accountId/, 'a tip is still created on the Easer\'s own account');

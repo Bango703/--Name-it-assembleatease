@@ -29,6 +29,10 @@ export async function issueReviewReward(sb, booking) {
   return { code, expiresAt: expiresAt.toISOString() };
 }
 
+// Said wherever a customer sees a pro's rating (tracking page, app): the
+// rating includes reviews that earned a thank-you code, so the code is disclosed.
+export const REVIEW_INCENTIVE_DISCLOSURE = 'Customers who leave a review get a $10 credit, whatever their rating.';
+
 // The thank-you terms in one line, for the email, the review page and the app.
 export function reviewRewardTerms(expiresAt) {
   const at = expiresAt ? new Date(expiresAt) : null;

@@ -6,6 +6,8 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { buildOwnerJobContext } from '../api/owner/_monitor-jobs.js';
 import { appointmentTimeZone, localCalendarDate } from '../api/booking/_appt-date.js';
+import { loadReviews, summarizeRating, countsTowardRating } from '../api/_reviews-truth.js';
+import { reviewAskRow } from '../api/_review-asks.js';
 
 const [endpoint, dashboard] = await Promise.all([
   readFile(new URL('../api/owner/monitor.js', import.meta.url), 'utf8'),
@@ -42,6 +44,10 @@ function apiHarness({ key = 'isolated-test-key', content, aiError, bookingRows =
     isOwnerManualOfflineBooking: () => false,
     buildOwnerJobContext,
     appointmentTimeZone, localCalendarDate,
+    // Reviews through the shared rule (the harness has none); the review-ask
+    // plan is the cron's (api/_review-asks.js), empty here.
+    loadReviews, summarizeRating, countsTowardRating, reviewAskRow,
+    planReviewAsks: async () => ({ hasCount: true, candidates: [], due: [], held: [] }),
     Anthropic: class {
       messages = {
         create: async options => {

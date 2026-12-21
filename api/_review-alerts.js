@@ -22,7 +22,12 @@ import {
  *              booking and carries none of the customer's words.
  *   3 stars    the owner is emailed and pushed; no case.
  *   4-5 stars  the Easer's push as before; the owner sees it in the daily summary.
- * Test bookings raise nothing for the owner (they are rehearsals).
+ * Test bookings raise nothing, for the owner or the Easer: they are rehearsals,
+ * and the Easer's Reviews list leaves them out (countsTowardRating), so a push
+ * would point at a review the Easer cannot find.
+ *
+ * The owner's subject and push say a case opened only when one did. A case
+ * that could not open is opened by the daily review run (healReviewCases).
  */
 
 const SITE = 'https://www.assembleatease.com';
@@ -50,6 +55,16 @@ export function reviewCaseSourceRef(bookingId) {
   return `${REVIEW_CASE_SOURCE_PREFIX}${bookingId}`;
 }
 
+/** The case subject. Live Ops reads the rating and ref back out of it. */
+export function reviewCaseSubject(rating, ref) {
+  return `${rating}-star review on ${ref}`;
+}
+
+export function parseReviewCaseSubject(subject) {
+  const match = /^(\d)-star review on (\S+)$/.exec(String(subject || '').trim());
+  return match ? { rating: Number(match[1]), ref: match[2] } : { rating: null, ref: null };
+}
+
 function isSourceCheckError(error) {
   const text = String(error?.message || error || '');
   return error?.code === '23514' || /operations_cases_source_check/i.test(text);
@@ -67,7 +82,7 @@ export async function openReviewCase(sb, { booking, rating, body, easerName }, {
     source: OPERATION_CASE_SOURCES.CUSTOMER_REVIEW,
     sourceRef: reviewCaseSourceRef(booking.id),
     severity: Number(rating) === 1 ? OPERATION_CASE_SEVERITIES.HIGH : OPERATION_CASE_SEVERITIES.NORMAL,
-    subject: `${rating}-star review on ${booking.ref}`,
+    subject: reviewCaseSubject(rating, booking.ref),
     description: [
       `${booking.customer_name || 'The customer'} rated the ${booking.service || 'job'} ${rating} of 5${easerName ? ` (Easer: ${easerName})` : ''}.`,
       `Comment: ${String(body || '').trim() || 'No comment left.'}`,
@@ -93,12 +108,13 @@ export async function openReviewCase(sb, { booking, rating, body, easerName }, {
 export function buildOwnerReviewAlert({ booking, rating, body, easerName, caseRef, caseError }) {
   const comment = String(body || '').trim();
   const level = reviewAlertLevel(rating);
-  const subject = `${rating}-star review on ${booking.ref}${level === 'case' ? ': case opened' : ''}`;
+  // The subject states what happened: a case opened, or none could.
+  const subject = `${rating}-star review on ${booking.ref}${level !== 'case' ? '' : (caseRef ? ': case opened' : ': no case opened')}`;
   const caseLine = level !== 'case'
     ? '<p style="margin:0 0 12px">No case was opened for a 3-star review. Open the booking if you want to follow up.</p>'
     : caseRef
       ? `<p style="margin:0 0 12px">Case <strong>${esc(caseRef)}</strong> is open. Live Ops lists it until you resolve it in Cases.</p>`
-      : `<p style="margin:0 0 12px;color:#991b1b">No case could be opened${caseError ? `: ${esc(caseError)}` : ''}. Open Cases and create one for this booking.</p>`;
+      : `<p style="margin:0 0 12px;color:#991b1b">No case could be opened${caseError ? `: ${esc(caseError)}` : ''}. The daily review run tries again; open one in Cases if it is urgent.</p>`;
   const html = `<p style="margin:0 0 12px;font-size:16px;font-weight:700">${esc(booking.customer_name || 'A customer')} rated ${esc(booking.ref)} ${rating} of 5.</p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 14px;font-size:14px;line-height:1.6">
   <tr><td style="padding:2px 14px 2px 0;color:#71717a">Booking</td><td style="padding:2px 0">${esc(booking.ref)}</td></tr>
@@ -110,6 +126,12 @@ export function buildOwnerReviewAlert({ booking, rating, body, easerName, caseRe
 ${caseLine}
 <p style="margin:0"><a href="${SITE}/owner/" style="color:#0099CC">Open the dashboard</a></p>`;
   return { subject, html };
+}
+
+/** The owner's push when the customer left no comment: what is true about the case. */
+export function ownerPushBody(level, caseRef) {
+  if (level !== 'case') return 'Open the dashboard.';
+  return caseRef ? `Case ${caseRef} is open. Open the dashboard.` : 'No case was opened. Open the dashboard.';
 }
 
 /** The owner's own app accounts (profiles.is_owner), for the push. */
@@ -162,14 +184,14 @@ export async function handleReviewAlerts(sb, { booking, rating, body, easerName 
       const comment = String(body || '').trim();
       const outcomes = await Promise.all(ids.map(id => sendPushToUser(id, {
         title: `${rating}-star review on ${booking.ref}`,
-        body: comment ? comment.slice(0, 140) : (level === 'case' ? 'A case is open. Open the dashboard.' : 'Open the dashboard.'),
+        body: comment ? comment.slice(0, 140) : ownerPushBody(level, result.caseRef),
         url: '/owner/',
       }, { bookingId: booking.id, notificationType: REVIEW_ALERT_NOTIFICATION, recipientType: 'owner' }).catch(error => ({ ok: false, error: error?.message }))));
       result.ownerPush = outcomes.some(o => o?.ok) ? 'sent' : (outcomes.find(o => o?.error)?.error || 'not delivered');
     }).catch(error => { result.ownerPush = error?.message || 'not sent'; }));
   }
 
-  if (booking.assembler_id) {
+  if (booking.assembler_id && !isTest) {
     const payload = easerReviewPush({ rating, ref: booking.ref, body, service: booking.service });
     tasks.push(sendPushToUser(booking.assembler_id, { ...payload, jobId: booking.id },
       { bookingId: booking.id, notificationType: 'customer_review', recipientType: 'easer' })
@@ -179,4 +201,53 @@ export async function handleReviewAlerts(sb, { booking, rating, body, easerName 
 
   await Promise.all(tasks);
   return result;
+}
+
+// How far back the daily run looks for a low rating with no case.
+const CASE_HEAL_WINDOW_DAYS = 30;
+const CASE_HEAL_BOOKING_FIELDS = 'id, ref, service, status, customer_name, customer_email, customer_phone, assembler_id, assembler_name, is_test_booking';
+
+/**
+ * Self-heal, run daily by api/cron/review-request.js: every 1-2 star review on
+ * a real booking in the last 30 days has its case. A case opened under either
+ * source (customer_review, or customer_report before migration 144) counts,
+ * whatever its status, so a case the owner already closed is never reopened.
+ * Returns { checked, opened, openedRefs, failed: [{ ref, error }] }.
+ */
+export async function healReviewCases(sb, { now = Date.now(), createOperationCase = defaultCreateCase } = {}) {
+  const since = new Date(now - CASE_HEAL_WINDOW_DAYS * 86400000).toISOString();
+  const { data: reviews, error } = await sb.from('reviews')
+    .select('booking_id, rating, body, created_at')
+    .lte('rating', 2)
+    .gte('created_at', since)
+    .limit(200);
+  if (error) throw new Error(`low rating lookup failed: ${error.message || error}`);
+  const low = (reviews || []).filter(r => r.booking_id && reviewAlertLevel(r.rating) === 'case');
+  const summary = { checked: low.length, opened: 0, openedRefs: [], failed: [] };
+  if (!low.length) return summary;
+
+  const bookingIds = [...new Set(low.map(r => r.booking_id))];
+  const [{ data: bookings, error: bookingError }, { data: cases, error: caseError }] = await Promise.all([
+    sb.from('bookings').select(CASE_HEAL_BOOKING_FIELDS).in('id', bookingIds),
+    sb.from('operations_cases').select('source_ref').in('source_ref', bookingIds.map(reviewCaseSourceRef)),
+  ]);
+  if (bookingError || caseError) throw new Error(`review case lookup failed: ${(bookingError || caseError).message || bookingError || caseError}`);
+  const byId = new Map((bookings || []).map(b => [b.id, b]));
+  const hasCase = new Set((cases || []).map(row => row.source_ref));
+
+  for (const review of low) {
+    const booking = byId.get(review.booking_id);
+    if (!booking || booking.is_test_booking === true) continue;
+    const ref = reviewCaseSourceRef(booking.id);
+    if (hasCase.has(ref)) continue;
+    try {
+      const opened = await openReviewCase(sb, { booking, rating: Number(review.rating), body: review.body, easerName: booking.assembler_name || null }, { createOperationCase });
+      hasCase.add(ref);
+      summary.opened++;
+      summary.openedRefs.push(opened?.case_ref || booking.ref);
+    } catch (openError) {
+      summary.failed.push({ ref: booking.ref, error: openError?.message || 'case could not be opened' });
+    }
+  }
+  return summary;
 }

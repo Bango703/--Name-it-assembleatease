@@ -13,6 +13,7 @@ import * as arrival from '../api/booking/_arrival-follow-up.js';
 import * as bookingStageRules from '../api/booking/_booking-stage.js';
 import * as quoteState from '../api/booking/_quote-state.js';
 import * as leadQueue from '../api/_lead-queue.js';
+import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../api/_review-alerts.js';
 
 // Real route handlers and canonical helpers, with only the database/auth/clock
 // boundary substituted. Projection is honored: an unselected field stays absent.
@@ -32,7 +33,7 @@ const fixture = changes => ({
 });
 
 function harness(source, booking, options = {}) {
-  const rows = { bookings: [structuredClone(booking)] };
+  const rows = { bookings: [structuredClone(booking)], ...structuredClone(options.rows || {}) };
   const calls = { writes: [], activity: [], offJob: [] };
   const now = Date.parse(options.now || '2026-10-07T15:00:00Z');
   class Query {
@@ -82,6 +83,8 @@ function harness(source, booking, options = {}) {
     loadDemoEaserIds: async () => new Set(),
     // Easer pay kept in Stripe (api/_easer-pay-in-stripe.js): Connect off here.
     loadEaserPayAlerts: async () => ({ ok: true, enabled: false, alerts: [], error: null }),
+    // Low-rating review cases (api/_review-alerts.js).
+    REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject,
     getEaserReadiness: async () => { throw new Error('No Easer profiles expected in fixture'); },
     // The real lead queue, reading the same fixture database.
     buildLeadQueue: (sb, opts = {}) => leadQueue.buildLeadQueue(sb, { ...opts, env: {} }),
@@ -201,6 +204,20 @@ await test('saved-card authorization alert waits for the canonical lead window',
   const h = harness(liveOpsSource, fixture({ payment_status: 'card_saved', stripe_payment_intent_id: null, date, assembler_accepted_at: '2026-10-06T13:00:00Z' }));
   const { body } = await h.run();
   assert.equal(body.alerts.some(row => row.type === 'scheduled_payment_due'), false);
+});
+// A 1-2 star review opens a quality case; Live Ops lists it until it is resolved.
+await test('an open low-rating review case stays in Live Ops until resolved', async () => {
+  const reviewCase = { id: 'case-1', case_ref: 'CASE-REV00001', booking_id: 'booking-9', case_type: 'quality', source_ref: `${REVIEW_CASE_SOURCE_PREFIX}booking-9`, subject: '1-star review on AAE-LOW00001', severity: 'high', status: 'open' };
+  const otherQuality = { ...reviewCase, id: 'case-2', case_ref: 'CASE-QUAL0001', source_ref: 'contact:abc', subject: 'Loose shelf' };
+  const open = await harness(liveOpsSource, fixture(), { rows: { operations_cases: [reviewCase, otherQuality] } }).run();
+  const alerts = open.body.alerts.filter(row => row.type === 'low_rating_review_case');
+  assert.equal(alerts.length, 1, 'only the case a review opened');
+  assert.equal(alerts[0].ref, 'AAE-LOW00001');
+  assert.equal(alerts[0].bookingId, 'booking-9');
+  assert.equal(alerts[0].action, 'review_timeline');
+  assert.match(alerts[0].message, /^AAE-LOW00001 got a 1-star review\. Case CASE-REV00001 stays here until it is resolved in Cases\.$/);
+  const resolved = await harness(liveOpsSource, fixture(), { rows: { operations_cases: [{ ...reviewCase, status: 'resolved' }] } }).run();
+  assert.equal(resolved.body.alerts.some(row => row.type === 'low_rating_review_case'), false);
 });
 await test('manual-coverage alert does not invent exhausted dispatch attempts', async () => {
   const h = harness(liveOpsSource, fixture({ assembler_id: null, needs_manual_dispatch: true }));

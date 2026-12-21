@@ -18,6 +18,10 @@ export function cronRunSummary(statusCode, body = {}, durationMs = null) {
     const reason = typeof skipped === 'string' ? skipped : (body?.reason || 'skipped');
     return { status: 'partial', records, errorText: `Skipped: ${reason}`.slice(0, 1000), duration: durationMs };
   }
+  // A run that did its job but left part of it undone names that part.
+  if (typeof body?.partial === 'string' && body.partial) {
+    return { status: 'partial', records, errorText: body.partial.slice(0, 1000), duration: durationMs };
+  }
   if (statusCode >= 400) {
     return { status: 'error', records, errorText: String(body?.error || `HTTP ${statusCode}`).slice(0, 1000), duration: durationMs };
   }
