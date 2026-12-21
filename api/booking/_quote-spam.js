@@ -11,7 +11,9 @@
 
 export const MIN_HUMAN_FILL_MS = 8000;
 export const MAX_QUOTE_LINKS = 4;
-const LINK_RE = /https?:\/\/|www\.|\[url|<a\s/i;
+// Shared with the intake risk score (api/_intake-risk.js): one definition of a
+// link, and one way to count them.
+export const LINK_RE = /https?:\/\/|www\.|\[url|<a\s/i;
 const ONE_LINK_RE = /(?:https?:\/\/|www\.)[^\s<>"']+|\[url[^\]]*\]|<a\s[^>]*>/gi;
 
 /** Distinct links: one URL is one link however it is written or repeated. */
