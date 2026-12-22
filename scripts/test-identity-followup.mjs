@@ -3,19 +3,30 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  IDENTITY_FOLLOWUP_CRON_UTC,
   IDENTITY_FOLLOWUP_DAYS,
+  IDENTITY_FOLLOWUP_TYPE,
   buildIdentityFollowupEmail,
   buildIdentityFollowupSms,
+  countIdentityFollowups,
   identityActivityAnchorMs,
+  identityFollowupDeliveryKeys,
+  identityFollowupKey,
   identityFollowupStage,
+  identityFollowupVerdict,
   isAwaitingIdentity,
+  loadIdentityFollowups,
+  loadIdentitySteps,
   nextIdentityFollowup,
+  nextIdentityFollowupRunMs,
 } from '../api/_identity-followup.js';
+import { notificationDeliveryKey } from '../api/_notification-policy.js';
 import { renderEmail } from '../api/_email.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 let passed = 0;
 const check = (name, fn) => { fn(); passed += 1; console.log(`  ok  ${name}`); };
+const asyncCheck = async (name, fn) => { await fn(); passed += 1; console.log(`  ok  ${name}`); };
 const DAY = 86400000;
 const base = { role: 'assembler', application_status: 'applied', contractor_agreement_signed_at: '2026-11-18T21:31:37Z', identity_verified: false };
 
@@ -29,6 +40,10 @@ check('verified, rejected, closed or unsigned profiles are left alone', () => {
   assert.equal(isAwaitingIdentity({ ...base, application_status: 'approved' }), false);
   assert.equal(isAwaitingIdentity({ ...base, account_closure_status: 'closed' }), false);
   assert.equal(isAwaitingIdentity({ ...base, contractor_agreement_signed_at: null }), false);
+  // Reminders stop when the account is closed by status, not only by application status.
+  for (const status of ['rejected', 'suspended', 'archived', 'deactivated']) {
+    assert.equal(isAwaitingIdentity({ ...base, status }), false, `status ${status}`);
+  }
 });
 check('stage comes from Stripe: none, quit, processing, verified, unreadable', () => {
   assert.equal(identityFollowupStage(base, null), 'not_started');
@@ -38,7 +53,58 @@ check('stage comes from Stripe: none, quit, processing, verified, unreadable', (
   assert.equal(identityFollowupStage(withSession, { status: 'processing' }), 'in_review');
   assert.equal(identityFollowupStage(withSession, { status: 'verified' }), 'verified_unrecorded');
   assert.equal(identityFollowupStage(withSession, null, { sessionLookupFailed: true }), 'unknown');
+  // A finished check that did not pass is its own stage: it gets "try again" wording.
+  assert.equal(identityFollowupStage(withSession, { status: 'requires_input', last_error: { code: 'document_expired' } }), 'check_failed');
+  assert.equal(identityFollowupStage({ ...withSession, id_verification_status: 'failed' }, { status: 'verified' }), 'held_for_review');
 });
+check('the counter counts what notification_log actually stores (hashed keys), per reminder, sent only', () => {
+  const id = 'p-hash';
+  const keys = identityFollowupDeliveryKeys(id);
+  assert.equal(keys.length, IDENTITY_FOLLOWUP_DAYS.length * 2, 'one key per reminder per channel');
+  const stored = (n, channel) => notificationDeliveryKey(channel, `user:${id}`, identityFollowupKey(id, n));
+  assert.equal(keys[0].key, stored(1, 'email'));
+  const rows = [
+    // The raw key text is what the old counter looked for; it is never stored.
+    { notification_key: identityFollowupKey(id, 1), status: 'sent', sent_at: '2026-12-01T15:17:00Z' },
+    { notification_key: stored(1, 'email'), status: 'sent', sent_at: '2026-12-01T15:17:05Z' },
+    { notification_key: stored(1, 'sms'), status: 'delivered', provider_accepted_at: '2026-12-01T15:17:09Z' },
+    { notification_key: stored(2, 'email'), status: 'failed', sent_at: null },
+  ];
+  const counted = countIdentityFollowups(rows, id);
+  assert.equal(counted.count, 1, 'reminder 1 went out on two channels: one reminder; reminder 2 failed: not counted');
+  assert.equal(counted.lastSentMs, Date.parse('2026-12-01T15:17:09Z'));
+  assert.deepEqual(counted.reminders.map(r => [r.number, r.sent]), [[1, true], [2, false]]);
+  assert.equal(countIdentityFollowups(rows, 'someone-else').count, 0, 'another applicant\'s rows never count');
+});
+check('the cron run is what the owner is told: a reminder due at 9:00 UTC goes at the 15:17 UTC run', () => {
+  const vercel = JSON.parse(read('vercel.json'));
+  const cron = vercel.crons.find(c => c.path === '/api/cron/identity-followup');
+  assert.equal(cron.schedule, `${IDENTITY_FOLLOWUP_CRON_UTC.minute} ${IDENTITY_FOLLOWUP_CRON_UTC.hour} * * *`, 'the constant matches vercel.json');
+  assert.equal(new Date(nextIdentityFollowupRunMs(Date.parse('2026-12-22T09:00:00Z'))).toISOString(), '2026-12-22T15:17:00.000Z');
+  assert.equal(new Date(nextIdentityFollowupRunMs(Date.parse('2026-12-22T16:00:00Z'))).toISOString(), '2026-12-23T15:17:00.000Z');
+  assert.equal(new Date(nextIdentityFollowupRunMs(Date.parse('2026-12-22T15:17:00Z'))).toISOString(), '2026-12-22T15:17:00.000Z');
+});
+check('the owner verdict: words, reminders, next run, link and the next action, all decided here', () => {
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  const profile = { ...base, id: 'p-v', contractor_agreement_signed_at: '2026-12-19T10:00:00Z', identity_resume_token_expires_at: '2026-12-24T11:17:00Z' };
+  const verdict = identityFollowupVerdict({ profile, stage: 'not_started', followups: { count: 1, lastSentMs: Date.parse('2026-12-20T15:17:00Z'), reminders: [] }, nowMs: now });
+  assert.equal(verdict.label, 'Not started');
+  assert.equal(verdict.remindable, true);
+  assert.equal(verdict.remindersSent, 1);
+  assert.equal(verdict.nextReminderAt, '2026-12-22T15:17:00.000Z', 'day 3 after the agreement, at the cron run');
+  assert.equal(verdict.linkWorksUntil, '2026-12-24T11:17:00.000Z');
+  const done = identityFollowupVerdict({ profile, stage: 'started_not_finished', followups: { count: 3, lastSentMs: now - 1000, reminders: [] }, nowMs: now });
+  assert.equal(done.nextReminderAt, null);
+  assert.match(done.ownerAction, /All three reminders went out/);
+  const review = identityFollowupVerdict({ profile, stage: 'in_review', nowMs: now });
+  assert.equal(review.remindable, false, 'nobody is reminded while we check');
+  assert.equal(review.nextReminderAt, null);
+  const held = identityFollowupVerdict({ profile, stage: 'held_for_review', nowMs: now });
+  assert.match(held.ownerAction, /Mark ID Verified/);
+  const failed = identityFollowupVerdict({ profile, stage: 'check_failed', session: { last_error: { code: 'document_expired' } }, nowMs: now });
+  assert.equal(failed.retryReason, 'Your ID has expired. Use one that has not expired.');
+});
+
 check('reminders fall on days 1, 3 and 7 after the last ID activity, then stop', () => {
   assert.deepEqual([...IDENTITY_FOLLOWUP_DAYS], [1, 3, 7]);
   const anchor = Date.parse('2026-11-18T21:33:00Z');
@@ -77,6 +143,44 @@ check('applicant copy names no processor, session or system term (seat 15)', () 
     assert.doesNotMatch(html, /Travis/);
     assert.ok(sms.length <= 160, `sms is ${sms.length} characters`);
   }
+});
+await asyncCheck('history and steps load in one query each; an unreadable provider is "Could not be read", never a guess', async () => {
+  const id = 'p-load';
+  const queries = [];
+  const sb = {
+    from(table) {
+      const q = { table, filters: {} };
+      queries.push(q);
+      const b = {
+        select() { return b; },
+        eq(col, val) { q.filters[col] = val; return b; },
+        in(col, vals) { q.filters[col] = vals; return b; },
+        then(resolve) {
+          if (table === 'notification_log') {
+            return Promise.resolve({ data: [{ notification_key: notificationDeliveryKey('email', `user:${id}`, identityFollowupKey(id, 1)), status: 'sent', sent_at: '2026-12-01T15:17:00Z' }], error: null }).then(resolve);
+          }
+          return Promise.resolve({ data: (q.filters.id || []).map(pid => ({ id: pid, identity_provider: 'stripe', persona_inquiry_id: null })), error: null }).then(resolve);
+        },
+      };
+      return b;
+    },
+  };
+  const history = await loadIdentityFollowups(sb, [id]);
+  assert.equal(history.get(id).count, 1);
+  const logQuery = queries.find(q => q.table === 'notification_log');
+  assert.equal(logQuery.filters.notification_type, IDENTITY_FOLLOWUP_TYPE);
+  assert.ok(logQuery.filters.notification_key.includes(identityFollowupDeliveryKeys(id)[0].key), 'queried by the stored (hashed) keys');
+
+  const profiles = [
+    { ...base, id, stripe_identity_session_id: 'vs_1' },
+    { ...base, id: 'p-done', identity_verified: true },
+    { ...base, id: 'p-rejected', status: 'rejected' },
+  ];
+  const stripe = { identity: { verificationSessions: { retrieve: async () => { throw new Error('network'); } } } };
+  const steps = await loadIdentitySteps(sb, profiles, { stripe });
+  assert.deepEqual([...steps.keys()], [id], 'only applicants waiting on the ID step');
+  assert.equal(steps.get(id).stage, 'unknown');
+  assert.equal(steps.get(id).label, 'Could not be read');
 });
 check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and never writes verification', () => {
   const vercel = JSON.parse(read('vercel.json'));

@@ -5,9 +5,10 @@ import { logActivity } from '../booking/_activity.js';
 import {
   buildIdentityResumeUrl,
   OPEN_APPLICATION_STATUSES,
-  ensureIdentityResumeToken,
+  issueIdentityResumeToken,
 } from '../_assembler-onboarding.js';
 import { contractorAgreementStanding } from '../_agreement-standing.js';
+import { IDENTITY_BUTTON_LABEL, identityLinkExpiryLine, identityNeedsLine } from '../_identity-copy.js';
 import { isApplicationFeeSatisfied } from '../_easer-application-fee.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
@@ -69,9 +70,14 @@ export default async function handler(req, res) {
     expiresAt: profile.identity_resume_token_expires_at || null,
   };
 
+  // A deliberate replacement: the owner's new link is the only one that works
+  // afterwards (an address corrected by the owner must not leave a working
+  // link in the old inbox). A dead link is never a dead end: the ID page
+  // offers "Email me a new link" (api/assembler/verification-link.js).
   let resumeToken;
+  let resumeTokenExpiresAt;
   try {
-    resumeToken = await ensureIdentityResumeToken(sb, profile, { rotate: true });
+    ({ token: resumeToken, expiresAt: resumeTokenExpiresAt } = await issueIdentityResumeToken(sb, profile.id));
   } catch (error) {
     console.error('Owner onboarding token rotation failed:', error.message || error);
     return res.status(503).json({ error: 'A secure onboarding link could not be created.' });
@@ -79,11 +85,12 @@ export default async function handler(req, res) {
 
   const onboardingUrl = buildIdentityResumeUrl(resumeToken);
   const firstName = String(profile.full_name || 'there').trim().split(/\s+/)[0];
+  const agreementOnly = profile.identity_verified === true;
   let delivery;
   try {
     delivery = await sendEmail({
       to: profile.email,
-      subject: 'Your New Secure AssembleAtEase Onboarding Link',
+      subject: agreementOnly ? 'Sign the updated contractor agreement' : 'Your new link to verify your ID',
       replyTo: ownerEmail(),
       meta: {
         notificationType: 'easer_onboarding_link_reissued',
@@ -91,7 +98,7 @@ export default async function handler(req, res) {
         recipientUserId: profile.id,
         disableDedupe: true,
       },
-      html: buildEmail({ firstName, onboardingUrl }),
+      html: buildEmail({ firstName, onboardingUrl, agreementOnly, expiresAt: resumeTokenExpiresAt }),
     });
   } catch (error) {
     delivery = { ok: false, error: error?.message || String(error) };
@@ -133,16 +140,23 @@ export default async function handler(req, res) {
   return res.status(200).json({
     success: true,
     emailDelivered: true,
-    message: 'A new time-limited onboarding link was sent to the Easer email on file.',
+    message: 'A new link was emailed to the Easer. Links in earlier emails no longer work.',
   });
 }
 
-function buildEmail({ firstName, onboardingUrl }) {
+/** The applicant's email for a link the owner replaced. Business voice, no processor, no reasons. */
+export function buildEmail({ firstName, onboardingUrl, agreementOnly = false, expiresAt = null }) {
+  const title = agreementOnly ? 'Sign the updated contractor agreement' : 'Verify your ID';
+  const lead = agreementOnly
+    ? `Hi ${esc(firstName)}, here is a new link to sign the updated contractor agreement. Links in earlier emails no longer work.`
+    : `Hi ${esc(firstName)}, here is a new link to verify your ID. Links in earlier emails no longer work.`;
+  const expiry = identityLinkExpiryLine(expiresAt);
   return `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:Arial,sans-serif;color:#18181b">
 <div style="max-width:600px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border:1px solid #e4e4e7;border-radius:10px;overflow:hidden">
 <div style="padding:22px 24px;border-bottom:3px solid #00BFFF"><table cellpadding="0" cellspacing="0"><tr><td><img src="${LOGO}" width="38" height="38" alt="AssembleAtEase" style="display:block;border-radius:50%"></td><td style="padding-left:12px;font-weight:700">AssembleAtEase</td></tr></table></div>
-<div style="padding:28px 24px"><h1 style="font-size:22px;margin:0 0 12px">Continue your Easer onboarding</h1><p style="font-size:14px;line-height:1.7;color:#52525b">Hi ${esc(firstName)}, AssembleAtEase issued a new time-limited link for your pending Easer application. The previous onboarding link is no longer valid.</p>
-<p style="font-size:14px;line-height:1.7;color:#52525b">Use this link to complete any missing contractor-agreement or identity verification steps. Approval is still required before you can receive jobs.</p>
-<table cellpadding="0" cellspacing="0" style="margin:20px 0"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(onboardingUrl)}" style="display:inline-block;padding:13px 24px;color:#002b3a;text-decoration:none;font-weight:700">Continue Secure Onboarding</a></td></tr></table>
-<p style="font-size:12px;line-height:1.6;color:#71717a">If you did not request this link or need help, contact service@assembleatease.com. Do not forward this email.</p>${EMAIL_SIGN_OFF_SLOT}</div></div></div></body></html>`;
+<div style="padding:28px 24px"><h1 style="font-size:22px;margin:0 0 12px">${esc(title)}</h1><p style="font-size:14px;line-height:1.7;color:#52525b">${lead}</p>
+${agreementOnly ? '' : `<p style="font-size:14px;line-height:1.7;color:#52525b">${esc(identityNeedsLine())}</p>`}
+<table cellpadding="0" cellspacing="0" style="margin:20px 0"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(onboardingUrl)}" style="display:inline-block;padding:13px 24px;color:#001f2b;text-decoration:none;font-weight:700">${agreementOnly ? 'Sign the agreement' : esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
+${expiry ? `<p style="font-size:13px;line-height:1.6;color:#52525b">${esc(expiry)}</p>` : ''}
+<p style="font-size:12px;line-height:1.6;color:#71717a">Questions? Reply to this email. Do not forward this email.</p>${EMAIL_SIGN_OFF_SLOT}</div></div></div></body></html>`;
 }

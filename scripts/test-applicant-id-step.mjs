@@ -1,0 +1,577 @@
+#!/usr/bin/env node
+// The applicant ID step (owner, 2026-12-21). Since Sep 1, 24 real applicants
+// applied, 17 started the ID check and 12 were verified: half stopped at the
+// step. The email's button died the moment it was used, a replaced link was a
+// dead end with only "Contact support", the reminder counter never counted, and
+// a second press wiped a held ID back to "pending".
+//
+// Holds shut:
+//   1. Copy: every applicant email and screen says what is needed, until when the
+//      link works, never names the processor or calls the link "time-limited",
+//      mentions a fee only when one was paid, and uses no green.
+//   2. A fresh, working link in every reminder, and the link survives use.
+//   3. A link that no longer works offers a new one on the page, rate-limited,
+//      with the same answer for every email.
+//   4. A check waiting on the applicant can be started again; one Stripe is
+//      reviewing, passed or that is held is never replaced.
+//   5. The owner's "Waiting on ID" count is the length of the server's list.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  IDENTITY_BUTTON_LABEL,
+  identityLinkExpiryLine,
+  identityNeedsLine,
+  identityRetryReason,
+} from '../api/_identity-copy.js';
+import {
+  buildIdentityResumeUrl,
+  createIdentityVerificationSession,
+  IDENTITY_IN_REVIEW_CODE,
+  refreshIdentityResumeToken,
+} from '../api/_assembler-onboarding.js';
+import { buildIdentityFollowupEmail, buildIdentityFollowupSms, loadHeldIdentityAlerts } from '../api/_identity-followup.js';
+import { sendIdentityReminder } from '../api/cron/identity-followup.js';
+import { buildApplicantEmail, buildOwnerEmail } from '../api/assembler/apply.js';
+import { buildApplicantVerifiedEmail, buildAssemblerFailEmail, identityHoldPageCopy } from '../api/_identity-outcome.js';
+import { buildEmail as buildResendEmail } from '../api/owner/resend-easer-onboarding.js';
+import { buildNewLinkEmail, createVerificationLinkHandler, VERIFICATION_LINK_MESSAGES as M } from '../api/assembler/verification-link.js';
+
+const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+let passed = 0;
+async function check(name, fn) { await fn(); passed += 1; console.log(`  ok  ${name}`); }
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const HOUR = 3600000;
+const TOKEN_A = 'a'.repeat(96);
+const TOKEN_B = 'b'.repeat(96);
+
+// ── An in-memory stand-in for the Supabase query builder ───────────────────
+function fakeSupabase(tables = {}) {
+  const db = Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.map(row => ({ ...row }))]));
+  const calls = [];
+  const cmp = (a, b) => {
+    const da = Date.parse(a); const dbv = Date.parse(b);
+    return Number.isFinite(da) && Number.isFinite(dbv) ? da - dbv : String(a).localeCompare(String(b));
+  };
+  function from(table) {
+    db[table] ||= [];
+    const state = { op: 'select', filters: [], patch: null, rows: null, limit: null, returning: false };
+    const run = () => {
+      calls.push({ table, op: state.op, patch: state.patch, filters: state.filters.map(f => f.desc) });
+      if (state.op === 'insert') {
+        const rows = [].concat(state.rows).map(row => ({ ...row }));
+        db[table].push(...rows);
+        return { data: rows, error: null };
+      }
+      let matched = db[table].filter(row => state.filters.every(f => f.test(row)));
+      if (state.op === 'update') {
+        for (const row of matched) Object.assign(row, state.patch);
+        matched = matched.map(row => ({ ...row }));
+        return { data: state.returning ? matched : null, error: null };
+      }
+      if (state.limit !== null) matched = matched.slice(0, state.limit);
+      return { data: matched.map(row => ({ ...row })), error: null };
+    };
+    const builder = {
+      select() { if (state.op !== 'select') state.returning = true; return builder; },
+      update(patch) { state.op = 'update'; state.patch = patch; return builder; },
+      insert(rows) { state.op = 'insert'; state.rows = rows; return builder; },
+      eq(col, val) { state.filters.push({ desc: `${col}=${val}`, test: row => row[col] === val }); return builder; },
+      neq(col, val) { state.filters.push({ desc: `${col}!=${val}`, test: row => row[col] !== val }); return builder; },
+      gt(col, val) { state.filters.push({ desc: `${col}>${val}`, test: row => row[col] != null && cmp(row[col], val) > 0 }); return builder; },
+      in(col, vals) { state.filters.push({ desc: `${col} in`, test: row => vals.includes(row[col]) }); return builder; },
+      is(col, val) { state.filters.push({ desc: `${col} is ${val}`, test: row => (row[col] ?? null) === val }); return builder; },
+      not(col, op, val) { state.filters.push({ desc: `${col} not ${op} ${val}`, test: row => (row[col] ?? null) !== val }); return builder; },
+      order() { return builder; },
+      limit(n) { state.limit = n; return builder; },
+      maybeSingle() { const result = run(); const rows = [].concat(result.data || []); return Promise.resolve({ data: rows[0] || null, error: null }); },
+      single() { return builder.maybeSingle(); },
+      then(resolve, reject) { return Promise.resolve(run()).then(resolve, reject); },
+    };
+    return builder;
+  }
+  return { from, db, calls };
+}
+
+function fakeRes() {
+  return {
+    statusCode: 200, body: null, headers: {},
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+    setHeader(name, value) { this.headers[name] = value; },
+  };
+}
+
+const applicant = (over = {}) => ({
+  id: 'p1', role: 'assembler', full_name: 'Pat Doe', email: 'pat@example.test', status: 'pending', application_status: 'applied',
+  account_closure_status: null, identity_verified: false, id_verification_status: 'pending',
+  stripe_identity_session_id: null, stripe_verification_id: null,
+  contractor_agreement_signed_at: '2026-12-01T12:00:00Z', code_of_conduct_agreed_at: '2026-12-01T12:00:00Z',
+  contractor_agreement_version: '2026-10-18',
+  identity_resume_token: TOKEN_A, identity_resume_token_created_at: '2026-12-01T12:00:00Z',
+  identity_resume_token_expires_at: new Date(Date.now() + 48 * HOUR).toISOString(),
+  ...over,
+});
+
+function harness({ profiles = [applicant()], emailOk = true, limits = {}, ipLimited = false, session = null, stripe = null } = {}) {
+  const sb = fakeSupabase({ profiles, operational_events: [] });
+  const emails = [];
+  const sessions = [];
+  const handler = createVerificationLinkHandler({
+    getSupabase: () => sb,
+    sendEmail: async (message) => { emails.push(message); return emailOk ? { ok: true, logged: true } : { ok: false, error: 'provider down' }; },
+    checkLimit: async (type) => (limits[type] === false ? { ok: false, retryAfterSeconds: 600 } : { ok: true }),
+    limitOrRespond: async (_req, res) => {
+      if (!ipLimited) return true;
+      res.status(429).json({ error: 'Too many tries. Please wait 10 minutes and try again.' });
+      return false;
+    },
+    createIdentityVerificationSession: async (_sb, args) => {
+      sessions.push(args);
+      if (session instanceof Error) throw session;
+      return { verificationUrl: 'https://verify.example.test/start' };
+    },
+    stripe: () => stripe,
+  });
+  const call = async (req) => { const res = fakeRes(); await handler({ headers: {}, query: {}, ...req }, res); return res; };
+  return { sb, emails, sessions, call };
+}
+
+const visibleText = (html) => html.replace(/<style[\s\S]*?<\/style>/g, ' ').replace(/<script[\s\S]*?<\/script>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+// Green-hued colors (hue 75-170 with real saturation): seat 13 forbids them on
+// these surfaces. Status red and warning orange stay.
+function greenHexes(text) {
+  const found = [];
+  for (const [hex] of text.matchAll(/#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b/g)) {
+    let h = hex.slice(1);
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+    const mx = Math.max(r, g, b); const mn = Math.min(r, g, b); const l = (mx + mn) / 2;
+    if (mx === mn) continue;
+    const d = mx - mn;
+    const s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    let hue = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    hue *= 60;
+    if (hue >= 75 && hue <= 170 && s >= 0.2) found.push(hex);
+  }
+  return found;
+}
+
+const EXPIRES = '2026-12-24T11:17:00Z';
+const EXPIRY_LINE = 'This link works until Thursday, Dec 24 at 5:17 AM Central.';
+const URL_A = buildIdentityResumeUrl(TOKEN_A);
+
+// ── 1. Copy ────────────────────────────────────────────────────────────────
+await check('copy: the expiry is a Central-time date, and nothing is said when it is unknown', () => {
+  assert.equal(identityLinkExpiryLine(EXPIRES), EXPIRY_LINE);
+  assert.equal(identityLinkExpiryLine(null), '');
+  assert.equal(identityLinkExpiryLine('not a date'), '');
+  assert.match(identityNeedsLine(), /driver's license, state ID or passport \(not expired\) and a phone with a camera\. You take a photo of your ID and a selfie\. It takes about 5 minutes\./);
+  assert.equal(identityRetryReason('document_expired'), 'Your ID has expired. Use one that has not expired.');
+  assert.equal(identityRetryReason('something_new'), 'The check could not be completed.', 'an unknown code is not guessed at');
+});
+
+const applicantEmails = {
+  'application received (no fee)': buildApplicantEmail('Pat', { feePaid: false, verificationResumeUrl: URL_A, linkExpiresAt: EXPIRES }),
+  'application received (fee paid)': buildApplicantEmail('Pat', { feePaid: true, verificationResumeUrl: URL_A, linkExpiresAt: EXPIRES }),
+  'reminder, not started': buildIdentityFollowupEmail({ fullName: 'Pat Doe', stage: 'not_started', url: URL_A, esc, expiresAt: EXPIRES }).html,
+  'reminder, started': buildIdentityFollowupEmail({ fullName: 'Pat Doe', stage: 'started_not_finished', url: URL_A, esc, expiresAt: EXPIRES }).html,
+  'reminder, try again': buildIdentityFollowupEmail({ fullName: 'Pat Doe', stage: 'check_failed', url: URL_A, esc, expiresAt: EXPIRES, retryCode: 'selfie_face_mismatch' }).html,
+  'new link': buildNewLinkEmail({ fullName: 'Pat Doe', url: URL_A, expiresAt: EXPIRES, expired: true }),
+  'owner resend': buildResendEmail({ firstName: 'Pat', onboardingUrl: URL_A, expiresAt: EXPIRES }),
+  'check did not pass': buildAssemblerFailEmail('Pat', 'document_expired', URL_A, EXPIRES),
+};
+
+await check('copy: every applicant email with a link says what is needed, until when it works, and has the one button', () => {
+  for (const [name, html] of Object.entries(applicantEmails)) {
+    const text = visibleText(html);
+    assert.ok(text.includes("You need your driver's license, state ID or passport (not expired) and a phone with a camera."), `${name}: says what is needed`);
+    assert.ok(text.includes('It takes about 5 minutes.'), `${name}: says how long`);
+    assert.ok(text.includes(EXPIRY_LINE) || text.includes(EXPIRY_LINE.replace('This link works', 'It works')), `${name}: states the expiry`);
+    assert.ok(text.includes(IDENTITY_BUTTON_LABEL), `${name}: the Verify my ID button`);
+    assert.ok(html.includes(URL_A), `${name}: the link`);
+  }
+});
+
+await check('copy: no processor name, "time-limited", internal term or green in applicant copy', () => {
+  const surfaces = {
+    ...applicantEmails,
+    'ID verified': buildApplicantVerifiedEmail('Pat'),
+    'reminder texts': ['not_started', 'started_not_finished', 'check_failed'].map(stage => buildIdentityFollowupSms({ stage, url: URL_A })).join(' '),
+    'ID page': read('assembler/verify-identity.html'),
+  };
+  for (const [name, html] of Object.entries(surfaces)) {
+    const text = visibleText(html);
+    assert.doesNotMatch(text, /stripe|time-limited|session|webhook|requires_input|abandoned|verification partner will|secure verification/i, `${name}: ${text.slice(0, 120)}`);
+    assert.deepEqual(greenHexes(html), [], `${name} uses no green`);
+  }
+  for (const subject of ['Next step: verify your ID', 'Finish your ID verification', 'Please verify your ID again']) {
+    assert.ok([buildIdentityFollowupEmail({ fullName: 'P D', stage: 'not_started', url: URL_A, esc }).subject,
+      buildIdentityFollowupEmail({ fullName: 'P D', stage: 'started_not_finished', url: URL_A, esc }).subject,
+      buildIdentityFollowupEmail({ fullName: 'P D', stage: 'check_failed', url: URL_A, esc }).subject].includes(subject), `reminder subject ${subject}`);
+  }
+});
+
+await check('copy: a fee sentence only when a fee was paid', () => {
+  assert.doesNotMatch(visibleText(applicantEmails['application received (no fee)']), /fee/i);
+  assert.match(visibleText(applicantEmails['application received (fee paid)']), /We received your \$30\.00 application fee\./);
+  assert.doesNotMatch(visibleText(applicantEmails['application received (fee paid)']), /stripe/i);
+});
+
+await check('copy: the owner email says Easer, states the fee and the ID link, and uses no green', () => {
+  const base = { cleanName: 'Pat Doe', cleanEmail: 'pat@example.test', cleanPhone: '5125550123', city: 'Austin', state: 'TX', zip: '78701', yearsExperience: 3, hasTools: true, hasTransport: true, bio: 'Furniture.', servicesList: '<li>TV Mounting</li>' };
+  const paid = buildOwnerEmail({ ...base, paymentIntentId: 'pi_1', feePaid: true, idLinkDelivered: true });
+  const waived = buildOwnerEmail({ ...base, paymentIntentId: null, feePaid: false, idLinkDelivered: false });
+  for (const html of [paid, waived]) {
+    assert.doesNotMatch(visibleText(html), /\bAssembler\b/);
+    assert.match(visibleText(html), /New Easer application/);
+    assert.deepEqual(greenHexes(html), []);
+  }
+  assert.match(visibleText(paid), /Application fee: \$30\.00 paid/);
+  assert.match(visibleText(paid), /ID link email: delivered/);
+  assert.match(visibleText(waived), /Application fee: none/);
+  assert.match(visibleText(waived), /ID link email: not delivered\. Use Resend Secure Onboarding Link on this Easer\./);
+});
+
+await check('copy: the apply success screen and the ID page say the same needs line as the emails, with no green', () => {
+  const apply = read('assembler/apply.html');
+  const verify = read('assembler/verify-identity.html');
+  assert.ok(apply.includes(`<p id="success-needs" class="success-needs">${identityNeedsLine()}</p>`), 'apply success: the needs line, word for word');
+  assert.ok(verify.includes(`<p class="hero-copy" id="hero-copy">${identityNeedsLine()}</p>`), 'ID page: the needs line, word for word');
+  const successStart = apply.indexOf('function showApplicationSuccess');
+  const success = apply.slice(successStart, apply.indexOf('\n  }\n', successStart));
+  assert.doesNotMatch(success, /Stripe|time-limited|secure identity/i);
+  assert.match(success, /result\.feeWaived\s*\?\s*'Thank you for applying\.'/, 'no fee sentence when the fee was waived');
+  assert.match(success, /We received your ' \+/, 'the receipt line when a fee was paid');
+  assert.match(apply, /\.alert-success \{ background: #e8f7fe; border: 1px solid #b2ebf2; color: #002b3a; \}/);
+  assert.doesNotMatch(apply, /verification-complete|verify-card/, 'the unreachable "verification submitted" screen is gone');
+  assert.doesNotMatch(apply, /time-limited/);
+  assert.deepEqual(greenHexes(verify), []);
+  assert.doesNotMatch(verify, /--teal|text-transform:\s*uppercase/, 'brand tokens are named sky; the eyebrow is sentence case');
+});
+
+// ── 2. A fresh, working link in every reminder ─────────────────────────────
+await check('reminders: the link in each reminder is the applicant\'s current link with a fresh expiry, and it survives', async () => {
+  const expired = applicant({ identity_resume_token_expires_at: new Date(Date.now() - 6 * HOUR).toISOString() });
+  const sb = fakeSupabase({ profiles: [expired] });
+  const sent = [];
+  const deps = {
+    sendEmail: async (message) => { sent.push(message); return { ok: true }; },
+    sendSms: async (message) => { sent.push(message); return { ok: true }; },
+  };
+  const first = await sendIdentityReminder(sb, { profile: expired, stage: 'not_started', session: null, next: { number: 1, isLast: false } }, deps);
+  assert.equal(first.ok, true);
+  const row = sb.db.profiles[0];
+  assert.equal(row.identity_resume_token, TOKEN_A, 'the token value is kept, so every earlier email still works');
+  assert.ok(Date.parse(row.identity_resume_token_expires_at) > Date.now() + 70 * HOUR, 'the expiry moved forward');
+  assert.ok(sent[0].html.includes(URL_A), 'the email carries the current link');
+  assert.ok(sent[1].body.includes(URL_A), 'the text carries the current link');
+  assert.ok(visibleText(sent[0].html).includes(identityLinkExpiryLine(row.identity_resume_token_expires_at)), 'the email states the new expiry');
+  // A second reminder keeps the same link: the first email's button still opens.
+  const second = await sendIdentityReminder(sb, { profile: { ...row }, stage: 'started_not_finished', session: null, next: { number: 2, isLast: false } }, deps);
+  assert.equal(second.ok, true);
+  assert.equal(sb.db.profiles[0].identity_resume_token, TOKEN_A);
+  assert.ok(sent[2].html.includes(URL_A));
+});
+
+await check('reminders: an applicant with no link gets a new one in the reminder', async () => {
+  const none = applicant({ identity_resume_token: null, identity_resume_token_expires_at: null });
+  const sb = fakeSupabase({ profiles: [none] });
+  const sent = [];
+  await sendIdentityReminder(sb, { profile: none, stage: 'not_started', session: null, next: { number: 1, isLast: false } }, {
+    sendEmail: async (m) => { sent.push(m); return { ok: true }; }, sendSms: async () => ({ ok: false, skipped: 'no_consent' }),
+  });
+  const token = sb.db.profiles[0].identity_resume_token;
+  assert.match(token, /^[0-9a-f]{96}$/);
+  assert.ok(sent[0].html.includes(buildIdentityResumeUrl(token)));
+});
+
+await check('reminders: a reminder that was already sent is not counted again, and a failed one is not counted', async () => {
+  const sb = fakeSupabase({ profiles: [applicant()] });
+  const repeat = await sendIdentityReminder(sb, { profile: applicant(), stage: 'not_started', session: null, next: { number: 1, isLast: false } }, {
+    sendEmail: async () => ({ ok: true, suppressed: true, reason: 'already_sent' }), sendSms: async () => ({ ok: true, suppressed: true, reason: 'already_sent' }),
+  });
+  assert.equal(repeat.suppressed, true);
+  const failed = await sendIdentityReminder(sb, { profile: applicant(), stage: 'not_started', session: null, next: { number: 1, isLast: false } }, {
+    sendEmail: async () => ({ ok: false, error: 'provider down' }), sendSms: async () => ({ ok: false, error: 'carrier down' }),
+  });
+  assert.equal(failed.ok, false);
+  const cron = read('api/cron/identity-followup.js');
+  assert.match(cron, /governedSend\(/, 'reminders go through the send governor');
+  assert.match(cron, /if \(outcome\.ok && !outcome\.suppressed\) \{\s*result\.reminded \+= 1;/, 'only a delivered reminder counts');
+});
+
+// ── 3. A dead link offers a new one, on the page ───────────────────────────
+await check('page: the ID page opens a working link, states its expiry, and keeps it after the button is pressed', async () => {
+  const h = harness();
+  const got = await h.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(got.statusCode, 200);
+  assert.equal(got.body.identityStage, 'not_started');
+  assert.equal(got.body.canStart, true);
+  assert.equal(got.body.needsLine, identityNeedsLine());
+  assert.match(got.body.linkExpiryLine, /^This link works until \w+day, \w{3} \d{1,2} at \d{1,2}:\d{2} [AP]M Central\.$/);
+  const first = await h.call({ method: 'POST', body: { token: TOKEN_A } });
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.body.verificationUrl, 'https://verify.example.test/start');
+  assert.equal(h.sb.db.profiles[0].identity_resume_token, TOKEN_A, 'pressing the button does not kill the link');
+  const again = await h.call({ method: 'POST', body: { token: TOKEN_A } });
+  assert.equal(again.statusCode, 200, 'the same email button works a second time');
+  assert.equal(h.sessions.length, 2);
+});
+
+await check('page: a replaced or unknown link offers "Email me a new link"; the reason is the server\'s sentence', async () => {
+  const h = harness();
+  const res = await h.call({ method: 'GET', query: { token: TOKEN_B } });
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.body.code, 'LINK_NOT_ACTIVE');
+  assert.equal(res.body.error, M.linkNotActive);
+  const page = read('assembler/verify-identity.html');
+  assert.match(page, /data\.code === 'LINK_NOT_ACTIVE' \|\| data\.code === 'LINK_EXPIRED' \|\| data\.code === 'LINK_MISSING'\) \{\s*showLinkRequest\('Get a new link', data\.error\)/);
+  assert.match(page, /body: JSON\.stringify\(\{ requestLink: true, email: email \}\)/);
+  assert.match(page, /<button id="request-btn" class="btn btn-primary" type="submit">Email me a new link<\/button>/);
+  assert.doesNotMatch(page, /verification'\) === 'complete'/, 'the page never decides from the URL that a check was submitted');
+});
+
+await check('page: an expired link emails a new one; if that email fails, the old link is put back and the page offers the form', async () => {
+  const expiredAt = new Date(Date.now() - HOUR).toISOString();
+  const h = harness({ profiles: [applicant({ identity_resume_token_expires_at: expiredAt })] });
+  const res = await h.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(res.statusCode, 410);
+  assert.equal(res.body.code, 'LINK_EXPIRED_RESENT');
+  assert.equal(res.body.error, M.linkExpiredResent);
+  const fresh = h.sb.db.profiles[0].identity_resume_token;
+  assert.notEqual(fresh, TOKEN_A);
+  assert.ok(h.emails[0].html.includes(buildIdentityResumeUrl(fresh)));
+  assert.equal(h.emails[0].subject, 'Your new link to verify your ID');
+
+  const down = harness({ profiles: [applicant({ identity_resume_token_expires_at: expiredAt })], emailOk: false });
+  const failed = await down.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(failed.statusCode, 410);
+  assert.equal(failed.body.code, 'LINK_EXPIRED');
+  assert.equal(failed.body.error, M.linkExpired);
+  assert.match(M.linkExpired, /Enter your email and we'll send a new one\./);
+  assert.equal(down.sb.db.profiles[0].identity_resume_token, TOKEN_A, 'the old value is restored so trying again lands here again');
+});
+
+await check('self-serve: "Email me a new link" sends the current link to an open applicant, with one answer for every email', async () => {
+  const expiredAt = new Date(Date.now() - 30 * HOUR).toISOString();
+  const h = harness({ profiles: [applicant({ identity_resume_token_expires_at: expiredAt })] });
+  const known = await h.call({ method: 'POST', body: { requestLink: true, email: 'Pat@Example.test ' } });
+  const unknown = await h.call({ method: 'POST', body: { requestLink: true, email: 'nobody@example.test' } });
+  assert.equal(known.statusCode, 200);
+  assert.deepEqual(known.body, unknown.body, 'the answer never says whether that email applied');
+  assert.equal(known.body.message, M.requestLinkSent);
+  assert.equal(h.emails.length, 1, 'only the applicant on file is emailed');
+  assert.equal(h.emails[0].to, 'pat@example.test');
+  assert.ok(h.emails[0].html.includes(URL_A), 'the link they already have, working again');
+  assert.equal(h.sb.db.profiles[0].identity_resume_token, TOKEN_A);
+  assert.ok(Date.parse(h.sb.db.profiles[0].identity_resume_token_expires_at) > Date.now() + 70 * HOUR);
+});
+
+await check('self-serve: verified, closed, duplicate or rate-limited addresses get the same answer and no link', async () => {
+  const verified = harness({ profiles: [applicant({ identity_verified: true, id_verification_status: 'verified' })] });
+  await verified.call({ method: 'POST', body: { requestLink: true, email: 'pat@example.test' } });
+  assert.equal(verified.emails.length, 1);
+  assert.equal(verified.emails[0].subject, 'Your ID is verified', 'a verified applicant is told so, not sent a link');
+
+  for (const over of [{ status: 'rejected' }, { application_status: 'approved', status: 'active' }, { account_closure_status: 'requested' }]) {
+    const closed = harness({ profiles: [applicant(over)] });
+    const res = await closed.call({ method: 'POST', body: { requestLink: true, email: 'pat@example.test' } });
+    assert.equal(res.body.message, M.requestLinkSent);
+    assert.equal(closed.emails.length, 0, `no link for ${JSON.stringify(over)}`);
+  }
+  const twins = harness({ profiles: [applicant(), applicant({ id: 'p2', identity_resume_token: TOKEN_B })] });
+  await twins.call({ method: 'POST', body: { requestLink: true, email: 'pat@example.test' } });
+  assert.equal(twins.emails.length, 0, 'two accounts on one email: nothing is sent');
+
+  const perEmail = harness({ limits: { identity_link_email: false } });
+  const limited = await perEmail.call({ method: 'POST', body: { requestLink: true, email: 'pat@example.test' } });
+  assert.equal(limited.statusCode, 200);
+  assert.equal(limited.body.message, M.requestLinkSent);
+  assert.equal(perEmail.emails.length, 0, 'past the per-email limit nothing more is sent');
+
+  const perIp = harness({ ipLimited: true });
+  const refused = await perIp.call({ method: 'POST', body: { requestLink: true, email: 'pat@example.test' } });
+  assert.equal(refused.statusCode, 429);
+  assert.equal(perIp.emails.length, 0);
+  assert.equal(perIp.sb.calls.filter(c => c.table === 'profiles').length, 0, 'a limited request looks nothing up');
+
+  const bad = await harness().call({ method: 'POST', body: { requestLink: true, email: 'not-an-email' } });
+  assert.equal(bad.statusCode, 400);
+  assert.equal(bad.body.error, M.requestLinkEmail);
+
+  const limits = read('api/_ratelimit.js');
+  assert.match(limits, /identity_link_ip: \{ count: 10, seconds: 3600, keyedBy: 'ip'/);
+  assert.match(limits, /identity_link_email: \{ count: 3, seconds: 3600, keyedBy: 'email'/);
+});
+
+// ── 4. Restartable sessions; a check under review is never replaced ─────────
+function fakeStripe(current) {
+  const log = { retrieved: [], canceled: [], created: 0 };
+  return {
+    log,
+    identity: { verificationSessions: {
+      retrieve: async (id) => {
+        log.retrieved.push(id);
+        if (current === 'missing') { const e = new Error('No such session'); e.code = 'resource_missing'; throw e; }
+        return { id, ...current };
+      },
+      cancel: async (id) => { log.canceled.push(id); return { id, status: 'canceled' }; },
+      create: async () => { log.created += 1; return { id: `vs_new${log.created}`, url: `https://verify.example.test/vs_new${log.created}` }; },
+    } },
+  };
+}
+
+await check('sessions: a check that was abandoned, canceled or failed can be started again from the same link', async () => {
+  for (const [label, current, cancels] of [
+    ['abandoned', { status: 'requires_input', last_error: { code: 'abandoned' } }, true],
+    ['failed', { status: 'requires_input', last_error: { code: 'document_expired' } }, true],
+    ['canceled', { status: 'canceled' }, false],
+    ['unknown to the provider', 'missing', false],
+  ]) {
+    const sb = fakeSupabase({ profiles: [applicant({ stripe_identity_session_id: 'vs_old' })] });
+    const stripe = fakeStripe(current);
+    const started = await createIdentityVerificationSession(sb, { profileId: 'p1', resumeToken: TOKEN_A, stripeClient: stripe });
+    assert.equal(stripe.log.created, 1, `${label}: a new check starts`);
+    assert.equal(started.verificationUrl, 'https://verify.example.test/vs_new1');
+    assert.deepEqual(stripe.log.canceled, cancels ? ['vs_old'] : [], `${label}: only a session waiting on the applicant is canceled`);
+    assert.equal(sb.db.profiles[0].stripe_identity_session_id, 'vs_new1');
+  }
+});
+
+await check('sessions: a check being reviewed, passed or held for the owner is never replaced', async () => {
+  for (const [label, profileOver, current] of [
+    ['processing', {}, { status: 'processing' }],
+    ['passed, webhook on its way', {}, { status: 'verified' }],
+    ['held for the owner', { id_verification_status: 'failed' }, { status: 'verified' }],
+  ]) {
+    const sb = fakeSupabase({ profiles: [applicant({ stripe_identity_session_id: 'vs_keep', ...profileOver })] });
+    const stripe = fakeStripe(current);
+    await assert.rejects(
+      createIdentityVerificationSession(sb, { profileId: 'p1', resumeToken: TOKEN_A, stripeClient: stripe }),
+      (error) => error.code === IDENTITY_IN_REVIEW_CODE,
+      label,
+    );
+    assert.equal(stripe.log.created, 0, `${label}: nothing new is created`);
+    assert.equal(sb.db.profiles[0].stripe_identity_session_id, 'vs_keep', `${label}: the profile still points at the check`);
+    assert.equal(sb.db.profiles[0].id_verification_status, profileOver.id_verification_status || 'pending', `${label}: the hold is not wiped`);
+  }
+  const inReview = new Error('in review'); inReview.code = IDENTITY_IN_REVIEW_CODE;
+  const h = harness({ session: inReview });
+  const res = await h.call({ method: 'POST', body: { token: TOKEN_A } });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.error, M.inReview, 'the page and the app show the server\'s sentence');
+  const down = harness({ session: new Error('Stripe is not configured') });
+  const failed = await down.call({ method: 'POST', body: { token: TOKEN_A } });
+  assert.equal(failed.statusCode, 503);
+  assert.equal(failed.body.error, M.cannotOpen);
+  assert.ok(down.sb.db.operational_events.some(e => e.stage === 'identity_session_start'), 'the owner sees the failure in Live Ops');
+});
+
+await check('refresh: the button press refuses a replaced or expired link and never revives it', async () => {
+  const sb = fakeSupabase({ profiles: [applicant({ identity_resume_token_expires_at: new Date(Date.now() - HOUR).toISOString() })] });
+  await assert.rejects(refreshIdentityResumeToken(sb, sb.db.profiles[0], { expectedToken: TOKEN_A, requireUnexpired: true }), /already used or expired/);
+  await assert.rejects(refreshIdentityResumeToken(sb, sb.db.profiles[0], { expectedToken: TOKEN_B }), /already used or expired/);
+  assert.ok(Date.parse(sb.db.profiles[0].identity_resume_token_expires_at) < Date.now(), 'nothing was extended');
+});
+
+await check('page: a held check says what the hold email asked for, and the return page never blames a finished check', async () => {
+  // Held on a name mismatch: Stripe passed the ID, the name on it is another.
+  const heldStripe = { identity: { verificationSessions: {
+    retrieve: async (id, opts) => ({
+      id, status: 'verified', created: Math.floor(Date.now() / 1000) - 3600,
+      ...(opts?.expand?.includes('verified_outputs') ? { verified_outputs: { first_name: 'Robin', last_name: 'Smith', dob: { year: 1990, month: 1, day: 1 } } } : {}),
+    }),
+  } } };
+  const held = harness({ profiles: [applicant({ stripe_identity_session_id: 'vs_held', id_verification_status: 'failed' })], stripe: heldStripe });
+  const got = await held.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(got.statusCode, 200);
+  assert.equal(got.body.identityStage, 'held_for_review');
+  assert.equal(got.body.canStart, false, 'no new check may replace a held one');
+  assert.deepEqual(got.body.hold, identityHoldPageCopy('name_mismatch'));
+  assert.deepEqual(got.body.hold, { title: 'We need your full legal name', copy: 'Reply to our email with your full legal name as it appears on your ID.' });
+  assert.doesNotMatch(JSON.stringify(got.body), /Robin|Smith|1990/, 'what Stripe read off the ID never leaves the server');
+  const page = read('assembler/verify-identity.html');
+  assert.match(page, /showInReview\('', stage === 'held_for_review' \? data\.hold : null\)/, 'the page renders the server\'s hold words');
+
+  // A link cleared because the check passed cannot be told from a replaced one:
+  // on the page the check returns to, the sentence covers both.
+  const gone = await harness().call({ method: 'GET', query: { token: TOKEN_B, verification: 'complete' } });
+  assert.equal(gone.statusCode, 404);
+  assert.equal(gone.body.error, M.linkNotActiveAfterCheck);
+  assert.match(M.linkNotActiveAfterCheck, /If you just finished the ID check, we'll email you\./);
+
+  // The owner marked the ID verified (the link is kept) and it later expired:
+  // nothing is left to do, so no new link is issued or emailed.
+  const done = harness({ profiles: [applicant({ identity_verified: true, id_verification_status: 'verified', identity_resume_token_expires_at: new Date(Date.now() - HOUR).toISOString() })] });
+  const shown = await done.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(shown.statusCode, 200);
+  assert.equal(shown.body.identityVerified, true);
+  assert.equal(shown.body.linkExpiryLine, '', 'no expiry is stated for a link that no longer works');
+  assert.equal(done.emails.length, 0);
+  const cleared = await done.call({ method: 'POST', body: { token: TOKEN_A } });
+  assert.equal(cleared.body.alreadyVerified, true);
+  assert.equal(done.sb.db.profiles[0].identity_resume_token, null, 'the finished link is cleared');
+
+  // Verified, but the agreement on file is not the current one: the self-serve
+  // link is the agreement link, in the agreement's words.
+  const agreement = harness({ profiles: [applicant({ identity_verified: true, id_verification_status: 'verified', contractor_agreement_version: '2026-01-01' })] });
+  await agreement.call({ method: 'POST', body: { requestLink: true, email: 'pat@example.test' } });
+  assert.equal(agreement.emails.length, 1);
+  assert.equal(agreement.emails[0].subject, 'Your link to sign the contractor agreement');
+  assert.match(visibleText(agreement.emails[0].html), /Here is your link to sign the contractor agreement\./);
+  assert.ok(agreement.emails[0].html.includes(URL_A));
+});
+
+await check('apply: the success answer says until when the emailed link works, and never carries the link', () => {
+  const apply = read('api/assembler/apply.js');
+  assert.match(apply, /idLinkExpiryLine: applicantDelivered \? identityLinkExpiryLine\(identityLink\.expiresAt\) : ''/);
+  const builder = apply.slice(apply.indexOf('function applicationSuccessResponse'), apply.indexOf('async function cleanupFreshApplicant'));
+  assert.doesNotMatch(builder, /verificationResumeUrl|verificationUrl|identity_resume_token\b/);
+  assert.match(read('assembler/apply.html'), /result\.idLinkExpiryLine \? ' ' \+ result\.idLinkExpiryLine\.replace\(\/\^This link works\/, 'It works'\)/);
+});
+
+await check('live ops: an ID held for the owner more than a day is an alert; a check that did not pass is not', async () => {
+  const day = 24 * HOUR;
+  const profiles = [
+    applicant({ id: 'held-old', full_name: 'Bill Gray', id_verification_status: 'failed', stripe_identity_session_id: 'vs_old' }),
+    applicant({ id: 'held-new', full_name: 'New Hold', id_verification_status: 'failed', stripe_identity_session_id: 'vs_new' }),
+    applicant({ id: 'retry', full_name: 'Try Again', id_verification_status: 'failed', stripe_identity_session_id: 'vs_retry' }),
+    applicant({ id: 'closed', full_name: 'Closed Out', id_verification_status: 'failed', stripe_identity_session_id: 'vs_x', status: 'rejected' }),
+  ];
+  const sessions = {
+    vs_old: { status: 'verified', created: Math.floor((Date.now() - 29 * day) / 1000) },
+    vs_new: { status: 'verified', created: Math.floor((Date.now() - 2 * HOUR) / 1000) },
+    vs_retry: { status: 'requires_input', last_error: { code: 'document_expired' }, created: Math.floor((Date.now() - 5 * day) / 1000) },
+    vs_x: { status: 'verified', created: Math.floor((Date.now() - 9 * day) / 1000) },
+  };
+  const stripe = { identity: { verificationSessions: { retrieve: async (id) => ({ id, ...sessions[id] }) } } };
+  const sb = fakeSupabase({ profiles });
+  const result = await loadHeldIdentityAlerts(sb, { stripe, nowMs: Date.now() });
+  assert.equal(result.ok, true);
+  assert.equal(result.alerts.length, 1);
+  assert.equal(result.alerts[0].type, 'identity_held');
+  assert.match(result.alerts[0].message, /^Bill Gray: the ID check passed but is held for you since \w{3} \d{1,2}, because the ID does not establish the account holder\. Correct the account name to the legal name and use Mark ID Verified, or reject\./);
+  const blind = await loadHeldIdentityAlerts(fakeSupabase({ profiles }), { stripe: null });
+  assert.equal(blind.ok, false, 'a check that cannot be read is said, never shown as no alert');
+  const liveOps = read('api/owner/live-ops.js');
+  assert.match(liveOps, /loadHeldIdentityAlerts\(sb, \{ stripe: identityStripe, nowMs: now\.getTime\(\) \}\)/);
+  assert.match(liveOps, /if \(!heldIdentity\.ok\) alerts\.push\(\{\s*type: 'live_ops_partial_data'/);
+});
+
+// ── 5. The owner sees where each applicant stands, from one list ───────────
+await check('owner: the Waiting on ID count is the length of the server\'s list, and the badge is the server\'s words', () => {
+  const list = read('api/assembler/list.js');
+  assert.match(list, /identityStep: identitySteps\.get\(profile\.id\) \|\| null/);
+  assert.match(list, /idStepWaiting: working\.filter\(a => a\.identityStep\)\.map\(a => a\.id\)/);
+  const owner = read('owner/index.html');
+  assert.match(owner, /<button class="tab" data-tier="idstep">Waiting on ID<\/button>/);
+  assert.match(owner, /asmIdStepWaiting = Array\.isArray\(stats\.idStepWaiting\) \? stats\.idStepWaiting : \[\];/);
+  assert.match(owner, /var n = c\.key === 'idstep' \? asmIdStepRows\(\)\.length/);
+  assert.match(owner, /else if \(f === 'idstep'\) filtered = asmIdStepRows\(\);/);
+  assert.match(owner, /: s === 'idstep' \? asmIdStepRows\(\)\.length/);
+  const badge = owner.slice(owner.indexOf('function verificationBadge(a)'), owner.indexOf('function verificationBadge(a)') + 400);
+  assert.match(badge, /esc\(step\.label \|\| 'Not reported'\)/, 'the label is rendered, not derived');
+});
+
+console.log(`applicant ID step: ${passed} checks passed`);

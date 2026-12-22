@@ -4,6 +4,7 @@ import { getSupabase } from '../_supabase.js';
 import { normalizePersonName } from '../_person-name.js';
 import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { buildIdentityResumeUrl, ensureIdentityResumeToken } from '../_assembler-onboarding.js';
+import { IDENTITY_BUTTON_LABEL, identityNeedsLine } from '../_identity-copy.js';
 import { normalizeUsPhone } from '../_phone.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
@@ -122,7 +123,7 @@ export default async function handler(req, res) {
   try {
     easerEmailResult = await sendEmail({
       to: cleanEmail,
-      subject: 'Welcome to AssembleAtEase — Complete Your Setup',
+      subject: 'Welcome to AssembleAtEase: finish your setup',
       replyTo: ownerEmail(),
       html: `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">
 <div style="max-width:600px;margin:0 auto;padding:24px 16px">
@@ -132,24 +133,24 @@ export default async function handler(req, res) {
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:32px 24px 24px">
     <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#1a1a1a">Welcome aboard, ${esc(firstName)}!</p>
-    <p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.7">You've been added to the AssembleAtEase Easer team. Complete the steps below so we can finish your onboarding review.</p>
+    <p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.7">You've been added to the AssembleAtEase Easer team. Complete the two steps below.</p>
 
-    <p style="margin:0 0 8px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">Step 1 — Set your password</p>
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(passwordSetUrl)}" style="display:inline-block;padding:12px 28px;color:#fff;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">Set My Password →</a></td></tr></table>
+    <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#1a1a1a">Step 1: Set your password</p>
+    <table cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(passwordSetUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">Set my password</a></td></tr></table>
 
-    <p style="margin:0 0 8px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">Step 2 — Review your agreement and verify your identity</p>
-    <p style="margin:0 0 12px;font-size:13px;color:#52525b;line-height:1.6">Use the time-limited secure AssembleAtEase link below to confirm your onboarding agreement and complete Stripe identity verification. If it expires or Stripe requires another attempt, use the newest link sent to you.</p>
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:#1a1a1a;border-radius:8px"><a href="${esc(verificationResumeUrl)}" style="display:inline-block;padding:12px 28px;color:#fff;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">Continue Onboarding →</a></td></tr></table>
+    <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#1a1a1a">Step 2: Sign the agreement and verify your ID</p>
+    <p style="margin:0 0 12px;font-size:13px;color:#52525b;line-height:1.6">${esc(identityNeedsLine())}</p>
+    <table cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(verificationResumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">${esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
 
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px"><tr><td style="padding:16px 18px">
-      <p style="margin:0 0 4px;font-size:11px;font-weight:600;text-transform:uppercase;color:#71717a">What happens next</p>
+      <p style="margin:0 0 4px;font-size:14px;font-weight:700;color:#1a1a1a">What happens next</p>
       <ol style="margin:8px 0 0;padding-left:16px;font-size:13px;color:#52525b;line-height:1.8">
-        <li>Set your password and complete your identity verification.</li>
-        <li>Our team reviews your profile after verification is submitted.</li>
+        <li>Set your password, sign the agreement and verify your ID.</li>
+        <li>We review your profile once your ID is verified.</li>
         <li>Once approved, you can go online and receive eligible job assignments near ${esc(city.trim())}, Texas.</li>
       </ol>
     </td></tr></table>
-    <p style="margin:20px 0 0;font-size:13px;color:#52525b">Questions? Email <a href="mailto:service@assembleatease.com" style="color:#00BFFF;text-decoration:none">service@assembleatease.com</a></p>
+    <p style="margin:20px 0 0;font-size:13px;color:#52525b">Questions? Reply to this email or write to <a href="mailto:service@assembleatease.com" style="color:#0077a8;text-decoration:none">service@assembleatease.com</a>.</p>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:16px 24px;text-align:center;font-size:11px;color:#a1a1aa">AssembleAtEase &bull; Texas Professional Network</td></tr></table>
 </div></body></html>`,

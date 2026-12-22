@@ -8,7 +8,7 @@ import { test, expect, devices } from '@playwright/test';
 const { defaultBrowserType, ...iphone } = devices['iPhone 13'];
 test.use(iphone);
 
-async function openApply(page, posts) {
+async function openApply(page, posts, answer = { ok: true, feeWaived: true }) {
   await page.route(/^(?!http:\/\/127\.0\.0\.1)/, (route) => route.abort());
   await page.route('**/api/assembler/application-fee-status**', (route) => route.fulfill({
     status: 200, contentType: 'application/json',
@@ -16,7 +16,7 @@ async function openApply(page, posts) {
   }));
   await page.route('**/api/assembler/apply', async (route) => {
     posts.push(route.request().postDataJSON());
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, feeWaived: true }) });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
   });
   await page.route('**/api/**', (route) => route.fallback());
   await page.goto('/assembler/apply.html');
@@ -47,6 +47,25 @@ test('On a phone, the form starts near the top and the steps are not boxed', asy
   expect(radio).toBe('flex');
 });
 
+async function fillAndSubmit(page) {
+  await page.fill('#full-name', 'Test Applicant');
+  await page.fill('#email', 'applicant@example.test');
+  await page.fill('#phone', '5125550123');
+  await page.fill('#years', '4');
+  await page.fill('#city', 'Austin');
+  await page.selectOption('#state', 'TX');
+  await page.fill('#zip', '78745');
+  await page.locator('input[type="checkbox"][value="Furniture Assembly"]').check({ force: true });
+  await page.locator('input[name="transport"][value="yes"]').check({ force: true });
+  await page.locator('input[name="competing"][value="no"]').check({ force: true });
+  await page.locator('#contractor-agree').check();
+  await page.locator('#conduct').check();
+  await page.locator('#submit-btn').click();
+  await expect(page.locator('#success-state')).toBeVisible();
+}
+
+const NEEDS = "You need your driver's license, state ID or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.";
+
 test('An applicant can fill in and submit the whole application', async ({ page }) => {
   const posts = [];
   await openApply(page, posts);
@@ -67,7 +86,11 @@ test('An applicant can fill in and submit the whole application', async ({ page 
   await page.locator('#submit-btn').click();
 
   await expect(page.locator('#success-state')).toBeVisible();
-  await expect(page.locator('#success-msg')).toContainText('submitted with no application fee');
+  // The next step, what it takes, and no fee sentence when no fee was charged.
+  await expect(page.locator('#success-msg')).toHaveText('Thank you for applying.');
+  await expect(page.locator('#success-next')).toHaveText('We emailed you a link to verify your ID.');
+  await expect(page.locator('#success-needs')).toHaveText(NEEDS);
+  await expect(page.locator('#success-state')).not.toContainText(/fee|Stripe|time-limited/i);
   expect(posts).toHaveLength(1);
   const body = posts[0];
   expect(body).toMatchObject({
@@ -92,4 +115,33 @@ test('Submitting without the agreements is refused before anything is sent', asy
   await page.locator('#submit-btn').click();
   await expect(page.locator('#contractor-error')).not.toBeEmpty();
   expect(posts).toHaveLength(0);
+});
+
+test('After a paid application the receipt line shows, and an ID link that did not send is said plainly', async ({ page }) => {
+  await openApply(page, [], {
+    ok: true, feeWaived: false, applicationFee: { amountDisplay: '$30.00' },
+    warning: 'We could not email your ID link just now. We will send it again.',
+  });
+  await fillAndSubmit(page);
+  await expect(page.locator('#success-msg')).toHaveText('Thank you for applying. We received your $30.00 application fee.');
+  await expect(page.locator('#success-next')).toHaveText('We could not email your ID link just now. We will send it again.');
+  await expect(page.locator('#success-state')).not.toContainText(/Stripe|time-limited/i);
+});
+
+test('When the ID link email went, the screen says until when the link works', async ({ page }) => {
+  await openApply(page, [], { ok: true, feeWaived: true, idLinkExpiryLine: 'This link works until Thursday, Dec 24 at 5:17 AM Central.' });
+  await fillAndSubmit(page);
+  await expect(page.locator('#success-next')).toHaveText('We emailed you a link to verify your ID. It works until Thursday, Dec 24 at 5:17 AM Central.');
+});
+
+test('The application page uses the sky-blue brand for its notices, not green', async ({ page }) => {
+  await openApply(page, []);
+  const colors = await page.evaluate(() => {
+    const el = document.createElement('div');
+    el.className = 'alert alert-success';
+    document.body.appendChild(el);
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, text: cs.color };
+  });
+  expect(colors).toEqual({ bg: 'rgb(232, 247, 254)', text: 'rgb(0, 43, 58)' });
 });

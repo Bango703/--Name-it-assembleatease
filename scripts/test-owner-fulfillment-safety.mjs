@@ -87,6 +87,9 @@ function harness(source, booking, options = {}) {
     REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject,
     // Instant payout refusals (api/_instant-payout.js): none here.
     loadInstantPayoutAlerts: async () => ({ ok: true, alerts: [], error: null }),
+    // Held applicant IDs (api/_identity-followup.js, scripts/test-applicant-id-step.mjs): none here.
+    loadHeldIdentityAlerts: async () => ({ ok: true, alerts: [] }),
+    Stripe: class { constructor() { throw new Error('Stripe is not read in this fixture'); } },
     getEaserReadiness: async () => { throw new Error('No Easer profiles expected in fixture'); },
     // The real lead queue, reading the same fixture database.
     buildLeadQueue: (sb, opts = {}) => leadQueue.buildLeadQueue(sb, { ...opts, env: {} }),

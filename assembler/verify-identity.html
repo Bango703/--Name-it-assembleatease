@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <script src="/assets/js/sentry-init.js"></script>
   <script src="https://js.sentry-cdn.com/d5e773248c17d9f13dcf8b0a5f5dd73f.min.js" crossorigin="anonymous"></script>
-  <title>Verify Identity | AssembleAtEase</title>
+  <title>Verify your ID | AssembleAtEase</title>
   <meta name="robots" content="noindex, nofollow" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="apple-itunes-app" content="app-id=6820654960">
-  <meta name="description" content="Complete identity verification so your AssembleAtEase Easer account can be reviewed for job readiness." />
+  <meta name="description" content="Verify your ID to finish your AssembleAtEase Easer application." />
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="/images/favicon.svg" />
   <link rel="apple-touch-icon" href="/images/apple-touch-icon.png" />
@@ -26,13 +26,14 @@
       --ink: #07121f;
       --muted: #5d7287;
       --border: #d7e5ec;
-      --teal: #00bfff;
-      --teal-dark: #0099cc;
+      --sky: #00bfff;
+      --sky-dark: #0099cc;
+      --sky-text: #0077a8;
       --navy: #002130;
       --soft: #eef7fb;
-      --success-bg: #ecfdf5;
-      --success-border: #bbf7d0;
-      --success-text: #166534;
+      --info-bg: #e8f7fe;
+      --info-border: #b2ebf2;
+      --info-text: #002b3a;
       --warn-bg: #fff7ed;
       --warn-border: #fed7aa;
       --warn-text: #9a3412;
@@ -76,10 +77,8 @@
       align-items: center;
       gap: 0.45rem;
       margin-bottom: 0.75rem;
-      font-size: 0.72rem;
-      font-weight: 800;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
+      font-size: 0.85rem;
+      font-weight: 700;
       color: #b9edfb;
     }
 
@@ -88,7 +87,7 @@
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: var(--teal);
+      background: var(--sky);
       box-shadow: 0 0 0 5px rgba(0, 191, 255, 0.14);
     }
 
@@ -102,9 +101,9 @@
     .hero-copy {
       margin: 0;
       max-width: 560px;
-      color: rgba(255, 255, 255, 0.82);
-      font-size: 0.98rem;
-      line-height: 1.75;
+      color: rgba(255, 255, 255, 0.86);
+      font-size: 1rem;
+      line-height: 1.7;
     }
 
     .card {
@@ -129,18 +128,19 @@
     }
 
     .stack { display: grid; gap: 1rem; }
+    [hidden] { display: none !important; }
 
     .alert {
       display: none;
       border-radius: 14px;
       padding: 0.9rem 1rem;
-      font-size: 0.88rem;
+      font-size: 0.92rem;
       line-height: 1.6;
       border: 1px solid transparent;
     }
 
     .alert.show { display: block; }
-    .alert.success { background: var(--success-bg); border-color: var(--success-border); color: var(--success-text); }
+    .alert.info { background: var(--info-bg); border-color: var(--info-border); color: var(--info-text); }
     .alert.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
     .alert.error { background: var(--error-bg); border-color: var(--error-border); color: var(--error-text); }
 
@@ -166,7 +166,7 @@
       height: 28px;
       border-radius: 50%;
       background: #dff6ff;
-      color: var(--teal-dark);
+      color: var(--sky-text);
       display: grid;
       place-items: center;
       font-size: 0.78rem;
@@ -175,18 +175,19 @@
 
     .step strong {
       display: block;
-      font-size: 0.88rem;
+      font-size: 0.9rem;
       margin-bottom: 0.18rem;
     }
 
     .step span {
       display: block;
       color: var(--muted);
-      font-size: 0.8rem;
+      font-size: 0.84rem;
       line-height: 1.55;
     }
 
-    .agreement-box {
+    .agreement-box,
+    .request-box {
       display: none;
       gap: 0.85rem;
       padding: 1rem;
@@ -195,30 +196,34 @@
       background: #f8fcfe;
     }
 
-    .agreement-box.show { display: grid; }
+    .agreement-box.show,
+    .request-box.show { display: grid; }
 
     label {
       display: block;
-      font-size: 0.8rem;
+      font-size: 0.84rem;
       font-weight: 700;
       margin-bottom: 0.35rem;
       color: #102132;
     }
 
-    input[type="text"] {
+    input[type="text"],
+    input[type="email"] {
       width: 100%;
       min-height: 46px;
       border-radius: 10px;
       border: 1.5px solid var(--border);
       padding: 0.75rem 0.9rem;
       font: inherit;
+      font-size: 1rem;
       color: var(--ink);
       background: #fff;
     }
 
-    input[type="text"]:focus {
+    input[type="text"]:focus,
+    input[type="email"]:focus {
       outline: none;
-      border-color: var(--teal);
+      border-color: var(--sky);
       box-shadow: 0 0 0 4px rgba(0, 191, 255, 0.12);
     }
 
@@ -237,17 +242,17 @@
       width: 18px;
       height: 18px;
       margin-top: 0.15rem;
-      accent-color: var(--teal);
+      accent-color: var(--sky);
     }
 
     .check span {
-      font-size: 0.84rem;
+      font-size: 0.86rem;
       color: #42556a;
       line-height: 1.65;
     }
 
     .check a {
-      color: var(--teal-dark);
+      color: var(--sky-text);
       font-weight: 800;
       text-decoration: none;
     }
@@ -267,7 +272,7 @@
       padding: 0.85rem 1.2rem;
       border-radius: 12px;
       font: inherit;
-      font-size: 0.94rem;
+      font-size: 0.98rem;
       font-weight: 800;
       cursor: pointer;
       text-decoration: none;
@@ -277,8 +282,8 @@
     }
 
     .btn-primary {
-      background: var(--teal);
-      color: #002130;
+      background: var(--sky);
+      color: #001f2b;
       box-shadow: 0 14px 28px rgba(0, 191, 255, 0.18);
     }
 
@@ -294,11 +299,20 @@
       box-shadow: none;
     }
 
+    .expiry {
+      margin: 0;
+      color: var(--info-text);
+      font-size: 0.86rem;
+      font-weight: 700;
+    }
+
     .meta {
       color: var(--muted);
       font-size: 0.8rem;
       line-height: 1.6;
     }
+
+    .meta a { color: var(--sky-text); }
 
     @media (max-width: 640px) {
       body { padding: 1rem; }
@@ -311,37 +325,40 @@
 <body>
   <main class="shell">
     <section class="hero">
-      <div class="eyebrow" id="hero-eyebrow">Easer Onboarding</div>
-      <h1 id="hero-title">Continue your identity verification</h1>
-      <p class="hero-copy" id="hero-copy">Use this secure AssembleAtEase page to start or reopen your identity verification. If you switch devices or the verification page expires, come back to this link and we will reopen it securely.</p>
+      <div class="eyebrow" id="hero-eyebrow">Easer application</div>
+      <h1 id="hero-title">Verify your ID</h1>
+      <p class="hero-copy" id="hero-copy">You need your driver's license, state ID or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.</p>
     </section>
 
     <section class="card stack">
-      <div id="page-alert" class="alert"></div>
+      <div id="page-alert" class="alert" role="status" aria-live="polite"></div>
 
       <div id="process-section">
-        <p class="section-title" id="process-title">What happens here</p>
-        <p class="section-copy" id="process-copy">We confirm every Easer's identity before approval. Complete your agreement if needed, finish secure identity verification, and then check your application status here.</p>
+        <p class="section-title" id="process-title">How it works</p>
         <div class="steps" id="process-steps">
-          <div class="step">
+          <div class="step" id="agreement-step" hidden>
             <div class="step-num">1</div>
-            <div><strong>Review your onboarding details</strong><span>If your contractor agreement is not already on file, we will ask you to confirm it here before the ID check.</span></div>
+            <div><strong>Sign the contractor agreement</strong><span>Type your full legal name and check both boxes below.</span></div>
           </div>
           <div class="step">
-            <div class="step-num">2</div>
-            <div><strong>Complete secure ID verification</strong><span>Our verification partner will ask for a government ID and a selfie and may compare facial identifiers to verify that the ID belongs to you. This usually takes about two minutes.</span></div>
+            <div class="step-num" data-step-num>1</div>
+            <div><strong>Take a photo of your ID</strong><span>Use your phone's camera when asked. A saved photo will not work.</span></div>
           </div>
           <div class="step">
-            <div class="step-num">3</div>
-            <div><strong>Check your application status</strong><span>After verification is submitted, we will email you when your application status changes.</span></div>
+            <div class="step-num" data-step-num>2</div>
+            <div><strong>Take a selfie</strong><span>Our identity verification partner may compare facial identifiers from your selfie and ID photo to confirm the ID belongs to you.</span></div>
+          </div>
+          <div class="step">
+            <div class="step-num" data-step-num>3</div>
+            <div><strong>We email you our decision</strong><span>We review your application and email you what happens next.</span></div>
           </div>
         </div>
       </div>
 
       <div id="agreement-box" class="agreement-box">
         <div>
-          <p class="section-title" id="agreement-title">Agreement confirmation required</p>
-          <p class="section-copy" id="agreement-copy">Before we can continue, we need your contractor agreement and code-of-conduct acceptance on file.</p>
+          <p class="section-title" id="agreement-title">Sign the contractor agreement</p>
+          <p class="section-copy" id="agreement-copy">Type your full legal name and check both boxes.</p>
         </div>
         <div>
           <label for="full-name">Full legal name</label>
@@ -357,39 +374,66 @@
         </label>
       </div>
 
-      <div class="cta-row">
-        <button id="continue-btn" class="btn btn-primary" type="button">Continue to secure verification</button>
+      <form id="request-box" class="request-box" novalidate>
+        <div>
+          <p class="section-title">Email me a new link</p>
+          <p class="section-copy">Enter the email you applied with.</p>
+        </div>
+        <div>
+          <label for="request-email">Email</label>
+          <input id="request-email" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com" />
+        </div>
+        <div class="cta-row">
+          <button id="request-btn" class="btn btn-primary" type="submit">Email me a new link</button>
+        </div>
+      </form>
+
+      <p class="expiry" id="link-expiry" hidden></p>
+
+      <div class="cta-row" id="cta-row">
+        <button id="continue-btn" class="btn btn-primary" type="button">Verify my ID</button>
         <a id="dashboard-link" href="/assembler/" class="btn btn-secondary" style="display:none">Return to Easer dashboard</a>
         <a href="mailto:service@assembleatease.com" class="btn btn-secondary">Contact support</a>
       </div>
 
       <p class="meta">This is identity verification, not a full criminal background check. Our identity verification partner controls the raw verification data under its privacy terms; AssembleAtEase generally receives the result and a reference number. Read our <a href="/privacy" target="_blank" rel="noopener">Privacy Notice</a>. For an alternative verification method or an identity-data request, contact <a href="mailto:service@assembleatease.com">service@assembleatease.com</a>.</p>
-      <p class="meta" id="helper-copy">If you are asked for more information later, use this same AssembleAtEase link again instead of waiting for a new email.</p>
+      <p class="meta" id="helper-copy">If you stop partway, open this link again to start over.</p>
     </section>
   </main>
 
   <script>
     (function () {
+      // This page renders where the ID check stands as the server reports it
+      // (GET /api/assembler/verification-link: identityStage, canStart,
+      // retryReason, linkExpiryLine). It never decides from the URL that a
+      // check was submitted, and every refusal shows the server's sentence.
       var params = new URLSearchParams(window.location.search);
       var token = (params.get('token') || '').trim();
-      var verificationComplete = params.get('verification') === 'complete';
       var authToken = null;
       var requiresAgreement = false;
       var establishedEaser = false;
+      var BUTTON_LABEL = 'Verify my ID';
+      var IN_REVIEW_TITLE = "We're checking your ID";
+      var IN_REVIEW_COPY = "We'll email you when it's done.";
 
       var alertEl = document.getElementById('page-alert');
       var heroEyebrow = document.getElementById('hero-eyebrow');
       var heroTitle = document.getElementById('hero-title');
       var heroCopy = document.getElementById('hero-copy');
+      var processSection = document.getElementById('process-section');
       var processTitle = document.getElementById('process-title');
-      var processCopy = document.getElementById('process-copy');
       var processSteps = document.getElementById('process-steps');
+      var agreementStep = document.getElementById('agreement-step');
       var helperCopy = document.getElementById('helper-copy');
       var agreementBox = document.getElementById('agreement-box');
       var agreementTitle = document.getElementById('agreement-title');
       var agreementCopy = document.getElementById('agreement-copy');
       var agreementLink = document.getElementById('agreement-link');
       var conductCopy = document.getElementById('conduct-copy');
+      var requestBox = document.getElementById('request-box');
+      var requestEmail = document.getElementById('request-email');
+      var requestBtn = document.getElementById('request-btn');
+      var linkExpiry = document.getElementById('link-expiry');
       var continueBtn = document.getElementById('continue-btn');
       var dashboardLink = document.getElementById('dashboard-link');
       var fullNameInput = document.getElementById('full-name');
@@ -410,19 +454,68 @@
         dashboardLink.style.display = 'inline-flex';
       }
 
+      function hideStart() {
+        continueBtn.style.display = 'none';
+        linkExpiry.hidden = true;
+      }
+
+      function setHero(title, copy) {
+        heroTitle.textContent = title;
+        if (copy) {
+          heroCopy.textContent = copy;
+          heroCopy.hidden = false;
+        } else {
+          heroCopy.hidden = true;
+        }
+      }
+
+      function numberSteps() {
+        var n = 0;
+        Array.prototype.forEach.call(processSteps.querySelectorAll('.step'), function (step) {
+          if (step.hidden) return;
+          n += 1;
+          var num = step.querySelector('.step-num');
+          if (num) num.textContent = String(n);
+        });
+      }
+
+      // A link that no longer works: the page itself asks for the email and
+      // the server sends a new link to the address on file.
+      function showLinkRequest(title, message) {
+        setHero(title || 'Get a new link', '');
+        processSection.hidden = true;
+        agreementBox.classList.remove('show');
+        hideStart();
+        helperCopy.hidden = true;
+        requestBox.classList.add('show');
+        if (message) showAlert('warn', message);
+      }
+
+      // The server's sentence, without repeating the title above it. A check
+      // held for the owner shows the server's words for the hold instead.
+      function showInReview(message, hold) {
+        var copy = message ? String(message).replace(/^We're checking your ID\.\s*/, '') : '';
+        if (hold && hold.title) setHero(hold.title, hold.copy || '');
+        else setHero(IN_REVIEW_TITLE, copy || IN_REVIEW_COPY);
+        processSection.hidden = true;
+        agreementBox.classList.remove('show');
+        hideStart();
+        helperCopy.hidden = true;
+      }
+
       function establishedProcessSteps(needsIdentity) {
         var identityStep = needsIdentity
-          ? '<div class="step"><div class="step-num">2</div><div><strong>Complete secure ID verification</strong><span>Our verification partner will confirm your identity. Your existing account status remains unchanged.</span></div></div>'
+          ? '<div class="step"><div class="step-num">2</div><div><strong>Verify your ID</strong><span>Take a photo of your ID and a selfie. Your account status stays the same.</span></div></div>'
           : '';
-        processSteps.innerHTML = '<div class="step"><div class="step-num">1</div><div><strong>Review the current agreement</strong><span>Acknowledge the latest contractor agreement and Code of Conduct for your existing Easer account.</span></div></div>'
+        processSteps.innerHTML = '<div class="step"><div class="step-num">1</div><div><strong>Review the current agreement</strong><span>Acknowledge the latest contractor agreement and Code of Conduct for your Easer account.</span></div></div>'
           + identityStep
-          + '<div class="step"><div class="step-num">' + (needsIdentity ? '3' : '2') + '</div><div><strong>Return to your dashboard</strong><span>Once the required step is saved, your Easer dashboard will show the updated readiness status.</span></div></div>';
+          + '<div class="step"><div class="step-num">' + (needsIdentity ? '3' : '2') + '</div><div><strong>Return to your dashboard</strong><span>Your Easer dashboard shows the updated status.</span></div></div>';
       }
 
       function resetContinueLabel() {
-        continueBtn.textContent = establishedEaser && requiresAgreement
-          ? 'Acknowledge updated agreement'
-          : 'Continue to secure verification';
+        if (establishedEaser && requiresAgreement) continueBtn.textContent = 'Acknowledge updated agreement';
+        else if (requiresAgreement && !continueBtn.dataset.verifyAfter) continueBtn.textContent = 'Sign and finish';
+        else continueBtn.textContent = BUTTON_LABEL;
       }
 
       async function getAuthToken() {
@@ -444,10 +537,9 @@
         } else {
           authToken = await getAuthToken();
           if (!authToken) {
-            heroTitle.textContent = 'Open your verification link';
-            heroCopy.textContent = 'Use the verification link from your email, or sign in to your Easer dashboard first and then reopen this page.';
-            continueBtn.disabled = true;
-            showAlert('warn', 'This page needs either your email verification link or an active Easer session.');
+            showLinkRequest('Open the link in your email', '');
+            heroCopy.textContent = 'Open the Verify my ID button in your latest email from us, or enter your email below and we will send a new link. Approved Easers: sign in first, then open this page again.';
+            heroCopy.hidden = false;
             return;
           }
           headers.Authorization = 'Bearer ' + authToken;
@@ -456,21 +548,41 @@
         var response = await fetch(url, { headers: headers });
         var data = await response.json().catch(function () { return {}; });
         if (!response.ok) {
+          if (data.code === 'LINK_NOT_ACTIVE' || data.code === 'LINK_EXPIRED' || data.code === 'LINK_MISSING') {
+            showLinkRequest('Get a new link', data.error);
+            return;
+          }
+          if (data.code === 'LINK_EXPIRED_RESENT') {
+            setHero('Check your email', '');
+            processSection.hidden = true;
+            hideStart();
+            helperCopy.hidden = true;
+            showAlert('info', data.error);
+            return;
+          }
           continueBtn.disabled = true;
-          showAlert('error', data.error || 'Could not load verification details right now.');
+          processSection.hidden = true;
+          hideStart();
+          helperCopy.hidden = true;
+          showAlert('error', data.error || 'This page could not load. Please try again in a few minutes.');
           return;
         }
 
         establishedEaser = data.establishedEaser === true;
+        if (data.needsLine) heroCopy.textContent = data.needsLine;
+        if (data.linkExpiryLine) {
+          linkExpiry.textContent = data.linkExpiryLine;
+          linkExpiry.hidden = false;
+        }
         if (establishedEaser) {
-          heroEyebrow.textContent = 'Easer Account Update';
+          heroEyebrow.textContent = 'Easer account update';
           processTitle.textContent = 'Keep your account ready for jobs';
-          processCopy.textContent = 'Your Easer account already exists. Complete only the account requirement shown below; you are not submitting a new application.';
           agreementLink.href = '/assembler/contractor-agreement?context=update';
           showDashboardLink();
         }
 
         if (data.identityVerified) {
+          linkExpiry.hidden = true;
           if (data.agreementPendingOnly) {
             requiresAgreement = true;
             agreementBox.classList.add('show');
@@ -478,53 +590,63 @@
             if (establishedEaser) {
               establishedProcessSteps(false);
               agreementTitle.textContent = 'Updated agreement acknowledgment';
-              agreementCopy.textContent = 'Your identity verification and account status remain on file. Review and acknowledge the current agreement and Code of Conduct to keep receiving new offers.';
+              agreementCopy.textContent = 'Your ID and account status stay on file. Review and acknowledge the current agreement and Code of Conduct to keep receiving new offers.';
               conductCopy.innerHTML = 'I agree to the current AssembleAtEase <a href="/terms" target="_blank" rel="noopener">Code of Conduct and Terms of Service</a> for my existing Easer account.';
-              heroTitle.textContent = 'Review the updated contractor agreement';
-              heroCopy.textContent = 'You are already an approved Easer. This is an account update, not a new application, and you do not need to repeat identity verification.';
-              helperCopy.textContent = 'After the acknowledgment is saved, return to your Easer dashboard to confirm your readiness status.';
-              continueBtn.textContent = 'Acknowledge updated agreement';
-              showAlert('warn', 'Your existing Easer account needs the current agreement acknowledgment before new offers can be sent.');
+              setHero('Review the updated contractor agreement', 'This is an account update, not a new application. Your ID does not need to be verified again.');
+              helperCopy.textContent = 'After the acknowledgment is saved, return to your Easer dashboard.';
             } else {
-              heroTitle.textContent = 'Agreement confirmation required';
-              heroCopy.textContent = 'Your identity verification is already complete, but your agreement acceptance is still missing. Finish that step here so your application can move forward.';
-              helperCopy.textContent = 'After you save your agreement acceptance, your application can move forward.';
-              continueBtn.textContent = 'Save agreement and finish onboarding';
-              showAlert('warn', 'Identity is verified, but we still need your contractor agreement and code-of-conduct acceptance on file.');
+              processSection.hidden = true;
+              setHero('Sign the contractor agreement', 'Your ID is verified. Sign the agreement below to finish your application.');
+              helperCopy.textContent = "We'll email you once we've reviewed your application.";
             }
+            resetContinueLabel();
             return;
           }
 
-          heroTitle.textContent = establishedEaser ? 'Your Easer account is up to date' : 'Identity verification already completed';
-          heroCopy.textContent = establishedEaser
-            ? 'Your current agreement acknowledgment and identity verification are already on file. No new application or verification step is required.'
-            : 'Identity verification is already on file for this application. We will email you when your application status changes.';
-          continueBtn.style.display = 'none';
-          helperCopy.textContent = establishedEaser ? 'Return to your Easer dashboard to manage availability and jobs.' : 'If you still need help, contact service@assembleatease.com.';
-          showAlert('success', establishedEaser ? 'Your account requirements are current.' : 'Your identity verification is already marked complete.');
+          processSection.hidden = true;
+          hideStart();
+          setHero(
+            establishedEaser ? 'Your Easer account is up to date' : 'Your ID is verified',
+            establishedEaser
+              ? 'Your current agreement and ID are on file. There is nothing else to do here.'
+              : "There is nothing else you need to do now. We'll email you once we've reviewed your application."
+          );
+          helperCopy.textContent = establishedEaser ? 'Return to your Easer dashboard to manage availability and jobs.' : 'Questions? Email service@assembleatease.com.';
           return;
         }
 
         requiresAgreement = data.requiresAgreement === true;
         if (requiresAgreement) {
           agreementBox.classList.add('show');
+          agreementStep.hidden = establishedEaser;
           fullNameInput.value = data.fullName || '';
+          continueBtn.dataset.verifyAfter = '1';
         }
-        if (establishedEaser) {
-          establishedProcessSteps(true);
-          heroTitle.textContent = verificationComplete ? 'Identity verification submitted' : 'Complete an account verification requirement';
-          heroCopy.textContent = verificationComplete
-            ? 'We received the verification update for your existing Easer account. Your prior account status remains unchanged.'
-            : 'This verification step applies to your existing Easer account. You are not starting a new application.';
-          helperCopy.textContent = 'Return to this secure page if more information is requested, or use your Easer dashboard to check readiness.';
-          if (verificationComplete) showAlert('success', 'Verification submitted for your existing Easer account.');
+        numberSteps();
+        if (establishedEaser) establishedProcessSteps(true);
+
+        var stage = data.identityStage;
+        if (data.canStart === false || stage === 'in_review' || stage === 'verified_unrecorded' || stage === 'held_for_review') {
+          showInReview('', stage === 'held_for_review' ? data.hold : null);
+          return;
         }
+        if (stage === 'check_failed') {
+          setHero('Please verify your ID again', data.needsLine || heroCopy.textContent);
+          showAlert('warn', data.retryReason || 'The check could not be completed.');
+        } else if (stage === 'started_not_finished') {
+          setHero('Finish verifying your ID', data.needsLine || heroCopy.textContent);
+        } else if (establishedEaser) {
+          setHero('Verify your ID', 'This applies to your existing Easer account. You are not starting a new application.');
+        }
+        resetContinueLabel();
       }
 
       async function continueToVerification() {
         clearAlert();
         continueBtn.disabled = true;
-        continueBtn.textContent = 'Opening secure verification...';
+        continueBtn.textContent = requiresAgreement && !continueBtn.dataset.verifyAfter
+          ? 'Saving...'
+          : 'Opening the ID check...';
 
         try {
           if (!authToken && !token) {
@@ -550,7 +672,15 @@
           var data = await response.json().catch(function () { return {}; });
 
           if (!response.ok) {
-            showAlert('error', data.error || 'Could not open verification right now.');
+            if (data.code === 'IDENTITY_IN_REVIEW') {
+              showInReview(data.error);
+              return;
+            }
+            if (data.code === 'LINK_NOT_ACTIVE') {
+              showLinkRequest('Get a new link', data.error);
+              return;
+            }
+            showAlert('error', data.error || 'The ID check could not open. Please try again in a few minutes.');
             continueBtn.disabled = false;
             resetContinueLabel();
             return;
@@ -558,19 +688,17 @@
 
           if (data.alreadyVerified) {
             establishedEaser = establishedEaser || data.establishedEaser === true;
-            heroTitle.textContent = establishedEaser && data.agreementRecorded ? 'Agreement updated' : 'Identity verification already completed';
-            heroCopy.textContent = establishedEaser && data.agreementRecorded
-              ? 'Your current agreement acknowledgment is saved. Your identity verification, approval, and existing Easer account remain on file.'
-              : data.agreementRecorded
-                ? 'Your agreement acceptance is now on file and your identity verification is already complete. We will email you when your application status changes.'
-                : 'Identity verification is already on file for this account.';
-            continueBtn.style.display = 'none';
+            processSection.hidden = true;
+            agreementBox.classList.remove('show');
+            hideStart();
             if (establishedEaser) showDashboardLink();
-            showAlert('success', establishedEaser && data.agreementRecorded
-              ? 'Updated agreement saved. Return to your Easer dashboard.'
-              : data.agreementRecorded
-                ? 'Agreement saved. Your required onboarding steps are complete.'
-                : 'Your identity verification is already marked complete.');
+            if (establishedEaser && data.agreementRecorded) {
+              setHero('Agreement updated', 'Your agreement is saved. Your ID, approval and Easer account stay on file.');
+            } else if (data.agreementRecorded) {
+              setHero('Your agreement is saved', "Your ID is verified. We'll email you once we've reviewed your application.");
+            } else {
+              setHero('Your ID is verified', "There is nothing else you need to do now. We'll email you once we've reviewed your application.");
+            }
             return;
           }
 
@@ -579,30 +707,56 @@
             return;
           }
 
-          showAlert('error', 'Verification could not be started. Please try again.');
+          showAlert('error', 'The ID check could not open. Please try again in a few minutes.');
           continueBtn.disabled = false;
           resetContinueLabel();
         } catch (err) {
-          showAlert('error', 'Connection error. Please try again.');
+          showAlert('error', 'We could not reach AssembleAtEase. Check your connection and try again.');
           continueBtn.disabled = false;
           resetContinueLabel();
         }
       }
 
+      async function requestNewLink(event) {
+        if (event) event.preventDefault();
+        var email = requestEmail.value.trim();
+        if (!email) {
+          showAlert('error', 'Enter the email you applied with.');
+          requestEmail.focus();
+          return;
+        }
+        requestBtn.disabled = true;
+        requestBtn.textContent = 'Sending...';
+        try {
+          var response = await fetch('/api/assembler/verification-link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requestLink: true, email: email }),
+          });
+          var data = await response.json().catch(function () { return {}; });
+          if (!response.ok) {
+            showAlert('error', data.error || 'The link could not be sent. Please try again in a few minutes.');
+            requestBtn.disabled = false;
+            requestBtn.textContent = 'Email me a new link';
+            return;
+          }
+          requestBox.classList.remove('show');
+          setHero('Check your email', '');
+          showAlert('info', data.message || 'If that email has an open application, we sent a new link.');
+        } catch (err) {
+          showAlert('error', 'We could not reach AssembleAtEase. Check your connection and try again.');
+          requestBtn.disabled = false;
+          requestBtn.textContent = 'Email me a new link';
+        }
+      }
+
       continueBtn.addEventListener('click', continueToVerification);
+      requestBox.addEventListener('submit', requestNewLink);
 
       window.addEventListener('load', function () {
-        requestContext().then(function () {
-          if (verificationComplete && !establishedEaser) {
-            heroTitle.textContent = 'Verification submitted';
-            heroCopy.textContent = 'Your identity verification was received. We will email you when your application status changes.';
-            helperCopy.textContent = 'If you are asked for more information or need to retry, use this same AssembleAtEase link again.';
-            showAlert('success', 'Verification submitted successfully. We will contact you when your status changes.');
-            continueBtn.textContent = 'Reopen verification if needed';
-          }
-        }).catch(function () {
+        requestContext().catch(function () {
           continueBtn.disabled = true;
-          showAlert('error', 'Could not load verification details right now.');
+          showAlert('error', 'We could not reach AssembleAtEase. Check your connection and try again.');
         });
       });
     })();
