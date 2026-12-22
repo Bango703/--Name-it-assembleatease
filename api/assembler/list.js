@@ -1,3 +1,4 @@
+import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
@@ -12,6 +13,7 @@ import { inactivityReasons, inactivityNoticeState, loadJobHistory, loadInactivit
 import { loadAgreementUpdateNotices } from '../_agreement-standing.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
 import { describeEaserServiceArea } from '../_market-area.js';
+import { loadIdentitySteps } from '../_identity-followup.js';
 
 /**
  * GET /api/assembler/list
@@ -68,6 +70,14 @@ export default async function handler(req, res) {
     // 30 days after (api/_agreement-standing.js).
     loadAgreementUpdateNotices(sb, approvedIds).catch(error => { console.error('Assembler list agreement notice error:', error.message); return null; }),
   ]);
+  // Where each open applicant stands on the ID step (owner, 2026-12-21: half
+  // of applicants stopped there and the list said only "pending"). Read from
+  // the provider, read-only; one verdict per applicant, decided here.
+  const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 8000, maxNetworkRetries: 1 }) : null;
+  const identitySteps = await loadIdentitySteps(sb, profiles, { stripe }).catch(error => {
+    console.error('Assembler list identity step error:', error?.message || error);
+    return new Map();
+  });
   const inactivityFor = profile => {
     if (!approvedIds.includes(profile.id) || !jobHistory || !inactivityNotices || !agreementNotices) return null;
     const history = jobHistory.get(profile.id) || { acceptedJobs: 0, lastAcceptedAt: null };
@@ -104,6 +114,8 @@ export default async function handler(req, res) {
       // Where this Easer gets job offers: home area and travel distance, the
       // same numbers dispatch uses (serviceAreaCheck).
       serviceArea: describeEaserServiceArea(profile),
+      // null when this Easer is not an open applicant waiting on the ID step.
+      identityStep: identitySteps.get(profile.id) || null,
     };
   }));
 
@@ -124,6 +136,9 @@ export default async function handler(req, res) {
     dispatchEligible: working.filter(a => a.readiness.isReady).length,
     demo:          assemblers.length - working.length,
     connectRequired: requireConnect,
+    // The applicants waiting on the ID step: the "Waiting on ID" count is
+    // this list's length, and the tab shows exactly these rows.
+    idStepWaiting: working.filter(a => a.identityStep).map(a => a.id),
   };
 
   // The catalog's service names, for the owner's keep-off-services control.

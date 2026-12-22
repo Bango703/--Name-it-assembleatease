@@ -4,8 +4,10 @@ import {
   pastAppointmentNotComplete,
   authorizedPaymentStillOpen,
 } from '../booking/_authorization-window.js';
+import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
+import { loadHeldIdentityAlerts } from '../_identity-followup.js';
 import { loadEaserPayAlerts } from '../_easer-pay-in-stripe.js';
 import { loadInstantPayoutAlerts } from '../_instant-payout.js';
 import { notificationOwnerAction } from '../_notification-display.js';
@@ -1137,6 +1139,24 @@ export default async function handler(req, res) {
     bookingId: '',
     message: 'Live Ops could not load instant payout status. Do not treat no alert as confirmed.',
     detail: instantAlerts.error,
+    action: null,
+  });
+
+  // An applicant's ID that passed but is held for the owner's decision for more
+  // than a day (api/_identity-followup.js). Read from the provider, read-only.
+  const identityStripe = process.env.STRIPE_SECRET_KEY
+    ? new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 8000, maxNetworkRetries: 1 })
+    : null;
+  const heldIdentity = await loadHeldIdentityAlerts(sb, { stripe: identityStripe, nowMs: now.getTime() })
+    .catch(error => ({ ok: false, alerts: [], error: error?.message || String(error) }));
+  alerts.push(...(heldIdentity.alerts || []));
+  if (!heldIdentity.ok) alerts.push({
+    type: 'live_ops_partial_data',
+    severity: 'medium',
+    ref: '',
+    bookingId: '',
+    message: 'Live Ops could not read every held ID check. Open Easers, Waiting on ID; do not treat no alert as confirmed.',
+    detail: heldIdentity.error,
     action: null,
   });
 

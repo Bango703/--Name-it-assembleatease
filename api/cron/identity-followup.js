@@ -3,81 +3,110 @@ import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { sendSms } from '../_sms.js';
 import { logCron } from './_cron-logger.js';
-import { retrievePersonaInquiry } from '../_persona.js';
-import { buildIdentityResumeUrl, ensureIdentityResumeToken, OPEN_APPLICATION_STATUSES } from '../_assembler-onboarding.js';
+import { governedSend } from '../_send-governor.js';
+import { buildIdentityResumeUrl, OPEN_APPLICATION_STATUSES, refreshIdentityResumeToken } from '../_assembler-onboarding.js';
+import { identityStageOwnerWords } from '../_identity-copy.js';
 import {
+  IDENTITY_FOLLOWUP_DAYS,
   IDENTITY_FOLLOWUP_OWNER_TYPE,
   IDENTITY_FOLLOWUP_TYPE,
+  IDENTITY_REMINDER_STAGES,
+  IDENTITY_REVIEW_ALERT_MS,
   buildIdentityFollowupEmail,
   buildIdentityFollowupSms,
   identityActivityAnchorMs,
   identityFollowupKey,
   identityFollowupOwnerKey,
-  identityFollowupStage,
   isAwaitingIdentity,
+  loadIdentityFollowups,
+  loadIdentityProviderRefs,
+  readIdentityCheck,
   nextIdentityFollowup,
 } from '../_identity-followup.js';
 
 /**
  * GET /api/cron/identity-followup, daily.
  *
- * Applicants who signed the contractor agreement but have not finished Stripe
- * Identity get up to three reminders (1, 3 and 7 days after their last ID
- * activity), by email and by text when they agreed to texts, each with a fresh
- * 72-hour link. After the last reminder the owner gets one email so a person can
- * call. Each send is keyed (identity-followup:<profile>:<n>), so overlapping runs
- * or retries never send it twice. This NEVER marks anyone verified: only Stripe's
- * verified webhook does. A session Stripe shows as verified that our profile does
- * not is reported to the owner, not written.
+ * Applicants who signed the contractor agreement but have not finished the ID
+ * check get up to three reminders (1, 3 and 7 days after their last ID
+ * activity), by email and by text when they agreed to texts. Each reminder
+ * carries the applicant's own link with a fresh expiry: the link VALUE is kept
+ * (refreshIdentityResumeToken), so the button in every earlier email keeps
+ * working. After the last reminder the owner gets one email so a person can
+ * call. Each send is keyed (identity-followup:<profile>:<n>); the count of
+ * reminders already sent reads the keys notification_log actually stores
+ * (api/_identity-followup.js loadIdentityFollowups). Sends go through the send
+ * governor (pace, per-run cap, the platform's daily ceiling).
+ *
+ * A reminder counts only when a channel actually sent it: a send the
+ * notification layer suppressed as already sent is reported as alreadySent,
+ * and a due reminder that reached nobody is a failure, so the run logs as an
+ * error instead of claiming work it did not do (Article 14). An applicant whose
+ * reminder history could not be read gets no reminder that run and is reported
+ * as failed; everyone else is still reminded, and owner alerts still go out.
+ * A check a new one cannot change (stage under_age) is never reminded.
+ *
+ * This NEVER marks anyone verified: only Stripe's verified webhook does. A
+ * session Stripe shows as verified that our profile does not is reported to
+ * the owner, not written.
  */
-const SENT_STATUSES = ['provider_accepted', 'sent', 'delivered', 'delivery_delayed'];
-const PROFILE_SELECT = 'id, role, full_name, email, phone, city, zip, application_status, account_closure_status, contractor_agreement_signed_at, identity_verified, id_verification_status, stripe_identity_session_id, stripe_verification_id, identity_resume_token, identity_resume_token_expires_at, sms_consent_at, sms_opted_out_at, created_at';
+const PROFILE_SELECT = 'id, role, status, full_name, email, phone, city, zip, application_status, account_closure_status, contractor_agreement_signed_at, identity_verified, id_verification_status, stripe_identity_session_id, stripe_verification_id, identity_resume_token, identity_resume_token_expires_at, sms_consent_at, sms_opted_out_at, created_at';
 
-/** { count, lastSentMs }: distinct reminders delivered to this applicant, and when the latest went out. */
-async function followupsSent(sb, profileId) {
-  const { data, error } = await sb.from('notification_log')
-    .select('notification_key, status, sent_at')
-    .eq('notification_type', IDENTITY_FOLLOWUP_TYPE)
-    .eq('recipient_user_id', profileId)
-    .in('status', SENT_STATUSES);
-  if (error) throw error;
-  const numbers = new Set();
-  let lastSentMs = null;
-  for (const row of data || []) {
-    const m = String(row.notification_key || '').match(/identity-followup:[^:]+:(\d+)/);
-    if (!m) continue;
-    numbers.add(Number(m[1]));
-    const at = Date.parse(row.sent_at || '');
-    if (Number.isFinite(at) && (lastSentMs === null || at > lastSentMs)) lastSentMs = at;
-  }
-  return { count: numbers.size, lastSentMs };
+const delivered = outcome => outcome?.ok === true && !outcome?.suppressed;
+const alreadySent = outcome => outcome?.ok === true && outcome?.suppressed === true;
+
+async function alertOwner(profile, { kind, stage, detail }) {
+  const words = identityStageOwnerWords(stage);
+  return sendEmail({
+    to: ownerEmail(),
+    subject: `Applicant stuck at the ID check: ${esc(profile.full_name || 'Easer applicant')}`,
+    html: `<p><strong>${esc(profile.full_name || 'Applicant')}</strong> (${esc(profile.city || '')} ${esc(profile.zip || '')}) has not finished the ID check.</p>
+      <p>${esc(words.sentence)} ${esc(detail || '')}</p>
+      <p>Email: ${esc(profile.email || '')}${profile.phone ? ` &middot; Phone: ${esc(profile.phone)}` : ''}</p>
+      <p>Signed the contractor agreement ${esc(String(profile.contractor_agreement_signed_at || '').slice(0, 10))}.</p>`,
+    meta: { notificationType: IDENTITY_FOLLOWUP_OWNER_TYPE, recipientType: 'owner', notificationKey: identityFollowupOwnerKey(profile.id, kind) },
+  });
 }
 
 /**
- * Persona references (migration 133), read with their own query so the
- * follow-up keeps working on Stripe before the columns exist.
+ * Send one due reminder: refresh the applicant's link (same value, new
+ * expiry), then email and text it. Returns what the governor needs plus the
+ * per-channel outcomes.
  */
-async function loadPersonaRefs(sb, ids) {
-  if (!ids.length) return new Map();
-  try {
-    const { data, error } = await sb.from('profiles').select('id, identity_provider, persona_inquiry_id').in('id', ids);
-    if (error) return new Map();
-    return new Map((data || []).map(row => [row.id, row]));
-  } catch {
-    return new Map();
-  }
-}
-
-async function alertOwner(profile, stage, reason) {
-  return sendEmail({
-    to: ownerEmail(),
-    subject: `Applicant stuck at ID verification: ${esc(profile.full_name || 'Easer applicant')}`,
-    html: `<p><strong>${esc(profile.full_name || 'Applicant')}</strong> (${esc(profile.city || '')} ${esc(profile.zip || '')}) has not finished identity verification.</p>
-      <p>Stage: ${esc(stage)}. ${esc(reason)}</p>
-      <p>Email: ${esc(profile.email || '')}${profile.phone ? ` &middot; Phone: ${esc(profile.phone)}` : ''}</p>
-      <p>Signed the contractor agreement ${esc(String(profile.contractor_agreement_signed_at || '').slice(0, 10))}.</p>`,
-    meta: { notificationType: IDENTITY_FOLLOWUP_OWNER_TYPE, recipientType: 'owner', notificationKey: identityFollowupOwnerKey(profile.id) },
+export async function sendIdentityReminder(sb, { profile, stage, session, next }, deps = {}) {
+  const { token, expiresAt } = await refreshIdentityResumeToken(sb, profile);
+  const url = buildIdentityResumeUrl(token);
+  const notificationKey = identityFollowupKey(profile.id, next.number);
+  const { subject, html } = buildIdentityFollowupEmail({
+    fullName: profile.full_name, stage, url, esc, expiresAt, retryCode: session?.last_error?.code || null,
   });
+  const emailMessage = {
+    to: profile.email, subject, html, replyTo: ownerEmail(),
+    meta: { notificationType: IDENTITY_FOLLOWUP_TYPE, recipientType: 'easer', recipientUserId: profile.id, notificationKey, expiresAt },
+  };
+  const smsMessage = {
+    recipient: profile,
+    body: buildIdentityFollowupSms({ stage, url }),
+    meta: { notificationType: IDENTITY_FOLLOWUP_TYPE, recipientType: 'easer', recipientUserId: profile.id, notificationKey, routine: false, expiresAt },
+  };
+  // Tests pass their own senders (scripts/test-applicant-id-step.mjs).
+  const email = !profile.email ? { ok: false, skipped: 'no_email' }
+    : deps.sendEmail ? await deps.sendEmail(emailMessage) : await sendEmail(emailMessage);
+  const sms = deps.sendSms ? await deps.sendSms(smsMessage) : await sendSms(smsMessage);
+  const sent = delivered(email) || delivered(sms);
+  const repeat = !sent && (alreadySent(email) || alreadySent(sms));
+  // Queued by the notification layer for a later attempt (the retry worker
+  // sends it): not sent yet, and not a failure either.
+  const queued = !sent && !repeat && (email?.deferred === true || sms?.deferred === true);
+  return {
+    ok: sent || repeat,
+    suppressed: repeat,
+    deferred: queued,
+    status: email?.status,
+    error: sent || repeat || queued ? null : String(email?.skipped || email?.error || 'email not sent') + ' / ' + String(sms?.skipped || sms?.error || 'text not sent'),
+    email,
+    sms,
+  };
 }
 
 export default async function handler(req, res) {
@@ -88,7 +117,7 @@ export default async function handler(req, res) {
   const startedAt = Date.now();
   const sb = getSupabase();
   const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
-  const result = { checked: 0, reminded: 0, ownerAlerts: 0, skipped: [], failed: [] };
+  const result = { checked: 0, reminded: 0, alreadySent: [], deferred: [], ownerAlerts: 0, skipped: [], failed: [], governor: null };
 
   try {
     const { data: profiles, error } = await sb.from('profiles')
@@ -100,63 +129,75 @@ export default async function handler(req, res) {
     if (error) throw error;
 
     const awaiting = (profiles || []).filter(isAwaitingIdentity);
-    const personaRefs = await loadPersonaRefs(sb, awaiting.map(p => p.id));
+    const personaRefs = await loadIdentityProviderRefs(sb, awaiting.map(p => p.id));
+    const followups = await loadIdentityFollowups(sb, awaiting.map(p => p.id));
+    const due = [];
     for (const base of awaiting) {
       const profile = { ...base, ...(personaRefs.get(base.id) || {}) };
       result.checked += 1;
       try {
-        let session = null;
-        let inquiry = null;
-        let sessionLookupFailed = false;
-        if (profile.identity_provider === 'persona' && profile.persona_inquiry_id) {
-          try { inquiry = await retrievePersonaInquiry(profile.persona_inquiry_id); }
-          catch { sessionLookupFailed = true; }
-        } else {
-          const sessionId = profile.stripe_identity_session_id || profile.stripe_verification_id;
-          if (sessionId) {
-            if (!stripe) sessionLookupFailed = true;
-            else {
-              try { session = await stripe.identity.verificationSessions.retrieve(sessionId); }
-              catch { sessionLookupFailed = true; }
-            }
+        const { session, inquiry, stage } = await readIdentityCheck(profile, { stripe });
+        if (stage === 'unknown' || stage === 'held_for_review') { result.skipped.push({ id: profile.id, stage }); continue; }
+        if (stage === 'in_review') {
+          const createdMs = Number.isFinite(session?.created) ? session.created * 1000 : NaN;
+          if (Number.isFinite(createdMs) && Date.now() - createdMs > IDENTITY_REVIEW_ALERT_MS) {
+            const sent = await alertOwner(profile, { kind: `in_review:${session.id}`, stage, detail: 'It has been processing for more than 48 hours.' });
+            if (delivered(sent)) result.ownerAlerts += 1;
           }
-        }
-        const stage = identityFollowupStage(profile, session, { sessionLookupFailed, inquiry });
-        if (stage === 'unknown' || stage === 'in_review' || stage === 'held_for_review') { result.skipped.push({ id: profile.id, stage }); continue; }
-        if (stage === 'verified_unrecorded') {
-          const provider = profile.identity_provider === 'persona' ? 'Persona' : 'Stripe';
-          const sent = await alertOwner(profile, stage, `${provider} shows this ID check verified, but the profile does not. Check the ${provider} webhook before approving.`);
-          if (sent?.ok !== false) result.ownerAlerts += 1;
+          result.skipped.push({ id: profile.id, stage });
           continue;
         }
-
-        const { count: sentCount, lastSentMs } = await followupsSent(sb, profile.id);
-        const next = nextIdentityFollowup({ anchorMs: identityActivityAnchorMs(profile, session, inquiry), sentCount, lastSentMs, nowMs: Date.now() });
-        if (!next) { result.skipped.push({ id: profile.id, stage, why: sentCount >= 3 ? 'reminders_done' : 'not_due' }); continue; }
-
-        const token = await ensureIdentityResumeToken(sb, profile, { rotate: true });
-        const url = buildIdentityResumeUrl(token);
-        const expiresAt = new Date(Date.now() + 72 * 3600000).toISOString();
-        const notificationKey = identityFollowupKey(profile.id, next.number);
-        const { subject, html } = buildIdentityFollowupEmail({ fullName: profile.full_name, stage, url, esc });
-        const email = profile.email ? await sendEmail({
-          to: profile.email, subject, html, replyTo: ownerEmail(),
-          meta: { notificationType: IDENTITY_FOLLOWUP_TYPE, recipientType: 'easer', recipientUserId: profile.id, notificationKey, expiresAt },
-        }) : { ok: false, skipped: 'no_email' };
-        const sms = await sendSms({
-          recipient: profile,
-          body: buildIdentityFollowupSms({ stage, url }),
-          meta: { notificationType: IDENTITY_FOLLOWUP_TYPE, recipientType: 'easer', recipientUserId: profile.id, notificationKey, routine: false, expiresAt },
-        });
-        if (email?.ok !== false || sms?.ok) result.reminded += 1;
-        else result.failed.push({ id: profile.id, email: email?.skipped || email?.error || 'failed', sms: sms?.skipped || sms?.error || 'failed' });
-
-        if (next.isLast) {
-          const sent = await alertOwner(profile, stage, `Three reminders sent (days 1, 3 and 7). A call may get this finished.`);
-          if (sent?.ok !== false) result.ownerAlerts += 1;
+        if (stage === 'verified_unrecorded') {
+          const provider = profile.identity_provider === 'persona' ? 'Persona' : 'Stripe';
+          const sent = await alertOwner(profile, { kind: 'verified_unrecorded', stage, detail: `${provider} shows this ID check verified. Check the ${provider} webhook before approving.` });
+          if (delivered(sent)) result.ownerAlerts += 1;
+          continue;
         }
+        if (!IDENTITY_REMINDER_STAGES.includes(stage)) { result.skipped.push({ id: profile.id, stage }); continue; }
+
+        // Which reminders went out decides which is next: unread is never zero.
+        const history = followups.get(profile.id);
+        if (!history || history.unreadable) {
+          result.failed.push({ id: profile.id, error: String(history?.error || 'reminder history not read').slice(0, 200) });
+          continue;
+        }
+        const { count: sentCount, lastSentMs } = history;
+        const next = nextIdentityFollowup({ anchorMs: identityActivityAnchorMs(profile, session, inquiry), sentCount, lastSentMs, nowMs: Date.now() });
+        if (!next) { result.skipped.push({ id: profile.id, stage, why: sentCount >= IDENTITY_FOLLOWUP_DAYS.length ? 'reminders_done' : 'not_due' }); continue; }
+        due.push({ profile, stage, session, next });
       } catch (err) {
         result.failed.push({ id: profile.id, error: String(err?.message || err).slice(0, 200) });
+      }
+    }
+
+    const outcomes = new Map();
+    result.governor = await governedSend(due, async (item) => {
+      let outcome;
+      try {
+        outcome = await sendIdentityReminder(sb, item);
+      } catch (error) {
+        // The link could not be refreshed: nothing was sent, and the reason is kept.
+        outcome = { ok: false, error: `link not refreshed: ${error?.message || error}` };
+      }
+      outcomes.set(item.profile.id, outcome);
+      return outcome;
+    }, { sb, label: 'identity-followup', maxPerRun: 50 });
+
+    for (const item of due) {
+      const outcome = outcomes.get(item.profile.id);
+      if (!outcome) { result.failed.push({ id: item.profile.id, error: `not sent: ${result.governor.stoppedBy || 'not attempted'}` }); continue; }
+      if (outcome.ok && !outcome.suppressed) {
+        result.reminded += 1;
+        if (item.next.isLast) {
+          const sent = await alertOwner(item.profile, { kind: 'reminders_done', stage: item.stage, detail: 'All three reminders went out (days 1, 3 and 7). A call may get this finished.' });
+          if (delivered(sent)) result.ownerAlerts += 1;
+        }
+      } else if (outcome.suppressed) {
+        result.alreadySent.push({ id: item.profile.id, number: item.next.number });
+      } else if (outcome.deferred) {
+        result.deferred.push({ id: item.profile.id, number: item.next.number });
+      } else {
+        result.failed.push({ id: item.profile.id, error: String(outcome.error || 'not sent').slice(0, 200) });
       }
     }
 

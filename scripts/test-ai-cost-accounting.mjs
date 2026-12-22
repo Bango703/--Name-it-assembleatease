@@ -334,6 +334,9 @@ await check('every model call in api/ is metered or named on the AI-RUNS-COVERAG
     assert.match(runner, new RegExp(`const client = meteredClient\\(baseClient, sb, \\{ agent: 'ai_assist', step: '${step}'`), `the ${step} call is metered`);
   }
   assert.match(runner, /const metered = meteredClient\(client, sb, \{ agent: 'case_review', step: 'close_review'/);
+  // Advise mode (high, critical and never-close cases) is a model call of its own.
+  assert.match(runner, /const metered = meteredClient\(client, sb, \{ agent: 'case_review', step: 'advise'/);
+  assert.match(runner, /await advise\(\{ client: metered,/, 'the advice call gets the metered client');
   for (const rel of ['api/_ai-agent.js', 'api/_ai-assist-runner.js', 'api/owner/ai-assist.js', 'api/owner/cases.js']) {
     assert.doesNotMatch(read(rel).replace(/^\s*\/\/.*$/gm, ''), /\bassess(Message|Case)\(\{ client: (?!client\b)/, `${rel} passes only the metered client`);
   }

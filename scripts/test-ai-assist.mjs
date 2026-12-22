@@ -373,7 +373,11 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
   assert.equal(alreadyReviewed([...created, { ...review, metadata: { aiReview: true, reasons: ['answered'] } }], ['answered'], now), false, 'a review that did not research the account does not count');
   assert.equal(alreadyReviewed([...created, review], ['answered', 'duplicate'], now), false, 'new proof: look again');
   assert.equal(alreadyReviewed([...created, review, { event_type: 'internal_note', actor_type: 'owner', actor_name: 'Owner', created_at: at(1) }], ['answered'], now), false, 'someone added to the case: look again');
-  assert.equal(alreadyReviewed([...created, { ...review, created_at: at(80) }], ['answered'], now), false, 'three days later: look again');
+  // Nothing changed: not looked at again on the next five-minute run, nor after
+  // three days (it was, and wrote ten copies of one note); the weekly check does.
+  const createdLongAgo = [{ event_type: 'created', actor_type: 'customer', created_at: at(24 * 30) }];
+  assert.equal(alreadyReviewed([...createdLongAgo, { ...review, created_at: at(80) }], ['answered'], now), true, 'three days later, nothing changed: not again');
+  assert.equal(alreadyReviewed([...createdLongAgo, { ...review, created_at: at(7 * 24 + 1) }], ['answered'], now), false, 'seven days later: the weekly check');
 
   assert.equal(aiCloseNote('test', 'Raised during testing.'), 'Closed by AI (Raised on a test booking). Raised during testing.');
   assert.equal(isAiClosure(aiCloseNote('spam', 'x')), true);
@@ -383,7 +387,8 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
   assert.equal(caseAutoCloseEnabled({ ANTHROPIC_API_KEY: 'k', AI_CASE_AUTOCLOSE_ENABLED: 'false' }), false);
   assert.equal(caseAutoCloseEnabled({}), false);
 
-  // End to end with a fake database: the support case closes, the damage case is never looked at.
+  // End to end with a fake database: the support case closes; the damage case is
+  // never closed and gets one recommendation instead (advise mode, 2026-12-21).
   const cases = [
     { id: 'k1', case_ref: 'AAE-CS-K1', status: 'open', case_type: 'support', severity: 'normal', source: 'booking', subject: 'Arrival', description: 'When does the pro come?', booking_id: 'b9', created_by_type: 'customer', created_at: at(72) },
     { id: 'k2', case_ref: 'AAE-CS-K2', status: 'open', case_type: 'damage', severity: 'normal', source: 'booking', subject: 'Wall', description: 'A mark on the wall', booking_id: 'b9', created_by_type: 'customer', created_at: at(72) },
@@ -394,7 +399,8 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
     from(table) {
       const b = {
         select() { return b; }, gte() { return b; }, order() { return b; }, limit() { return b; }, eq() { return b; },
-        maybeSingle() { return Promise.resolve({ data: table === 'bookings' ? { id: 'b9', status: 'completed', completed_at: at(30) } : null, error: null }); },
+        neq() { return b; }, in() { return b; }, gt() { return b; }, like() { return b; }, ilike() { return b; },
+        maybeSingle() { return Promise.resolve({ data: table === 'bookings' ? { id: 'b9', ref: 'AAE-B9', status: 'completed', completed_at: at(30), customer_phone: '+15125550100' } : null, error: null }); },
         then(resolve) {
           resolve(table === 'operations_cases' ? { data: cases, error: null }
             : table === 'operations_case_events' ? { data: [{ event_type: 'created', actor_type: 'customer', created_at: at(72) }], error: null }
@@ -409,10 +415,18 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
     researched.push({ ref: operationCase.case_ref, provenReasons });
     return { close: true, reason: 'booking_finished', certain: true, evidence: [], note: 'The job was completed and nobody has written since.', nextStep: '', seen: { bookings: new Map([['AAE-B9', {}]]), cases: new Map() }, toolCalls: 2, model: 'm' };
   };
-  const run = await reviewCasesForClosing(db, { client: {}, now, research });
+  const advised = [];
+  const advise = async ({ operationCase }) => {
+    advised.push(operationCase.case_ref);
+    return { whatHappened: 'The customer reported a mark on the wall.', alreadyDone: 'Nothing yet.', decisionNeeded: 'Decide whether to pause the Easer payout while you look at the photos.', recipient: 'none', draft: '', draftProblems: [], evidence: [], seen: { bookings: new Map(), cases: new Map() }, toolCalls: 1, model: 'm', scenario: 'owner_only' };
+  };
+  const run = await reviewCasesForClosing(db, { client: {}, now, research, advise });
   assert.equal(run.closed, 1);
   assert.deepEqual(run.closedRefs, ['AAE-CS-K1'], 'the damage case was never closed');
-  assert.deepEqual(researched, [{ ref: 'AAE-CS-K1', provenReasons: ['booking_finished'] }], 'one research: the damage case cost nothing');
+  assert.deepEqual(researched, [{ ref: 'AAE-CS-K1', provenReasons: ['booking_finished'] }], 'the damage case is never researched for closing');
+  assert.deepEqual(advised, ['AAE-CS-K2'], 'the damage case gets one recommendation');
+  assert.equal(run.advised, 1);
+  assert.equal(rpcs.filter((x) => x.name === 'transition_operations_case_v1').length, 1, 'advice never changes a status');
   const t = rpcs.find((x) => x.name === 'transition_operations_case_v1');
   assert.equal(t.args.p_target_status, 'closed');
   assert.equal(t.args.p_actor_type, 'system');

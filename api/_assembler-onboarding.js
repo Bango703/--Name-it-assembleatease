@@ -1,8 +1,9 @@
 import Stripe from 'stripe';
 import { createPersonaInquiry, generatePersonaLink, identityProvider, personaInquiryResumable, retrievePersonaInquiry } from './_persona.js';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { CONTRACTOR_AGREEMENT_CONTENT_HASH, CONTRACTOR_AGREEMENT_VERSION } from './_agreement-standing.js';
 import { preserveProfileAcceptance, recordAgreementAcceptance as recordAgreementLedger } from './_agreement-versions.js';
+import { isFinalIdentityCode } from './_identity-copy.js';
 
 export const SITE = 'https://www.assembleatease.com';
 // The version lives in api/_agreement-standing.js with the rule that reads it.
@@ -58,7 +59,12 @@ export async function updateProfileRequired(sb, profileId, updates, context = 'p
   return data;
 }
 
-export async function rotateIdentityResumeToken(sb, profileId, options = {}) {
+/**
+ * A new token value: every earlier link stops working. Only for a deliberate
+ * replacement (the owner's Resend, an expired link the applicant opened, a
+ * first token). Returns { token, expiresAt }.
+ */
+export async function issueIdentityResumeToken(sb, profileId, options = {}) {
   if (!profileId) throw new Error('Identity resume token rotation is missing the Easer profile');
   const { resumeToken, createdAt, expiresAt } = newIdentityResumeTokenValues();
 
@@ -83,7 +89,59 @@ export async function rotateIdentityResumeToken(sb, profileId, options = {}) {
       : 'Identity resume token rotation failed: Easer profile not found');
   }
 
-  return resumeToken;
+  return { token: resumeToken, expiresAt: expiresAt.toISOString() };
+}
+
+export async function rotateIdentityResumeToken(sb, profileId, options = {}) {
+  return (await issueIdentityResumeToken(sb, profileId, options)).token;
+}
+
+/**
+ * Keep the applicant's link and give it a fresh expiry (owner, 2026-12-21).
+ *
+ * Every new token used to kill every earlier link: pressing the button rotated
+ * it, and the daily reminder rotated it before a send it then suppressed, so
+ * the link in the applicant's inbox died within a day and opened a dead end.
+ * Now the token VALUE stays until it is used up (cleared on a verified ID) or
+ * deliberately replaced; only its expiry moves, TTL from now. Returns
+ * { token, expiresAt }.
+ *
+ *   expectedToken      the link the request came in on: the CAS keeps a stale
+ *                      bearer from refreshing a token that was replaced.
+ *   requireUnexpired   with expectedToken, refuse a link that already expired
+ *                      (an expired link is replaced by email, never revived).
+ * With no token on the profile, a first one is issued.
+ */
+export async function refreshIdentityResumeToken(sb, profile, { expectedToken = null, requireUnexpired = false } = {}) {
+  const profileId = profile?.id;
+  if (!profileId) throw new Error('Identity resume token refresh is missing the Easer profile');
+  const current = String(expectedToken || profile?.identity_resume_token || '').trim();
+  if (current) {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + IDENTITY_RESUME_TOKEN_TTL_MS).toISOString();
+    let query = sb.from('profiles')
+      .update({ identity_resume_token_expires_at: expiresAt })
+      .eq('id', profileId)
+      .eq('identity_resume_token', current);
+    if (expectedToken && requireUnexpired) query = query.gt('identity_resume_token_expires_at', now.toISOString());
+    const { data, error } = await query.select('id').maybeSingle();
+    if (error) throw new Error(`Identity resume token refresh failed: ${error.message || error}`);
+    if (data?.id) return { token: current, expiresAt };
+    if (expectedToken) throw new Error('Identity verification link was already used or expired');
+  }
+  try {
+    return await issueIdentityResumeToken(sb, profileId, { expectNoToken: true });
+  } catch (issueError) {
+    // Someone else set a token between our read and this write: use theirs.
+    const { data: fresh, error } = await sb.from('profiles')
+      .select('identity_resume_token, identity_resume_token_expires_at')
+      .eq('id', profileId)
+      .maybeSingle();
+    if (!error && fresh && isIdentityResumeTokenValid(fresh)) {
+      return { token: String(fresh.identity_resume_token), expiresAt: fresh.identity_resume_token_expires_at };
+    }
+    throw issueError;
+  }
 }
 
 export async function ensureIdentityResumeToken(sb, profile, options = {}) {
@@ -101,39 +159,113 @@ export async function clearIdentityResumeToken(sb, profileId) {
   }, 'Identity resume token revocation');
 }
 
-export async function restoreIdentityResumeTokenAfterFailedStart(sb, profileId, {
-  expectedToken,
-  priorToken,
-} = {}) {
-  if (!profileId || !expectedToken || !priorToken) {
-    throw new Error('Identity resume token restoration is missing required data');
+/** Stripe statuses a new check must never replace: Stripe is reviewing it, or it passed. */
+export const IDENTITY_SESSION_KEEP_STATUSES = Object.freeze(['processing', 'verified']);
+export const IDENTITY_IN_REVIEW_CODE = 'IDENTITY_IN_REVIEW';
+
+/** The applicant's current check is being reviewed, has passed, or is held: nothing new may start. */
+export class IdentityCheckInReviewError extends Error {
+  constructor(sessionStatus) {
+    super('The current ID check is being reviewed or has passed');
+    this.code = IDENTITY_IN_REVIEW_CODE;
+    this.sessionStatus = sessionStatus || null;
   }
-  const createdAt = new Date();
-  const expiresAt = new Date(createdAt.getTime() + IDENTITY_RESUME_TOKEN_TTL_MS);
-  const { data, error } = await sb.from('profiles').update({
-    identity_resume_token: String(priorToken),
-    identity_resume_token_created_at: createdAt.toISOString(),
-    identity_resume_token_expires_at: expiresAt.toISOString(),
-  })
-    .eq('id', profileId)
-    .eq('identity_resume_token', String(expectedToken))
-    .select('id')
-    .maybeSingle();
-  if (error) throw new Error(`Identity resume token restoration failed: ${error.message || error}`);
-  if (!data?.id) throw new Error('Identity resume token restoration lost a concurrent update');
+}
+
+export const IDENTITY_FINAL_CODE = 'IDENTITY_NOT_ELIGIBLE';
+
+/**
+ * The current check ended with a reason a new check cannot change
+ * (api/_identity-copy.js IDENTITY_FINAL_CODES: Stripe does not verify anyone
+ * under the age of majority). Nothing new may start; the ID page says so
+ * (stage under_age) and the owner decides.
+ */
+export class IdentityCheckFinalError extends Error {
+  constructor(lastErrorCode) {
+    super('The current ID check cannot be passed by a new one');
+    this.code = IDENTITY_FINAL_CODE;
+    this.lastErrorCode = lastErrorCode || null;
+  }
 }
 
 /**
- * Start (or resume) the applicant's ID check and return the hosted link.
+ * Before a new check starts, ask Stripe about the one the profile points at.
+ * A session Stripe is processing, or one it verified (recorded, held for the
+ * owner on a name mismatch, or a webhook still on its way), is never replaced:
+ * a new session reset Brian F.'s held ID to "pending" on Dec 4 and wiped the
+ * hold from every surface, and Pellon J.'s second session was created 21
+ * seconds after his first passed. A session waiting on the applicant
+ * (requires_input) is canceled, best effort, so only one can ever finish
+ * (Stripe allows a cancel only in that state), unless it ended with a reason a
+ * new check cannot change (IdentityCheckFinalError). Returns { sessionId,
+ * session }: the id the profile points at (or null) and Stripe's session (or
+ * null when Stripe does not know it).
+ */
+async function guardCurrentStripeCheck(sb, profileId, stripe) {
+  const { data, error } = await sb.from('profiles')
+    .select('stripe_identity_session_id, stripe_verification_id')
+    .eq('id', profileId)
+    .maybeSingle();
+  if (error) throw new Error(`Current ID check lookup failed: ${error.message || error}`);
+  const sessionId = data?.stripe_identity_session_id || data?.stripe_verification_id || null;
+  if (!sessionId || !stripe) return { sessionId, session: null };
+  let session;
+  try {
+    session = await stripe.identity.verificationSessions.retrieve(sessionId);
+  } catch (retrieveError) {
+    // A session Stripe does not know (deleted, other mode) cannot be replaced
+    // by mistake; anything else stops here, so nothing replaces a check we
+    // could not read.
+    if (retrieveError?.code === 'resource_missing') return { sessionId, session: null };
+    throw retrieveError;
+  }
+  if (IDENTITY_SESSION_KEEP_STATUSES.includes(session?.status)) throw new IdentityCheckInReviewError(session.status);
+  if (session?.status === 'requires_input') {
+    if (isFinalIdentityCode(session.last_error?.code)) throw new IdentityCheckFinalError(session.last_error.code);
+    try {
+      await stripe.identity.verificationSessions.cancel(sessionId);
+    } catch (cancelError) {
+      console.warn('[identity] previous session not canceled:', cancelError?.code || cancelError?.message || cancelError);
+    }
+  }
+  return { sessionId, session };
+}
+
+/** Presses inside this window that find the same current check share one new session. */
+export const IDENTITY_START_KEY_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * The Stripe idempotency key for a new check: one per applicant, per check it
+ * replaces, per return link, per 10-minute window. Two presses at once (the
+ * email opened on a phone and a laptop) find the same current check, so Stripe
+ * hands both the same new session and the profile can only point at the one in
+ * use. The return link is in the key because Stripe refuses a key reused with
+ * other parameters; the window is there because Stripe replays a saved error
+ * for the same key for 24 hours, and a Stripe failure must clear by itself
+ * within minutes, not a day (Rule 16).
+ */
+export function identitySessionIdempotencyKey(profileId, currentSessionId, returnUrl, nowMs = Date.now()) {
+  const link = createHash('sha256').update(String(returnUrl || '')).digest('hex').slice(0, 16);
+  const window = Math.floor(Number(nowMs) / IDENTITY_START_KEY_WINDOW_MS);
+  return `identity-start:${profileId}:${currentSessionId || 'none'}:${link}:${window}`;
+}
+
+/**
+ * Start the applicant's ID check and return the hosted link.
  * Persona when it is chosen and configured (api/_persona.js), otherwise Stripe
  * Identity. If Persona fails for any reason (outage, missing migration 133, bad
  * key) the applicant gets a working Stripe check instead of an error: our
  * failure must never become their extra step (Rule 16, Article 13).
+ * Throws IdentityCheckInReviewError when the current Stripe check must stay,
+ * and IdentityCheckFinalError when a new one cannot change its answer.
  */
-export async function createIdentityVerificationSession(sb, { profileId, resumeToken = null } = {}) {
+export async function createIdentityVerificationSession(sb, { profileId, resumeToken = null, stripeClient = null } = {}) {
   const returnUrl = new URL('/assembler/verify-identity', SITE);
   if (resumeToken) returnUrl.searchParams.set('token', resumeToken);
   returnUrl.searchParams.set('verification', 'complete');
+
+  const stripe = stripeClient || (process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null);
+  const current = await guardCurrentStripeCheck(sb, profileId, stripe);
 
   if (identityProvider() === 'persona') {
     try {
@@ -143,11 +275,9 @@ export async function createIdentityVerificationSession(sb, { profileId, resumeT
     }
   }
 
-  if (!process.env.STRIPE_SECRET_KEY) {
+  if (!stripe) {
     throw new Error('Stripe is not configured');
   }
-
-  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
   const session = await stripe.identity.verificationSessions.create({
     type: 'document',
@@ -160,6 +290,8 @@ export async function createIdentityVerificationSession(sb, { profileId, resumeT
     },
     metadata: { userId: profileId },
     return_url: returnUrl.toString(),
+  }, {
+    idempotencyKey: identitySessionIdempotencyKey(profileId, current.session?.id || current.sessionId, returnUrl.toString()),
   });
 
   await updateProfileRequired(sb, profileId, {
@@ -224,6 +356,14 @@ async function createPersonaVerification(sb, { profileId, redirectUri }) {
   return { sessionId: inquiryId, verificationUrl, provider: 'persona' };
 }
 
+/**
+ * Save the contractor agreement. With the link the applicant came in on
+ * (expectedResumeToken), the write is a CAS on that unexpired token, so a
+ * replaced or expired link cannot sign. The token is kept and its expiry moved
+ * (refreshIdentityResumeToken's rule); rotateResumeToken:true replaces it
+ * instead, for callers that want every earlier link dead.
+ * Returns { acceptedAt, agreementVersion, resumeToken, resumeTokenExpiresAt }.
+ */
 export async function recordAgreementAcceptance(sb, {
   profileId,
   signedName,
@@ -258,14 +398,21 @@ export async function recordAgreementAcceptance(sb, {
   };
 
   let resumeToken = null;
-  if (rotateResumeToken) {
+  let resumeTokenExpiresAt = null;
+  if (rotateResumeToken || expectedResumeToken) {
     const tokenValues = newIdentityResumeTokenValues();
-    resumeToken = tokenValues.resumeToken;
-    Object.assign(updates, {
-      identity_resume_token: resumeToken,
-      identity_resume_token_created_at: tokenValues.createdAt.toISOString(),
-      identity_resume_token_expires_at: tokenValues.expiresAt.toISOString(),
-    });
+    resumeTokenExpiresAt = tokenValues.expiresAt.toISOString();
+    if (rotateResumeToken) {
+      resumeToken = tokenValues.resumeToken;
+      Object.assign(updates, {
+        identity_resume_token: resumeToken,
+        identity_resume_token_created_at: tokenValues.createdAt.toISOString(),
+        identity_resume_token_expires_at: resumeTokenExpiresAt,
+      });
+    } else {
+      resumeToken = String(expectedResumeToken);
+      updates.identity_resume_token_expires_at = resumeTokenExpiresAt;
+    }
 
     let query = sb.from('profiles').update(updates).eq('id', profileId);
     if (expectedResumeToken) {
@@ -288,6 +435,7 @@ export async function recordAgreementAcceptance(sb, {
     acceptedAt,
     agreementVersion: CONTRACTOR_AGREEMENT_VERSION,
     resumeToken,
+    resumeTokenExpiresAt,
   };
 }
 

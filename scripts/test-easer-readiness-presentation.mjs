@@ -195,6 +195,8 @@ async function callHandler(kind, profiles, options = {}) {
     loadDemoEaserIds: async () => new Set(),
     inactivityReasons: () => [],
     inactivityNoticeState: () => null,
+    // An applicant's ID step is covered by scripts/test-applicant-id-step.mjs.
+    loadIdentitySteps: async () => new Map(),
   });
   const res = {
     status(code) { this.statusCode = code; return this; },

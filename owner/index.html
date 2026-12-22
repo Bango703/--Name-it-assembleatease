@@ -783,6 +783,7 @@
         <div class="tabs bk-tabs" id="asm-tabs">
           <button class="tab active" data-tier="active">Active</button>
           <button class="tab" data-tier="pending">Pending</button>
+          <button class="tab" data-tier="idstep">Waiting on ID</button>
           <button class="tab" data-tier="starter">Starter</button>
           <button class="tab" data-tier="professional">Professional</button>
           <button class="tab" data-tier="elite">Elite</button>
@@ -8467,7 +8468,32 @@ window.intelQuick = intelQuick;
     return '<span class="sb ' + v[0] + '" title="Stored platform tier; separate from identity, job readiness, and payout status">' + esc(v[1]) + '</span>';
   }
 
+  // An open applicant's place on the ID step is the server's verdict
+  // (api/assembler/list.js identityStep, from api/_identity-followup.js):
+  // rendered here, never derived. The class only picks the badge color.
+  var ID_STEP_BADGE = {
+    not_started: 'vr-not-started', started_not_finished: 'vr-in-progress', check_failed: 'vr-failed', under_age: 'vr-failed',
+    in_review: 'vr-in-progress', held_for_review: 'vr-failed', verified_unrecorded: 'vr-in-progress', unknown: 'vr-not-started',
+  };
+  function identityStepLines(step) {
+    if (!step) return [];
+    var lines = [];
+    if (step.retryReason) lines.push(step.retryReason);
+    if (step.remindable) {
+      if (step.remindersSent === null) lines.push('Reminder history could not be read.');
+      else if (step.lastReminderAt) lines.push('Reminder ' + step.remindersSent + ' of ' + step.remindersTotal + ' sent ' + formatDateTime(step.lastReminderAt));
+      else lines.push('No reminder sent yet');
+      if (step.nextReminderAt) lines.push('Next reminder ' + formatDateTime(step.nextReminderAt));
+    }
+    lines.push(step.linkWorksUntil ? 'Link works until ' + formatDateTime(step.linkWorksUntil) : 'No working link. The applicant can ask for one on the ID page.');
+    if (step.ownerAction) lines.push(step.ownerAction);
+    return lines;
+  }
   function verificationBadge(a) {
+    var step = a && a.identityStep;
+    if (step) {
+      return '<span class="sb ' + (ID_STEP_BADGE[step.stage] || 'vr-not-started') + '" title="' + esc(step.sentence || '') + '">' + esc(step.label || 'Not reported') + '</span>';
+    }
     var s = a.id_verification_status || (a.identity_verified ? 'verified' : 'pending');
     if (s === 'verified') return '<span class="sb vr-verified">Verified</span>';
     if (s === 'failed')   return '<span class="sb vr-failed">Failed</span>';
@@ -12447,12 +12473,14 @@ window.intelQuick = intelQuick;
       var actions = '';
       var deleteBtn = '<button class="btn btn-red" data-wl-delete="' + w.id + '" data-wl-name="' + esc(w.name) + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Remove</button>';
       // Someone who APPLIED and was waitlisted is not a lead to invite — they
-      // already applied, verified identity, and accepted the terms. Offering
-      // "Invite" would ask them to do it again, and Delete would remove a real
-      // application record. They belong in the Easer list; this row is a
-      // pointer to it, not a second copy of them.
+      // already applied and accepted the terms. Offering "Invite" would ask
+      // them to do it again, and Delete would remove a real application
+      // record. They belong in the Easer list; this row is a pointer to it,
+      // not a second copy of them. Whether their ID is verified is the
+      // server's field (identityVerified), not assumed from being here.
       if (w.isApplicant) {
-        actions = '<button class="btn btn-teal" data-wl-goto-asm="1" style="font-size:0.75rem;padding:0.3rem 0.6rem">Review application</button>';
+        actions = '<span style="display:block;font-size:0.72rem;color:var(--muted);margin-bottom:4px">' + (w.identityVerified ? 'ID verified' : 'ID not verified yet') + '</span>'
+          + '<button class="btn btn-teal" data-wl-goto-asm="1" style="font-size:0.75rem;padding:0.3rem 0.6rem">Review application</button>';
       } else if (w.status === 'pending') {
         actions = '<button class="btn btn-teal" data-wl-invite="' + w.id + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Invite</button> <button class="btn btn-red" data-wl-reject="' + w.id + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Reject</button> ' + deleteBtn;
       } else if (w.status === 'invited' && expired) {
@@ -12597,6 +12625,9 @@ window.intelQuick = intelQuick;
   // "who has ever existed".
   var currentTierFilter = 'active';
   var asmConnectRequired = false;
+  // The server's list of applicants waiting on the ID step (stats.idStepWaiting):
+  // the "Waiting on ID" card and tab are exactly these rows.
+  var asmIdStepWaiting = [];
   var currentAssemblerDetailId = null;
   var easerReadinessRequest = 0;
 
@@ -12688,6 +12719,7 @@ window.intelQuick = intelQuick;
       asmServiceNames = Array.isArray(data.services) ? data.services : [];
       var stats = data.stats || {};
       asmConnectRequired = !!stats.connectRequired;
+      asmIdStepWaiting = Array.isArray(stats.idStepWaiting) ? stats.idStepWaiting : [];
       document.getElementById('asm-table').classList.toggle('connect-disabled', !asmConnectRequired);
       var $navApps = document.getElementById('nav-pending-apps');
       if (stats.pending > 0) { $navApps.textContent = stats.pending; $navApps.style.display = ''; }
@@ -12708,11 +12740,13 @@ window.intelQuick = intelQuick;
     currentTierFilter = tab.dataset.tier;
     renderAssemblerTable();
   });
-  // Number cards: one per account status, each the length of its tab's list.
-  // A status with nobody in it has no tab showing, so its card does not open.
+  // Number cards: one per account status, plus the applicants waiting on the ID
+  // step (the server's stats.idStepWaiting list), each the length of its tab's
+  // list. A card with nobody in it has no tab showing, so it does not open.
   var ASM_CARDS = [
     { key: 'active', label: 'Active', sub: 'Approved accounts', icon: 'users', tone: 'ok' },
     { key: 'pending', label: 'Pending', sub: 'Applications to review', icon: 'clock', tone: 'warn' },
+    { key: 'idstep', label: 'Waiting on ID', sub: 'Applicants to verify their ID', icon: 'clock', tone: 'warn' },
     { key: 'suspended', label: 'Suspended', sub: 'Paused accounts', icon: 'pause', tone: 'warn' },
     { key: 'deactivated', label: 'Deactivated', sub: 'Closed accounts', icon: 'stop', tone: 'info' },
     { key: 'rejected', label: 'Rejected', sub: 'Applications declined', icon: 'stop', tone: 'info' },
@@ -12721,7 +12755,7 @@ window.intelQuick = intelQuick;
     var row = document.getElementById('asm-stats-row');
     if (!row || !window.OwnerFrame) return;
     row.innerHTML = window.OwnerFrame.kpiRow(ASM_CARDS.map(function (c) {
-      var n = allAssemblerProfiles.filter(function (a) { return a.status === c.key; }).length;
+      var n = c.key === 'idstep' ? asmIdStepRows().length : allAssemblerProfiles.filter(function (a) { return a.status === c.key; }).length;
       var opens = n > 0 || c.key === 'active' || c.key === 'pending';
       return { key: c.key, id: 'asm-' + c.key, tone: n ? c.tone : 'info', icon: c.icon, value: n, label: c.label, sub: c.sub, active: currentTierFilter === c.key, open: opens };
     }));
@@ -12801,12 +12835,14 @@ window.intelQuick = intelQuick;
   // accounts the tier tabs exclude.
   var OFF_ROSTER = ['suspended', 'deactivated', 'rejected'];
   function onRoster(a) { return OFF_ROSTER.indexOf(String(a.status || '').toLowerCase()) === -1; }
+  function asmIdStepRows() { return allAssemblerProfiles.filter(function(a){ return asmIdStepWaiting.indexOf(a.id) !== -1; }); }
 
   function renderAssemblerTable() {
     var filtered;
     var f = currentTierFilter;
     if (f === 'all') filtered = allAssemblerProfiles.filter(onRoster);
     else if (f === 'pending') filtered = allAssemblerProfiles.filter(function(a){ return a.status === 'pending'; });
+    else if (f === 'idstep') filtered = asmIdStepRows();
     else if (f === 'active') filtered = allAssemblerProfiles.filter(function(a){ return a.status === 'active'; });
     else if (f === 'suspended') filtered = allAssemblerProfiles.filter(function(a){ return a.status === 'suspended'; });
     else if (f === 'deactivated') filtered = allAssemblerProfiles.filter(function(a){ return a.status === 'deactivated'; });
@@ -12837,6 +12873,7 @@ window.intelQuick = intelQuick;
       var c = s === 'all' ? allAssemblerProfiles.filter(onRoster).length
         : s === 'active' ? allAssemblerProfiles.filter(function(a){ return a.status === 'active'; }).length
         : s === 'pending' ? allAssemblerProfiles.filter(function(a){ return a.status === 'pending'; }).length
+        : s === 'idstep' ? asmIdStepRows().length
         : s === 'suspended' ? allAssemblerProfiles.filter(function(a){ return a.status === 'suspended'; }).length
         : s === 'deactivated' ? allAssemblerProfiles.filter(function(a){ return a.status === 'deactivated'; }).length
         : s === 'rejected' ? allAssemblerProfiles.filter(function(a){ return a.status === 'rejected'; }).length
@@ -12908,7 +12945,9 @@ window.intelQuick = intelQuick;
           + '</td>'
         + '<td style="' + rs + '">' + statusBadge(a.status) + (a.status === 'active' ? '<div style="font-size:0.7rem;color:var(--muted);margin-top:4px">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '') + inactivityTag(a) + '</td>'
         + '<td style="' + rs + '">' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div style="font-size:0.7rem;color:var(--muted);margin-top:4px">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</td>'
-        + '<td style="' + rs + '">' + idVerificationBadge(a) + '</td>'
+        + '<td style="' + rs + '">' + idVerificationBadge(a)
+          + identityStepLines(a.identityStep).map(function (line) { return '<div style="font-size:0.7rem;color:var(--muted);margin-top:4px;max-width:220px">' + esc(line) + '</div>'; }).join('')
+          + '</td>'
         + '<td style="' + rs + '">' + connectBadge(a) + '</td>'
         + '<td style="' + rs + '">' + payoutCapabilityBadge(a) + '</td>'
         + '<td style="' + rs + '">' + smsStatusBadge(a) + '</td>'
@@ -13327,7 +13366,9 @@ window.intelQuick = intelQuick;
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Account Status</div>' + statusBadge(a.status) + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Tier</div>' + tierBadge(a.tier) + '</div>'
         + (a.tier_grace_started_at ? '<div style="font-size:0.75rem;color:var(--muted);max-width:300px">Tier grace started ' + esc(formatDate(a.tier_grace_started_at)) + '. The stored tier remains in effect while the performance program allows recovery.</div>' : '')
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">ID Verification</div>' + idVerificationBadge(a) + '</div>'
+        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">ID Verification</div>' + idVerificationBadge(a)
+          + (a.identityStep ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:4px;max-width:300px">' + (a.identityStep.sentence ? [a.identityStep.sentence] : []).concat(identityStepLines(a.identityStep)).map(esc).join('<br>') + '</div>' : '')
+          + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Connect Status</div>' + connectBadge(a) + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">' + (asmConnectRequired ? 'Payouts Enabled' : 'Payout Mode') + '</div>' + payoutCapabilityBadge(a) + '</div>'
         + (a.has_membership ? '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Membership</div><span style="background:#00BFFF;color:#fff;font-size:0.7rem;font-weight:700;padding:2px 8px;border-radius:999px">Active</span></div>' : '')

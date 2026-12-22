@@ -17,8 +17,18 @@ import {
 } from './_ai-assist.js';
 import { RESEARCH_TOOLS, runResearchTool, newSeen, bookingMatchesCasePerson, sameEmail, last10, householdBookingsForCase } from './_ai-research.js';
 import { caseLeadSource } from './_lead-queue.js';
+import { messageNeedsOwner } from './_owner-inbox.js';
 import { operationCaseTypeLabel, operationCaseOwnerStatusLabel } from './_operation-cases.js';
+// The company playbook (api/_case-playbook.js) and the one reading of "our last
+// answer" (api/_ai-assist.js), shared with caseCloseCandidate.
+import { lastAnswerToPerson, draftProblems, payoutResumeAfter, REPLY_ANCHORED_REASONS } from './_ai-assist.js';
+import {
+  CASE_TIMERS, casePlaybookText, playbookEntry, caseScenario, customerPaymentState, easerPayState,
+  correctPayClaims, isContactShareCase, sentencesOf,
+} from './_case-playbook.js';
 import { runStatusForError } from './_ai-cost.js';
+
+export { lastAnswerToPerson };
 
 /** The turn cap (design section 7, "Loop rules"), pause_turn resumes included. */
 export const MAX_TURNS = 10;
@@ -26,7 +36,7 @@ export const MAX_TURNS = 10;
 export const MAX_PAUSE_RESUMES = 5;
 export const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const CLOSED_BOOKING = new Set(['completed', 'cancelled', 'declined', 'refunded']);
-export const STALE_LEAD_DAYS = 21;
+export const STALE_LEAD_DAYS = CASE_TIMERS.staleLeadDays;
 
 /** Reasons the AI may close a case for that code checks from the research itself. */
 export const AI_RESEARCH_CLOSE_REASONS = Object.freeze({
@@ -412,8 +422,32 @@ function checkedList(seen) {
  * reasons code already proved (caseCloseCandidate); the AI may also propose
  * booking_resolved or stale_lead, which verifyCaseClose checks.
  */
-export async function researchCase({ client, sb, operationCase, booking = null, events = [], provenReasons = [], duplicateOf = null, timeLeft }) {
+export async function researchCase({ client, sb, operationCase, booking = null, events = [], provenReasons = [], duplicateOf = null, timeLeft, payoutResumes = null, elsewhere = undefined }) {
   const allowed = [...new Set([...provenReasons, ...Object.keys(AI_RESEARCH_CLOSE_REASONS)])];
+  // What the records already say, in the playbook's words (api/_case-playbook.js).
+  const resumes = payoutResumes ?? (provenReasons.includes('hold_released') && booking?.id ? await loadPayoutResumes(sb, booking.id) : []);
+  const recordLines = caseRecordLines({ operationCase, booking, events, provenReasons, payoutResumes: resumes });
+  // What they sent after our ask (or after the moment a reason rests on), read
+  // by the runner and passed in, so the AI sees every reply, every message
+  // between the customer and the Easer, and every text code cannot attribute
+  // (verifyCaseClose checks they were shown). Shown whatever reasons remain.
+  const after = elsewhere !== undefined ? elsewhere
+    : provenReasons.includes('request_lapsed') && booking
+      ? await loadRepliesAfterAsk(sb, operationCase, booking, lastAnswerToPerson(operationCase, events))
+      : null;
+  const afterLines = !after ? [] : [
+    ...(after.replies.length ? [`They wrote to us after our ask: ${after.replies.map((r) => `${r.where} on ${day(r.at)}`).join('; ')}. Keep the case open.`] : []),
+    ...(after.unavailable.length ? [`Not read: ${after.unavailable.join('; ')}. Treat it as unknown, not as none.`] : []),
+    ...((after.otherMessages || []).length
+      ? ['Booking messages between the customer and the Easer after our ask (not to us). If any answers us, reports a problem or asks for something, keep the case open and say which:',
+        ...after.otherMessages.map((m) => `- ${String(m.at).slice(0, 16).replace('T', ' ')} ${m.from} to ${m.to}: "${m.body}"`)]
+      : []),
+    ...(after.unlinkedTexts.length
+      ? ['Texts from them after our ask, linked to no booking or to another one (a text is filed under the phone\'s newest booking). Decide whether any answers our ask; if one does, keep the case open and say which:',
+        ...after.unlinkedTexts.map((t) => `- ${String(t.at).slice(0, 16).replace('T', ' ')}: "${t.body}"`)]
+      : after.checked.includes('texts') ? ['No text from them after our ask.'] : []),
+    ...((after.notRead || []).length ? [`Email replies and phone calls cannot be read here. Never write that no answer came by email or phone.`] : []),
+  ];
   const tool = {
     name: 'submit_case_decision',
     description: 'Submit whether this case can close, once your research is done.',
@@ -457,16 +491,25 @@ export async function researchCase({ client, sb, operationCase, booking = null, 
     '</case>',
     '',
     '<case_history oldest_first="true">',
-    ...events.slice(-15).map((e) => `[${e.event_type} by ${e.actor_name || e.actor_type}] ${String(e.public_message || e.note || '').slice(0, 800)}`),
+    ...caseHistoryLines(events),
     '</case_history>',
+    '',
+    '<records>',
+    ...recordLines,
+    ...afterLines,
+    '</records>',
+    '',
+    casePlaybookText(),
     '',
     'Reasons a case may close:',
     ...reasonLines,
     '',
     'Close only if nothing is left for the team to do: nobody is waiting for an answer, no promise is outstanding, and no money, refund, reimbursement, damage, safety issue or complaint is open. A question about a booking that has since been completed, cancelled or declined is resolved. A real request for a service that is recent stays open: that is a lead.',
+    `Time settles some things, as the playbook says. An ask of ours that went unanswered for ${CASE_TIMERS.requestLapsedDays} days, on a finished job whose money is settled, has lapsed: no cost or reimbursement is open on it (request_lapsed). A hold on an Easer's pay that the owner resumed is decided (hold_released), when this case is about that hold; a case on the same booking about something else is not. Do not keep such a case open only because the ask was never answered, or because the complaint came before the owner's decision.`,
     'spam means an advertisement, phishing, a sales pitch to us, a test, gibberish, or a message that asks AssembleAtEase for nothing. A real question about our services, prices or availability is never spam: that is a lead. A lead closes only as stale_lead, and only after we answered it and 21 days passed with no reply. Never close a request nobody on our team answered.',
     'If a possible booking by the same household is listed, keep the case open, name that booking in next_step, and never write that they have no bookings. Only the owner confirms a household booking.',
-    'If in any doubt, keep it open and say what the owner should do next. A case left open costs the owner a minute; a case closed wrongly costs a customer.',
+    'If the facts are unclear, keep it open and say what the owner should do next. A case left open costs the owner a minute; a case closed wrongly costs a customer.',
+    'State money only as the records above say it: never call an Easer due or owed when their pay is paid, and never say a hold remains after the owner resumed it.',
     'Research, then submit with submit_case_decision.',
   ].join('\n');
   const { decision, toolCalls, model } = await researchAndDecide({ client, sb, task, decisionTool: tool, timeLeft, seen });
@@ -481,31 +524,38 @@ export async function researchCase({ client, sb, operationCase, booking = null, 
     model,
     household: household ? household.matches : [],
     householdUnknown: Boolean(household && !household.matches.length && household.unavailable.length),
+    // How many texts and messages code could not attribute were put in front of the AI.
+    textsShown: after ? after.unlinkedTexts.length : 0,
+    messagesShown: after ? (after.otherMessages || []).length : 0,
   };
 }
 
 /**
- * Our last answer the person could see: a public message from the owner or
- * the system (not the AI reviewer's notes), or the case's last public update.
- * The same reading the Leads board uses (api/_lead-queue.js caseConversation).
+ * Why a lead is not yet a stale lead, or null when its clock has run: 21 days
+ * since it arrived and since our last answer the person could see, with no
+ * reply since. The one reading of that clock, for verifyCaseClose and for the
+ * review runner's "a clock passed" re-review.
  */
-export function lastAnswerToPerson(operationCase, events = []) {
-  const ours = events.filter((e) => e.event_type !== 'created'
-    && ['owner', 'system'].includes(e.actor_type)
-    && e.actor_name !== AI_REVIEW_ACTOR
-    && String(e.public_message || '').trim())
-    .map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
-  if (ours.length) return Math.max(...ours);
-  const fallback = Date.parse(operationCase?.last_public_update_at || '');
-  return Number.isFinite(fallback) ? fallback : null;
+export function staleLeadAgeProblem(operationCase, events = [], now = Date.now()) {
+  if (operationCase.booking_id) return 'The case is linked to a booking.';
+  if (!['support', 'account'].includes(operationCase.case_type)) return 'Only a service request can be a lead.';
+  const created = Date.parse(operationCase.created_at || '');
+  if (!Number.isFinite(created) || now - created < STALE_LEAD_DAYS * 86400000) return `The request is less than ${STALE_LEAD_DAYS} days old.`;
+  if (events.some((e) => ['customer', 'easer'].includes(e.actor_type) && e.event_type !== 'created')) return 'The person wrote again after the request.';
+  const answeredAt = lastAnswerToPerson(operationCase, events);
+  if (answeredAt === null) return 'Nobody on our team has answered this request yet.';
+  if (now - answeredAt < STALE_LEAD_DAYS * 86400000) return `Our last reply is less than ${STALE_LEAD_DAYS} days old.`;
+  return null;
 }
 
 /**
  * Code's half of an AI close: is the reason true from what was opened?
  * Returns { ok, why }. `laterBookings`: that person's bookings created after
- * the case opened (read by the caller), for a stale lead.
+ * the case opened (read by the caller), for a stale lead. `booking` and
+ * `elsewhere` (the person's messages to us after our ask, from
+ * loadRepliesAfterAsk) for request_lapsed.
  */
-export function verifyCaseClose({ review, operationCase, events = [], provenReasons = [], softStopOnly = false, laterBookings = [], now = Date.now() }) {
+export function verifyCaseClose({ review, operationCase, events = [], provenReasons = [], softStopOnly = false, laterBookings = [], now = Date.now(), booking = null, elsewhere = null, anchors = null }) {
   if (!review?.close || !review.reason) return { ok: false, why: 'The AI did not decide to close.' };
   const reason = review.reason;
   if (softStopOnly && !['booking_resolved', 'stale_lead'].includes(reason)) {
@@ -530,9 +580,28 @@ export function verifyCaseClose({ review, operationCase, events = [], provenReas
   if (unlinked && reason === 'duplicate' && household.length) {
     return { ok: false, why: `A booking may cover this request (${household.map((m) => m.ref).join(', ')}). Confirm that booking to close the case.` };
   }
+  // A lead closes as a stale lead, never as merely answered (2026-12-21: a
+  // treadmill quote answered on Dec 11 carried "answered" from Dec 13).
+  if (unlinked && reason === 'answered' && caseLeadSource(operationCase)) {
+    return { ok: false, why: `A request for work closes as a stale lead, ${STALE_LEAD_DAYS} days after our last answer.` };
+  }
+  // Every reason that rests on "nobody wrote since" on a linked booking: the
+  // AI must have opened the booking (its messages come with it), nothing they
+  // sent after that moment may be waiting, and every message or text code
+  // could not attribute must have been shown to the AI.
+  if (booking && operationCase.booking_id && REPLY_ANCHORED_REASONS.includes(reason)) {
+    if (booking.ref && !review.seen?.bookings?.has(booking.ref)) return { ok: false, why: `The AI did not open ${booking.ref}, so it did not read the booking messages.` };
+    if (!elsewhere) return { ok: false, why: 'Their messages after our ask were not checked.' };
+    if (elsewhere.unavailable?.length) return { ok: false, why: `Their messages after our ask could not all be read (${elsewhere.unavailable.join('; ')}).` };
+    const anchor = Number.isFinite(anchors?.[reason]) ? anchors[reason] : null;
+    const reply = (elsewhere.replies || []).find((r) => anchor === null || Date.parse(r.at) > anchor);
+    if (reply) return { ok: false, why: `They wrote to us after our ask (${reply.where}, ${String(reply.at || '').slice(0, 10)}).` };
+    const unshown = (elsewhere.unlinkedTexts?.length || 0) - (Number(review.textsShown) || 0);
+    if (unshown > 0) return { ok: false, why: `The AI was not shown ${unshown} text${unshown === 1 ? '' : 's'} they sent after our ask.` };
+    const unshownMessages = (elsewhere.otherMessages?.length || 0) - (Number(review.messagesShown) || 0);
+    if (unshownMessages > 0) return { ok: false, why: `The AI was not shown ${unshownMessages} booking message${unshownMessages === 1 ? '' : 's'} sent after our ask.` };
+  }
   if (provenReasons.includes(reason)) return { ok: true, why: AI_CASE_CLOSE_REASONS[reason] };
-  const created = Date.parse(operationCase.created_at || '');
-  const personWroteLater = events.some((e) => ['customer', 'easer'].includes(e.actor_type) && e.event_type !== 'created');
   if (reason === 'booking_resolved') {
     const cited = review.evidence.map((ref) => review.seen?.bookings.get(ref)).filter(Boolean);
     const finished = cited.filter((b) => CLOSED_BOOKING.has(String(b.status || '').toLowerCase()));
@@ -548,13 +617,8 @@ export function verifyCaseClose({ review, operationCase, events = [], provenReas
     return { ok: true, why: `${AI_RESEARCH_CLOSE_REASONS.booking_resolved}: ${settled.ref} (${settled.status})` };
   }
   if (reason === 'stale_lead') {
-    if (operationCase.booking_id) return { ok: false, why: 'The case is linked to a booking.' };
-    if (!['support', 'account'].includes(operationCase.case_type)) return { ok: false, why: 'Only a service request can be a lead.' };
-    if (!Number.isFinite(created) || now - created < STALE_LEAD_DAYS * 86400000) return { ok: false, why: `The request is less than ${STALE_LEAD_DAYS} days old.` };
-    if (personWroteLater) return { ok: false, why: 'The person wrote again after the request.' };
-    const answeredAt = lastAnswerToPerson(operationCase, events);
-    if (answeredAt === null) return { ok: false, why: 'Nobody on our team has answered this request yet.' };
-    if (now - answeredAt < STALE_LEAD_DAYS * 86400000) return { ok: false, why: `Our last reply is less than ${STALE_LEAD_DAYS} days old.` };
+    const ageProblem = staleLeadAgeProblem(operationCase, events, now);
+    if (ageProblem) return { ok: false, why: ageProblem };
     if (!operationCase.customer_email && last10(operationCase.customer_phone).length !== 10) return { ok: false, why: 'Without a phone or email, a later booking cannot be ruled out.' };
     if (review.householdUnknown) return { ok: false, why: 'Bookings by the same household could not be checked.' };
     const theirs = laterBookings.filter((b) => !b.household);
@@ -607,4 +671,368 @@ export async function laterBookingsFor(sb, operationCase, { household = househol
 export function softStopsOnly(text) {
   const words = hardStopsIn(text);
   return words.length > 0 && words.every((w) => /^(cancel|price|cost|fee)/.test(w));
+}
+
+// ── What the records say, for the case reviewer ─────────────────────────────
+
+const day = (value) => {
+  const t = typeof value === 'number' ? value : Date.parse(value || '');
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : 'an unknown date';
+};
+const clipText = (text, n) => {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > n ? `${s.slice(0, n - 3)}...` : s;
+};
+
+/**
+ * What the people on a booking sent after a moment (our ask, the resume, the
+ * job finishing). Never throws:
+ *   replies:  a booking message to our team from the customer or the Easer, a
+ *             text tied to this booking, or a new case they opened since. Any
+ *             one means somebody wrote: nothing anchored there closes.
+ *   otherMessages: [{ at, from, to, body }] booking messages between the
+ *             customer and the Easer (not to us). Code cannot tell whether one
+ *             answers us or reports a problem: the AI is shown them and
+ *             decides, and verifyCaseClose refuses a close it was not shown
+ *             them for.
+ *   unlinkedTexts: [{ at, body }] texts from them tied to no booking or to
+ *             another one. A text is stamped with the phone's newest booking,
+ *             not with what it is about, so code cannot tell: the AI is shown
+ *             them, as above.
+ *   checked, unavailable: what was read; an unreadable source is unknown,
+ *             never none.
+ *   notRead:  channels the system cannot read at all (email replies go to the
+ *             team inbox; calls to the phone). Named in the close note.
+ * parties: whose texts to read ('customer', 'assembler'); by default the
+ * person the case is about.
+ */
+export async function loadRepliesAfterAsk(sb, operationCase, booking, sinceMs, { parties = null } = {}) {
+  const out = { replies: [], otherMessages: [], unlinkedTexts: [], checked: [], unavailable: [], notRead: ['email replies', 'phone calls'] };
+  if (!booking?.id || !Number.isFinite(sinceMs)) { out.unavailable.push('the time of our ask is unknown'); return out; }
+  const since = new Date(sinceMs).toISOString();
+  const easerCase = operationCase.created_by_type === 'easer' || operationCase.source === 'easer_report';
+  const who = Array.isArray(parties) && parties.length ? parties : [easerCase ? 'assembler' : 'customer'];
+  const after = (at) => Date.parse(at) > sinceMs;
+  try {
+    const { data, error } = await sb.from('messages').select('sender, recipient_type, body, created_at')
+      .eq('booking_id', booking.id).in('sender', ['customer', 'assembler']).gt('created_at', since).limit(50);
+    if (error) throw error;
+    for (const m of (data || []).filter((row) => ['customer', 'assembler'].includes(row.sender) && after(row.created_at))) {
+      if (messageNeedsOwner(m)) out.replies.push({ where: 'the booking messages', at: m.created_at });
+      else if (m.sender !== 'owner') {
+        out.otherMessages.push({ at: m.created_at, from: m.sender === 'assembler' ? 'Easer' : 'customer', to: m.recipient_type === 'assembler' ? 'Easer' : m.recipient_type || 'unknown', body: clipText(m.body, 300) });
+      }
+    }
+    out.checked.push('the booking messages');
+  } catch (error) {
+    out.unavailable.push(`booking messages: ${String(error?.message || error).slice(0, 120)}`);
+  }
+  // Texts, by the person's phone (a conversation's booking is only the phone's
+  // newest booking) or, for an Easer, by their profile.
+  try {
+    const ids = new Set();
+    let known = false;
+    if (who.includes('customer')) {
+      const phones = [...new Set([easerCase ? null : operationCase.customer_phone, booking.customer_phone].map(last10).filter((p) => p.length === 10))];
+      if (phones.length) known = true;
+      for (const phone of phones) {
+        const { data, error } = await sb.from('sms_conversations').select('id').like('phone', `%${phone}`).limit(5);
+        if (error) throw error;
+        for (const c of data || []) if (c.id) ids.add(c.id);
+      }
+    }
+    if (who.includes('assembler')) {
+      const easerId = operationCase.easer_id || booking.assembler_id || null;
+      if (easerId) {
+        known = true;
+        const { data, error } = await sb.from('sms_conversations').select('id').eq('easer_id', easerId).limit(5);
+        if (error) throw error;
+        for (const c of data || []) if (c.id) ids.add(c.id);
+      }
+    }
+    if (!known) throw new Error('no phone or Easer on record to look up');
+    if (ids.size) {
+      const { data: texts, error: textError } = await sb.from('sms_messages').select('direction, booking_id, body, occurred_at')
+        .in('conversation_id', [...ids]).eq('direction', 'inbound').gt('occurred_at', since).limit(20);
+      if (textError) throw textError;
+      for (const t of (texts || []).filter((row) => row.direction === 'inbound' && after(row.occurred_at))) {
+        if (t.booking_id === booking.id) out.replies.push({ where: 'a text', at: t.occurred_at });
+        else out.unlinkedTexts.push({ at: t.occurred_at, body: String(t.body || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+      }
+    }
+    out.checked.push('texts');
+  } catch (error) {
+    out.unavailable.push(`texts: ${String(error?.message || error).slice(0, 120)}`);
+  }
+  // A new case from them since: on this booking, or (a customer) from the
+  // same email or phone.
+  try {
+    const found = new Map();
+    const keep = (rows) => {
+      for (const row of rows || []) {
+        if (row.id === operationCase.id || !after(row.created_at) || !['customer', 'easer'].includes(row.created_by_type)) continue;
+        found.set(row.id, row);
+      }
+    };
+    const { data, error } = await sb.from('operations_cases').select('id, case_ref, created_at, created_by_type')
+      .eq('booking_id', booking.id).gt('created_at', since).limit(20);
+    if (error) throw error;
+    keep(data);
+    if (!easerCase) {
+      const email = String(operationCase.customer_email || '').trim().toLowerCase();
+      const phone = last10(operationCase.customer_phone);
+      if (email) {
+        const r = await sb.from('operations_cases').select('id, case_ref, created_at, created_by_type').ilike('customer_email', email).gt('created_at', since).limit(20);
+        if (r.error) throw r.error;
+        keep(r.data);
+      }
+      if (phone.length === 10) {
+        const r = await sb.from('operations_cases').select('id, case_ref, created_at, created_by_type').like('customer_phone', `%${phone}`).gt('created_at', since).limit(20);
+        if (r.error) throw r.error;
+        keep(r.data);
+      }
+    }
+    for (const row of found.values()) out.replies.push({ where: `a new case ${row.case_ref || ''}`.trim(), at: row.created_at });
+    out.checked.push('new cases');
+  } catch (error) {
+    out.unavailable.push(`new cases: ${String(error?.message || error).slice(0, 120)}`);
+  }
+  out.replies.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  out.otherMessages.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  out.unlinkedTexts.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return out;
+}
+
+/**
+ * Whose messages to read for a case: the person it is about, the person our
+ * last ask went to, and both sides when a hold on the Easer's pay was decided.
+ */
+export function replyParties(operationCase, { askRecipient = null, reasons = [] } = {}) {
+  const easerCase = operationCase?.created_by_type === 'easer' || operationCase?.source === 'easer_report';
+  const out = new Set([easerCase ? 'assembler' : 'customer']);
+  if (askRecipient) out.add(askRecipient === 'easer' ? 'assembler' : 'customer');
+  if (reasons.includes('hold_released')) { out.add('customer'); out.add('assembler'); }
+  return [...out];
+}
+
+/**
+ * The booking's payout_paused and payout_resumed rows (api/_payout-pause.js
+ * writes them with logActivity), oldest first. Never throws: a failed read
+ * proves no resume.
+ */
+export async function loadPayoutResumes(sb, bookingId) {
+  if (!sb || !bookingId) return [];
+  try {
+    const { data, error } = await sb.from('activity_logs')
+      .select('event_type, description, metadata, created_at')
+      .eq('booking_id', bookingId).in('event_type', ['payout_paused', 'payout_resumed'])
+      .order('created_at', { ascending: true }).limit(40);
+    if (error) throw error;
+    return (data || []).filter((row) => ['payout_paused', 'payout_resumed'].includes(row?.event_type));
+  } catch (error) {
+    console.error('[ai-case-review] payout resumes could not be read:', error?.message || error);
+    return [];
+  }
+}
+
+const isAiCheck = (e) => e?.actor_name === AI_REVIEW_ACTOR;
+
+/**
+ * The case history the reviewer reads: dated, without notification rows, and
+ * with only the latest of our own earlier AI checks (eleven copies of one note
+ * were being read back and rewritten).
+ */
+export function caseHistoryLines(events = []) {
+  const checks = events.filter(isAiCheck);
+  const lastCheck = checks[checks.length - 1];
+  return events
+    .filter((e) => e.event_type !== 'notification_attempted' && (!isAiCheck(e) || e === lastCheck))
+    .slice(-15)
+    .map((e) => `[${day(e.created_at)} ${e.event_type} by ${e.actor_name || e.actor_type}${isAiCheck(e) ? ', our earlier AI check, not a message to anyone' : ''}] ${String(e.public_message || e.note || '').slice(0, 800)}`);
+}
+
+/** The facts code already knows about a case, in the playbook's words. */
+export function caseRecordLines({ operationCase, booking = null, events = [], provenReasons = [], payoutResumes = [], now = Date.now() }) {
+  const lines = [`Today: ${day(now)}.`];
+  if (booking) {
+    const finished = booking.completed_at || booking.cancelled_at || null;
+    lines.push(`Booking ${booking.ref}: ${booking.status}${finished ? ` on ${day(finished)}` : ''}.`);
+    lines.push(`Customer payment: ${customerPaymentState(booking).words}`);
+    lines.push(`Easer pay: ${easerPayState(booking).words}`);
+  }
+  const scenario = caseScenario({ operationCase, booking, payoutEvents: payoutResumes });
+  if (scenario) lines.push(`From the records this looks like: ${playbookEntry(scenario).name} [${scenario}]. Check it against what you find.`);
+  const askAt = lastAnswerToPerson(operationCase, events);
+  if (askAt !== null) lines.push(`Our last message the person could see on this case: ${day(askAt)}.`);
+  if (provenReasons.includes('request_lapsed') && booking) {
+    lines.push(`Before you close it as request_lapsed: open ${booking.ref} with get_booking and read its messages, and read the person's texts with get_texts when you have their phone. If they answered our ask anywhere after ${day(askAt)}, keep the case open and say where.`);
+  }
+  const resume = payoutResumeAfter(operationCase, payoutResumes);
+  if (resume) lines.push(`The owner resumed the Easer's pay on ${day(resume.at)}: ${clipText(resume.description, 400)}`);
+  return lines;
+}
+
+// ── Advice for cases only the owner may close ────────────────────────────────
+// High and critical cases, and damage, quality, payment, dispute, safety and
+// no-show cases, are never closed by the AI. They used to be skipped silently,
+// so the owner got nothing (2026-12-21: a critical contact-sharing case sat for
+// six weeks after "Our team is reviewing this and will follow up here"). The AI
+// now researches each one once and writes ONE recommendation. It never closes
+// and never sends.
+
+const ADVICE_TOOL = Object.freeze({
+  name: 'submit_case_advice',
+  description: 'Submit one recommendation for the owner once your research is done. It never closes the case and never sends anything.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      what_happened: { type: 'string', description: 'Plain facts from what you opened, with dates. Two or three sentences.' },
+      already_done: { type: 'string', description: 'What we already did or said, with dates. "Nothing yet" when nothing.' },
+      decision_needed: { type: 'string', description: 'The single decision the owner must make. One sentence.' },
+      recipient: { type: 'string', enum: ['customer', 'easer', 'none'], description: 'Who needs a message from us once the owner decides, or none.' },
+      draft: { type: 'string', description: 'When a message is needed: the message itself, ready to send, in our business voice. Empty when none.' },
+      evidence: { type: 'array', items: { type: 'string' }, description: 'Booking and case references you relied on.' },
+    },
+    required: ['what_happened', 'already_done', 'decision_needed', 'recipient', 'draft', 'evidence'],
+    additionalProperties: false,
+  },
+});
+
+export const CONTACT_SHARE_DECISION = 'Decide a written warning or removal from the platform (Contractor Agreement Section 11).';
+
+const CONTACT_SHARE_RULES = [
+  'This is a contact-sharing case. Zero tolerance: Section 11 of the Contractor Agreement forbids taking customers met through AssembleAtEase off the platform, with no exceptions.',
+  'The decision is the owner\'s: a written warning or removal from the platform. Never call it minor or a misunderstanding, never suggest no action, never suggest closing the case, and never weigh the Easer\'s reasons against the rule.',
+  'Say how many blocked attempts the records show (listed above), and whether the booking messages show any other move off the platform, such as asking the customer to call, text or pay outside the app.',
+  'Write the draft for a written warning, addressed to the Easer. The owner sends it only if they choose a warning.',
+].join('\n');
+
+// Words that soften the policy on a contact-sharing case. A sentence carrying
+// one is dropped from the recommendation, whatever else it says.
+const SOFTENING = /\b(?:no (?:further )?action|close (?:the|this) case|closing (?:the|this) case|let (?:it|this) (?:go|slide)|minor|harmless|innocent|misunderstanding|benefit of the doubt|overlook|not (?:a )?(?:serious|big)|understandable|reasonable explanation|no harm|just a reminder|only a reminder)\b/i;
+
+function dropSentences(text, test) {
+  const original = String(text || '').trim();
+  if (!original) return { text: '', removed: 0 };
+  const sentences = sentencesOf(original);
+  const kept = sentences.filter((s) => !test(s));
+  return { text: kept.join('').trim(), removed: sentences.length - kept.length };
+}
+
+/** Problems with a draft written in the business's name. */
+export function adviceDraftProblems(draft, { recipient, contactShare = false } = {}) {
+  const text = String(draft || '').trim();
+  if (!text) return [];
+  const problems = draftProblems(text, { customerFacing: recipient === 'customer' });
+  if (/(?:^|[^A-Za-z'])I(?:'m|'ll|'ve|'d)?(?=[^A-Za-z']|$)/.test(text) || /\bTravis\b/i.test(text)) problems.push('It speaks as a person; write as "we".');
+  if (contactShare && SOFTENING.test(text)) problems.push('It softens the contact policy.');
+  return problems;
+}
+
+/**
+ * Research a case the AI may not close and return one recommendation:
+ * { whatHappened, alreadyDone, decisionNeeded, recipient, draft, draftProblems,
+ *   evidence, seen, toolCalls, model, scenario, softened }.
+ */
+export async function adviseCase({ client, sb, operationCase, booking = null, events = [], contactHistory = null, payoutResumes = [], timeLeft, now = Date.now() }) {
+  const contactShare = isContactShareCase(operationCase);
+  const scenario = caseScenario({ operationCase, booking, payoutEvents: payoutResumes }) || 'owner_only';
+  const task = [
+    'Task: this case is the owner\'s to decide. You never close it and never send anything. Research it once, then write ONE recommendation: what happened, what is already done, the single decision the owner must make, and, when a message is needed, a ready draft.',
+    '',
+    '<case>',
+    `Reference: ${operationCase.case_ref}`,
+    `Type: ${operationCaseTypeLabel(operationCase.case_type)}`,
+    `Status: ${operationCaseOwnerStatusLabel(operationCase.status)}`,
+    `Severity: ${operationCase.severity}`,
+    `Opened: ${operationCase.created_at}`,
+    `Subject: ${operationCase.subject}`,
+    `Description: ${String(callerWords(operationCase.description) || '').slice(0, 3000)}`,
+    `Person: ${[operationCase.customer_name, operationCase.customer_email, operationCase.customer_phone].filter(Boolean).join(', ') || 'not recorded'}`,
+    booking ? `Linked booking: ${booking.ref}` : 'No booking is linked.',
+    '</case>',
+    '',
+    '<case_history oldest_first="true">',
+    ...caseHistoryLines(events),
+    '</case_history>',
+    '',
+    '<records>',
+    ...caseRecordLines({ operationCase, booking, events, payoutResumes, now }),
+    ...(contactShare ? contactShareLines(contactHistory) : []),
+    '</records>',
+    '',
+    casePlaybookText(),
+    '',
+    ...(contactShare ? [CONTACT_SHARE_RULES, ''] : []),
+    'State money only as the records above say it. Never promise a refund, a credit, a time or an outcome in a draft.',
+    'Research, then submit with submit_case_advice.',
+  ].join('\n');
+  const { decision, seen, toolCalls, model } = await researchAndDecide({ client, sb, task, decisionTool: ADVICE_TOOL, timeLeft, seen: newSeen() });
+  const recipient = ['customer', 'easer'].includes(decision.recipient) ? decision.recipient : null;
+  const draft = recipient ? String(decision.draft || '').trim().slice(0, 1500) : '';
+  let softened = 0;
+  const clean = (text) => {
+    let out = correctPayClaims(String(text || '').trim().slice(0, 1200), booking).text;
+    if (contactShare) {
+      const dropped = dropSentences(out, (s) => SOFTENING.test(s));
+      softened += dropped.removed;
+      out = dropped.text;
+    }
+    return out;
+  };
+  const whatHappened = clean(decision.what_happened);
+  const alreadyDone = clean(decision.already_done);
+  // On a contact-sharing case the decision is the policy's, never the model's.
+  const decisionNeeded = contactShare ? CONTACT_SHARE_DECISION : clean(decision.decision_needed).slice(0, 500);
+  return {
+    whatHappened,
+    alreadyDone,
+    decisionNeeded,
+    recipient,
+    draft,
+    draftProblems: [
+      ...adviceDraftProblems(draft, { recipient, contactShare }),
+      // The draft goes to a person, so it is never edited silently: a false
+      // word about the Easer's pay is named for the owner to fix.
+      ...(draft && booking && correctPayClaims(draft, booking).removed ? [`It states the Easer's pay wrongly. ${easerPayState(booking).words}`] : []),
+    ],
+    evidence: Array.isArray(decision.evidence) ? decision.evidence.map((r) => String(r).trim().toUpperCase()).slice(0, 10) : [],
+    seen,
+    toolCalls,
+    model,
+    scenario,
+    softened,
+  };
+}
+
+/** The records' count of blocked contact shares, in lines for the AI and the note. */
+export function contactShareLines(history) {
+  if (!history) return ['Blocked attempts by this Easer: could not be read. Treat it as unknown, not as none.'];
+  const others = history.otherCases || [];
+  const lines = [
+    `Blocked attempts on this case: ${history.onThisCase} (the first message and ${Math.max(0, history.onThisCase - 1)} later).`,
+    `Contact-sharing cases for this Easer on other bookings: ${others.length}${others.length ? ` (${others.map((c) => `${c.ref}, ${c.status}, ${c.created}`).join('; ')})` : ''}.`,
+    history.blockedEvents === null || history.blockedEvents === undefined
+      ? 'Blocked messages logged for this Easer in total: could not be read.'
+      : `Blocked messages logged for this Easer in total: ${history.blockedEvents}.`,
+  ];
+  if (history.unavailable?.length) lines.push(`Not read: ${history.unavailable.join('; ')}. The count is at least the numbers above.`);
+  return lines;
+}
+
+/** The one internal note an advice writes. */
+export function adviceNote(advice, { contactHistory = null, booking = null, contactShare = false } = {}) {
+  const checked = [...(advice.seen?.bookings?.keys?.() || []), ...(advice.seen?.cases?.keys?.() || [])].slice(0, 6);
+  const who = advice.recipient === 'customer' ? 'the customer' : advice.recipient === 'easer' ? 'the Easer' : null;
+  return [
+    'AI recommendation (your decision; nothing was closed or sent).',
+    `What happened: ${advice.whatHappened || 'The AI found nothing more than the case says.'}`,
+    `Already done: ${advice.alreadyDone || 'Nothing recorded.'}`,
+    ...(contactShare ? [`Repeat attempts: ${contactShareLines(contactHistory).join(' ')}`] : []),
+    ...(booking ? [`Easer pay: ${easerPayState(booking).words}`] : []),
+    `Decision needed: ${advice.decisionNeeded || 'The AI did not name one.'}`,
+    ...(who && advice.draft ? [`Draft to ${who} (not sent): "${advice.draft}"`] : []),
+    ...(advice.draftProblems?.length ? [`Fix before sending: ${advice.draftProblems.join(' ')}`] : []),
+    ...(checked.length ? [`Checked ${checked.join(', ')}.`] : []),
+  ].join('\n').slice(0, 3800);
 }

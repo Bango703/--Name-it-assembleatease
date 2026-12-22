@@ -273,7 +273,7 @@ assert.doesNotMatch(
 const onboardingEmailBody = easerOnboardingEmail.slice(
   easerOnboardingEmail.indexOf('function buildEmail('),
 );
-assert.ok(onboardingEmailBody.includes('Continue your Easer onboarding'), 'onboarding email body not found');
+assert.ok(onboardingEmailBody.includes("'Verify your ID'"), 'onboarding email body not found');
 assert.doesNotMatch(
   onboardingEmailBody,
   /the owner|owner issued/i,

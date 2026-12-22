@@ -110,6 +110,12 @@ export const RATE_LIMITS = Object.freeze({
   owner_auth: { count: 5, seconds: 900, keyedBy: 'ip', counted: 'every attempt', failClosed: true },
   // Gift card checkout and balance checks (api/gift-cards/*).
   gift_card: { count: 10, seconds: 600, keyedBy: 'ip', counted: 'every request' },
+  // "Email me a new link" on the ID page (api/assembler/verification-link.js).
+  // The page answers the same whether or not the email has an application, so
+  // the per-email limit only stops sending (the inbox already holds a link
+  // sent inside the hour); the address limit is the refusal people see.
+  identity_link_ip: { count: 10, seconds: 3600, keyedBy: 'ip', counted: 'every request' },
+  identity_link_email: { count: 3, seconds: 3600, keyedBy: 'email', counted: 'every request (past it, nothing more is sent)' },
 });
 
 function buildLimiter(name, spec) {

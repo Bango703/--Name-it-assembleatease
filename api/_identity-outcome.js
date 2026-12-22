@@ -6,7 +6,17 @@
  * Only a provider's signed webhook calls these; nothing in the browser can.
  */
 import { sendEmail, ownerEmail, esc } from './_email.js';
-import { buildIdentityResumeUrl, ensureIdentityResumeToken, updateProfileRequired } from './_assembler-onboarding.js';
+import { buildIdentityResumeUrl, refreshIdentityResumeToken, updateProfileRequired } from './_assembler-onboarding.js';
+import {
+  IDENTITY_AGE_SENTENCE,
+  IDENTITY_BUTTON_LABEL,
+  identityHoldOwnerWords,
+  identityLinkExpiryLine,
+  identityNeedsLine,
+  identityRetryReason,
+  isFinalIdentityCode,
+  MINIMUM_EASER_AGE,
+} from './_identity-copy.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -16,7 +26,8 @@ const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 // account whose name did not match his ID. These rules decide that, for both
 // providers, before anyone is marked verified.
 
-export const MINIMUM_EASER_AGE = 18;
+// The age lives with the words that state it (api/_identity-copy.js), one value for both.
+export { MINIMUM_EASER_AGE };
 const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
 
 /** Lowercase name words without accents, apostrophes, punctuation or suffixes. */
@@ -68,26 +79,58 @@ export function identityDocumentCheck(accountName, document = {}, now = new Date
   return { ok: true, documentName };
 }
 
+// owner: the owner's email headline (the owner's words for the reason live in
+// api/_identity-copy.js identityHoldOwnerWords). applicant: the applicant's
+// email. page: what the ID page shows while the hold stands
+// (api/assembler/verification-link.js GET), so a held applicant who opens their
+// link reads the same instruction as the email.
 const HOLD_COPY = {
   name_mismatch: {
-    owner: 'The name on the ID does not match the name on the account.',
+    owner: identityHoldOwnerWords('name_mismatch').fact,
     applicant: 'The name on your ID does not match the name on your AssembleAtEase account. Reply to this email with your full legal name as it appears on your ID.',
+    page: { title: 'We need your full legal name', copy: 'Reply to our email with your full legal name as it appears on your ID.' },
   },
   name_unreadable: {
-    owner: 'The ID check passed, but the name on the ID could not be read, so the account was not marked verified.',
+    owner: identityHoldOwnerWords('name_unreadable').fact,
     applicant: 'We could not confirm the name on your ID. Reply to this email with your full legal name as it appears on your ID.',
+    page: { title: 'We need your full legal name', copy: 'Reply to our email with your full legal name as it appears on your ID.' },
   },
   under_minimum_age: {
-    owner: `The date of birth on the ID is under ${MINIMUM_EASER_AGE}.`,
-    applicant: `Easers must be ${MINIMUM_EASER_AGE} or older.`,
+    owner: identityHoldOwnerWords('under_minimum_age').fact,
+    applicant: IDENTITY_AGE_SENTENCE,
+    page: { title: 'About your ID check', copy: IDENTITY_AGE_SENTENCE },
   },
 };
 
+/** The ID page's words for a held check, or null when the reason is not known. */
+export function identityHoldPageCopy(reason) {
+  return HOLD_COPY[reason]?.page || null;
+}
+
+/**
+ * Why a Stripe check that passed is held, read again the way the webhook read it
+ * (verified_outputs against the account name): 'name_mismatch',
+ * 'name_unreadable', 'under_minimum_age', or null when it is not held for one
+ * of those reasons or could not be read. Read-only; only the reason leaves here.
+ */
+export async function readStripeHoldReason(stripe, sessionId, accountName) {
+  if (!stripe || !sessionId) return null;
+  try {
+    const read = await stripe.identity.verificationSessions.retrieve(sessionId, { expand: ['verified_outputs'] });
+    const outputs = read?.verified_outputs || {};
+    const check = identityDocumentCheck(accountName, { firstName: outputs.first_name, lastName: outputs.last_name, dob: outputs.dob });
+    return check.ok ? null : check.reason;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The provider passed the ID but it does not establish this account holder:
- * keep the Easer unverified, and send the owner both names. No retry link:
- * a new check of the same ID gives the same answer. The owner corrects the
- * account name and uses Mark ID Verified, or rejects the application.
+ * keep the Easer unverified, and send the owner both names and what to do for
+ * this reason (identityHoldOwnerWords: a name to correct, a name to read off the
+ * ID, or an ID under the minimum age, which is rejected and never marked
+ * verified). No retry link: a new check of the same ID gives the same answer.
  */
 export async function recordIdentityHeldForReview(sb, { userId, profile, referenceUpdates = {}, reason = 'name_mismatch', documentName = '', context = 'Identity held for review', notificationKey = null }) {
   await updateProfileRequired(sb, userId, {
@@ -98,13 +141,14 @@ export async function recordIdentityHeldForReview(sb, { userId, profile, referen
 
   if (!profile) return;
   const copy = HOLD_COPY[reason] || HOLD_COPY.name_mismatch;
+  const ownerWords = identityHoldOwnerWords(HOLD_COPY[reason] ? reason : 'name_mismatch');
   try {
     await sendEmail({
       to: ownerEmail(),
       subject: `ID check held: ${esc(profile.full_name || 'Easer applicant')}`,
       html: `<p><strong>${esc(copy.owner)}</strong></p>
         <p>Name on the account: <strong>${esc(profile.full_name || '(none)')}</strong><br>Name on the ID: <strong>${esc(documentName || '(not readable)')}</strong></p>
-        <p>The Easer is not verified and cannot receive jobs. If this is the same person, correct the account name to the legal name and use Mark ID Verified on the Easer. If not, reject the application.</p>`,
+        <p>The Easer is not verified and cannot receive jobs. ${esc(ownerWords.action)}</p>`,
       meta: { notificationType: 'identity_held_owner', recipientType: 'owner', ...(notificationKey ? { notificationKey: `${notificationKey}:owner` } : {}) },
     });
   } catch (e) { console.error('Owner identity hold email error:', e); }
@@ -140,7 +184,7 @@ export async function recordIdentityVerified(sb, { userId, profile, referenceUpd
   try {
     await sendEmail({
       to: ownerEmail(),
-      subject: `Identity Verified — ${esc(profile.full_name)}`,
+      subject: `ID verified: ${esc(profile.full_name)}`,
       html: buildVerifiedEmail(profile.full_name, profile.email, 'verified'),
       meta: { notificationType: 'identity_verified_owner', recipientType: 'owner', ...(notificationKey ? { notificationKey: `${notificationKey}:owner` } : {}) },
     });
@@ -149,7 +193,7 @@ export async function recordIdentityVerified(sb, { userId, profile, referenceUpd
   try {
     await sendEmail({
       to: profile.email,
-      subject: 'Identity verified — next steps',
+      subject: 'Your ID is verified',
       html: buildApplicantVerifiedEmail(String(profile.full_name || '').split(' ')[0]),
       replyTo: ownerEmail(),
       meta: { notificationType: 'identity_verified_applicant', recipientType: 'easer', recipientUserId: userId, ...(notificationKey ? { notificationKey: `${notificationKey}:applicant` } : {}) },
@@ -158,24 +202,33 @@ export async function recordIdentityVerified(sb, { userId, profile, referenceUpd
 }
 
 /**
- * The check did not pass: keep the Easer unverified, issue a fresh resume link,
- * and tell the owner and the applicant with the provider's reason.
+ * The check did not pass: keep the Easer unverified, refresh the applicant's
+ * link (same link, fresh expiry, so earlier emails keep working) and tell the
+ * owner (with the provider's reason) and the applicant (in plain words mapped
+ * from the provider's error code; the provider's own text is never shown).
+ * A code a new check cannot change (isFinalIdentityCode: under the age of
+ * majority) gets an email with no button and no "try again".
  */
-export async function recordIdentityRetry(sb, { userId, profile, referenceUpdates = {}, reason = 'verification could not be completed', context = 'Identity retry state', notificationKey = null }) {
+export async function recordIdentityRetry(sb, { userId, profile, referenceUpdates = {}, reason = 'verification could not be completed', errorCode = null, context = 'Identity retry state', notificationKey = null }) {
   await updateProfileRequired(sb, userId, {
     identity_verified: false,
     id_verification_status: 'failed',
     ...referenceUpdates,
   }, context);
-  const resumeToken = await ensureIdentityResumeToken(sb, { id: userId }, { rotate: true });
-  const resumeUrl = buildIdentityResumeUrl(resumeToken);
+  const { data: tokenRow } = await sb.from('profiles')
+    .select('identity_resume_token, identity_resume_token_expires_at')
+    .eq('id', userId)
+    .maybeSingle();
+  const link = await refreshIdentityResumeToken(sb, { id: userId, ...(tokenRow || {}) });
+  const resumeUrl = buildIdentityResumeUrl(link.token);
 
   if (!profile) return;
+  const final = isFinalIdentityCode(errorCode);
   try {
     await sendEmail({
       to: ownerEmail(),
-      subject: `Identity Verification Failed — ${esc(profile.full_name)}`,
-      html: buildVerifiedEmail(profile.full_name, profile.email, 'failed', reason),
+      subject: `ID check did not pass: ${esc(profile.full_name)}`,
+      html: buildVerifiedEmail(profile.full_name, profile.email, final ? 'final' : 'failed', reason),
       meta: { notificationType: 'identity_failed_owner', recipientType: 'owner', ...(notificationKey ? { notificationKey: `${notificationKey}:owner` } : {}) },
     });
   } catch (e) { console.error('Owner failed email error:', e); }
@@ -183,8 +236,10 @@ export async function recordIdentityRetry(sb, { userId, profile, referenceUpdate
   try {
     await sendEmail({
       to: profile.email,
-      subject: 'Action Required — Retry Identity Verification',
-      html: buildAssemblerFailEmail(String(profile.full_name || '').split(' ')[0], reason, resumeUrl),
+      subject: final ? 'About your ID check' : 'Please verify your ID again',
+      html: final
+        ? buildAssemblerFinalEmail(String(profile.full_name || '').split(' ')[0], errorCode)
+        : buildAssemblerFailEmail(String(profile.full_name || '').split(' ')[0], errorCode, resumeUrl, link.expiresAt),
       replyTo: ownerEmail(),
       meta: { notificationType: 'identity_failed_applicant', recipientType: 'easer', recipientUserId: userId, ...(notificationKey ? { notificationKey: `${notificationKey}:applicant` } : {}) },
     });
@@ -193,15 +248,19 @@ export async function recordIdentityRetry(sb, { userId, profile, referenceUpdate
 
 function buildVerifiedEmail(fullName, email, status, reason = '') {
   const isVerified = status === 'verified';
-  const bgColor = isVerified ? '#f0fdf4' : '#fef2f2';
-  const borderColor = isVerified ? '#bbf7d0' : '#fecaca';
-  const textColor = isVerified ? '#166534' : '#991b1b';
+  // Seat 13: no green. A pass is a neutral box with ink text; a check that
+  // did not pass keeps the red error box.
+  const bgColor = isVerified ? '#fafafa' : '#fef2f2';
+  const borderColor = isVerified ? '#e4e4e7' : '#fecaca';
+  const textColor = isVerified ? '#1a1a1a' : '#991b1b';
   const headline = isVerified
-    ? `${esc(fullName)} - Identity Verified`
-    : `${esc(fullName)} — Identity Verification Failed`;
+    ? `${esc(fullName)}: ID verified`
+    : `${esc(fullName)}: ID check did not pass`;
   const detail = isVerified
-    ? 'The assembler has successfully completed identity verification and is ready for approval.'
-    : `Verification could not be completed. Reason: ${esc(reason)}`;
+    ? 'The ID check passed and the name on the ID matches the account. Review the application in Easers.'
+    : status === 'final'
+      ? `A new check cannot pass, and the applicant was not sent a link to try again. Reject the application. Reason given: ${esc(reason)}`
+      : `The applicant was emailed a link to try again. Reason given: ${esc(reason)}`;
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
 <div style="max-width:520px;margin:0 auto;padding:24px 16px">
@@ -219,26 +278,42 @@ function buildVerifiedEmail(fullName, email, status, reason = '') {
 </div></body></html>`;
 }
 
-function buildApplicantVerifiedEmail(firstName) {
+/** The applicant's "Your ID is verified" email (also sent when a verified applicant asks for a new link). */
+export function buildApplicantVerifiedEmail(firstName) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
 <div style="max-width:520px;margin:0 auto;padding:24px 16px">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;border:1px solid #e4e4e7"><tr><td style="padding:28px 24px">
-    <p style="margin:0 0 12px;font-size:20px;font-weight:700;color:#166534">Identity verified, ${esc(firstName)}.</p>
-    <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.6">Your identity verification is complete. We will email you when your application status changes.</p>
-    <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">No further action is needed from you right now.</p>
+    <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a">Hi ${esc(firstName || 'there')},</p>
+    <p style="margin:0 0 12px;font-size:20px;font-weight:700;color:#1a1a1a">Your ID is verified.</p>
+    <p style="margin:0;font-size:14px;color:#52525b;line-height:1.6">There is nothing else you need to do now. We'll email you once we've reviewed your application.</p>
   </td></tr></table>
 </div></body></html>`;
 }
 
-function buildAssemblerFailEmail(firstName, reason, resumeUrl) {
+/** The applicant's email for a check a new one cannot change: the reason, no button. */
+export function buildAssemblerFinalEmail(firstName, errorCode) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
 <div style="max-width:520px;margin:0 auto;padding:24px 16px">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;border:1px solid #e4e4e7"><tr><td style="padding:28px 24px">
-    <p style="margin:0 0 12px;font-size:20px;font-weight:700;color:#1a1a1a">Action required, ${esc(firstName)}</p>
-    <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.6">Your identity verification could not be completed. Reason: <strong>${esc(reason)}</strong></p>
-    <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.6">Use the time-limited AssembleAtEase link below to retry. If another attempt is required, use the newest link sent to you.</p>
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 16px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(resumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none;border-radius:8px">Retry Identity Verification</a></td></tr></table>
-    <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Questions? Reply to this email or contact <a href="mailto:service@assembleatease.com" style="color:#00BFFF">service@assembleatease.com</a>.</p>
+    <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a">Hi ${esc(firstName || 'there')},</p>
+    <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a;line-height:1.6">Your ID check did not go through. ${esc(identityRetryReason(errorCode))}</p>
+    <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Questions? Reply to this email or write to <a href="mailto:service@assembleatease.com" style="color:#0077a8">service@assembleatease.com</a>.</p>
+  </td></tr></table>
+</div></body></html>`;
+}
+
+/** The applicant's "Please verify your ID again" email. */
+export function buildAssemblerFailEmail(firstName, errorCode, resumeUrl, expiresAt = null) {
+  const expiry = identityLinkExpiryLine(expiresAt);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
+<div style="max-width:520px;margin:0 auto;padding:24px 16px">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;border:1px solid #e4e4e7"><tr><td style="padding:28px 24px">
+    <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a">Hi ${esc(firstName || 'there')},</p>
+    <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a;line-height:1.6">Your ID check did not go through. ${esc(identityRetryReason(errorCode))}</p>
+    <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.6">${esc(identityNeedsLine({ steps: false }))} Use the button below to try again.</p>
+    <table cellpadding="0" cellspacing="0" style="margin:0 0 16px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(resumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none;border-radius:8px">${esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
+    ${expiry ? `<p style="margin:0 0 12px;font-size:13px;color:#52525b;line-height:1.6">${esc(expiry)}</p>` : ''}
+    <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Questions? Reply to this email or write to <a href="mailto:service@assembleatease.com" style="color:#0077a8">service@assembleatease.com</a>.</p>
   </td></tr></table>
 </div></body></html>`;
 }
