@@ -96,7 +96,7 @@ arrives on {next_business_day_long}.
 |---|---|
 | {payout_amount}, sent {sent_date} | {expected_arrival_date} |
 
-Your Payouts page shows the expected arrival date for every payout.
+(Point to an arrival date on the Payouts page only once EASER-ARRIVAL-DATE ships: today the page never shows one.)
 
 **Action:** View your payouts
 
@@ -132,7 +132,7 @@ on a bank holiday or a weekend arrives on the next business day.
 - {christmas_closure_short}: banks closed. Payouts due {christmas_window} arrive {christmas_next_business_day}.
 - {new_year_closure_short}: banks closed. Payouts due {new_year_window} arrive {new_year_next_business_day}.
 
-Your Payouts page shows the expected arrival date for every payout, including these.
+(Point to an arrival date on the Payouts page only once EASER-ARRIVAL-DATE ships: today the page never shows one.)
 
 **The week after Christmas.** Furniture and fitness equipment assembly are often in higher demand
 in the days after Christmas, as gifts and deliveries arrive. (TV mounting is left out: the only
