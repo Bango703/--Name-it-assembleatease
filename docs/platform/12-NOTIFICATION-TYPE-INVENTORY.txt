@@ -154,3 +154,6 @@ weekly_summary
 quote_price_request
 quote_price_offer_owner
 quote_price_approved
+easer_notice_holiday_payout_dates
+easer_notice_tax_details
+easer_notice_test
