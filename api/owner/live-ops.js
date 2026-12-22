@@ -132,10 +132,12 @@ function formatAlertAge(ms) {
  */
 
 /**
- * A failed financial record that Live Ops already shows as a named alert with
- * its booking ref (api/_easer-pay-in-stripe.js buildEaserPayAlerts): a transfer
- * Stripe refused outright, and an automatic bank transfer that failed. A
- * waiting payout is audited as 'deferred', so it never reaches this list.
+ * A failed financial record that Live Ops already shows by its booking ref
+ * (api/_easer-pay-in-stripe.js buildEaserPayLiveOps): a transfer Stripe
+ * refused outright, and an automatic bank transfer that failed, each a named
+ * alert, or, once money on its way covers that payout, a line under Waiting
+ * on the bank (the failure is then history; the booking's timeline keeps it).
+ * A waiting payout is audited as 'deferred', so it never reaches this list.
  * An ambiguous transfer failure (Stripe may have moved the money) stays here.
  */
 export function isShownAsEaserPayAlert(row = {}) {
@@ -1108,6 +1110,8 @@ export default async function handler(req, res) {
 
   // Easer pay kept in Stripe: payouts waiting for funds, refused transfers,
   // bank transfers, and the platform floor. Each alert names its booking.
+  // A payout money on its way already covers asks nothing of the owner: it is
+  // listed apart (waitingOnBank), never counted in Needs you now.
   // Nothing is read when Stripe Connect is off.
   const payAlerts = await loadEaserPayAlerts(sb, { now });
   if (payAlerts.ok) alerts.push(...payAlerts.alerts);
@@ -1120,6 +1124,7 @@ export default async function handler(req, res) {
     detail: payAlerts.error,
     action: null,
   });
+  const payWaitingOnBank = payAlerts.ok ? (payAlerts.waitingOnBank || []) : [];
 
   // Instant payout Stripe refused for a reason the owner can fix (api/_instant-payout.js):
   // the offer is withdrawn from Easers until Stripe allows it and the owner turns it back on.
@@ -1147,7 +1152,7 @@ export default async function handler(req, res) {
   // A test booking (the App Review job) is not operations work: it stays on the
   // board, but raises no alert. Looked up on its own, so a failure only means
   // the alerts are shown unfiltered.
-  const alertBookingIds = [...new Set(alerts.map(a => a.bookingId).filter(Boolean))];
+  const alertBookingIds = [...new Set([...alerts, ...payWaitingOnBank].map(a => a.bookingId).filter(Boolean))];
   let testBookingIds = new Set();
   if (alertBookingIds.length) {
     const { data: testRows, error: testError } = await sb.from('bookings')
@@ -1155,6 +1160,8 @@ export default async function handler(req, res) {
     if (!testError) testBookingIds = new Set((testRows || []).map(r => r.id));
   }
   const businessAlerts = alerts.filter(a => !testBookingIds.has(a.bookingId));
+  // Shown as sent: the panel's count is this list's length.
+  const waitingOnBank = payWaitingOnBank.filter(w => !testBookingIds.has(w.bookingId));
 
   return res.status(200).json({
     generatedAt: now.toISOString(),
@@ -1204,6 +1211,7 @@ export default async function handler(req, res) {
       const order = { critical: 0, high: 1, medium: 2, low: 3 };
       return order[a.severity] - order[b.severity];
     }),
+    waitingOnBank,
     activeJobs,
     unassigned,
     ownerManualNeedsAssignment,

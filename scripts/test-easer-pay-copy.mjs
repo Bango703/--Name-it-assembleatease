@@ -19,6 +19,7 @@ import { deriveManualPayoutReadiness, loadLedgerFirstFinanceRows } from '../api/
 import { resumeTiming } from '../api/_payout-pause.js';
 import {
   buildEaserPayAlerts,
+  buildEaserPayLiveOps,
   computeShortfallCents,
   fundingStatusForOwner,
   loadBookingFundingLine,
@@ -403,7 +404,7 @@ const LUIS = {
   assert.equal(missing.error, 'Migration 141 is not applied');
   process.env.STRIPE_CONNECT_ENABLED = 'false';
   const off = await loadEaserPayAlerts(createFakeSupabase({ tables }), { now: NOW, stripe });
-  assert.deepEqual(off, { ok: true, enabled: false, alerts: [], error: null }, 'Connect off: nothing is read or shown');
+  assert.deepEqual(off, { ok: true, enabled: false, alerts: [], waitingOnBank: [], error: null }, 'Connect off: nothing is read or shown');
   delete process.env.STRIPE_CONNECT_ENABLED;
 
   const api = read('api/owner/live-ops.js');
@@ -737,15 +738,22 @@ const LUIS = {
   const covers = { ok: true, needs: new Map([['w5', covered], ['w4', covered]]), availableCents: 2000, onItsWayCents: 40000, tagged: new Map(), failed: null };
   const COVERS = 'Stripe has $20.00 of it, and $332.37 on its way from your bank covers the rest. Nothing else is asked.';
   const refusedEd = row('w5', 'refused', { failure_message: 'Top-ups are not enabled for this account.' });
-  const coveredAlert = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: covers })[0];
-  assert.deepEqual([coveredAlert.action, coveredAlert.message], ['review_timeline', `Stripe did not move $332.37 from your bank for AAE-W5: Top-ups are not enabled for this account. ${COVERS} Ed is paid when the money on its way arrives.`]);
-  assert.equal(fundingStatusForOwner(ed, refusedEd, { ...ctx, coverage: covers }), `${head} Stripe did not move $332.37 from your bank: Top-ups are not enabled for this account. ${COVERS}`);
+  // 2026-12-21 (COVERED-PAYOUT-NOT-AN-ALARM): money on its way covers it, so
+  // nothing waits on the owner: listed under Waiting on the bank, never an
+  // alert, and the refusal is history, never the lead.
+  const coveredView = buildEaserPayLiveOps({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: covers });
+  assert.deepEqual(coveredView.alerts, []);
+  assert.deepEqual(coveredView.waitingOnBank.map(w => [w.ref, w.action, w.message]), [['AAE-W5', 'review_timeline',
+    "Ed's $352.37 for AAE-W5 is approved. Stripe has $20.00 of it, and $332.37 on its way from your bank covers the rest. Ed is paid when the money on its way arrives."]]);
+  assert.equal(fundingStatusForOwner(ed, refusedEd, { ...ctx, coverage: covers }), `${head} ${COVERS}`, 'the booking line leads with what covers it too');
   const okRow = row('w4', 'needs_owner_ok', { amount_cents: 150000, resolved_at: null });
-  const coveredOk = buildEaserPayAlerts({ now: AFTER, bookings: [di], funding: [okRow], ...LIVE, coverage: covers })[0];
-  assert.deepEqual([coveredOk.action, coveredOk.message], ['review_timeline', `Moving $1500.00 from your bank to pay Di for AAE-W4 is not needed now. ${COVERS}`]);
+  const coveredOk = buildEaserPayLiveOps({ now: AFTER, bookings: [di], funding: [okRow], ...LIVE, coverage: covers });
+  assert.deepEqual(coveredOk.alerts, [], 'no question for the owner while money on its way pays it');
+  assert.deepEqual(coveredOk.waitingOnBank.map(w => w.ref), ['AAE-W4']);
+  assert.equal(fundingStatusForOwner(di, okRow, { ...ctx, coverage: covers }), `${head} Moving $1500.00 from your bank to pay Di is not needed now. ${COVERS}`);
   // A top-up Stripe made for this booking that no row holds.
   const tagged = { ...covers, tagged: new Map([['w5', { id: 'tu_t', amount: 33237 }]]) };
-  assert.match(buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: tagged })[0].message, /Stripe already has a \$332\.37 bank transfer for this booking\. It is recorded before anything new is asked\./);
+  assert.match(buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: { ...tagged, needs: new Map() } })[0].message, /^Stripe did not move \$332\.37 from your bank for AAE-W5: Top-ups are not enabled for this account\. Stripe already has a \$332\.37 bank transfer for this booking\. It is recorded before anything new is asked\./);
   // Stripe's list could not be read: no time is promised.
   const unread = { ok: false, failed: 'stripe', error: 'connection reset' };
   const uncheckedAlert = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: unread })[0];
@@ -805,11 +813,13 @@ const LUIS = {
   const loaded = await loadEaserPayAlerts(createFakeSupabase({ tables: tables([canceled(LUIS.id), canceled(second.id)]) }), { now: NOW, stripe: s1 });
   assert.equal(loaded.ok, true, loaded.error);
   assert.equal(s1.lists, 1, 'one read of Stripe\'s list for every alert in the request');
-  assert.deepEqual(loaded.alerts.map(a => [a.ref, a.action]), [[LUIS.ref, 'review_timeline'], ['AAE-TWO', 'review_timeline']], 'covered: no button');
+  // Covered by money on its way: Waiting on the bank, not Needs you now (2026-12-21).
+  assert.deepEqual(loaded.alerts, [], 'covered: nothing waits on the owner');
+  assert.deepEqual(loaded.waitingOnBank.map(a => [a.ref, a.action]), [[LUIS.ref, 'review_timeline'], ['AAE-TWO', 'review_timeline']], 'covered: no button but Open booking');
   // $800.00 on its way and $20.00 in Stripe, allocated in release order (oldest completion first).
-  const loadedSaid = Object.fromEntries(loaded.alerts.map(a => [a.ref, a.message]));
-  assert.match(loadedSaid[LUIS.ref], /Stripe has \$20\.00 of it, and \$332\.37 on its way from your bank covers the rest\. Nothing else is asked\./);
-  assert.match(loadedSaid['AAE-TWO'], /\$352\.37 on its way to Stripe from your bank covers this\. Nothing else is asked\./);
+  const loadedSaid = Object.fromEntries(loaded.waitingOnBank.map(a => [a.ref, a.message]));
+  assert.match(loadedSaid[LUIS.ref], /Stripe has \$20\.00 of it, and \$332\.37 on its way from your bank covers the rest\. Luis is paid when the money on its way arrives\.$/);
+  assert.match(loadedSaid['AAE-TWO'], /\$352\.37 on its way to Stripe from your bank covers this\. Ana is paid when the money on its way arrives\.$/);
   const s2 = stripeListing([], new Error('connection reset'));
   const unreadLoaded = await loadEaserPayAlerts(createFakeSupabase({ tables: tables([canceled(LUIS.id)]) }), { now: NOW, stripe: s2 });
   assert.equal(unreadLoaded.alerts[0].action, 'review_timeline');
@@ -818,10 +828,24 @@ const LUIS = {
   const line = await loadBookingFundingLine(createFakeSupabase({ tables: tables([canceled(LUIS.id)]) }), s3, LUIS.id);
   assert.equal(s3.lists, 1);
   assert.match(line.line, /Stripe has \$20\.00 of it, and \$332\.37 on its way from your bank covers the rest\. Nothing else is asked\.$/);
-  // Nothing promised (a transfer on its way): Stripe's list is not read.
+  // A transfer on its way and a payout with none: Live Ops reads Stripe's
+  // list once, since whether money on its way covers a waiting payout decides
+  // whether it is an alert at all (2026-12-21: a covered payout read as high,
+  // then critical after 72 hours, while the bank's money was on its way).
   const s4 = stripeListing([dash]);
-  await loadEaserPayAlerts(createFakeSupabase({ tables: tables([{ ...canceled(LUIS.id), status: 'pending', resolved_at: null }]) }), { now: NOW, stripe: s4 });
-  assert.equal(s4.lists, 0);
+  const onItsWay = await loadEaserPayAlerts(createFakeSupabase({ tables: tables([{ ...canceled(LUIS.id), status: 'pending', resolved_at: null }]) }), { now: NOW, stripe: s4 });
+  assert.equal(s4.lists, 1);
+  assert.deepEqual([onItsWay.alerts, onItsWay.waitingOnBank.map(w => w.ref)], [[], [LUIS.ref, 'AAE-TWO']]);
+  // The booking line promises nothing for a transfer on its way: not read there.
+  const s5 = stripeListing([dash]);
+  await loadBookingFundingLine(createFakeSupabase({ tables: tables([{ ...canceled(LUIS.id), status: 'pending', resolved_at: null }]) }), s5, LUIS.id);
+  assert.equal(s5.lists, 0);
+  // Nothing waiting and nothing promised: not read.
+  const s6 = stripeListing([dash]);
+  const paidTables = tables([]);
+  paidTables.bookings = paidTables.bookings.map(b => ({ ...b, connect_transfer_waiting_since: null, payout_status: 'transferred', stripe_transfer_id: `tr_${b.id}` }));
+  await loadEaserPayAlerts(createFakeSupabase({ tables: paidTables }), { now: NOW, stripe: s6 });
+  assert.equal(s6.lists, 0);
   delete process.env.STRIPE_CONNECT_ENABLED;
   delete process.env.EASER_PAY_AUTO_TOPUP_ENABLED;
   delete process.env.HELD_PAY_FLOOR_ENABLED;
