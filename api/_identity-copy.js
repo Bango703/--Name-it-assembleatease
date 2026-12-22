@@ -43,10 +43,14 @@ export function identityLinkExpiry(expiresAt) {
   return { day, time };
 }
 
-/** "This link works until Thursday, Dec 24 at 5:17 AM Central." or '' when unknown. */
-export function identityLinkExpiryLine(expiresAt) {
+/**
+ * "This link works until Thursday, Dec 24 at 5:17 AM Central." or '' when unknown.
+ * subject names the link for a reader who is not looking at it (the owner's
+ * toast after a resend: "The link works until ...").
+ */
+export function identityLinkExpiryLine(expiresAt, { subject = 'This link' } = {}) {
   const expiry = identityLinkExpiry(expiresAt);
-  return expiry ? `This link works until ${expiry.day} at ${expiry.time} Central.` : '';
+  return expiry ? `${subject} works until ${expiry.day} at ${expiry.time} Central.` : '';
 }
 
 /** Easers must be this old. The age rule (api/_identity-outcome.js identityDocumentCheck) and the words both read it. */

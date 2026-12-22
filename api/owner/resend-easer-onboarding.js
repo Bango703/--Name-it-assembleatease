@@ -5,27 +5,116 @@ import { logActivity } from '../booking/_activity.js';
 import {
   buildIdentityResumeUrl,
   OPEN_APPLICATION_STATUSES,
-  issueIdentityResumeToken,
+  refreshIdentityResumeToken,
 } from '../_assembler-onboarding.js';
 import { contractorAgreementStanding } from '../_agreement-standing.js';
-import { IDENTITY_BUTTON_LABEL, identityLinkExpiryLine, identityNeedsLine } from '../_identity-copy.js';
+import { IDENTITY_BUTTON_LABEL, identityLinkExpiry, identityLinkExpiryLine, identityNeedsLine } from '../_identity-copy.js';
 import { isApplicationFeeSatisfied } from '../_easer-application-fee.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
-export default async function handler(req, res) {
+/**
+ * POST /api/owner/resend-easer-onboarding: the owner emails an open applicant
+ * their onboarding link again (Easers page, "Resend Secure Onboarding Link").
+ *
+ * Owner, 2026-12-22: "when i resend onboarding link. its always expired." The
+ * resend used to replace the link, so the application email, every reminder
+ * and every earlier resend stopped working, and an applicant who opened any of
+ * them found a dead link. The reason given for replacing it (an address the
+ * owner corrected must not leave a working link in the old inbox) protected
+ * nothing: no owner path changes an applicant's email.
+ *
+ * Now the resend keeps the link: refreshIdentityResumeToken keeps the stored
+ * value and moves its expiry to IDENTITY_RESUME_TOKEN_TTL_MS from now (7
+ * days), and issues a first one only when there is none. Every email sent
+ * since that value was made (identity_resume_token_created_at, which a refresh
+ * never moves) has the same link and works until the new expiry; emails from
+ * before it carry a link an earlier step replaced, and the owner's answer
+ * says from when, never "every earlier email". If the email does not go, the
+ * moved expiry stays (the value is already in that inbox, and a retry the
+ * email service scheduled is cancelled if the profile changes under it); the
+ * owner is told it was not delivered, why in plain words, and whether it will
+ * be tried again. scripts/test-applicant-id-step.mjs holds this shut.
+ */
+
+/** The outside world this route talks to; tests pass their own (scripts/test-applicant-id-step.mjs). */
+const DEFAULT_DEPS = Object.freeze({
+  getSupabase,
+  sendEmail,
+  verifyOwner,
+  rateLimitKey,
+  logActivity,
+});
+
+export function createResendHandler(overrides = {}) {
+  const deps = { ...DEFAULT_DEPS, ...overrides };
+  return (req, res) => handleResend(req, res, deps);
+}
+
+export default createResendHandler();
+
+/**
+ * "Emails sent to this applicant since Tuesday, Dec 22 at 9:17 AM Central have
+ * the same link." Every email sent since the link was made carries it (a
+ * refresh keeps created_at; only a replacement moves it). '' when unknown.
+ */
+function sameLinkSinceLine(createdAt) {
+  const since = identityLinkExpiry(createdAt);
+  return since ? `Emails sent to this applicant since ${since.day} at ${since.time} Central have the same link.` : '';
+}
+
+/**
+ * The owner's sentence after a delivered resend: what was sent, from when the
+ * applicant's emails carry the same link, and until when it works, in Central
+ * time. Plain words only; nothing the server did not read.
+ */
+export function resendSuccessMessage({ sameLink, createdAt = null, expiresAt }) {
+  return [
+    'The onboarding link was emailed.',
+    sameLink ? sameLinkSinceLine(createdAt) : '',
+    identityLinkExpiryLine(expiresAt, { subject: 'The link' }),
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * Why the email did not go, in the owner's words, from what sendEmail
+ * (api/_email.js) answered. The raw text stays in the activity metadata.
+ */
+export function deliveryFailureWords(delivery) {
+  const d = delivery || {};
+  if (d.reason === 'blocked') return 'This address is on your block list.';
+  if (d.reason === 'unsubscribed') return 'This address unsubscribed from email.';
+  if (d.reason === 'already_sent') return 'The same email was already sent.';
+  if (d.error === 'Email provider is not configured.') return 'Email sending is not set up.';
+  if (d.skipped === 'recipient_changed') return "The applicant's account changed while it was sending. Press Resend again.";
+  if (d.retryScheduled === true) return 'The email service did not confirm it. It will be tried again automatically in a few minutes.';
+  if (/^Email provider/.test(String(d.error || ''))) return 'The email service refused it.';
+  return 'The reason is unknown.';
+}
+
+/** The owner's sentence after a failed resend. The link's moved expiry stays, so it is stated. */
+export function resendFailureMessage({ delivery, sameLink, createdAt = null, expiresAt }) {
+  return [
+    'The onboarding email was not delivered.',
+    deliveryFailureWords(delivery),
+    sameLink ? sameLinkSinceLine(createdAt) : '',
+    sameLink ? identityLinkExpiryLine(expiresAt, { subject: 'The link' }) : '',
+  ].filter(Boolean).join(' ');
+}
+
+async function handleResend(req, res, deps) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
+  if (!deps.verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
   const assemblerId = String(req.body?.assemblerId || '').trim();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(assemblerId)) {
     return res.status(400).json({ error: 'Valid Easer ID is required.' });
   }
-  if (!await rateLimitKey(`owner-easer-onboarding:${assemblerId}`, 'default')) {
+  if (!await deps.rateLimitKey(`owner-easer-onboarding:${assemblerId}`, 'default')) {
     return res.status(429).json({ error: 'A link was sent recently. Wait a minute before trying again.' });
   }
 
-  const sb = getSupabase();
+  const sb = deps.getSupabase();
   const { data: profile, error: profileError } = await sb
     .from('profiles')
     .select('id, role, status, application_status, full_name, email, identity_verified, contractor_agreement_signed_at, contractor_agreement_version, application_fee_paid, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status, identity_resume_token, identity_resume_token_created_at, identity_resume_token_expires_at')
@@ -64,33 +153,27 @@ export default async function handler(req, res) {
     return res.status(409).json({ error: 'The pending Easer has no valid delivery email.' });
   }
 
-  const priorTokenState = {
-    token: profile.identity_resume_token || null,
-    createdAt: profile.identity_resume_token_created_at || null,
-    expiresAt: profile.identity_resume_token_expires_at || null,
-  };
+  const priorToken = String(profile.identity_resume_token || '').trim() || null;
+  const createdAt = profile.identity_resume_token_created_at || null;
 
-  // A deliberate replacement: the owner's new link is the only one that works
-  // afterwards (an address corrected by the owner must not leave a working
-  // link in the old inbox). A dead link is never a dead end: the ID page
-  // offers "Email me a new link" (api/assembler/verification-link.js).
-  let resumeToken;
-  let resumeTokenExpiresAt;
+  // Keep the link the applicant already has; only its expiry moves.
+  let link;
   try {
-    ({ token: resumeToken, expiresAt: resumeTokenExpiresAt } = await issueIdentityResumeToken(sb, profile.id));
+    link = await refreshIdentityResumeToken(sb, profile);
   } catch (error) {
-    console.error('Owner onboarding token rotation failed:', error.message || error);
-    return res.status(503).json({ error: 'A secure onboarding link could not be created.' });
+    console.error('Owner onboarding link refresh failed:', error.message || error);
+    return res.status(503).json({ error: 'The onboarding link could not be updated. Nothing was sent.' });
   }
+  const sameLink = Boolean(priorToken) && link.token === priorToken;
 
-  const onboardingUrl = buildIdentityResumeUrl(resumeToken);
+  const onboardingUrl = buildIdentityResumeUrl(link.token);
   const firstName = String(profile.full_name || 'there').trim().split(/\s+/)[0];
   const agreementOnly = profile.identity_verified === true;
   let delivery;
   try {
-    delivery = await sendEmail({
+    delivery = await deps.sendEmail({
       to: profile.email,
-      subject: agreementOnly ? 'Sign the updated contractor agreement' : 'Your new link to verify your ID',
+      subject: agreementOnly ? 'Sign the updated contractor agreement' : 'Your link to verify your ID',
       replyTo: ownerEmail(),
       meta: {
         notificationType: 'easer_onboarding_link_reissued',
@@ -98,7 +181,7 @@ export default async function handler(req, res) {
         recipientUserId: profile.id,
         disableDedupe: true,
       },
-      html: buildEmail({ firstName, onboardingUrl, agreementOnly, expiresAt: resumeTokenExpiresAt }),
+      html: buildEmail({ firstName, onboardingUrl, agreementOnly, expiresAt: link.expiresAt }),
     });
   } catch (error) {
     delivery = { ok: false, error: error?.message || String(error) };
@@ -106,50 +189,49 @@ export default async function handler(req, res) {
 
   const delivered = delivery?.ok === true && !delivery?.suppressed;
   if (!delivered) {
-    const { error: rollbackError } = await sb.from('profiles').update({
-      identity_resume_token: priorTokenState.token,
-      identity_resume_token_created_at: priorTokenState.createdAt,
-      identity_resume_token_expires_at: priorTokenState.expiresAt,
-    }).eq('id', profile.id).eq('identity_resume_token', resumeToken);
-    if (rollbackError) {
-      console.error('Owner onboarding token rollback failed:', rollbackError.message || rollbackError);
-    }
-    await logActivity(sb, {
+    const error = resendFailureMessage({ delivery, sameLink, createdAt, expiresAt: link.expiresAt });
+    await deps.logActivity(sb, {
       bookingId: null,
       eventType: 'easer_onboarding_link_delivery_failed',
       actorType: 'owner',
       actorName: 'Owner',
-      description: `Secure onboarding link delivery failed for ${profile.full_name || profile.email}`,
-      metadata: { assemblerId: profile.id, email: profile.email, tokenRollbackFailed: Boolean(rollbackError) },
+      description: `${profile.full_name || profile.email}: ${error}`,
+      metadata: {
+        assemblerId: profile.id,
+        email: profile.email,
+        sameLink,
+        linkExpiresAt: link.expiresAt,
+        retryScheduled: delivery?.retryScheduled === true,
+        deliveryError: delivery?.error || delivery?.reason || null,
+      },
     });
-    return res.status(502).json({
-      error: rollbackError
-        ? 'Email delivery and secure-link rollback both need owner review. Do not resend until the applicant record is checked.'
-        : 'The onboarding email was not delivered. The prior link state was preserved.',
-    });
+    return res.status(502).json({ error, retryScheduled: delivery?.retryScheduled === true });
   }
 
-  await logActivity(sb, {
+  const message = resendSuccessMessage({ sameLink, createdAt, expiresAt: link.expiresAt });
+  await deps.logActivity(sb, {
     bookingId: null,
     eventType: 'easer_onboarding_link_reissued',
     actorType: 'owner',
     actorName: 'Owner',
-    description: `Secure onboarding link reissued to ${profile.full_name || profile.email}`,
-    metadata: { assemblerId: profile.id, email: profile.email },
+    description: `${profile.full_name || profile.email}: ${message}`,
+    metadata: { assemblerId: profile.id, email: profile.email, sameLink, linkCreatedAt: sameLink ? createdAt : null, linkExpiresAt: link.expiresAt },
   });
   return res.status(200).json({
     success: true,
     emailDelivered: true,
-    message: 'A new link was emailed to the Easer. Links in earlier emails no longer work.',
+    sameLink,
+    linkExpiresAt: link.expiresAt,
+    message,
   });
 }
 
-/** The applicant's email for a link the owner replaced. Business voice, no processor, no reasons. */
+/** The applicant's email when the owner sends their link again. Business voice, no processor, no reasons. */
 export function buildEmail({ firstName, onboardingUrl, agreementOnly = false, expiresAt = null }) {
   const title = agreementOnly ? 'Sign the updated contractor agreement' : 'Verify your ID';
   const lead = agreementOnly
-    ? `Hi ${esc(firstName)}, here is a new link to sign the updated contractor agreement. Links in earlier emails no longer work.`
-    : `Hi ${esc(firstName)}, here is a new link to verify your ID. Links in earlier emails no longer work.`;
+    ? `Hi ${esc(firstName)}, here is your link to sign the updated contractor agreement.`
+    : `Hi ${esc(firstName)}, here is your link to verify your ID.`;
   const expiry = identityLinkExpiryLine(expiresAt);
   return `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:Arial,sans-serif;color:#18181b">
 <div style="max-width:600px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border:1px solid #e4e4e7;border-radius:10px;overflow:hidden">

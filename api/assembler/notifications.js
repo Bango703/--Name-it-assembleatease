@@ -88,7 +88,7 @@ export const NOTIFICATION_COPY = Object.freeze({
   easer_application_fee_dispute_easer: notice('Application payment needs attention', 'Check your email for the next step.', 'none', null, ACCOUNT),
   easer_application_fee_refund_easer: notice('Application fee updated', 'Your application fee status changed. Check your email for details.', 'none', null, ACCOUNT),
   easer_application_fee_hold_cleared: notice('Application payment hold cleared', 'The hold on your application payment is cleared.', 'none', null, ACCOUNT),
-  easer_onboarding_link_reissued: notice('Setup link ready', 'A new account setup link was emailed to you.', 'none', null, ACCOUNT),
+  easer_onboarding_link_reissued: notice('Link emailed', 'Your link to finish your application was emailed to you.', 'none', null, ACCOUNT),
   identity_resume_link_reissued: notice('Verification link ready', 'Finish identity verification from Today.', 'today', 'Open Today', ACCOUNT),
   identity_verified_applicant: notice('Identity verified', 'Your identity verification is complete.', 'today', 'Open Today', ACCOUNT),
   identity_failed_applicant: notice('Verification needs another try', 'Identity verification did not finish. Try again from Today.', 'today', 'Open Today', ACCOUNT),

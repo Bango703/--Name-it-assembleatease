@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/owner/assets/voice-calls.css" />
   <link rel="stylesheet" href="/owner/assets/partners.css" />
   <link rel="stylesheet" href="/owner/assets/gift-cards.css" />
+  <link rel="stylesheet" href="/owner/assets/easer-notices.css" />
   <link rel="stylesheet" href="/owner/assets/messages.css" />
   <link rel="stylesheet" href="/owner/assets/ai-assist.css" />
   <script src="/assets/js/mobile-nav.js" defer></script>
@@ -43,6 +44,7 @@
   <script src="/owner/assets/partners.js" defer></script>
   <script src="/owner/assets/partner-outreach.js" defer></script>
   <script src="/owner/assets/gift-cards.js" defer></script>
+  <script src="/owner/assets/easer-notices.js" defer></script>
   <script src="/owner/assets/ai-assist.js" defer></script>
   <script src="/owner/assets/messages.js" defer></script>
   <script src="/owner/assets/website-photos.js" defer></script>
@@ -144,6 +146,7 @@
       <ul class="sidebar-nav">
         <li><a data-view="assemblers"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span> Easers <span class="nav-count" id="nav-pending-apps" style="display:none">0</span></a></li>
         <li><a data-view="waitlist"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span> Easer Waitlist <span class="nav-count" id="nav-waitlist" style="display:none">0</span></a></li>
+        <li><a data-view="easer-notices"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span> Easer Notices</a></li>
       </ul>
     </div>
     <div class="sidebar-section">
@@ -413,6 +416,26 @@
         </div>
         <p id="giftcards-notice" class="giftcards-note" role="status" hidden></p>
         <div id="giftcards-body" class="v2-card v2-fill"></div>
+      </div>
+      <!-- One-time notices to Easers (holiday payout dates, tax information).
+           Rules: api/_easer-notices.js; data: /api/owner/easer-notices;
+           owner/assets/easer-notices.js renders it. -->
+      <div id="easer-notices-view" class="easer-notices-view v2-screen" style="display:none">
+        <p class="notices-intro">Each notice goes to an Easer once. Preview it, send a test copy to yourself, then send.</p>
+        <div id="easer-notices-body" class="notices-grid"></div>
+        <div id="easer-notice-preview" class="notices-modal" hidden role="dialog" aria-modal="true" aria-labelledby="easer-notice-preview-subject">
+          <div class="notices-modal-box">
+            <div class="notices-modal-head">
+              <div><strong id="easer-notice-preview-subject"></strong><p class="notices-muted" id="easer-notice-preview-note"></p></div>
+              <div class="notices-modal-tools">
+                <button type="button" class="btn c-sm" data-preview-width="640" aria-pressed="true">Desktop</button>
+                <button type="button" class="btn c-sm" data-preview-width="390" aria-pressed="false">Phone</button>
+                <button type="button" class="btn c-sm" id="easer-notice-preview-close">Close</button>
+              </div>
+            </div>
+            <div class="notices-modal-body"><iframe id="easer-notice-preview-frame" title="Email preview" sandbox=""></iframe></div>
+          </div>
+        </div>
       </div>
       <div id="cases-view" class="cases-view-shell" style="display:none">
         <div class="kpi-row cases-kpis" id="cases-stats-row">
@@ -3381,6 +3404,7 @@ window.intelQuick = intelQuick;
       else if (currentView === 'voice-calls') { if (window.OwnerVoiceCalls) await window.OwnerVoiceCalls.refresh(); }
       else if (currentView === 'partners') { if (window.OwnerPartners) await window.OwnerPartners.refresh(); }
       else if (currentView === 'giftcards') { if (window.OwnerGiftCards) await window.OwnerGiftCards.refresh(); }
+      else if (currentView === 'easer-notices') { if (window.OwnerEaserNotices) await window.OwnerEaserNotices.refresh(); }
       else if (currentView === 'messages') { if (window.OwnerInbox) await window.OwnerInbox.refresh(); }
       else if (currentView === 'waitlist') await loadWaitlist();
       else if (currentView === 'market-demand') await loadMarketDemand();
@@ -8729,10 +8753,10 @@ window.intelQuick = intelQuick;
   }
   window.loadSiteChatInbox = loadSiteChatInbox;
 
-  function toast(msg, type) {
+  function toast(msg, type, ms) {
     $toast.textContent = msg;
     $toast.className = 'toast ' + (type || 'success') + ' show';
-    setTimeout(function() { $toast.classList.remove('show'); }, 3500);
+    setTimeout(function() { $toast.classList.remove('show'); }, ms || 3500);
   }
 
   // ─── Assembler assignment ───
@@ -9241,6 +9265,7 @@ window.intelQuick = intelQuick;
   var $marketDemandView = document.getElementById('market-demand-view');
   var $partnersView     = document.getElementById('partners-view');
   var $giftCardsView    = document.getElementById('giftcards-view');
+  var $easerNoticesView = document.getElementById('easer-notices-view');
   var $messagesView     = document.getElementById('messages-view');
   var $waitlistView   = document.getElementById('waitlist-view');
   var $assemblersView = document.getElementById('assemblers-view');
@@ -9254,7 +9279,7 @@ window.intelQuick = intelQuick;
   var $liveopsView      = document.getElementById('liveops-view');
   var $topbarTitle    = document.querySelector('.topbar-title');
   var $newBookingBtn  = document.getElementById('new-booking-btn');
-  var allViews = [$bookingsView,$casesView,$voiceCallsView,$marketDemandView,$partnersView,$giftCardsView,$messagesView,$waitlistView,$assemblersView,$todayView,$reviewsView,$websitePhotosView,$customersView,$marketingView,$analyticsView,$intelligenceView,$liveopsView];
+  var allViews = [$bookingsView,$casesView,$voiceCallsView,$marketDemandView,$partnersView,$giftCardsView,$easerNoticesView,$messagesView,$waitlistView,$assemblersView,$todayView,$reviewsView,$websitePhotosView,$customersView,$marketingView,$analyticsView,$intelligenceView,$liveopsView];
   var _liveOpsTimer  = null;
   var _bookingsTimer = null;
   var _badgesTimer = null;
@@ -9269,6 +9294,7 @@ window.intelQuick = intelQuick;
     'voice-calls': 'Calls to the business line and what happened on each.',
     assemblers: 'Applications, readiness and the Easer roster.',
     waitlist: 'People who want to be Easers: waitlisted applicants and leads you added.',
+    'easer-notices': 'One-time notices to Easers about payouts and tax forms.',
     analytics: 'Revenue, payouts, fees and profitability for AssembleAtEase.',
     customers: 'Everyone who has booked, with their history.',
     partners: 'Partner leads, accounts and the bookings they bring.',
@@ -9323,6 +9349,7 @@ window.intelQuick = intelQuick;
       else if (view === 'market-demand') { $marketDemandView.style.display=''; $topbarTitle.textContent='Market Demand'; stopLiveOps(); startMarketDemand(); }
       else if (view === 'partners')     { $partnersView.style.display='';    $topbarTitle.textContent='Partners'; stopLiveOps(); if (window.OwnerPartners) window.OwnerPartners.load(); }
       else if (view === 'giftcards')    { $giftCardsView.style.display='';   $topbarTitle.textContent='Gift Cards'; stopLiveOps(); if (window.OwnerGiftCards) window.OwnerGiftCards.load(); }
+      else if (view === 'easer-notices') { $easerNoticesView.style.display=''; $topbarTitle.textContent='Easer Notices'; stopLiveOps(); if (window.OwnerEaserNotices) window.OwnerEaserNotices.load(); }
       else if (view === 'messages')     { $messagesView.style.display='';    $topbarTitle.textContent='Messages'; stopLiveOps(); if (window.OwnerInbox) window.OwnerInbox.load(); }
       else if (view === 'waitlist')    { $waitlistView.style.display='';    $topbarTitle.textContent='Easer Waitlist'; stopLiveOps(); loadWaitlist(); }
       else if (view === 'assemblers')  { $assemblersView.style.display='';  $topbarTitle.textContent='Easers'; loadAssemblerList(); }
@@ -13882,7 +13909,7 @@ window.intelQuick = intelQuick;
   };
 
   window.resendEaserOnboarding = async function(assemblerId, button) {
-    if (!confirm('Send a new secure onboarding link to this pending Easer? The previous link will stop working.')) return;
+    if (!confirm('Email the onboarding link to this applicant?')) return;
     var originalText = button ? button.textContent : 'Resend Secure Onboarding Link';
     if (button) { button.disabled = true; button.textContent = 'Sending...'; }
     try {
@@ -13891,11 +13918,13 @@ window.intelQuick = intelQuick;
         headers: headers(),
         body: JSON.stringify({ assemblerId: assemblerId }),
       });
-      var data = await response.json();
+      // A body that is not JSON (a gateway page) is never shown as a parser error.
+      var data = await response.json().catch(function() { return {}; });
       if (!response.ok || data.error) throw new Error(data.error || 'The onboarding link could not be sent.');
-      toast(data.message || 'Secure onboarding link sent', 'success');
+      // The server's sentence: what was sent, from when their emails have the same link, and until when it works.
+      toast(data.message || 'The onboarding link was emailed.', 'success', 9000);
     } catch (error) {
-      toast(error.message || 'The onboarding link could not be sent', 'error');
+      toast(error.message || 'The onboarding link could not be sent.', 'error', 9000);
     } finally {
       if (button && document.body.contains(button)) { button.disabled = false; button.textContent = originalText; }
     }
