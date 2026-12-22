@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rateLimit } from './_ratelimit.js';
 import { getBookingCatalog } from './_pricing.js';
-import { getServiceCallFeeCents, isSameDayServiceEnabled, SAME_DAY_MIN_LEAD_MINUTES } from './_source-of-truth.js';
+import { getServiceCallFeeCents } from './_source-of-truth.js';
+import { sameDayLeadTimeWords } from './booking/_booking-slots.js';
 import { customerCancellationTerms } from './booking/_cancellation-fee-summary.js';
 import { getSupabase } from './_supabase.js';
 
@@ -241,12 +242,10 @@ export function sanitizeReplyLinks(reply) {
   return text.replace(/\s{2,}/g, ' ').trim();
 }
 
-// The same-day lead time exists only while same-day booking is switched on
-// (SAME_DAY_ENABLED): otherwise /book offers today's open windows with no lead
-// time, and the assistant must not invent one.
-const SAME_DAY_LINE = isSameDayServiceEnabled()
-  ? ` Same-day visits need ${Math.round(SAME_DAY_MIN_LEAD_MINUTES / 60)} hours' notice.`
-  : '';
+// The same-day lead time holds whether or not the same-day fee is on
+// (api/booking/_booking-slots.js): /book offers a window today only when it
+// starts at least that long from now. The assistant states it and names no fee.
+const SAME_DAY_LINE = ` A window today must start at least ${sameDayLeadTimeWords()} from the time of booking.`;
 
 // Public customer-facing assistant ("Sora"). Q&A + booking guidance only -
 // it NEVER takes payment or creates bookings (it hands off to /book).

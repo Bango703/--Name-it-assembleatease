@@ -12,6 +12,9 @@ export default function handler(req, res) {
   // Short cache is fine — this only carries a feature flag + static fee constants.
   res.setHeader('Cache-Control', 'public, max-age=60');
   return res.status(200).json({
+    // enabled and feeCents are the same-day FEE. minLeadMinutes is read by
+    // book.html for today's windows with the fee on or off: it is the lead
+    // time api/booking/_booking-slots.js enforces either way.
     sameDay: {
       enabled: isSameDayServiceEnabled(),
       feeCents: SAME_DAY_FEE_CENTS,

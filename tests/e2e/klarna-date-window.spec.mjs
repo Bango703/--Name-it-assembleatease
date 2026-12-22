@@ -24,8 +24,13 @@
 import { test, expect } from '@playwright/test';
 import { needsScheduledAuthorization, KLARNA_IMMEDIATE_AUTHORIZATION_DAYS } from '../../api/booking/_booking-window.js';
 import * as paymentMethodRules from '../../api/booking/_payment-method.js';
+import { bookingRequestProblem } from '../../api/booking/_checkout.js';
+import { openBookingSlots } from '../../api/booking/_booking-slots.js';
 
 const NOW = new Date('2026-12-17T20:00:00Z'); // 2:00 PM America/Chicago, Thursday
+const AT_1250 = new Date('2026-12-17T18:50:00Z'); // 12:50 PM: 4 PM is 3h10m away
+const AT_102 = new Date('2026-12-17T19:02:00Z');  // 1:02 PM: 4 PM is inside the lead time, 6 PM is not
+const AT_301 = new Date('2026-12-17T21:01:00Z');  // 3:01 PM: no window left today
 const TODAY = '2026-12-17';
 const WINDOW_DAYS = 6;
 const TV = 'TV 41"–55" (standard wall)';
@@ -109,6 +114,11 @@ function bookingResponse(body, opts) {
     }
     return { status: 409, json: ALREADY_PAID };
   }
+  // The window gates api/booking.js applies (started; today inside the
+  // same-day lead time, with the fee off as in the mock config), at NOW.
+  // opts.now moves the server clock with the page's in the tests that need it.
+  const timeProblem = bookingRequestProblem({ pricing: null, date: body.date, time: body.time, isQuoteRequest: !!body.isQuoteRequest, now: (opts.now || NOW).getTime() });
+  if (timeProblem) return { status: 400, json: { error: timeProblem.error, code: timeProblem.code } };
   const isCard = (body.paymentMethod || 'card') === 'card';
   if (!isCard) {
     const verdict = opts.refuseKlarna
@@ -151,7 +161,7 @@ async function wire(page, opts = {}) {
     'GET /api/address/autocomplete': () => ({ status: 200, json: { suggestions: [] } }),
     'GET /api/booking/payment-recovery': () => ({ status: 200, html: '<!DOCTYPE html><html><body><h1>Secure payment (test page)</h1></body></html>' }),
   };
-  await page.clock.setFixedTime(NOW);
+  await page.clock.setFixedTime(opts.now || NOW);
   await page.addInitScript(() => { try { localStorage.setItem('cookie-consent', 'declined'); } catch (e) {} });
   await page.route('**/*', async (route) => {
     const req = route.request();
@@ -251,6 +261,103 @@ test('the mock config mirrors the server: the Klarna window is the server consta
   expect(KLARNA_IMMEDIATE_AUTHORIZATION_DAYS, 'update WINDOW_DAYS and LAST_KLARNA_DAY_NOTE with the server constant').toBe(WINDOW_DAYS);
   expect(paymentMethodRules.getKlarnaEligibility({ enabled: true, date: isoPlus(WINDOW_DAYS), now: NOW, amountCents: 100 }).eligible).toBe(true);
   expect(paymentMethodRules.getKlarnaEligibility({ enabled: true, date: isoPlus(WINDOW_DAYS + 1), now: NOW, amountCents: 100 }).reason).toBe('future_booking');
+});
+
+// AAE-CVWDAVDADY (2026-12-22) was booked at 1:51 PM for 2:00 PM the same day
+// with the same-day fee off. The page now offers today only the windows the
+// server would accept (lead time, fee or no fee), and the first one it picks
+// for today+0 below is one of them.
+test('today: the windows offered are the server\'s open windows, with the same-day fee off', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await wire(page);
+  await page.goto('/book?service=Mounting+%26+Hanging');
+  await page.waitForFunction(() => window.BOOK && BOOK.currentSvc === 'Mounting & Hanging' && BOOK.itemStage === 'items');
+  await page.waitForFunction(() => window.AAE_BOOKING_SOURCE && AAE_BOOKING_SOURCE.klarna && AAE_BOOKING_SOURCE.klarna.enabled === true);
+  expect(await page.evaluate(() => AAE_BOOKING_SOURCE.sameDay)).toEqual({ enabled: false, feeCents: 6900, minLeadMinutes: 180 });
+  await page.getByText(TV, { exact: false }).first().click();
+  await page.locator('#s1-next').click();
+  await expect(page.locator('#step-3')).toBeVisible();
+  await page.locator(`#dt-cal-grid button[data-date="${TODAY}"]`).click();
+  await page.waitForFunction((d) => BOOK.date === d && !!BOOK.time, TODAY);
+  const offered = await page.locator('#dt-times .dt-time-btn:not([disabled])').evaluateAll((els) => els.map((el) => el.dataset.time));
+  const serverOpen = openBookingSlots(TODAY, NOW);
+  expect(serverOpen, '2:00 PM: only 6-8 PM starts 3 hours or more from now').toEqual(['6:00 PM – 8:00 PM']);
+  expect(offered).toEqual(serverOpen);
+  expect(await page.evaluate(() => BOOK.time)).toBe(serverOpen[0]);
+  // The 4-6 PM window has not started but is inside the lead time: left out,
+  // not struck through (a crossed-out window reads as sold out).
+  await expect(page.locator('#dt-times .dt-time-btn')).toHaveCount(1);
+  await expect(page.locator('#dt-times .dt-time-btn[data-time="4:00 PM – 6:00 PM"]')).toHaveCount(0);
+  await expect(page.locator('#dt-times .dt-times-empty')).toHaveCount(0);
+  expect(bookingRequestProblem({ pricing: null, date: TODAY, time: '4:00 PM – 6:00 PM', now: NOW.getTime() })?.code).toBe('SAME_DAY_LEAD_TIME');
+});
+
+// From 3:00 PM no window today starts 3 hours out. Today closes in the
+// calendar, and a page left open past that says so in the app's words instead
+// of six crossed-out windows and "Please select a time slot."
+test('today after 3 PM: the calendar closes today and the times say no window is left', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await wire(page);
+  await page.goto('/book?service=Mounting+%26+Hanging');
+  await page.waitForFunction(() => window.BOOK && BOOK.currentSvc === 'Mounting & Hanging' && BOOK.itemStage === 'items');
+  await page.waitForFunction(() => window.AAE_BOOKING_SOURCE && AAE_BOOKING_SOURCE.klarna && AAE_BOOKING_SOURCE.klarna.enabled === true);
+  await page.getByText(TV, { exact: false }).first().click();
+  await page.locator('#s1-next').click();
+  await expect(page.locator('#step-3')).toBeVisible();
+  await page.locator(`#dt-cal-grid button[data-date="${TODAY}"]`).click();
+  await page.waitForFunction((d) => BOOK.date === d && !!BOOK.time, TODAY);
+  // The page sits open until 3:01 PM.
+  await page.clock.setFixedTime(AT_301);
+  expect(openBookingSlots(TODAY, AT_301), 'the server has no window left today').toEqual([]);
+  await page.locator(`#dt-cal-grid button[data-date="${TODAY}"]`).click();
+  await expect(page.locator('#dt-times .dt-time-btn')).toHaveCount(0);
+  await expect(page.locator('#dt-times .dt-times-empty')).toHaveText('No windows left on this day. Pick another day.');
+  expect(await page.evaluate(() => BOOK.time)).toBe('');
+  await expect(page.locator(`#dt-cal-grid button[data-date="${TODAY}"]`)).toBeDisabled();
+  await expect(page.locator(`#dt-cal-grid button[data-date="${isoPlus(1)}"]`)).toBeEnabled();
+  // Opened fresh at 3:01 PM, today is closed from the start.
+  await page.reload();
+  await page.waitForFunction(() => window.BOOK && BOOK.currentSvc === 'Mounting & Hanging' && BOOK.itemStage === 'items');
+  await page.waitForFunction(() => window.AAE_BOOKING_SOURCE && AAE_BOOKING_SOURCE.klarna && AAE_BOOKING_SOURCE.klarna.enabled === true);
+  await page.getByText(TV, { exact: false }).first().click();
+  await page.locator('#s1-next').click();
+  await expect(page.locator('#step-3')).toBeVisible();
+  await expect(page.locator(`#dt-cal-grid button[data-date="${TODAY}"]`)).toBeDisabled();
+});
+
+// The review step drew its time buttons when it opened. A customer who waits
+// there past the lead time is refused at Book now: the server's sentence shows,
+// the date and time editor opens with only the windows still open, and picking
+// one books.
+test('a window refused at Book now opens the date and time editor with the windows still open', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  const opts = { now: AT_1250 };
+  const log = await wire(page, opts);
+  await walkToPayment(page, TODAY);
+  expect(await page.evaluate(() => BOOK.time), '12:50 PM: 4 PM is the earliest window').toBe('4:00 PM – 6:00 PM');
+  await completeCard(page);
+  opts.now = AT_102;
+  await page.clock.setFixedTime(AT_102);
+  await page.locator('#s5-submit').click();
+  const refusal = bookingRequestProblem({ pricing: null, date: TODAY, time: '4:00 PM – 6:00 PM', now: AT_102.getTime() });
+  expect(refusal?.code).toBe('SAME_DAY_LEAD_TIME');
+  await expect(page.locator('#s5-err')).toHaveText(refusal.error);
+  await expect(page.locator('#s5-dt-form')).toBeVisible();
+  const offered = await page.locator('#s5-dt-times .s5-time-btn').evaluateAll((els) => els.map((el) => el.dataset.time));
+  expect(offered, 'only the windows the server still takes').toEqual(openBookingSlots(TODAY, AT_102));
+  expect(offered).toEqual(['6:00 PM – 8:00 PM']);
+  expect(await stripeConfirms(page), 'nothing was held').toEqual([]);
+  // Save with nothing picked says what to do.
+  await page.locator('#s5-dt-form button.summary-addr-save').click();
+  await expect(page.locator('#s5-err')).toHaveText('Choose an arrival window.');
+  await page.locator('#s5-dt-times .s5-time-btn[data-time="6:00 PM – 8:00 PM"]').click();
+  await page.locator('#s5-dt-form button.summary-addr-save').click();
+  expect(await page.evaluate(() => BOOK.time)).toBe('6:00 PM – 8:00 PM');
+  await submitAndWait(page);
+  await expect(page.locator('#step-confirm')).toBeVisible();
+  const bookings = log.filter((e) => e.key === 'POST /api/booking').map((e) => e.body.time);
+  expect(bookings).toEqual(['4:00 PM – 6:00 PM', '6:00 PM – 8:00 PM']);
+  expect(unmocked(log)).toEqual([]);
 });
 
 for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {

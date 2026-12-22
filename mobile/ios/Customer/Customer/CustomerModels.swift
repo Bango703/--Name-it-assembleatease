@@ -181,6 +181,10 @@ struct BookingDetail: Decodable {
     let proposal: ProposedTime?
     let items: [BookingItemGroup]
     let slots: [String]
+    /// Today (America/Chicago) and the windows today the server still accepts
+    /// for a move (track.js reschedule_options; the lead time reschedule.js enforces).
+    let rescheduleToday: String
+    let rescheduleTodaySlots: [String]
     let windowDays: Int
     let payment: PaymentSummary?
     let progress: BookingProgress?
@@ -232,6 +236,8 @@ struct BookingDetail: Decodable {
         payment = try? c.decodeIfPresent(PaymentSummary.self, forKey: DynamicKey("payment_summary"))
         let options = try? c.nestedContainer(keyedBy: DynamicKey.self, forKey: DynamicKey("reschedule_options"))
         slots = (try? options?.decodeIfPresent([String].self, forKey: DynamicKey("slots"))) ?? []
+        rescheduleToday = options?.string("today") ?? ""
+        rescheduleTodaySlots = (try? options?.decodeIfPresent([String].self, forKey: DynamicKey("today_open_slots"))) ?? []
         windowDays = Int(options?.number("window_days") ?? 0)
         canReschedule = c.bool("can_reschedule") ?? false
         progress = try? c.decodeIfPresent(BookingProgress.self, forKey: DynamicKey("customer_progress"))
@@ -245,6 +251,11 @@ struct BookingDetail: Decodable {
 
     var when: String {
         [Format.day(date), time].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The windows a move may choose on a day: today keeps only the ones the server still accepts.
+    func rescheduleWindows(on day: String) -> [String] {
+        !rescheduleToday.isEmpty && day == rescheduleToday ? rescheduleTodaySlots : slots
     }
 }
 

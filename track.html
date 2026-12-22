@@ -1259,12 +1259,18 @@ function rsSlotAvailable(isoDate, slot) {
   var bounds = rescheduleBounds();
   if (isoDate < bounds.min || isoDate > bounds.max) return false;
   var slotIndex = RS_TIME_SLOTS.map(rsNormalizeSlot).indexOf(rsNormalizeSlot(slot));
-  if (slotIndex < 0) return false;   // 8 AM–8 PM, every day; past same-day slots filtered below
+  if (slotIndex < 0) return false;   // 8 AM–8 PM, every day; today's windows filtered below
   if (isoDate === today) {
     var clock = rsParts(RS_CHICAGO_TIME_FORMATTER, new Date());
     var nowMinutes = (parseInt(clock.hour, 10) || 0) * 60 + (parseInt(clock.minute, 10) || 0);
     var startMinutes = rsSlotStartMinutes(slot);
     if (startMinutes == null || startMinutes <= nowMinutes) return false;
+    // Today's windows that keep the same-day lead time come from the server
+    // (api/booking/track.js today_open_slots, the rule reschedule.js enforces).
+    var options = currentBooking && currentBooking.reschedule_options;
+    if (options && options.today === today && Array.isArray(options.today_open_slots)) {
+      return options.today_open_slots.map(rsNormalizeSlot).indexOf(rsNormalizeSlot(slot)) >= 0;
+    }
   }
   return true;
 }

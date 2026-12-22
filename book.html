@@ -4360,15 +4360,30 @@ function isPublishedSlotAvailable(isoDate, slot) {
   var maxIso = addIsoDays(todayIso, BOOKING_WINDOW_DAYS);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || '')) || isoDate < todayIso || isoDate > maxIso) return false;
   var slotIndex = TIME_SLOTS.indexOf(slot);
-  if (slotIndex < 0) return false;   // 8 AM–8 PM, every day; only past same-day slots are filtered below
+  if (slotIndex < 0) return false;   // 8 AM–8 PM, every day; today's windows are filtered below
   if (isoDate === todayIso) {
     var startMinutes = getSlotStartMinutes(slot);
+    // The same-day lead time applies with the same-day fee on or off: the
+    // server refuses a window today that starts sooner (SAME_DAY_LEAD_TIME,
+    // api/booking/_booking-slots.js). minLeadMinutes is the server's number
+    // from /api/booking-config.
     var sdCfg = (window.AAE_BOOKING_SOURCE && window.AAE_BOOKING_SOURCE.sameDay) || {};
-    var leadMin = sdCfg.enabled ? Math.max(0, Number(sdCfg.minLeadMinutes || 0)) : 0;
+    var leadMin = Math.max(0, Number(sdCfg.minLeadMinutes || 0));
     if (startMinutes == null || startMinutes <= getChicagoMinutesNow() + leadMin) return false;
   }
   return true;
 }
+// The server's sentence for a window today inside the lead time
+// (sameDayLeadTimeMessage in api/booking/_booking-slots.js), from the same
+// number; scripts/test-same-day-lead-time.mjs checks the two agree.
+function sameDayLeadTimeSentence() {
+  var sdCfg = (window.AAE_BOOKING_SOURCE && window.AAE_BOOKING_SOURCE.sameDay) || {};
+  var minutes = Math.max(0, Number(sdCfg.minLeadMinutes || 0));
+  var words = minutes % 60 === 0 ? (minutes / 60) + ' hour' + (minutes === 60 ? '' : 's') : minutes + ' minutes';
+  return 'Choose an arrival window that starts at least ' + words + ' from now, or another day.';
+}
+// A day with no window left (today after its last open window), in the app's words.
+var NO_WINDOWS_LEFT = 'No windows left on this day. Pick another day.';
 
 var CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>';
 
@@ -7358,12 +7373,24 @@ function toggleS5Edit(id) {
 
   if (opening) {
 
+    // The windows were drawn when step 5 opened; the clock has moved since.
+    if (id === 'dt') { var dtInput = document.getElementById('s5-dt-date'); renderS5TimeButtons(dtInput ? dtInput.value : BOOK.date); }
+
     var first = formEl.querySelector('input');
 
     if (first) first.focus();
 
   }
 
+}
+
+// The server refused the time (started, or today inside the lead time): open
+// the date and time editor with today's windows redrawn, where the fix happens.
+function reopenS5Schedule() {
+  var formEl = document.getElementById('s5-dt-form');
+  if (formEl && formEl.style.display === 'none') { toggleS5Edit('dt'); return; }
+  var dtInput = document.getElementById('s5-dt-date');
+  renderS5TimeButtons(dtInput ? dtInput.value : BOOK.date);
 }
 
 
@@ -7374,12 +7401,14 @@ function renderS5TimeButtons(dateValue) {
   var times = document.getElementById('s5-dt-times');
   if (!times) return;
   if (_s5SelTime && !isPublishedSlotAvailable(dateValue, _s5SelTime)) _s5SelTime = '';
-  times.innerHTML = TIME_SLOTS.map(function(slot) {
-    var disabled = !isPublishedSlotAvailable(dateValue, slot);
-    return '<button type="button" class="s5-time-btn' + (_s5SelTime === slot ? ' selected' : '') + '"'
-      + (disabled ? ' disabled aria-disabled="true"' : '')
-      + ' data-time="' + escAttr(slot) + '" onclick="s5SelectTime(this.dataset.time)">' + esc(slot) + '</button>';
-  }).join('');
+  // Only the windows the server would take are shown, as on step 3.
+  var open = TIME_SLOTS.filter(function(slot) { return isPublishedSlotAvailable(dateValue, slot); });
+  times.innerHTML = open.length
+    ? open.map(function(slot) {
+      return '<button type="button" class="s5-time-btn' + (_s5SelTime === slot ? ' selected' : '') + '"'
+        + ' data-time="' + escAttr(slot) + '" onclick="s5SelectTime(this.dataset.time)">' + esc(slot) + '</button>';
+    }).join('')
+    : '<p class="s5-times-empty" style="margin:0;font-size:0.8rem;color:var(--ink-soft)">' + esc(NO_WINDOWS_LEFT) + '</p>';
 }
 
 function s5SelectTime(t) {
@@ -7402,12 +7431,20 @@ async function saveDtEdit() {
 
   if (!dateInp || !dateInp.value) return;
 
-  if (!_s5SelTime) return;
-
-  if (!isPublishedSlotAvailable(dateInp.value, _s5SelTime)) {
+  var chosenTime = _s5SelTime;
+  if (!chosenTime || !isPublishedSlotAvailable(dateInp.value, chosenTime)) {
+    // Redraw first: a window chosen earlier may have closed while the page sat open.
+    renderS5TimeButtons(dateInp.value);
     var scheduleErr = document.getElementById('s5-err');
     if (scheduleErr) {
-      scheduleErr.textContent = 'Choose an available time within the next 30 days. We book every day, 8 AM–8 PM.';
+      var isToday = dateInp.value === getChicagoTodayIso();
+      var anyOpen = TIME_SLOTS.some(function(slot) { return isPublishedSlotAvailable(dateInp.value, slot); });
+      var scheduleMsg;
+      if (isToday && !anyOpen) scheduleMsg = NO_WINDOWS_LEFT;
+      else if (isToday && chosenTime) scheduleMsg = sameDayLeadTimeSentence();
+      else if (anyOpen) scheduleMsg = 'Choose an arrival window.';
+      else scheduleMsg = 'Choose a date within the next 30 days. We book every day, 8 AM–8 PM.';
+      scheduleErr.textContent = scheduleMsg;
       scheduleErr.classList.add('show');
     }
     return;
@@ -7870,13 +7907,16 @@ function saveContactEdit() {
 
     var html = DAYS_SHORT.map(function(d){ return '<div class="dt-dow">'+d+'</div>'; }).join('');
 
+    var todayHasWindow = TIME_SLOTS.some(function(slot) { return isPublishedSlotAvailable(todayIso, slot); });
+
     for (var i=0;i<firstDay;i++) html+='<div class="dt-day empty"></div>';
 
     for (var d=1;d<=daysInMonth;d++) {
 
       var dateStr = curYear+'-'+pad(curMonth+1)+'-'+pad(d);
 
-      var disabled = dateStr < todayIso || dateStr > maxIso;
+      // Today closes once its last window is inside the lead time (the server's rule).
+      var disabled = dateStr < todayIso || dateStr > maxIso || (dateStr === todayIso && !todayHasWindow);
 
       var cls = 'dt-day' + (dateStr === todayIso ? ' today' : '') + (BOOK.date === dateStr ? ' selected' : '');
 
@@ -7914,21 +7954,18 @@ function saveContactEdit() {
 
     // Match the server's America/Chicago booking window and published hours.
 
-    timesEl.innerHTML = TIME_SLOTS.map(function(slot) {
+    // Only the windows the server would take are shown: a window today inside
+    // the lead time is left out, not struck through, so nothing reads as sold out.
 
-      var disabled = !isPublishedSlotAvailable(BOOK.date, slot);
+    var openSlots = TIME_SLOTS.filter(function(slot) { return isPublishedSlotAvailable(BOOK.date, slot); });
 
-      if (disabled) {
+    if (BOOK.time && openSlots.indexOf(BOOK.time) < 0) BOOK.time = '';
 
-        if (BOOK.time === slot) BOOK.time = '';
-
-        return '<button type="button" class="dt-time-btn" data-time="'+slot+'" disabled style="opacity:0.35;cursor:not-allowed;text-decoration:line-through">'+slot+'</button>';
-
-      }
+    timesEl.innerHTML = openSlots.length ? openSlots.map(function(slot) {
 
       return '<button type="button" class="dt-time-btn'+(BOOK.time===slot ? ' selected' : '')+'" data-time="'+slot+'">'+slot+'</button>';
 
-    }).join('');
+    }).join('') : '<p class="dt-times-empty" style="grid-column:1/-1;margin:0;color:var(--ink-soft);font-size:0.9rem">'+NO_WINDOWS_LEFT+'</p>';
 
     timesEl.querySelectorAll('.dt-time-btn:not([disabled])').forEach(function(btn) {
 
@@ -8725,6 +8762,10 @@ async function submitBooking() {
         await confirmAlreadyPaidBooking(data);
         return;
       }
+      // The time was refused (it has started, or today inside the lead time):
+      // the server's sentence shows below, and the date and time editor opens
+      // with the windows still open.
+      if (data.code === 'SAME_DAY_LEAD_TIME' || data.code === 'APPOINTMENT_TIME_PASSED') reopenS5Schedule();
       throw new Error(data.error || 'We could not finish your booking. Tap Book now to try again. Nothing was charged.');
     }
 

@@ -1,6 +1,7 @@
 import { needsScheduledAuthorization } from './_booking-window.js';
-import { SALES_TAX_RATE, SAME_DAY_MIN_LEAD_MINUTES, sameDayFeeForAppointment } from '../_source-of-truth.js';
+import { SALES_TAX_RATE } from '../_source-of-truth.js';
 import { appointmentTimestampMs } from './_appt-date.js';
+import { meetsSameDayLeadTime, sameDayLeadTimeMessage } from './_booking-slots.js';
 
 /**
  * How a cart is paid for, decided by the server for any client that books
@@ -62,11 +63,12 @@ export function bookingRequestProblem({ pricing, date, time = null, isQuoteReque
     if (startsAt == null || startsAt <= now) {
       return { code: 'APPOINTMENT_TIME_PASSED', error: 'That arrival window has started. Choose a later one.' };
     }
-    if (!isQuoteRequest && sameDayFeeForAppointment(date) > 0 && startsAt - now < SAME_DAY_MIN_LEAD_MINUTES * 60000) {
-      return {
-        code: 'SAME_DAY_LEAD_TIME',
-        error: `Same-day visits need ${Math.round(SAME_DAY_MIN_LEAD_MINUTES / 60)} hours' notice. Choose a later window or another day.`,
-      };
+    // The lead time holds with the same-day fee on or off (api/booking/_booking-slots.js;
+    // AAE-CVWDAVDADY, 2026-12-22). A quote request is exempt: nothing is booked
+    // until the customer approves a price, and approval checks the time again
+    // (quoteSlotStillOpen in api/booking/_quote-state.js).
+    if (!isQuoteRequest && !meetsSameDayLeadTime(date, startsAt, now)) {
+      return { code: 'SAME_DAY_LEAD_TIME', error: sameDayLeadTimeMessage() };
     }
   }
   return null;
