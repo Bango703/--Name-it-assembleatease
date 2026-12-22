@@ -408,6 +408,8 @@ struct Earning: Decodable, Identifiable {
     let statusLabel: String
     let statusMessage: String
     let disposition: String
+    /// The day a processing payout should reach the bank (api/assembler/_earnings.js); nil otherwise.
+    let expectedBankArrivalAt: String?
     var id: String { bookingID + ":" + earningType }
 
     init(from decoder: Decoder) throws {
@@ -418,6 +420,7 @@ struct Earning: Decodable, Identifiable {
         earningType = c.string("earning_type") ?? "completed_job"
         earnedAt = c.string("earned_at")
         amountCents = c.number("amount_cents") ?? 0
+        expectedBankArrivalAt = c.string("expected_bank_arrival_at")
         if let payout = try? c.nestedContainer(keyedBy: DynamicKey.self, forKey: DynamicKey("payout")) {
             statusLabel = payout.string("status_label") ?? String(localized: "Processing")
             statusMessage = payout.string("status_message") ?? ""

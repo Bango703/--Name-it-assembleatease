@@ -3,6 +3,7 @@ import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS, computeBookingFinancialSummary, easerPayoutDueCents } from '../_source-of-truth.js';
 import { payoutPauseBlock } from '../_payout-pause.js';
+import { addBankBusinessDays, isoDay } from '../_bank-holidays.js';
 import {
   deriveManualPayoutReadiness,
   hasVerifiedOfflineOwnerPayment,
@@ -388,15 +389,18 @@ async function reconcileFailedPayoutWrite(sb, { booking, operationKey }) {
 /**
  * When the money should actually land in the Easer's bank.
  *
- * A pro planning around money needs a DATE, not a duration. The date is
- * money needs a DATE, and working it out from a delay figure is our job rather
- * than theirs.
+ * A pro planning around money needs a DATE, not a duration, and working it
+ * out from a delay figure is our job rather than theirs.
  *
- * Stripe's delay_days counts business days, so weekends are skipped. This is an
- * ESTIMATE and is always labelled as one: the real arrival_date only exists once
- * Stripe creates the bank payout, which happens after the transfer. Presenting
- * an estimate as a promise is the failure mode to avoid — a pro who was told
- * Tuesday and paid Thursday trusts the next number less.
+ * Stripe's delay_days counts business days for a US account, so weekends and
+ * bank holidays are skipped. The holidays are the Federal Reserve's, from the
+ * one calendar in api/_bank-holidays.js: a 2-day delay from Wed Dec 23, 2026
+ * passes Christmas and the weekend and lands Mon Dec 28, not Fri Dec 25. The
+ * time of day of fromDate is kept. This is an ESTIMATE and is always labelled
+ * as one: the real arrival_date only exists once Stripe creates the bank
+ * payout, which happens after the transfer. Presenting an estimate as a
+ * promise is the failure mode to avoid — a pro who was told Tuesday and paid
+ * Thursday trusts the next number less.
  *
  * @returns {Date|null} null when the schedule is unknown, so callers fall back
  *                      to non-specific wording rather than inventing a day.
@@ -407,14 +411,15 @@ export function expectedPayoutArrival(fromDate, delayDays) {
   const start = fromDate instanceof Date ? new Date(fromDate.getTime()) : new Date(fromDate);
   if (Number.isNaN(start.getTime())) return null;
 
-  const d = new Date(start.getTime());
-  let remaining = Math.round(days);
-  while (remaining > 0) {
-    d.setUTCDate(d.getUTCDate() + 1);
-    const day = d.getUTCDay();
-    if (day !== 0 && day !== 6) remaining -= 1;   // skip Sat/Sun
+  let startDay;
+  let arrivalDay;
+  try {
+    startDay = isoDay(start);
+    arrivalDay = addBankBusinessDays(startDay, Math.round(days));
+  } catch {
+    return null;   // a year the bank calendar does not cover: no date rather than a guessed one
   }
-  return d;
+  return new Date(start.getTime() + (Date.parse(arrivalDay) - Date.parse(startDay)));
 }
 
 export function formatPayoutArrival(date) {

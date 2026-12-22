@@ -24,6 +24,7 @@ import { isStripeConnectEnabled } from './_stripe-connect.js';
 import { isEaserClosureBlocking, normalizeEaserClosureStatus } from './_easer-closure.js';
 import { loadContractorTaxYear, necThresholdCents } from './owner/_contractor-tax.js';
 import { BOOKING_STATUS } from './_source-of-truth.js';
+import { addCalendarDays, bankHolidaysForYear, nextBankBusinessDay } from './_bank-holidays.js';
 import {
   SITE, renderEmailDocument, eyebrow, h1, h2, p, small, greeting, scheduleRows, bullets,
   moneyTable, button, link,
@@ -128,12 +129,25 @@ function centralDate(now) {
 
 /* ---------- notice: Christmas and New Year payout dates ---------- */
 
-// Federal Reserve closures (federalreserve.gov/aboutthefed/k8.htm): Christmas,
-// Fri Dec 25, 2026 and New Year's Day, Fri Jan 1, 2027. A payout due on the
-// closure or the weekend after it arrives the next business day, Monday.
+// Federal Reserve closures, read from the one bank calendar (api/_bank-holidays.js,
+// rules from federalreserve.gov/aboutthefed/k8.htm): Christmas, Fri Dec 25, 2026
+// and New Year's Day, Fri Jan 1, 2027. A payout due on the closure or the
+// weekend after it arrives the next business day, Monday. The payout date an
+// Easer is shown (api/booking/payout.js expectedPayoutArrival) skips the same days.
+function bankClosure(year, key) {
+  const holiday = bankHolidaysForYear(year).find(h => h.key === key);
+  const nextBusinessDay = nextBankBusinessDay(holiday.closedOn);
+  return Object.freeze({
+    name: holiday.name,
+    date: holiday.closedOn,
+    windowEnd: addCalendarDays(nextBusinessDay, -1),
+    nextBusinessDay,
+  });
+}
+
 export const HOLIDAY_2026_CLOSURES = Object.freeze([
-  Object.freeze({ name: 'Christmas Day', date: '2026-12-25', windowEnd: '2026-12-27', nextBusinessDay: '2026-12-28' }),
-  Object.freeze({ name: "New Year's Day", date: '2027-01-01', windowEnd: '2027-01-03', nextBusinessDay: '2027-01-04' }),
+  bankClosure(2026, 'christmas_day'),
+  bankClosure(2027, 'new_years_day'),
 ]);
 
 function utcDay(iso) { return new Date(`${iso}T12:00:00Z`); }
@@ -200,8 +214,9 @@ function buildHolidayBody(recipient) {
     greeting(recipient.firstName),
     p(`${f.bankPayouts ? 'We send payouts as usual through the holidays. ' : ''}Banks are closed on ${longDay(HOLIDAY_2026_CLOSURES[0].date)} and ${longDay(HOLIDAY_2026_CLOSURES[1].date)}. Payouts due on those days arrive the following Monday.`),
     scheduleRows(holidayScheduleRows()),
-    // No line about a date on the Payouts page: the earnings answer it reads never carries
-    // expected_bank_arrival_at, so "Expect it by" never shows (backlog EASER-ARRIVAL-DATE).
+    // No line about a date on the Payouts page yet. It is held back until the date shows on the
+    // website's Payouts page AND the Easer app's Payouts screen (next native build); the
+    // EASER-ARRIVAL-DATE backlog entry says how to restore it.
     ...(!offers ? [] : [
       h2('The week after Christmas'),
       p('Furniture and fitness equipment assembly are often in higher demand in the days after Christmas, as gifts and deliveries arrive.'),

@@ -61,7 +61,7 @@ const STRING_NAMES = new Set([
   'trimmed', 'through', 'short', 'build', 'card.brandName', 'card.last4', 'card.expiry', 'quote.easerFirstName',
   'detail.ref', 'done.ref', 'flow.email', 'cleanEmail', 'offer.code', 'customerFirstName', 'job.when', 'title',
   'bundle.name', 'progress.steps[progress.step]', 'area.homeZip ?? ""', 'project', 'access', 'ratingText',
-  'Self.dayNames[day.key] ?? day.key',
+  'Self.dayNames[day.key] ?? day.key', 'arrival',
 ]);
 
 export function placeholderFor(expr) {

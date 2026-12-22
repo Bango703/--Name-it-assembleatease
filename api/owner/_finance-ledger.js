@@ -144,7 +144,7 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
 
   let bookingsQuery = sb
     .from('bookings')
-    .select('id, ref, is_test_booking, source, payment_method, external_platform, external_payment_reference, stripe_payment_intent_id, payment_collected, payment_collected_at, payment_collected_by, status, created_at, completed_at, cancelled_at, date, service, customer_name, customer_email, assembler_id, assembler_name, assembler_tier, amount_charged, total_price, assembler_due, easer_bonus_cents, easer_reimbursement_cents, payout_status, payout_amount, paid_out_at, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, evidence_requested_at, job_started_at, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope, financial_operation_key, financial_reconciliation_required_at, stripe_transfer_id, stripe_transfer_status, stripe_transfer_created_at, stripe_bank_payout_status, stripe_bank_payout_paid_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_hold, platform_fee, platform_revenue, payment_status, refund_amount, tax_amount, stripe_fee, bundle_slug, assemblecash_earned_cents, assemblecash_redeemed_cents, gift_card_applied_cents, cancellation_fee, cancellation_easer_due_cents, cancellation_easer_payout_status, payout_paused_at, payout_pause_reason, payout_paused_by, payout_pause_category')
+    .select('id, ref, is_test_booking, source, payment_method, external_platform, external_payment_reference, stripe_payment_intent_id, payment_collected, payment_collected_at, payment_collected_by, status, created_at, completed_at, cancelled_at, date, service, customer_name, customer_email, assembler_id, assembler_name, assembler_tier, amount_charged, total_price, assembler_due, easer_bonus_cents, easer_reimbursement_cents, payout_status, payout_amount, paid_out_at, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, evidence_requested_at, job_started_at, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope, financial_operation_key, financial_reconciliation_required_at, stripe_transfer_id, stripe_transfer_status, stripe_transfer_created_at, stripe_bank_payout_status, stripe_bank_payout_id, stripe_bank_payout_paid_at, expected_bank_arrival_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_hold, platform_fee, platform_revenue, payment_status, refund_amount, tax_amount, stripe_fee, bundle_slug, assemblecash_earned_cents, assemblecash_redeemed_cents, gift_card_applied_cents, cancellation_fee, cancellation_easer_due_cents, cancellation_easer_payout_status, payout_paused_at, payout_pause_reason, payout_paused_by, payout_pause_category')
     .in('status', ['completed', 'cancelled']);
 
   if (assemblerId) bookingsQuery = bookingsQuery.eq('assembler_id', assemblerId);
@@ -390,6 +390,13 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       stripeTransferCreatedAt: b.stripe_transfer_created_at || null,
       stripeBankPayoutStatus: b.stripe_bank_payout_status || null,
       stripeBankPayoutPaidAt: b.stripe_bank_payout_paid_at || null,
+      // Set once Stripe creates the bank payout (stripe-webhook payout.created,
+      // migration 032): expectedBankArrivalAt is then Stripe's date, not our estimate.
+      stripeBankPayoutId: b.stripe_bank_payout_id || null,
+      // When a Connect payout should reach the Easer's bank (migration 086):
+      // our estimate at transfer time, replaced by Stripe's arrival_date once
+      // Stripe creates the bank payout. The Easer's Payouts page shows it.
+      expectedBankArrivalAt: b.expected_bank_arrival_at || null,
       source: b.source || null,
       paymentMethod: b.payment_method || null,
       paymentCollected: b.payment_collected === true,
