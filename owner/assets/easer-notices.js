@@ -71,6 +71,7 @@
 
   // Every "Left out" number opens into the accounts it counted.
   var EXCLUDED = [
+    { kind: 'owner', one: 'owner account', many: 'owner accounts' },
     { kind: 'demo', one: 'demo account', many: 'demo accounts' },
     { kind: 'test', one: 'test account', many: 'test accounts' },
     { kind: 'noEmail', one: 'without an email', many: 'without an email' },

@@ -86,12 +86,12 @@ export const MOCKUPS = [
     category: 'easer_updates',
     who: 'All active Easers, the Tuesday before Christmas (Tue, Dec 22 this year). Other bank holidays get a short payout-dates note, sent only to Easers with a payout due.',
     subject: 'Holiday payout dates and the week after Christmas',
-    preheader: 'Banks are closed Dec 25 and Jan 1. Here is when payouts arrive.',
+    preheader: 'Here is when payouts arrive over Christmas and New Year.',
     body: [
       eyebrow('Easer Update · Holiday schedule'),
       h1('Holiday payout dates'),
       greeting('Marcus'),
-      p('Banks are closed on Friday, December 25 and Friday, January 1. A payout due to arrive on a bank holiday or a weekend arrives on the next business day.'),
+      p('We send payouts as usual through the holidays. Banks are closed on Friday, December 25 and Friday, January 1. Payouts due on those days arrive the following Monday.'),
       scheduleRows([
         { month: 'Dec', day: '25', title: 'Christmas Day: banks closed', detail: 'Payouts due Dec 25 to Dec 27 arrive Mon, Dec 28' },
         { month: 'Jan', day: '1', title: "New Year's Day: banks closed", detail: 'Payouts due Jan 1 to Jan 3 arrive Mon, Jan 4' },

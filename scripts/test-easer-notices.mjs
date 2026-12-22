@@ -196,12 +196,13 @@ const textOf = html => htmlToText(html);
     profile(4, { email: null }),
     profile(5, { account_closure_status: 'completed' }),
     profile(6, { full_name: 'ANA LOPEZ' }),
+    profile(7, { is_owner: true }),
     profile(1),
   ];
   const { recipients, excluded } = selectAudience(rows, { demoIds: new Set([u(9)]) });
   assert.deepEqual(recipients.map(r => r.id), [u(6), u(1)], 'demo, test, closed and email-less accounts are left out; duplicates once; sorted by name');
   // F6: each left-out number is a list of the accounts it counted.
-  assert.deepEqual(Object.fromEntries(Object.entries(excluded).map(([k, v]) => [k, v.map(r => r.id)])), { demo: [u(2)], test: [u(3)], noEmail: [u(4)], closed: [u(5)] });
+  assert.deepEqual(Object.fromEntries(Object.entries(excluded).map(([k, v]) => [k, v.map(r => r.id)])), { owner: [u(7)], demo: [u(2)], test: [u(3)], noEmail: [u(4)], closed: [u(5)] });
   assert.deepEqual(excluded.noEmail[0], { id: u(4), name: 'Easer Number4' }, 'id and name only, never the address');
   assert.equal(recipients[0].firstName, 'Ana', 'greets by first name in ordinary casing');
 
@@ -210,7 +211,7 @@ const textOf = html => htmlToText(html);
     profiles: [
       profile(1), profile(2, { status: 'suspended', stripe_connect_payouts_enabled: false }), profile(3, { status: 'deactivated' }),
       profile(4, { status: 'pending' }), profile(5, { is_demo_account: true }), profile(6, { role: 'customer' }),
-      profile(7, { account_closure_status: 'reviewing' }),
+      profile(7, { account_closure_status: 'reviewing' }), profile(8, { is_owner: true }),
     ],
     bookings: [
       { assembler_id: u(1), status: 'completed', completed_at: '2026-06-01T00:00:00Z', is_test_booking: false },
@@ -220,6 +221,7 @@ const textOf = html => htmlToText(html);
   const audience = await HOLIDAY.loadAudience(h.sb, { isStripeConnectEnabled: () => true });
   assert.equal(audience.ok, true);
   assert.deepEqual(audience.recipients.map(r => r.id).sort(), [u(1), u(2), u(7)], 'only active and suspended Easers');
+  assert.deepEqual(audience.excluded.owner.map(r => r.id), [u(8)], "the owner's own Easer account is left out and listed");
   const byId = Object.fromEntries(audience.recipients.map(r => [r.id, r.facts]));
   assert.deepEqual(byId[u(1)], { suspended: false, closing: false, bankPayouts: true, workedThisYear: true });
   assert.deepEqual(byId[u(2)], { suspended: true, closing: false, bankPayouts: false, workedThisYear: false }, 'a test booking is not a job worked');
@@ -235,14 +237,16 @@ const textOf = html => htmlToText(html);
       { assemblerId: u(2), stripePaidCents: 0, ytdPaidCents: 90000 },
       { assemblerId: u(3), stripePaidCents: 40000, ytdPaidCents: 40000 },
       { assemblerId: u(4), stripePaidCents: 10000, ytdPaidCents: 10000 },
+      { assemblerId: u(6), stripePaidCents: 58217, ytdPaidCents: 58217 },
     ],
   };
   // TAX-2: paid $2,000 or more only by manual payout, never through Stripe.
   taxYear.easers.push({ assemblerId: u(5), stripePaidCents: 0, manualPaidCents: 240000, ytdPaidCents: 240000 });
-  const t = harness({ profiles: [profile(1), profile(2), profile(3, { status: 'deactivated', account_closure_status: 'completed' }), profile(4, { email: 'x+test@mail.co' }), profile(5)] });
+  const t = harness({ profiles: [profile(1), profile(2), profile(3, { status: 'deactivated', account_closure_status: 'completed' }), profile(4, { email: 'x+test@mail.co' }), profile(5), profile(6, { is_owner: true })] });
   const taxDeps = { loadContractorTaxYear: async () => taxYear, isStripeConnectEnabled: () => true };
   const taxAudience = await TAX.loadAudience(t.sb, taxDeps);
   assert.deepEqual(taxAudience.recipients.map(r => r.id).sort(), [u(1), u(3), u(5)], 'paid through Stripe or paid the threshold any way; a closed account still gets its tax note; a test account does not');
+  assert.deepEqual(taxAudience.excluded.owner.map(r => r.id), [u(6)], "the owner's own Easer account never gets the tax note");
   assert.deepEqual(taxAudience.recipients.find(r => r.id === u(1)).facts, { paidCents: 260000, tipCents: 5000, reimbursedCents: 0, formDue: true, payoutAccount: true });
   assert.equal(taxAudience.recipients.find(r => r.id === u(5)).facts.payoutAccount, false, 'TAX-2: no Stripe payments, so no payout-account step');
   assert.equal(taxAudience.recipients.find(r => r.id === u(5)).facts.formDue, true);
@@ -486,7 +490,8 @@ const textOf = html => htmlToText(html);
   }
   const holidayFor = facts => htmlToText(renderNotice(HOLIDAY, { firstName: 'Marcus', facts }, { now: OPEN_NOW }).html);
   const active = holidayFor({ suspended: false, closing: false, bankPayouts: true, workedThisYear: true });
-  assert.match(active, /Banks are closed on Friday, December 25 and Friday, January 1\./);
+  assert.match(active, /We send payouts as usual through the holidays\. Banks are closed on Friday, December 25 and Friday, January 1\. Payouts due on those days arrive the following Monday\./, 'opens with what continues, then the two closed days');
+  assert.doesNotMatch(holidayFor({ suspended: false, closing: false, bankPayouts: false, workedThisYear: false }), /We send payouts as usual/, 'the as-usual line is only for Easers paid to a bank');
   assert.match(active, /Payouts due Dec 25 to Dec 27 arrive Mon, Dec 28/);
   assert.match(active, /Payouts due Jan 1 to Jan 3 arrive Mon, Jan 4/);
   assert.match(active, /Your Payouts page shows the date to expect each payout sent to your bank\./);
@@ -711,6 +716,11 @@ const textOf = html => htmlToText(html);
   assert.deepEqual(demoAudience.excluded.demo.map(r => r.id), [u(2)]);
   const demoCall = demo.sb.calls.find(c => c.table === 'profiles');
   assert.match(demoCall.cols, /is_demo_account/, 'the audience query reads the flag itself');
+  // The owner check reads profiles.is_owner off the row; a select without it would let the owner in silently.
+  assert.match(demoCall.cols, /\bis_owner\b/, 'the holiday audience query selects is_owner');
+  const ownerTax = harness({ profiles: [profile(1)] });
+  await TAX.loadAudience(ownerTax.sb, { ...failOpen, loadContractorTaxYear: async () => ({ available: true, easers: [{ assemblerId: u(1), stripePaidCents: 300000, ytdPaidCents: 300000 }] }) });
+  assert.match(ownerTax.sb.calls.find(c => c.table === 'profiles').cols, /\bis_owner\b/, 'the tax audience query selects is_owner');
   const taxDemo = await TAX.loadAudience(demo.sb, { ...failOpen, loadContractorTaxYear: async () => ({ available: true, easers: [{ assemblerId: u(2), stripePaidCents: 300000, ytdPaidCents: 300000 }] }) });
   assert.equal(taxDemo.recipients.length, 0, 'the tax audience too');
   // Before migration 106 the column is missing: the audience still loads.

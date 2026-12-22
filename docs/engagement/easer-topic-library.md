@@ -628,10 +628,12 @@ Marking your days now means offers come only for the days you want to work.
 
 ### Topic 49 · Holiday payout dates
 **Subject:** Holiday payout dates
-**Preheader:** Banks close on December 25 and January 1.
+**Preheader:** Here is when payouts arrive over Christmas and New Year.
 
-Banks are closed on Christmas Day and New Year's Day. A payout due to arrive on a bank holiday or
-a weekend arrives on the next business day.
+We send payouts as usual through the holidays. Banks are closed on Christmas Day and New Year's
+Day. Payouts due on those days arrive the next business day.
+
+(Lead with what continues. Owner, 2026-12-22: a payout-dates note must not read as discouraging.)
 
 Your Payouts page shows the expected arrival date for every payout.
 

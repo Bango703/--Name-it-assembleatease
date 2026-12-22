@@ -69,7 +69,7 @@ export function isTestEaserAccount(profile = {}) {
 const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** The kinds of account an audience leaves out, in the order the owner reads them. */
-export const EXCLUDED_KINDS = Object.freeze(['demo', 'test', 'noEmail', 'closed']);
+export const EXCLUDED_KINDS = Object.freeze(['owner', 'demo', 'test', 'noEmail', 'closed']);
 
 const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 
@@ -89,6 +89,8 @@ export function selectAudience(rows = [], { demoIds = new Set(), facts = () => (
     seen.add(row.id);
     const name = normalizePersonName(row.full_name || '') || 'Easer';
     const leave = kind => excluded[kind].push({ id: row.id, name });
+    // The owner's own Easer account (is_owner, api/_owner-easer.js) never receives an Easer notice.
+    if (row.is_owner === true) { leave('owner'); continue; }
     if (demoIds.has(row.id) || row.is_demo_account === true) { leave('demo'); continue; }
     if (isTestEaserAccount(row)) { leave('test'); continue; }
     if (!keepClosed && normalizeEaserClosureStatus(row) === 'completed') { leave('closed'); continue; }
@@ -150,7 +152,7 @@ function holidayScheduleRows() {
 async function loadHolidayAudience(sb, deps = {}) {
   const demoIds = await (deps.loadDemoEaserIds || loadDemoEaserIds)(sb);
   const { data, error } = await loadEaserProfiles(sb,
-    'id, full_name, email, status, account_closure_status, stripe_connect_account_id, stripe_connect_payouts_enabled',
+    'id, full_name, email, status, is_owner, account_closure_status, stripe_connect_account_id, stripe_connect_payouts_enabled',
     q => q.in('status', ['active', 'suspended']));
   if (error) return { ok: false, error: 'The Easer list could not be read.' };
   const ids = (data || []).map(row => row.id).filter(Boolean);
@@ -196,7 +198,7 @@ function buildHolidayBody(recipient) {
     eyebrow('Payout dates'),
     h1('Holiday payout dates'),
     greeting(recipient.firstName),
-    p(`Banks are closed on ${longDay(HOLIDAY_2026_CLOSURES[0].date)} and ${longDay(HOLIDAY_2026_CLOSURES[1].date)}. A payout due to arrive on a bank holiday or a weekend arrives on the next business day.`),
+    p(`${f.bankPayouts ? 'We send payouts as usual through the holidays. ' : ''}Banks are closed on ${longDay(HOLIDAY_2026_CLOSURES[0].date)} and ${longDay(HOLIDAY_2026_CLOSURES[1].date)}. Payouts due on those days arrive the following Monday.`),
     scheduleRows(holidayScheduleRows()),
     f.bankPayouts ? small('Your Payouts page shows the date to expect each payout sent to your bank.', { bottom: 8 }) : '',
     ...(!offers ? [] : [
@@ -238,7 +240,7 @@ async function loadTaxAudience(sb, deps = {}) {
   if (!paid.size) return { ok: true, recipients: [], excluded: Object.fromEntries(EXCLUDED_KINDS.map(kind => [kind, []])) };
   const demoIds = await (deps.loadDemoEaserIds || loadDemoEaserIds)(sb);
   const { data, error } = await loadEaserProfiles(sb,
-    'id, full_name, email, status, account_closure_status, stripe_connect_payouts_enabled',
+    'id, full_name, email, status, is_owner, account_closure_status, stripe_connect_payouts_enabled',
     q => q.in('id', [...paid.keys()]));
   if (error) return { ok: false, error: 'The Easer list could not be read.' };
   const connect = (deps.isStripeConnectEnabled || isStripeConnectEnabled)();
@@ -322,8 +324,8 @@ export const EASER_NOTICES = Object.freeze([
     notificationType: 'easer_notice_holiday_payout_dates',
     // Payout dates only: the subject is the operational purpose of the note.
     subject: 'Holiday payout dates for Christmas and New Year',
-    preheader: 'Banks are closed Dec 25 and Jan 1. Here is when payouts arrive.',
-    audienceLabel: 'Active and suspended Easers with an email (suspended Easers get the payout dates only). Demo and test accounts are left out.',
+    preheader: 'Here is when payouts arrive over Christmas and New Year.',
+    audienceLabel: 'Active and suspended Easers with an email (suspended Easers get the payout dates only). Your own account, demo and test accounts are left out.',
     // Midnight Central on Dec 22 to midnight Central on Dec 25: after that the
     // first date in the note is in the past.
     availableFrom: '2026-12-22T06:00:00Z',
@@ -347,7 +349,7 @@ export const EASER_NOTICES = Object.freeze([
     preheaderFor: recipient => (recipient?.facts?.formDue === false
       ? 'Check that your legal name, address and tax ID number are up to date.'
       : `Forms 1099-NEC go out by February 1, 2027, using the details ${recipient?.facts?.payoutAccount === false ? 'we have on file' : 'in your payout account'}.`),
-    audienceLabel: 'Easers paid through Stripe in 2026, or paid $2,000 or more by any payout, including closed accounts. Demo and test accounts are left out.',
+    audienceLabel: 'Easers paid through Stripe in 2026, or paid $2,000 or more by any payout, including closed accounts. Your own account, demo and test accounts are left out.',
     // Closes four days before the date the note asks Easers to update their details by.
     availableFrom: '2026-12-22T06:00:00Z',
     availableUntil: TAX_NOTICE_UNTIL,
