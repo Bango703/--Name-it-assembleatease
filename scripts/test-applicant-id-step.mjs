@@ -52,6 +52,7 @@ import { buildApplicantEmail, buildOwnerEmail } from '../api/assembler/apply.js'
 import { buildApplicantVerifiedEmail, buildAssemblerFailEmail, buildAssemblerFinalEmail, identityHoldPageCopy } from '../api/_identity-outcome.js';
 import { buildEmail as buildResendEmail } from '../api/owner/resend-easer-onboarding.js';
 import { buildNewLinkEmail, createVerificationLinkHandler, VERIFICATION_LINK_MESSAGES as M } from '../api/assembler/verification-link.js';
+import { CONTRACTOR_AGREEMENT_VERSION } from '../api/_agreement-standing.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 let passed = 0;
@@ -123,7 +124,9 @@ const applicant = (over = {}) => ({
   account_closure_status: null, identity_verified: false, id_verification_status: 'pending',
   stripe_identity_session_id: null, stripe_verification_id: null,
   contractor_agreement_signed_at: '2026-12-01T12:00:00Z', code_of_conduct_agreed_at: '2026-12-01T12:00:00Z',
-  contractor_agreement_version: '2026-10-18',
+  // The version in force, so the fixture does not start needing a signature
+  // the next time the agreement changes.
+  contractor_agreement_version: CONTRACTOR_AGREEMENT_VERSION,
   identity_resume_token: TOKEN_A, identity_resume_token_created_at: '2026-12-01T12:00:00Z',
   identity_resume_token_expires_at: new Date(Date.now() + 48 * HOUR).toISOString(),
   ...over,

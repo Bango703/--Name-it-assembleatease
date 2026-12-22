@@ -897,7 +897,7 @@ console.log('PASS review fixes: every reason that rests on silence reads the boo
   assert.doesNotMatch(advise, /publicMessage|sendEmail|sendSms|transitionOperationCase/, 'advice never sends or closes');
   assert.match(runner, /\.order\('created_at', \{ ascending: false \}\)\.limit\(CASE_EVENT_WINDOW\)/, 'the newest events are read, not the oldest 60');
   const pkg = JSON.parse(read('package.json'));
-  assert.match(pkg.scripts['test:launch:recent'], /node scripts\/test-ai-case-playbook\.mjs$/);
+  assert.match(pkg.scripts['test:launch:recent'], /(?:^| && )node scripts\/test-ai-case-playbook\.mjs(?: && |$)/);
   assert.equal(pkg.scripts['test:launch'].length, 8123, 'test:launch itself is untouched');
 }
 console.log('PASS wiring: advice sends nothing; the newest case events are read; the test runs with the launch gate');
