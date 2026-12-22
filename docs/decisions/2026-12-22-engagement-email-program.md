@@ -11,9 +11,12 @@ Companion files:
 - `docs/engagement/easer-topic-library.md`: the 52 weekly Easer topics (+1 spare), fully written.
 - `docs/engagement/seasonal-calendar.md`: the date rules for any year, and every holiday and
   seasonal note for Easers and customers, fully written.
-- `docs/mockups/engagement-emails/`: the layout prototype (`email-layout-prototype.mjs`), the 11
-  mockups (`build-mockups.mjs` renders them to HTML), the renderer (`render-mockups.mjs`) and a
-  gallery (`index.html`).
+- `docs/mockups/engagement-emails/`: the layout prototype (`email-layout-prototype.mjs`) and the
+  11 mockups as code: `node docs/mockups/engagement-emails/build-mockups.mjs` writes them, with a
+  gallery (`index.html`), into that folder, and `render-mockups.mjs` screenshots them. The written
+  HTML is never committed or deployed (`.gitignore`, `.vercelignore`): a page in the repo is a page
+  on the public site. The built emails are previewed in the owner dashboard (Easers > Easer
+  Notices > Preview).
 
 ---
 

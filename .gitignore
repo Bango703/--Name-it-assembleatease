@@ -60,3 +60,6 @@ playwright-report/
 
 # Easer App Store screenshots: Codemagic generates this from mobile/ios/App/screenshots.yml
 mobile/ios/App/EaserShots.xcodeproj/
+
+# Engagement email mockups: generated locally, never committed (a page in the repo is a public page).
+docs/mockups/engagement-emails/*.html
