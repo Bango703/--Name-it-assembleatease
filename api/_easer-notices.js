@@ -214,8 +214,9 @@ function buildHolidayBody(recipient) {
     greeting(recipient.firstName),
     p(`${f.bankPayouts ? 'We send payouts as usual through the holidays. ' : ''}Banks are closed on ${longDay(HOLIDAY_2026_CLOSURES[0].date)} and ${longDay(HOLIDAY_2026_CLOSURES[1].date)}. Payouts due on those days arrive the following Monday.`),
     scheduleRows(holidayScheduleRows()),
-    // No line about a date on the Payouts page yet. It is held back until EASER-ARRIVAL-DATE
-    // is verified live in production; the backlog entry says how to restore it.
+    // No line about a date on the Payouts page yet. It is held back until the date shows on the
+    // website's Payouts page AND the Easer app's Payouts screen (next native build); the
+    // EASER-ARRIVAL-DATE backlog entry says how to restore it.
     ...(!offers ? [] : [
       h2('The week after Christmas'),
       p('Furniture and fitness equipment assembly are often in higher demand in the days after Christmas, as gifts and deliveries arrive.'),
