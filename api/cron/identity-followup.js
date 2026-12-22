@@ -41,7 +41,10 @@ import {
  * A reminder counts only when a channel actually sent it: a send the
  * notification layer suppressed as already sent is reported as alreadySent,
  * and a due reminder that reached nobody is a failure, so the run logs as an
- * error instead of claiming work it did not do (Article 14).
+ * error instead of claiming work it did not do (Article 14). An applicant whose
+ * reminder history could not be read gets no reminder that run and is reported
+ * as failed; everyone else is still reminded, and owner alerts still go out.
+ * A check a new one cannot change (stage under_age) is never reminded.
  *
  * This NEVER marks anyone verified: only Stripe's verified webhook does. A
  * session Stripe shows as verified that our profile does not is reported to
@@ -152,7 +155,13 @@ export default async function handler(req, res) {
         }
         if (!IDENTITY_REMINDER_STAGES.includes(stage)) { result.skipped.push({ id: profile.id, stage }); continue; }
 
-        const { count: sentCount, lastSentMs } = followups.get(profile.id) || { count: 0, lastSentMs: null };
+        // Which reminders went out decides which is next: unread is never zero.
+        const history = followups.get(profile.id);
+        if (!history || history.unreadable) {
+          result.failed.push({ id: profile.id, error: String(history?.error || 'reminder history not read').slice(0, 200) });
+          continue;
+        }
+        const { count: sentCount, lastSentMs } = history;
         const next = nextIdentityFollowup({ anchorMs: identityActivityAnchorMs(profile, session, inquiry), sentCount, lastSentMs, nowMs: Date.now() });
         if (!next) { result.skipped.push({ id: profile.id, stage, why: sentCount >= IDENTITY_FOLLOWUP_DAYS.length ? 'reminders_done' : 'not_due' }); continue; }
         due.push({ profile, stage, session, next });

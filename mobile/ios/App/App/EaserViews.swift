@@ -465,7 +465,7 @@ private struct SetupCard: View {
                 }
                 SetupStep(number: 2, done: setup.identityVerified,
                           title: String(localized: "Verify your identity"),
-                          detail: setup.requiresAgreement ? String(localized: "Available after step 1.") : String(localized: "A quick ID and selfie check with Stripe.")) {
+                          detail: setup.requiresAgreement ? String(localized: "Available after step 1.") : String(localized: "You need your driver's license, government ID card or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.")) {
                     if !setup.requiresAgreement {
                         Button {
                             startingVerification = true

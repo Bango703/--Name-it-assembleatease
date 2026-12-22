@@ -11,6 +11,7 @@ import {
   createIdentityVerificationSession,
   ensureIdentityResumeToken,
   getClientIp,
+  IDENTITY_FINAL_CODE,
   IDENTITY_IN_REVIEW_CODE,
   isIdentityResumeTokenValid,
   issueIdentityResumeToken,
@@ -20,7 +21,7 @@ import {
 } from '../_assembler-onboarding.js';
 import { contractorAgreementStanding } from '../_agreement-standing.js';
 import { loadIdentityProviderRefs, readIdentityCheck } from '../_identity-followup.js';
-import { identityButtonHtml, identityLinkExpiryLine, identityNeedsLine, identityRetryReason } from '../_identity-copy.js';
+import { IDENTITY_AGE_SENTENCE, identityButtonHtml, identityLinkExpiryLine, identityNeedsLine, identityRetryReason } from '../_identity-copy.js';
 import { buildApplicantVerifiedEmail, identityHoldPageCopy, readStripeHoldReason } from '../_identity-outcome.js';
 
 /**
@@ -39,6 +40,11 @@ import { buildApplicantVerifiedEmail, identityHoldPageCopy, readStripeHoldReason
  *   - a link that no longer works offers "Email me a new link" on the page
  *     (POST { requestLink: true, email }), rate-limited, and the answer never
  *     says whether that email has an application;
+ *   - a signed-in start (the iPhone app, or this page with no link in the URL)
+ *     keeps the stored link and moves its expiry too: Stripe returns the
+ *     applicant to that link, so it must still work when they come back;
+ *   - a check a new one cannot change (under the age of majority) is final:
+ *     the page says why, and nothing new starts (IDENTITY_NOT_ELIGIBLE);
  *   - every refusal is a sentence the page shows as written.
  */
 
@@ -57,6 +63,7 @@ export const VERIFICATION_LINK_MESSAGES = Object.freeze({
   inactive: 'This application is no longer active.',
   sessionExpired: 'Your sign-in expired. Sign in again, then open this page.',
   inReview: "We're checking your ID. We'll email you when it's done.",
+  notEligible: `Your ID check did not go through. ${IDENTITY_AGE_SENTENCE}`,
   cannotOpen: 'The ID check could not open. Please try again in a few minutes.',
   agreementNotSaved: 'Your agreement could not be saved. Please try again.',
   agreementSavedRetry: 'Your agreement is saved. Press the button again to finish.',
@@ -136,8 +143,8 @@ async function resolveAssemblerProfile(req, sb, deps) {
   const auth = req.headers.authorization;
 
   if (auth && auth.startsWith('Bearer ')) {
-    const userClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
-    const { data: { user }, error: authError } = await userClient.auth.getUser(auth.slice(7));
+    const { data, error: authError } = await deps.getUser(auth.slice(7));
+    const user = data?.user || null;
     if (authError || !user) {
       return { error: M.sessionExpired, status: 401 };
     }
@@ -276,6 +283,7 @@ async function recordStartFailure(sb, error, profile) {
 /** The outside world this route talks to; tests pass their own (scripts/test-applicant-id-step.mjs). */
 const DEFAULT_DEPS = Object.freeze({
   getSupabase,
+  getUser: (jwt) => createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY).auth.getUser(jwt),
   sendEmail,
   checkLimit,
   limitOrRespond,
@@ -341,12 +349,14 @@ async function handleVerificationLink(req, res, deps) {
       const stripe = deps.stripe();
       const check = await readIdentityCheck({ ...profile, ...refs }, { stripe });
       identityStage = check.stage;
-      if (identityStage === 'check_failed') retryReason = identityRetryReason(check.session?.last_error?.code);
+      if (identityStage === 'check_failed' || identityStage === 'under_age') retryReason = identityRetryReason(check.session?.last_error?.code);
       // A passed check held for the owner: the page says what the hold email
       // asked for (the reason read again from Stripe; only the words leave here).
       if (identityStage === 'held_for_review' && check.session) {
         hold = identityHoldPageCopy(await readStripeHoldReason(stripe, check.session.id, profile.full_name));
       }
+      // A check a new one cannot change: the page says why, with no button.
+      if (identityStage === 'under_age') hold = { title: 'About your ID check', copy: retryReason };
     }
     return res.status(200).json({
       ok: true,
@@ -355,10 +365,10 @@ async function handleVerificationLink(req, res, deps) {
       identityVerified: profile.identity_verified === true,
       identityStage,
       retryReason,
-      // Held for the owner: { title, copy } for the page, or null (then the page
-      // says the check is being reviewed).
+      // Held for the owner, or final (under_age): { title, copy } for the page,
+      // or null (then the page says the check is being reviewed).
       hold,
-      canStart: profile.identity_verified !== true && !['in_review', 'verified_unrecorded', 'held_for_review'].includes(identityStage),
+      canStart: profile.identity_verified !== true && !['in_review', 'verified_unrecorded', 'held_for_review', 'under_age'].includes(identityStage),
       linkExpiresAt: linkWorks ? profile.identity_resume_token_expires_at || null : null,
       // The page shows these as written (one owner of the words: api/_identity-copy.js).
       linkExpiryLine: linkWorks ? identityLinkExpiryLine(profile.identity_resume_token_expires_at) : '',
@@ -455,6 +465,21 @@ async function handleVerificationLink(req, res, deps) {
     }
   }
 
+  if (authMode === 'session') {
+    // Signed in (the iPhone app, or this page with no link in the URL): Stripe
+    // returns the applicant to their stored link, which may have expired. Keep
+    // its value and move its expiry (or issue a first one), so the page the
+    // check returns to opens a working link and every earlier email keeps
+    // working. Never a new value here: that would end the emailed links.
+    try {
+      ({ token: resumeToken } = await refreshIdentityResumeToken(sb, { ...profile, identity_resume_token: resumeToken }));
+      resumeUrl = buildIdentityResumeUrl(resumeToken);
+    } catch (err) {
+      console.error('verification-link signed-in token refresh error:', err?.message || err);
+      return res.status(503).json({ error: M.cannotOpen });
+    }
+  }
+
   try {
     const session = await deps.createIdentityVerificationSession(sb, {
       profileId: profile.id,
@@ -470,6 +495,9 @@ async function handleVerificationLink(req, res, deps) {
     if (err?.code === IDENTITY_IN_REVIEW_CODE) {
       // The shipped iOS app shows a non-2xx answer's `error` as written.
       return res.status(409).json({ error: M.inReview, code: IDENTITY_IN_REVIEW_CODE });
+    }
+    if (err?.code === IDENTITY_FINAL_CODE) {
+      return res.status(409).json({ error: M.notEligible, code: IDENTITY_FINAL_CODE });
     }
     console.error('verification-link session error:', err?.message || err);
     await recordStartFailure(sb, err, profile);

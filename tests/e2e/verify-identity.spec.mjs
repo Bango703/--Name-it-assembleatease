@@ -10,7 +10,7 @@ const { defaultBrowserType, ...iphone } = devices['iPhone 13'];
 test.use(iphone);
 
 const TOKEN = 'a'.repeat(96);
-const NEEDS = "You need your driver's license, state ID or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.";
+const NEEDS = "You need your driver's license, government ID card or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.";
 
 function context(over = {}) {
   return {
@@ -138,6 +138,28 @@ test('If the server refuses the start because the check is under review, the pag
   await page.click('#continue-btn');
   await expect(page.locator('#hero-title')).toHaveText("We're checking your ID");
   await expect(page.locator('#hero-copy')).toHaveText("We'll email you when it's done.");
+  await expect(page.locator('#continue-btn')).toBeHidden();
+});
+
+test('A check a new one cannot change shows the server\'s reason, with no button and no "try again"', async ({ page }) => {
+  await openPage(page, { get: [200, context({
+    identityStage: 'under_age', canStart: false, retryReason: 'Easers must be 18 or older.',
+    hold: { title: 'About your ID check', copy: 'Easers must be 18 or older.' },
+  })] });
+  await expect(page.locator('#hero-title')).toHaveText('About your ID check');
+  await expect(page.locator('#hero-copy')).toHaveText('Easers must be 18 or older.');
+  await expect(page.locator('#continue-btn')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText(/verify your ID again|try again/i);
+});
+
+test('If the server refuses the start as final, the page shows its sentence and no button', async ({ page }) => {
+  await openPage(page, {
+    get: [200, context({ identityStage: 'started_not_finished' })],
+    post: [409, { error: 'Your ID check did not go through. Easers must be 18 or older.', code: 'IDENTITY_NOT_ELIGIBLE' }],
+  });
+  await page.click('#continue-btn');
+  await expect(page.locator('#hero-title')).toHaveText('About your ID check');
+  await expect(page.locator('#hero-copy')).toHaveText('Your ID check did not go through. Easers must be 18 or older.');
   await expect(page.locator('#continue-btn')).toBeHidden();
 });
 

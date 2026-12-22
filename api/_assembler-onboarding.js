@@ -1,8 +1,9 @@
 import Stripe from 'stripe';
 import { createPersonaInquiry, generatePersonaLink, identityProvider, personaInquiryResumable, retrievePersonaInquiry } from './_persona.js';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { CONTRACTOR_AGREEMENT_CONTENT_HASH, CONTRACTOR_AGREEMENT_VERSION } from './_agreement-standing.js';
 import { preserveProfileAcceptance, recordAgreementAcceptance as recordAgreementLedger } from './_agreement-versions.js';
+import { isFinalIdentityCode } from './_identity-copy.js';
 
 export const SITE = 'https://www.assembleatease.com';
 // The version lives in api/_agreement-standing.js with the rule that reads it.
@@ -171,6 +172,22 @@ export class IdentityCheckInReviewError extends Error {
   }
 }
 
+export const IDENTITY_FINAL_CODE = 'IDENTITY_NOT_ELIGIBLE';
+
+/**
+ * The current check ended with a reason a new check cannot change
+ * (api/_identity-copy.js IDENTITY_FINAL_CODES: Stripe does not verify anyone
+ * under the age of majority). Nothing new may start; the ID page says so
+ * (stage under_age) and the owner decides.
+ */
+export class IdentityCheckFinalError extends Error {
+  constructor(lastErrorCode) {
+    super('The current ID check cannot be passed by a new one');
+    this.code = IDENTITY_FINAL_CODE;
+    this.lastErrorCode = lastErrorCode || null;
+  }
+}
+
 /**
  * Before a new check starts, ask Stripe about the one the profile points at.
  * A session Stripe is processing, or one it verified (recorded, held for the
@@ -179,7 +196,10 @@ export class IdentityCheckInReviewError extends Error {
  * hold from every surface, and Pellon J.'s second session was created 21
  * seconds after his first passed. A session waiting on the applicant
  * (requires_input) is canceled, best effort, so only one can ever finish
- * (Stripe allows a cancel only in that state). Returns the session or null.
+ * (Stripe allows a cancel only in that state), unless it ended with a reason a
+ * new check cannot change (IdentityCheckFinalError). Returns { sessionId,
+ * session }: the id the profile points at (or null) and Stripe's session (or
+ * null when Stripe does not know it).
  */
 async function guardCurrentStripeCheck(sb, profileId, stripe) {
   const { data, error } = await sb.from('profiles')
@@ -188,7 +208,7 @@ async function guardCurrentStripeCheck(sb, profileId, stripe) {
     .maybeSingle();
   if (error) throw new Error(`Current ID check lookup failed: ${error.message || error}`);
   const sessionId = data?.stripe_identity_session_id || data?.stripe_verification_id || null;
-  if (!sessionId || !stripe) return null;
+  if (!sessionId || !stripe) return { sessionId, session: null };
   let session;
   try {
     session = await stripe.identity.verificationSessions.retrieve(sessionId);
@@ -196,18 +216,38 @@ async function guardCurrentStripeCheck(sb, profileId, stripe) {
     // A session Stripe does not know (deleted, other mode) cannot be replaced
     // by mistake; anything else stops here, so nothing replaces a check we
     // could not read.
-    if (retrieveError?.code === 'resource_missing') return null;
+    if (retrieveError?.code === 'resource_missing') return { sessionId, session: null };
     throw retrieveError;
   }
   if (IDENTITY_SESSION_KEEP_STATUSES.includes(session?.status)) throw new IdentityCheckInReviewError(session.status);
   if (session?.status === 'requires_input') {
+    if (isFinalIdentityCode(session.last_error?.code)) throw new IdentityCheckFinalError(session.last_error.code);
     try {
       await stripe.identity.verificationSessions.cancel(sessionId);
     } catch (cancelError) {
       console.warn('[identity] previous session not canceled:', cancelError?.code || cancelError?.message || cancelError);
     }
   }
-  return session;
+  return { sessionId, session };
+}
+
+/** Presses inside this window that find the same current check share one new session. */
+export const IDENTITY_START_KEY_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * The Stripe idempotency key for a new check: one per applicant, per check it
+ * replaces, per return link, per 10-minute window. Two presses at once (the
+ * email opened on a phone and a laptop) find the same current check, so Stripe
+ * hands both the same new session and the profile can only point at the one in
+ * use. The return link is in the key because Stripe refuses a key reused with
+ * other parameters; the window is there because Stripe replays a saved error
+ * for the same key for 24 hours, and a Stripe failure must clear by itself
+ * within minutes, not a day (Rule 16).
+ */
+export function identitySessionIdempotencyKey(profileId, currentSessionId, returnUrl, nowMs = Date.now()) {
+  const link = createHash('sha256').update(String(returnUrl || '')).digest('hex').slice(0, 16);
+  const window = Math.floor(Number(nowMs) / IDENTITY_START_KEY_WINDOW_MS);
+  return `identity-start:${profileId}:${currentSessionId || 'none'}:${link}:${window}`;
 }
 
 /**
@@ -216,7 +256,8 @@ async function guardCurrentStripeCheck(sb, profileId, stripe) {
  * Identity. If Persona fails for any reason (outage, missing migration 133, bad
  * key) the applicant gets a working Stripe check instead of an error: our
  * failure must never become their extra step (Rule 16, Article 13).
- * Throws IdentityCheckInReviewError when the current Stripe check must stay.
+ * Throws IdentityCheckInReviewError when the current Stripe check must stay,
+ * and IdentityCheckFinalError when a new one cannot change its answer.
  */
 export async function createIdentityVerificationSession(sb, { profileId, resumeToken = null, stripeClient = null } = {}) {
   const returnUrl = new URL('/assembler/verify-identity', SITE);
@@ -224,7 +265,7 @@ export async function createIdentityVerificationSession(sb, { profileId, resumeT
   returnUrl.searchParams.set('verification', 'complete');
 
   const stripe = stripeClient || (process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null);
-  await guardCurrentStripeCheck(sb, profileId, stripe);
+  const current = await guardCurrentStripeCheck(sb, profileId, stripe);
 
   if (identityProvider() === 'persona') {
     try {
@@ -249,6 +290,8 @@ export async function createIdentityVerificationSession(sb, { profileId, resumeT
     },
     metadata: { userId: profileId },
     return_url: returnUrl.toString(),
+  }, {
+    idempotencyKey: identitySessionIdempotencyKey(profileId, current.session?.id || current.sessionId, returnUrl.toString()),
   });
 
   await updateProfileRequired(sb, profileId, {

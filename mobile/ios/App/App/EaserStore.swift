@@ -887,13 +887,30 @@ final class EaserStore: ObservableObject {
             ])
             let start = try? JSONDecoder().decode(VerificationStart.self, from: data)
             banner = Banner(text: start?.verificationURL != nil
-                            ? String(localized: "Agreement signed. Next, verify your identity with Stripe.")
+                            ? String(localized: "Agreement signed. Next, verify your ID.")
                             : String(localized: "Agreement signed."), kind: .success)
             await refresh()
             return start?.verificationURL
         } catch {
-            banner = Banner(text: error.localizedDescription, kind: .problem)
+            banner = identityStartBanner(error)
+            // The agreement is saved before the check is asked to start.
+            if ["IDENTITY_IN_REVIEW", "IDENTITY_NOT_ELIGIBLE"].contains((error as? AppError)?.code ?? "") { await refresh() }
             return nil
+        }
+    }
+
+    /// A refusal to start the ID check, in the app's language when the server
+    /// named it (api/assembler/verification-link.js): the check is being
+    /// reviewed (IDENTITY_IN_REVIEW) or a new one cannot pass (IDENTITY_NOT_ELIGIBLE).
+    /// Anything else is the server's sentence as written.
+    private func identityStartBanner(_ error: Error) -> Banner {
+        switch (error as? AppError)?.code ?? "" {
+        case "IDENTITY_IN_REVIEW":
+            return Banner(text: String(localized: "We're checking your ID. We'll email you when it's done."), kind: .success)
+        case "IDENTITY_NOT_ELIGIBLE":
+            return Banner(text: String(localized: "Your ID check did not go through. Easers must be 18 or older."), kind: .problem)
+        default:
+            return Banner(text: error.localizedDescription, kind: .problem)
         }
     }
 
@@ -910,7 +927,7 @@ final class EaserStore: ObservableObject {
             if let url = start?.verificationURL { return url }
             banner = Banner(text: String(localized: "Identity verification could not be started. Try again."), kind: .problem)
         } catch {
-            banner = Banner(text: error.localizedDescription, kind: .problem)
+            banner = identityStartBanner(error)
         }
         return nil
     }

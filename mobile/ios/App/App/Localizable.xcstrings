@@ -133,17 +133,6 @@
         }
       }
     },
-    "A quick ID and selfie check with Stripe." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Una revisión rápida de tu identificación y una selfie con Stripe."
-          }
-        }
-      }
-    },
     "ACH bank transfer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -408,13 +397,13 @@
         }
       }
     },
-    "Agreement signed. Next, verify your identity with Stripe." : {
+    "Agreement signed. Next, verify your ID." : {
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Contrato firmado. Ahora verifica tu identidad con Stripe."
+            "value" : "Contrato firmado. Ahora verifica tu identificación."
           }
         }
       }
@@ -5072,6 +5061,17 @@
         }
       }
     },
+    "We're checking your ID. We'll email you when it's done." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estamos revisando tu identificación. Te enviaremos un correo cuando terminemos."
+          }
+        }
+      }
+    },
     "Wednesday" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5237,6 +5237,17 @@
         }
       }
     },
+    "You need your driver's license, government ID card or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesitas tu licencia de conducir, identificación oficial o pasaporte (vigente) y un teléfono con cámara. Tomas una foto de tu identificación y una selfie. Toma unos 5 minutos."
+          }
+        }
+      }
+    },
     "You rated them %lld of 5" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5354,6 +5365,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No encontramos tu perfil de Easer."
+          }
+        }
+      }
+    },
+    "Your ID check did not go through. Easers must be 18 or older." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu verificación de identidad no se completó. Los Easers deben tener 18 años o más."
           }
         }
       }

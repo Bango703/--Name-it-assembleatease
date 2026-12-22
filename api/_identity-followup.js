@@ -24,11 +24,14 @@ import { personaFollowupStage, retrievePersonaInquiry } from './_persona.js';
 import {
   IDENTITY_BUTTON_LABEL,
   identityButtonHtml,
+  identityHoldOwnerWords,
   identityLinkExpiryLine,
   identityNeedsLine,
   identityRetryReason,
   identityStageOwnerWords,
+  isFinalIdentityCode,
 } from './_identity-copy.js';
+import { readStripeHoldReason } from './_identity-outcome.js';
 
 /** Reminders go out this many days after the applicant's last ID activity. */
 export const IDENTITY_FOLLOWUP_DAYS = Object.freeze([1, 3, 7]);
@@ -74,6 +77,8 @@ export function isAwaitingIdentity(profile = {}) {
  *   not_started           no session was ever opened
  *   started_not_finished  requires_input with no error or `abandoned`, or canceled
  *   check_failed          requires_input with any other error: the check finished and did not pass
+ *   under_age             requires_input with a code a new check cannot change (under the age
+ *                         of majority, api/_identity-copy.js IDENTITY_FINAL_CODES): final, never reminded
  *   in_review             Stripe is still processing the documents
  *   held_for_review       Stripe passed it, our account-holder rule held it for the owner
  *   verified_unrecorded   Stripe verified it but our profile does not say so
@@ -95,6 +100,7 @@ export function identityFollowupStage(profile = {}, session = null, { sessionLoo
   if (session.status === 'processing') return 'in_review';
   if (session.status === 'requires_input') {
     const code = String(session.last_error?.code || '').trim();
+    if (isFinalIdentityCode(code)) return 'under_age';
     return code && code !== 'abandoned' ? 'check_failed' : 'started_not_finished';
   }
   if (session.status === 'canceled') return 'started_not_finished';
@@ -141,7 +147,7 @@ export async function readIdentityCheck(profile = {}, { stripe = null, retrieveI
   return { session, inquiry, stage: identityFollowupStage(profile, session, { sessionLookupFailed, inquiry }) };
 }
 
-/** Stages in which the applicant has something to do, and gets reminded. */
+/** Stages in which the applicant has something to do, and gets reminded (never under_age: a retry cannot change it). */
 export const IDENTITY_REMINDER_STAGES = Object.freeze(['not_started', 'started_not_finished', 'check_failed']);
 
 /** Latest moment the applicant did something on the ID step (ms). */
@@ -231,18 +237,42 @@ export function countIdentityFollowups(rows = [], profileId) {
   return { count: sent.length, lastSentMs, reminders: list };
 }
 
-/** One read for many applicants: Map(profileId -> countIdentityFollowups result). */
-export async function loadIdentityFollowups(sb, profileIds = []) {
+/** Applicants per reminder-history read: a few UUIDs keep the request small at any number waiting. */
+export const IDENTITY_FOLLOWUP_READ_CHUNK = 50;
+
+/**
+ * Reminder history for many applicants: Map(profileId -> countIdentityFollowups
+ * result). Read by person (recipient_user_id, which every reminder row carries),
+ * IDENTITY_FOLLOWUP_READ_CHUNK applicants per request, and matched to the stored
+ * keys in memory. Six 64-character keys per applicant in one URL broke the read
+ * at about 37 applicants waiting (2026-12-22, measured read-only).
+ * A read that fails marks only its own applicants { unreadable: true, error,
+ * count: null }; the caller skips them and says so, never counting them as zero.
+ */
+export async function loadIdentityFollowups(sb, profileIds = [], { chunkSize = IDENTITY_FOLLOWUP_READ_CHUNK } = {}) {
   const ids = [...new Set((profileIds || []).filter(Boolean))];
-  const result = new Map(ids.map(id => [id, countIdentityFollowups([], id)]));
-  if (!ids.length) return result;
-  const keys = ids.flatMap(id => identityFollowupDeliveryKeys(id).map(entry => entry.key));
-  const { data, error } = await sb.from('notification_log')
-    .select('notification_key, channel, status, sent_at, provider_accepted_at')
-    .eq('notification_type', IDENTITY_FOLLOWUP_TYPE)
-    .in('notification_key', keys);
-  if (error) throw new Error(`Identity reminder history unavailable: ${error.message || error}`);
-  for (const id of ids) result.set(id, countIdentityFollowups(data || [], id));
+  const result = new Map();
+  const size = Math.max(1, Number(chunkSize) || IDENTITY_FOLLOWUP_READ_CHUNK);
+  for (let start = 0; start < ids.length; start += size) {
+    const chunk = ids.slice(start, start + size);
+    let rows = null;
+    let failure = null;
+    try {
+      const { data, error } = await sb.from('notification_log')
+        .select('notification_key, recipient_user_id, channel, status, sent_at, provider_accepted_at')
+        .eq('notification_type', IDENTITY_FOLLOWUP_TYPE)
+        .in('recipient_user_id', chunk);
+      if (error) failure = error.message || String(error);
+      else rows = data || [];
+    } catch (readError) {
+      failure = readError?.message || String(readError);
+    }
+    for (const id of chunk) {
+      result.set(id, failure
+        ? { count: null, lastSentMs: null, reminders: [], unreadable: true, error: `Identity reminder history unavailable: ${failure}` }
+        : countIdentityFollowups(rows, id));
+    }
+  }
   return result;
 }
 
@@ -251,30 +281,38 @@ export async function loadIdentityFollowups(sb, profileIds = []) {
  * by the dashboard (Article 4): the stage from Stripe, the reminders that went
  * out, when the next is due and until when their link works.
  */
-export function identityFollowupVerdict({ profile = {}, stage, session = null, inquiry = null, followups = null, nowMs = Date.now() } = {}) {
+export function identityFollowupVerdict({ profile = {}, stage, session = null, inquiry = null, followups = null, holdReason = null, nowMs = Date.now() } = {}) {
   const words = identityStageOwnerWords(stage);
-  const counted = followups || { count: 0, lastSentMs: null, reminders: [] };
+  // A held check is worded by the reason it is held (never "correct the name"
+  // for an ID under the minimum age); an unread reason gets neutral words.
+  const hold = stage === 'held_for_review' ? identityHoldOwnerWords(holdReason) : null;
+  // Reminder history that could not be read is said, never counted as zero.
+  const historyUnread = !followups || followups.unreadable === true;
+  const counted = historyUnread ? { count: 0, lastSentMs: null, reminders: [] } : followups;
   const remindable = IDENTITY_REMINDER_STAGES.includes(stage) && isAwaitingIdentity(profile);
-  const dueAt = remindable
+  const dueAt = remindable && !historyUnread
     ? identityFollowupDueAt({ anchorMs: identityActivityAnchorMs(profile, session, inquiry), sentCount: counted.count, lastSentMs: counted.lastSentMs })
     : null;
   const linkMs = Date.parse(profile.identity_resume_token_expires_at || '');
-  const ownerAction = stage === 'held_for_review'
-    ? 'Correct the account name to the legal name and use Mark ID Verified, or reject.'
-    : stage === 'verified_unrecorded'
-      ? 'Check the ID webhook before approving.'
-      : remindable && counted.count >= IDENTITY_FOLLOWUP_DAYS.length
-        ? 'All three reminders went out. A call may get this finished.'
-        : null;
+  const ownerAction = hold
+    ? hold.action
+    : words.action
+      ? words.action
+      : stage === 'verified_unrecorded'
+        ? 'Check the ID webhook before approving.'
+        : remindable && !historyUnread && counted.count >= IDENTITY_FOLLOWUP_DAYS.length
+          ? 'All three reminders went out. A call may get this finished.'
+          : null;
   return {
     stage,
     label: words.label,
-    sentence: words.sentence,
+    sentence: hold ? hold.sentence : words.sentence,
+    holdReason: hold ? hold.reason : null,
     startedAt: session && Number.isFinite(session.created) ? new Date(session.created * 1000).toISOString() : null,
-    retryReason: stage === 'check_failed' ? identityRetryReason(session?.last_error?.code) : null,
+    retryReason: stage === 'check_failed' || stage === 'under_age' ? identityRetryReason(session?.last_error?.code) : null,
     // The applicant has something to do and is reminded (not when we are checking).
     remindable,
-    remindersSent: counted.count,
+    remindersSent: historyUnread ? null : counted.count,
     remindersTotal: IDENTITY_FOLLOWUP_DAYS.length,
     lastReminderAt: Number.isFinite(counted.lastSentMs) ? new Date(counted.lastSentMs).toISOString() : null,
     reminders: counted.reminders,
@@ -295,7 +333,7 @@ function firstName(fullName) {
  * read-only, a few at a time, and a failed read is the 'unknown' stage, never
  * a guess. The reminder history comes from the same counter the cron uses.
  */
-export async function loadIdentitySteps(sb, profiles = [], { stripe = null, retrieveInquiry = retrievePersonaInquiry, nowMs = Date.now(), concurrency = 6 } = {}) {
+export async function loadIdentitySteps(sb, profiles = [], { stripe = null, retrieveInquiry = retrievePersonaInquiry, readHoldReason = readStripeHoldReason, nowMs = Date.now(), concurrency = 6 } = {}) {
   const waiting = (profiles || []).filter(isAwaitingIdentity);
   const steps = new Map();
   if (!waiting.length) return steps;
@@ -318,16 +356,31 @@ export async function loadIdentitySteps(sb, profiles = [], { stripe = null, retr
         stage: check.stage,
         session: check.session,
         inquiry: check.inquiry,
-        followups: followups ? followups.get(profile.id) : null,
+        // null (the read failed) or { unreadable } is said, not shown as zero.
+        followups: followups ? followups.get(profile.id) || null : null,
+        holdReason: await heldCheckReason(check, profile, { stripe, readHoldReason }),
         nowMs,
       });
-      // Reminder history that could not be read is said, not shown as zero.
-      if (!followups) verdict.remindersSent = null;
       steps.set(profile.id, verdict);
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, waiting.length) }, worker));
   return steps;
+}
+
+/**
+ * Why a held Stripe check is held, read again from Stripe the way the webhook
+ * read it (api/_identity-outcome.js readStripeHoldReason; only the reason
+ * leaves). null for a check that is not held, a Persona check, or a read that
+ * failed: the owner then gets neutral words, never a guessed reason.
+ */
+async function heldCheckReason(check, profile, { stripe, readHoldReason }) {
+  if (check?.stage !== 'held_for_review' || !check.session?.id || !stripe) return null;
+  try {
+    return await readHoldReason(stripe, check.session.id, profile.full_name);
+  } catch {
+    return null;
+  }
 }
 
 /** A passed ID held for the owner's decision this long becomes a Live Ops alert. */
@@ -342,7 +395,7 @@ export const IDENTITY_HELD_ALERT_MS = 24 * 60 * 60 * 1000;
  * did not pass is the applicant's to retry and is reminded, not alerted.
  * Returns { ok, alerts } or { ok: false, error }.
  */
-export async function loadHeldIdentityAlerts(sb, { stripe = null, retrieveInquiry = retrievePersonaInquiry, nowMs = Date.now() } = {}) {
+export async function loadHeldIdentityAlerts(sb, { stripe = null, retrieveInquiry = retrievePersonaInquiry, readHoldReason = readStripeHoldReason, nowMs = Date.now() } = {}) {
   const { data, error } = await sb.from('profiles')
     .select('id, role, full_name, status, application_status, account_closure_status, contractor_agreement_signed_at, identity_verified, id_verification_status, stripe_identity_session_id, stripe_verification_id')
     .eq('role', 'assembler')
@@ -366,12 +419,16 @@ export async function loadHeldIdentityAlerts(sb, { stripe = null, retrieveInquir
     const since = Number.isFinite(sinceMs)
       ? ` since ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' }).format(new Date(sinceMs))}`
       : '';
+    // Worded by the reason it is held: an ID under the minimum age is rejected,
+    // never offered Mark ID Verified; an unread reason gets neutral words.
+    const words = identityHoldOwnerWords(await heldCheckReason(check, profile, { stripe, readHoldReason }));
     alerts.push({
       type: 'identity_held',
       severity: 'high',
       ref: '',
       bookingId: '',
-      message: `${profile.full_name || 'An applicant'}: the ID check passed but is held for you${since}, because the ID does not establish the account holder. Correct the account name to the legal name and use Mark ID Verified, or reject. Open Easers, Waiting on ID.`,
+      message: `${profile.full_name || 'An applicant'}: the ID check passed but is held for you${since}. ${words.fact} ${words.action} Open Easers, Waiting on ID.`,
+      holdReason: words.reason,
       action: null,
     });
   }

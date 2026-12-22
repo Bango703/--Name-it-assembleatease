@@ -56,6 +56,8 @@ check('stage comes from Stripe: none, quit, processing, verified, unreadable', (
   // A finished check that did not pass is its own stage: it gets "try again" wording.
   assert.equal(identityFollowupStage(withSession, { status: 'requires_input', last_error: { code: 'document_expired' } }), 'check_failed');
   assert.equal(identityFollowupStage({ ...withSession, id_verification_status: 'failed' }, { status: 'verified' }), 'held_for_review');
+  // Stripe does not verify anyone under the age of majority: final, never a "try again".
+  assert.equal(identityFollowupStage(withSession, { status: 'requires_input', last_error: { code: 'under_supported_age' } }), 'under_age');
 });
 check('the counter counts what notification_log actually stores (hashed keys), per reminder, sent only', () => {
   const id = 'p-hash';
@@ -99,10 +101,27 @@ check('the owner verdict: words, reminders, next run, link and the next action, 
   const review = identityFollowupVerdict({ profile, stage: 'in_review', nowMs: now });
   assert.equal(review.remindable, false, 'nobody is reminded while we check');
   assert.equal(review.nextReminderAt, null);
-  const held = identityFollowupVerdict({ profile, stage: 'held_for_review', nowMs: now });
-  assert.match(held.ownerAction, /Mark ID Verified/);
-  const failed = identityFollowupVerdict({ profile, stage: 'check_failed', session: { last_error: { code: 'document_expired' } }, nowMs: now });
+  // A held check is worded by why it is held; an ID under 18 is never offered Mark ID Verified.
+  const heldName = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'name_mismatch', nowMs: now });
+  assert.match(heldName.ownerAction, /correct the account name to the legal name on the ID and use Mark ID Verified/);
+  assert.match(heldName.sentence, /The name on the ID does not match the account name\./);
+  const heldAge = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'under_minimum_age', nowMs: now });
+  assert.equal(heldAge.ownerAction, 'Reject the application.');
+  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name/i);
+  const heldUnread = identityFollowupVerdict({ profile, stage: 'held_for_review', nowMs: now });
+  assert.equal(heldUnread.holdReason, null);
+  assert.doesNotMatch(`${heldUnread.sentence} ${heldUnread.ownerAction}`, /Mark ID Verified|name/i, 'an unread reason is never guessed');
+  const failed = identityFollowupVerdict({ profile, stage: 'check_failed', session: { last_error: { code: 'document_expired' } }, followups: { count: 0, lastSentMs: null, reminders: [] }, nowMs: now });
   assert.equal(failed.retryReason, 'Your ID has expired. Use one that has not expired.');
+  const underAge = identityFollowupVerdict({ profile, stage: 'under_age', session: { last_error: { code: 'under_supported_age' } }, followups: { count: 0, lastSentMs: null, reminders: [] }, nowMs: now });
+  assert.equal(underAge.remindable, false, 'a retry cannot change it, so nobody is reminded');
+  assert.equal(underAge.nextReminderAt, null);
+  assert.equal(underAge.retryReason, 'Easers must be 18 or older.');
+  assert.equal(underAge.ownerAction, 'Reject the application.');
+  // History that could not be read is said: no count, no next reminder from a guessed zero.
+  const unread = identityFollowupVerdict({ profile, stage: 'not_started', followups: { count: null, unreadable: true, reminders: [] }, nowMs: now });
+  assert.equal(unread.remindersSent, null);
+  assert.equal(unread.nextReminderAt, null);
 });
 
 check('reminders fall on days 1, 3 and 7 after the last ID activity, then stop', () => {
@@ -157,7 +176,7 @@ await asyncCheck('history and steps load in one query each; an unreadable provid
         in(col, vals) { q.filters[col] = vals; return b; },
         then(resolve) {
           if (table === 'notification_log') {
-            return Promise.resolve({ data: [{ notification_key: notificationDeliveryKey('email', `user:${id}`, identityFollowupKey(id, 1)), status: 'sent', sent_at: '2026-12-01T15:17:00Z' }], error: null }).then(resolve);
+            return Promise.resolve({ data: [{ notification_key: notificationDeliveryKey('email', `user:${id}`, identityFollowupKey(id, 1)), recipient_user_id: id, status: 'sent', sent_at: '2026-12-01T15:17:00Z' }], error: null }).then(resolve);
           }
           return Promise.resolve({ data: (q.filters.id || []).map(pid => ({ id: pid, identity_provider: 'stripe', persona_inquiry_id: null })), error: null }).then(resolve);
         },
@@ -169,7 +188,8 @@ await asyncCheck('history and steps load in one query each; an unreadable provid
   assert.equal(history.get(id).count, 1);
   const logQuery = queries.find(q => q.table === 'notification_log');
   assert.equal(logQuery.filters.notification_type, IDENTITY_FOLLOWUP_TYPE);
-  assert.ok(logQuery.filters.notification_key.includes(identityFollowupDeliveryKeys(id)[0].key), 'queried by the stored (hashed) keys');
+  assert.deepEqual(logQuery.filters.recipient_user_id, [id], 'read by person, matched to the stored (hashed) keys in memory');
+  assert.equal(logQuery.filters.notification_key, undefined, 'never a URL of hashed keys');
 
   const profiles = [
     { ...base, id, stripe_identity_session_id: 'vs_1' },

@@ -15,10 +15,18 @@
 //   4. A check waiting on the applicant can be started again; one Stripe is
 //      reviewing, passed or that is held is never replaced.
 //   5. The owner's "Waiting on ID" count is the length of the server's list.
+//   6. Review round (2026-12-22): a signed-in start returns to a working link;
+//      reminder history is read by person, a few at a time; two presses at once
+//      share one Stripe session; a held ID is worded by why it is held; every
+//      Stripe failure code has words, and one a retry cannot change is final.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   IDENTITY_BUTTON_LABEL,
+  IDENTITY_NOT_ASKED_CODES,
+  IDENTITY_RETRY_FALLBACK,
+  IDENTITY_WORDED_CODES,
+  identityHoldOwnerWords,
   identityLinkExpiryLine,
   identityNeedsLine,
   identityRetryReason,
@@ -26,13 +34,22 @@ import {
 import {
   buildIdentityResumeUrl,
   createIdentityVerificationSession,
+  IDENTITY_FINAL_CODE,
   IDENTITY_IN_REVIEW_CODE,
   refreshIdentityResumeToken,
 } from '../api/_assembler-onboarding.js';
-import { buildIdentityFollowupEmail, buildIdentityFollowupSms, loadHeldIdentityAlerts } from '../api/_identity-followup.js';
+import {
+  buildIdentityFollowupEmail,
+  buildIdentityFollowupSms,
+  IDENTITY_FOLLOWUP_READ_CHUNK,
+  identityFollowupDeliveryKeys,
+  loadHeldIdentityAlerts,
+  loadIdentityFollowups,
+  loadIdentitySteps,
+} from '../api/_identity-followup.js';
 import { sendIdentityReminder } from '../api/cron/identity-followup.js';
 import { buildApplicantEmail, buildOwnerEmail } from '../api/assembler/apply.js';
-import { buildApplicantVerifiedEmail, buildAssemblerFailEmail, identityHoldPageCopy } from '../api/_identity-outcome.js';
+import { buildApplicantVerifiedEmail, buildAssemblerFailEmail, buildAssemblerFinalEmail, identityHoldPageCopy } from '../api/_identity-outcome.js';
 import { buildEmail as buildResendEmail } from '../api/owner/resend-easer-onboarding.js';
 import { buildNewLinkEmail, createVerificationLinkHandler, VERIFICATION_LINK_MESSAGES as M } from '../api/assembler/verification-link.js';
 
@@ -112,12 +129,13 @@ const applicant = (over = {}) => ({
   ...over,
 });
 
-function harness({ profiles = [applicant()], emailOk = true, limits = {}, ipLimited = false, session = null, stripe = null } = {}) {
+function harness({ profiles = [applicant()], emailOk = true, limits = {}, ipLimited = false, session = null, stripe = null, signedInAs = null } = {}) {
   const sb = fakeSupabase({ profiles, operational_events: [] });
   const emails = [];
   const sessions = [];
   const handler = createVerificationLinkHandler({
     getSupabase: () => sb,
+    getUser: async () => (signedInAs ? { data: { user: { id: signedInAs } }, error: null } : { data: { user: null }, error: new Error('bad jwt') }),
     sendEmail: async (message) => { emails.push(message); return emailOk ? { ok: true, logged: true } : { ok: false, error: 'provider down' }; },
     checkLimit: async (type) => (limits[type] === false ? { ok: false, retryAfterSeconds: 600 } : { ok: true }),
     limitOrRespond: async (_req, res) => {
@@ -166,7 +184,7 @@ await check('copy: the expiry is a Central-time date, and nothing is said when i
   assert.equal(identityLinkExpiryLine(EXPIRES), EXPIRY_LINE);
   assert.equal(identityLinkExpiryLine(null), '');
   assert.equal(identityLinkExpiryLine('not a date'), '');
-  assert.match(identityNeedsLine(), /driver's license, state ID or passport \(not expired\) and a phone with a camera\. You take a photo of your ID and a selfie\. It takes about 5 minutes\./);
+  assert.match(identityNeedsLine(), /driver's license, government ID card or passport \(not expired\) and a phone with a camera\. You take a photo of your ID and a selfie\. It takes about 5 minutes\./);
   assert.equal(identityRetryReason('document_expired'), 'Your ID has expired. Use one that has not expired.');
   assert.equal(identityRetryReason('something_new'), 'The check could not be completed.', 'an unknown code is not guessed at');
 });
@@ -185,7 +203,7 @@ const applicantEmails = {
 await check('copy: every applicant email with a link says what is needed, until when it works, and has the one button', () => {
   for (const [name, html] of Object.entries(applicantEmails)) {
     const text = visibleText(html);
-    assert.ok(text.includes("You need your driver's license, state ID or passport (not expired) and a phone with a camera."), `${name}: says what is needed`);
+    assert.ok(text.includes("You need your driver's license, government ID card or passport (not expired) and a phone with a camera."), `${name}: says what is needed`);
     assert.ok(text.includes('It takes about 5 minutes.'), `${name}: says how long`);
     assert.ok(text.includes(EXPIRY_LINE) || text.includes(EXPIRY_LINE.replace('This link works', 'It works')), `${name}: states the expiry`);
     assert.ok(text.includes(IDENTITY_BUTTON_LABEL), `${name}: the Verify my ID button`);
@@ -492,7 +510,7 @@ await check('page: a held check says what the hold email asked for, and the retu
   assert.deepEqual(got.body.hold, { title: 'We need your full legal name', copy: 'Reply to our email with your full legal name as it appears on your ID.' });
   assert.doesNotMatch(JSON.stringify(got.body), /Robin|Smith|1990/, 'what Stripe read off the ID never leaves the server');
   const page = read('assembler/verify-identity.html');
-  assert.match(page, /showInReview\('', stage === 'held_for_review' \? data\.hold : null\)/, 'the page renders the server\'s hold words');
+  assert.match(page, /showInReview\('', data\.hold \|\| null\)/, 'the page renders the server\'s hold words');
 
   // A link cleared because the check passed cannot be told from a replaced one:
   // on the page the check returns to, the sentence covers both.
@@ -531,27 +549,59 @@ await check('apply: the success answer says until when the emailed link works, a
   assert.match(read('assembler/apply.html'), /result\.idLinkExpiryLine \? ' ' \+ result\.idLinkExpiryLine\.replace\(\/\^This link works\/, 'It works'\)/);
 });
 
-await check('live ops: an ID held for the owner more than a day is an alert; a check that did not pass is not', async () => {
+await check('live ops: an ID held for the owner more than a day is an alert, worded by why it is held; a check that did not pass is not', async () => {
   const day = 24 * HOUR;
   const profiles = [
     applicant({ id: 'held-old', full_name: 'Bill Gray', id_verification_status: 'failed', stripe_identity_session_id: 'vs_old' }),
+    applicant({ id: 'held-minor', full_name: 'Kim Young', id_verification_status: 'failed', stripe_identity_session_id: 'vs_minor' }),
+    applicant({ id: 'held-blank', full_name: 'Lee Blank', id_verification_status: 'failed', stripe_identity_session_id: 'vs_blank' }),
     applicant({ id: 'held-new', full_name: 'New Hold', id_verification_status: 'failed', stripe_identity_session_id: 'vs_new' }),
     applicant({ id: 'retry', full_name: 'Try Again', id_verification_status: 'failed', stripe_identity_session_id: 'vs_retry' }),
     applicant({ id: 'closed', full_name: 'Closed Out', id_verification_status: 'failed', stripe_identity_session_id: 'vs_x', status: 'rejected' }),
   ];
+  const adult = { year: 1990, month: 1, day: 1 };
   const sessions = {
-    vs_old: { status: 'verified', created: Math.floor((Date.now() - 29 * day) / 1000) },
+    vs_old: { status: 'verified', created: Math.floor((Date.now() - 29 * day) / 1000), verified_outputs: { first_name: 'William', last_name: 'Grey', dob: adult } },
+    vs_minor: { status: 'verified', created: Math.floor((Date.now() - 3 * day) / 1000), verified_outputs: { first_name: 'Kim', last_name: 'Young', dob: { year: new Date().getUTCFullYear() - 16, month: 1, day: 1 } } },
+    vs_blank: { status: 'verified', created: Math.floor((Date.now() - 2 * day) / 1000), verified_outputs: { first_name: null, last_name: null, dob: adult } },
     vs_new: { status: 'verified', created: Math.floor((Date.now() - 2 * HOUR) / 1000) },
     vs_retry: { status: 'requires_input', last_error: { code: 'document_expired' }, created: Math.floor((Date.now() - 5 * day) / 1000) },
     vs_x: { status: 'verified', created: Math.floor((Date.now() - 9 * day) / 1000) },
   };
-  const stripe = { identity: { verificationSessions: { retrieve: async (id) => ({ id, ...sessions[id] }) } } };
+  const stripe = { identity: { verificationSessions: { retrieve: async (id, opts) => {
+    const { verified_outputs: outputs, ...rest } = sessions[id];
+    return { id, ...rest, ...(opts?.expand?.includes('verified_outputs') ? { verified_outputs: outputs || {} } : {}) };
+  } } } };
   const sb = fakeSupabase({ profiles });
   const result = await loadHeldIdentityAlerts(sb, { stripe, nowMs: Date.now() });
   assert.equal(result.ok, true);
-  assert.equal(result.alerts.length, 1);
-  assert.equal(result.alerts[0].type, 'identity_held');
-  assert.match(result.alerts[0].message, /^Bill Gray: the ID check passed but is held for you since \w{3} \d{1,2}, because the ID does not establish the account holder\. Correct the account name to the legal name and use Mark ID Verified, or reject\./);
+  assert.deepEqual(result.alerts.map(a => a.holdReason), ['name_mismatch', 'under_minimum_age', 'name_unreadable']);
+  const [name, minor, blank] = result.alerts;
+  assert.equal(name.type, 'identity_held');
+  assert.match(name.message, /^Bill Gray: the ID check passed but is held for you since \w{3} \d{1,2}\. The name on the ID does not match the account name\. If it is the same person, correct the account name to the legal name on the ID and use Mark ID Verified\. If not, reject the application\. Open Easers, Waiting on ID\.$/);
+  assert.match(minor.message, /The date of birth on the ID is under 18\. Reject the application\. Open Easers/);
+  assert.doesNotMatch(minor.message, /Mark ID Verified|correct the account name/i, 'an ID under 18 is never offered verification');
+  assert.match(blank.message, /The name on the ID could not be read\. Compare the ID photo with the legal name the applicant replies with\./);
+  assert.doesNotMatch(JSON.stringify(result), /William|Grey|1990/, 'what Stripe read off the ID never leaves the server');
+
+  // The reason cannot be read: neutral words, never a guessed one.
+  const unread = await loadHeldIdentityAlerts(fakeSupabase({ profiles: [profiles[0]] }), { stripe, readHoldReason: async () => null, nowMs: Date.now() });
+  assert.equal(unread.alerts[0].holdReason, null);
+  assert.match(unread.alerts[0].message, /Why it is held could not be read just now\. Look at the ID check before you decide\./);
+  assert.doesNotMatch(unread.alerts[0].message, /Mark ID Verified/);
+
+  // The owner's Easers list words the same holds the same way (one owner of the words).
+  const steps = await loadIdentitySteps(fakeSupabase({ profiles, notification_log: [] }), profiles, { stripe, nowMs: Date.now() });
+  assert.equal(steps.get('held-minor').ownerAction, 'Reject the application.');
+  assert.equal(steps.get('held-minor').sentence, identityHoldOwnerWords('under_minimum_age').sentence);
+  assert.match(steps.get('held-old').ownerAction, /Mark ID Verified/);
+  assert.equal(steps.get('held-blank').holdReason, 'name_unreadable');
+
+  // The owner's email when the hold is recorded says the same action.
+  const outcome = read('api/_identity-outcome.js');
+  assert.match(outcome, /The Easer is not verified and cannot receive jobs\. \$\{esc\(ownerWords\.action\)\}/);
+  assert.doesNotMatch(outcome, /If this is the same person, correct the account name/);
+
   const blind = await loadHeldIdentityAlerts(fakeSupabase({ profiles }), { stripe: null });
   assert.equal(blind.ok, false, 'a check that cannot be read is said, never shown as no alert');
   const liveOps = read('api/owner/live-ops.js');
@@ -572,6 +622,170 @@ await check('owner: the Waiting on ID count is the length of the server\'s list,
   assert.match(owner, /: s === 'idstep' \? asmIdStepRows\(\)\.length/);
   const badge = owner.slice(owner.indexOf('function verificationBadge(a)'), owner.indexOf('function verificationBadge(a)') + 400);
   assert.match(badge, /esc\(step\.label \|\| 'Not reported'\)/, 'the label is rendered, not derived');
+});
+
+// ── 6. Review round (2026-12-22) ──────────────────────────────────────────
+await check('signed in: a start with an expired stored link returns to that same link, working again', async () => {
+  const expiredAt = new Date(Date.now() - 30 * HOUR).toISOString();
+  const h = harness({ profiles: [applicant({ identity_resume_token_expires_at: expiredAt })], signedInAs: 'p1' });
+  const started = await h.call({ method: 'POST', headers: { authorization: 'Bearer jwt' }, body: {} });
+  assert.equal(started.statusCode, 200);
+  assert.equal(h.sessions[0].resumeToken, TOKEN_A, 'the return link is the stored link, never a new value');
+  assert.equal(h.sb.db.profiles[0].identity_resume_token, TOKEN_A, 'every emailed link keeps working');
+  assert.ok(Date.parse(h.sb.db.profiles[0].identity_resume_token_expires_at) > Date.now() + 70 * HOUR, 'its expiry moved');
+  // Coming back from the check on that link: the page opens, no "expired" email.
+  const back = await h.call({ method: 'GET', query: { token: TOKEN_A, verification: 'complete' } });
+  assert.equal(back.statusCode, 200);
+  assert.equal(h.emails.length, 0);
+
+  // No stored link at all: a first one is issued and carried into the return URL.
+  const none = harness({ profiles: [applicant({ identity_resume_token: null, identity_resume_token_expires_at: null })], signedInAs: 'p1' });
+  await none.call({ method: 'POST', headers: { authorization: 'Bearer jwt' }, body: {} });
+  assert.match(none.sessions[0].resumeToken, /^[0-9a-f]{96}$/);
+  assert.equal(none.sb.db.profiles[0].identity_resume_token, none.sessions[0].resumeToken);
+
+  // Signing the agreement while signed in refreshes the link the same way.
+  const signing = harness({ profiles: [applicant({ contractor_agreement_signed_at: null, code_of_conduct_agreed_at: null, identity_resume_token_expires_at: expiredAt })], signedInAs: 'p1' });
+  const signed = await signing.call({ method: 'POST', headers: { authorization: 'Bearer jwt' }, body: { fullName: 'Pat Doe', contractorAgreementSigned: true, codeOfConductAccepted: true } });
+  assert.equal(signed.statusCode, 200);
+  assert.equal(signing.sessions[0].resumeToken, TOKEN_A);
+  assert.ok(Date.parse(signing.sb.db.profiles[0].identity_resume_token_expires_at) > Date.now() + 70 * HOUR);
+
+  const expiredSession = harness({ signedInAs: null });
+  const refused = await expiredSession.call({ method: 'POST', headers: { authorization: 'Bearer old' }, body: {} });
+  assert.equal(refused.statusCode, 401);
+  assert.equal(refused.body.error, M.sessionExpired);
+});
+
+await check('reminder history: read by person, a few applicants per request; a failed read marks only its own applicants', async () => {
+  const ids = Array.from({ length: IDENTITY_FOLLOWUP_READ_CHUNK * 2 + 3 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  const logRows = ids.slice(0, 3).map(id => ({
+    notification_key: identityFollowupDeliveryKeys(id)[0].key, recipient_user_id: id, notification_type: 'identity_resume_followup',
+    channel: 'email', status: 'sent', sent_at: '2026-12-20T15:17:05Z',
+  }));
+  const sb = fakeSupabase({ notification_log: logRows });
+  const history = await loadIdentityFollowups(sb, ids);
+  const reads = sb.calls.filter(c => c.table === 'notification_log');
+  assert.equal(reads.length, 3, `${ids.length} applicants in requests of ${IDENTITY_FOLLOWUP_READ_CHUNK}`);
+  assert.ok(reads.every(c => c.filters.includes('recipient_user_id in') && !c.filters.some(f => f.startsWith('notification_key'))), 'by person, never a URL of hashed keys');
+  assert.equal(history.get(ids[0]).count, 1);
+  assert.equal(history.get(ids[ids.length - 1]).count, 0);
+
+  // The second request fails: those applicants are unreadable, the rest are counted.
+  let n = 0;
+  const flaky = { from(table) {
+    const b = fakeSupabase({ notification_log: logRows }).from(table);
+    const then = b.then.bind(b);
+    b.then = (resolve, reject) => { n += 1; return n === 2 ? Promise.resolve({ data: null, error: { message: 'Bad Request' } }).then(resolve, reject) : then(resolve, reject); };
+    return b;
+  } };
+  const partial = await loadIdentityFollowups(flaky, ids);
+  assert.equal(partial.get(ids[0]).count, 1);
+  assert.equal(partial.get(ids[IDENTITY_FOLLOWUP_READ_CHUNK]).unreadable, true);
+  assert.equal(partial.get(ids[IDENTITY_FOLLOWUP_READ_CHUNK]).count, null, 'never counted as zero');
+  assert.equal(partial.get(ids[ids.length - 1]).unreadable, undefined);
+
+  const cron = read('api/cron/identity-followup.js');
+  assert.match(cron, /const history = followups\.get\(profile\.id\);\s*if \(!history \|\| history\.unreadable\) \{\s*result\.failed\.push/, 'the cron skips and reports only those applicants');
+  const followupSrc = read('api/_identity-followup.js');
+  assert.match(followupSrc, /\.in\('recipient_user_id', chunk\)/);
+});
+
+await check('sessions: two presses at once find the same check and get the same new session; a final check never restarts', async () => {
+  const sb = fakeSupabase({ profiles: [applicant({ stripe_identity_session_id: 'vs_old' })] });
+  const byKey = new Map();
+  const keys = [];
+  const stripe = { identity: { verificationSessions: {
+    retrieve: async (id) => ({ id, status: 'requires_input', last_error: { code: 'abandoned' } }),
+    cancel: async (id) => ({ id, status: 'canceled' }),
+    create: async (params, options) => {
+      keys.push(options?.idempotencyKey);
+      if (!byKey.has(options?.idempotencyKey)) byKey.set(options?.idempotencyKey, { id: `vs_new${byKey.size + 1}`, url: `https://verify.example.test/vs_new${byKey.size + 1}` });
+      return byKey.get(options?.idempotencyKey);
+    },
+  } } };
+  const [phone, laptop] = await Promise.all([
+    createIdentityVerificationSession(sb, { profileId: 'p1', resumeToken: TOKEN_A, stripeClient: stripe }),
+    createIdentityVerificationSession(sb, { profileId: 'p1', resumeToken: TOKEN_A, stripeClient: stripe }),
+  ]);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0] && keys[0] === keys[1], 'one idempotency key for the same applicant, check and link');
+  assert.match(keys[0], /^identity-start:p1:vs_old:[0-9a-f]{16}:\d+$/);
+  assert.equal(phone.sessionId, laptop.sessionId, 'Stripe hands both the same session');
+  assert.equal(sb.db.profiles[0].stripe_identity_session_id, phone.sessionId, 'the profile points at the one in use');
+
+  const finalSb = fakeSupabase({ profiles: [applicant({ stripe_identity_session_id: 'vs_minor' })] });
+  const finalStripe = fakeStripe({ status: 'requires_input', last_error: { code: 'under_supported_age' } });
+  await assert.rejects(
+    createIdentityVerificationSession(finalSb, { profileId: 'p1', resumeToken: TOKEN_A, stripeClient: finalStripe }),
+    (error) => error.code === IDENTITY_FINAL_CODE,
+  );
+  assert.equal(finalStripe.log.created, 0);
+  assert.deepEqual(finalStripe.log.canceled, [], 'the final check is kept, not canceled');
+
+  const refused = harness({ session: Object.assign(new Error('final'), { code: IDENTITY_FINAL_CODE }) });
+  const res = await refused.call({ method: 'POST', body: { token: TOKEN_A } });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.code, 'IDENTITY_NOT_ELIGIBLE');
+  assert.equal(res.body.error, 'Your ID check did not go through. Easers must be 18 or older.');
+});
+
+await check('words: every Stripe failure code has words or is one our check never asks for; under age is final everywhere', async () => {
+  const sdk = readFileSync(new URL('../node_modules/stripe/esm/resources/Identity/VerificationSessions.d.ts', import.meta.url), 'utf8');
+  const union = sdk.match(/type Code = ([^;]+);/);
+  assert.ok(union, 'the SDK still declares LastError.Code');
+  const codes = [...union[1].matchAll(/'([a-z_]+)'/g)].map(m => m[1]);
+  assert.ok(codes.includes('under_supported_age') && codes.includes('selfie_manipulated'), 'read the real enum');
+  for (const code of codes) {
+    const worded = IDENTITY_WORDED_CODES.includes(code);
+    const notAsked = IDENTITY_NOT_ASKED_CODES.includes(code);
+    assert.ok(worded !== notAsked, `${code}: worded or explicitly not asked, exactly one`);
+    if (worded) assert.notEqual(identityRetryReason(code), IDENTITY_RETRY_FALLBACK, `${code} has its own words`);
+  }
+  assert.equal(identityRetryReason('under_supported_age'), 'Easers must be 18 or older.');
+  assert.match(identityRetryReason('country_not_supported'), /U\.S\. driver's license, state ID or passport/);
+  assert.match(identityRetryReason('selfie_manipulated'), /selfie/);
+
+  // The ID page: no button, the reason in its words.
+  const stripe = fakeStripe({ status: 'requires_input', last_error: { code: 'under_supported_age' }, created: Math.floor(Date.now() / 1000) });
+  const h = harness({ profiles: [applicant({ stripe_identity_session_id: 'vs_minor' })], stripe });
+  const got = await h.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(got.body.identityStage, 'under_age');
+  assert.equal(got.body.canStart, false);
+  assert.deepEqual(got.body.hold, { title: 'About your ID check', copy: 'Easers must be 18 or older.' });
+
+  // The email when the check ends that way: the reason, no button, no "try again".
+  const finalEmail = visibleText(buildAssemblerFinalEmail('Pat', 'under_supported_age'));
+  assert.match(finalEmail, /Your ID check did not go through\. Easers must be 18 or older\./);
+  assert.doesNotMatch(finalEmail, /Verify my ID|try again|stripe/i);
+  assert.deepEqual(greenHexes(buildAssemblerFinalEmail('Pat', 'under_supported_age')), []);
+  assert.match(read('api/_identity-outcome.js'), /subject: final \? 'About your ID check' : 'Please verify your ID again'/);
+
+  // No reminders: the stage is not one the cron reminds.
+  const { IDENTITY_REMINDER_STAGES } = await import('../api/_identity-followup.js');
+  assert.ok(!IDENTITY_REMINDER_STAGES.includes('under_age'));
+});
+
+await check('words: the needs line names what the check accepts (any government ID card, not only a state ID)', () => {
+  const onboarding = read('api/_assembler-onboarding.js');
+  assert.match(onboarding, /allowed_types: \['driving_license', 'id_card', 'passport'\]/);
+  assert.match(identityNeedsLine(), /driver's license, government ID card or passport \(not expired\)/);
+  assert.match(identityRetryReason('document_type_not_supported'), /driver's license, government ID card or passport/);
+});
+
+await check('iPhone app: the two refusals reach Spanish users in Spanish, and the ID step names no processor', () => {
+  const store = read('mobile/ios/App/App/EaserStore.swift');
+  const views = read('mobile/ios/App/App/EaserViews.swift');
+  const es = JSON.parse(read('mobile/ios/Localization/es.json')).strings;
+  assert.match(store, /case "IDENTITY_IN_REVIEW":\s*return Banner\(text: String\(localized: "We're checking your ID\. We'll email you when it's done\."\)/);
+  assert.match(store, /case "IDENTITY_NOT_ELIGIBLE":\s*return Banner\(text: String\(localized: "Your ID check did not go through\. Easers must be 18 or older\."\)/);
+  assert.equal(M.inReview, "We're checking your ID. We'll email you when it's done.", 'the app says what the server says');
+  assert.equal(M.notEligible, 'Your ID check did not go through. Easers must be 18 or older.');
+  for (const key of ["We're checking your ID. We'll email you when it's done.", 'Your ID check did not go through. Easers must be 18 or older.', 'Agreement signed. Next, verify your ID.', identityNeedsLine()]) {
+    assert.ok(es[key], `Spanish for: ${key}`);
+  }
+  assert.ok(views.includes(`String(localized: "${identityNeedsLine()}")`), 'the ID step says the same needs line as the emails');
+  assert.doesNotMatch(store + views, /verify your identity with Stripe|selfie check with Stripe/);
 });
 
 console.log(`applicant ID step: ${passed} checks passed`);

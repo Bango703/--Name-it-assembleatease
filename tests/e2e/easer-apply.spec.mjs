@@ -64,7 +64,7 @@ async function fillAndSubmit(page) {
   await expect(page.locator('#success-state')).toBeVisible();
 }
 
-const NEEDS = "You need your driver's license, state ID or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.";
+const NEEDS = "You need your driver's license, government ID card or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.";
 
 test('An applicant can fill in and submit the whole application', async ({ page }) => {
   const posts = [];
