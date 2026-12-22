@@ -6,7 +6,14 @@ import { formatSlotShort } from './_appt-date.js';
 import { logActivity } from './_activity.js';
 import { evaluateEaserAppointmentGate } from './_appointment-gates.js';
 import { evaluateAuthorizationWindow, AUTHORIZATION_WINDOW } from './_authorization-window.js';
-import { geocodeAddress, distanceMetres, locationConsentOk } from '../_geocode.js';
+import {
+  geocodeAddress,
+  distanceMetres,
+  locationConsentOk,
+  normalizeAccuracyM,
+  ARRIVAL_FIX_RESET,
+  LOCATION_CONSENT_FIELDS,
+} from '../_geocode.js';
 import {
   BOOKING_STATUS,
   EASER_STAGE,
@@ -146,15 +153,21 @@ export default async function handler(req, res) {
   // Optional, consented, and captured only at the moment the Easer says they are
   // on site. Never a gate: GPS fails indoors, in stairwells and in garages —
   // the places furniture actually gets assembled — so a missing or poor fix
-  // records "not shared" and the check-in proceeds exactly as before.
+  // records no location and the check-in proceeds exactly as before.
   //
   // Deliberately arrival only. A continuous trail would be behavioural control
   // over an independent contractor, which is a worker-classification risk; a
   // single stamp against a contracted milestone is not.
+  //
+  // Each check-in stands on its own fix. Reassigning or rescheduling a job
+  // clears the fix with checked_in_at (ARRIVAL_FIX_RESET); clearing it here too
+  // means a row written before that cannot lend its distance to this check-in.
+  if (stage === EASER_STAGE.ARRIVED) {
+    Object.assign(update, ARRIVAL_FIX_RESET);
+  }
   if (stage === EASER_STAGE.ARRIVED && lat != null && lng != null) {
     const easerLat = Number(lat);
     const easerLng = Number(lng);
-    const acc = Number(accuracy);
     if (Number.isFinite(easerLat) && Number.isFinite(easerLng)) {
       // The browser's own permission dialog IS the consent moment: the Easer was
       // asked in plain terms and tapped Allow, and coordinates only reach this
@@ -166,21 +179,43 @@ export default async function handler(req, res) {
       // whether the Easer declined or simply had no signal in a stairwell, and
       // the two are indistinguishable from the server. Writing "declined" on a
       // dead GPS fix would be asserting something unverified (Article 16).
-      if (!profile.location_consent_at && !profile.location_declined_at) {
-        await sb.from('profiles')
-          .update({
-            location_consent_at: now,
-            location_consent_source: 'granted_at_checkin',
-          })
+      //
+      // Consent is read here, not from the access profile: that projection has
+      // no location columns, so the check read nothing, every fix re-stamped the
+      // consent date, and a recorded refusal was never seen. A failed read
+      // records no location: consent we cannot read is not consent.
+      let consent = null;
+      try {
+        const { data, error } = await sb.from('profiles')
+          .select(LOCATION_CONSENT_FIELDS.join(', '))
           .eq('id', user.id)
-          .then(() => { profile.location_consent_at = now; },
-                (e) => console.error('[easer-status] consent write failed:', e?.message || e));
+          .maybeSingle();
+        if (error) console.error('[easer-status] consent read failed:', error.message || error);
+        else consent = data || null;
+      } catch (e) {
+        console.error('[easer-status] consent read failed:', e?.message || e);
+      }
+      if (consent && !consent.location_consent_at && !consent.location_declined_at) {
+        try {
+          // Only the first grant is stamped; a consent already on record keeps its date.
+          const { error } = await sb.from('profiles')
+            .update({
+              location_consent_at: now,
+              location_consent_source: 'granted_at_checkin',
+            })
+            .eq('id', user.id)
+            .is('location_consent_at', null);
+          if (error) console.error('[easer-status] consent write failed:', error.message || error);
+          else consent = { ...consent, location_consent_at: now };
+        } catch (e) {
+          console.error('[easer-status] consent write failed:', e?.message || e);
+        }
       }
 
-      if (locationConsentOk(profile)) {
+      if (consent && locationConsentOk(consent)) {
         update.arrived_lat = easerLat;
         update.arrived_lng = easerLng;
-        update.arrived_accuracy_m = Number.isFinite(acc) ? Math.round(acc) : null;
+        update.arrived_accuracy_m = normalizeAccuracyM(accuracy);
         update.arrived_location_source = 'browser_geolocation';
 
         // Geocode the address once and cache it, so this costs nothing on every

@@ -694,7 +694,7 @@
    *
    * Resolves to null on ANY problem — no permission, no signal, timeout, or a
    * browser without geolocation. The caller then checks in with no location, and
-   * the office sees "Location not shared" rather than a failure. This must never
+   * the office sees "No location received" rather than a failure. This must never
    * be the reason an Easer cannot say they arrived.
    *
    * The 8s cap matters: getCurrentPosition can hang indefinitely indoors, and a

@@ -17,6 +17,7 @@ import { offlineMethodFeeCents } from '../owner/_offline-payment.js';
 import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-payment-truth.js';
 import { isOwnerManualLiveFlow, isThumbtackLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
 import { demoBookingBlock, isDemoEaser } from '../_demo-accounts.js';
+import { ARRIVAL_FIX_RESET } from '../_geocode.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -232,13 +233,14 @@ export default async function handler(req, res) {
       needs_manual_dispatch: false,
     });
     // Reassigning an in-flight job: reset it to CONFIRMED and clear the previous
-    // Easer's progress timestamps so the new Easer starts clean.
+    // Easer's progress timestamps and check-in location so the new Easer starts clean.
     if (activeReassign) {
       Object.assign(baseUpdates, {
         status: BOOKING_STATUS.CONFIRMED,
         en_route_at: null,
         checked_in_at: null,
         job_started_at: null,
+        ...ARRIVAL_FIX_RESET,
       });
     }
   } else {

@@ -7,6 +7,7 @@ import { validateBookingWindowDate } from '../booking/_booking-window.js';
 import { parseServiceLocation } from '../_booking-location.js';
 import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
 import { ownerScheduleEditLock } from './_schedule-edit-lock.js';
+import { ARRIVAL_FIX_RESET } from '../_geocode.js';
 
 const SITE = process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com';
 
@@ -214,6 +215,7 @@ export default async function handler(req, res) {
       en_route_at: null,
       checked_in_at: null,
       job_started_at: null,
+      ...ARRIVAL_FIX_RESET,
     });
   }
 

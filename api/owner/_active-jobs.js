@@ -15,6 +15,7 @@
 
 import { slotStartMinutes } from '../_easer-work-preferences.js';
 import { bookingStage, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
+import { arrivalVerdict, ARRIVAL_VERDICT_FIELDS } from '../_geocode.js';
 
 // Ordered by what an operator needs to see first: work happening right now,
 // then work that is set, then work still waiting on someone.
@@ -27,6 +28,30 @@ export const ACTIVE_JOB_STAGE_ORDER = Object.freeze([
   'needs_easer',
   'payment_hold',
   'return_visit',
+]);
+
+// Stages where the Easer has checked in, so there is an arrival to show.
+export const ON_SITE_STAGES = Object.freeze(['arrived', 'in_progress']);
+
+/**
+ * Does the row's check-in belong to the visit the row is dated for? A return
+ * visit can be scheduled while the job is still arrived or in progress
+ * (api/owner/schedule-return-visit.js), and the status stays put: the stage is
+ * still arrived or in progress, the row is dated for the return day, and the
+ * Easer cannot tap Arrived again, so checked_in_at is the first visit's. It
+ * belongs to the return visit only when it came after the return visit was
+ * scheduled; with no schedule time recorded, nobody can say, so it is not shown.
+ */
+export function checkInIsThisVisit(booking) {
+  if (booking?.return_visit_required !== true) return true;
+  const checkedIn = Date.parse(booking.checked_in_at || '');
+  const scheduled = Date.parse(booking.return_visit_scheduled_at || '');
+  return Number.isFinite(checkedIn) && Number.isFinite(scheduled) && checkedIn > scheduled;
+}
+
+/** Every column the Live Ops arrival verdict reads, for the Live Ops projection. */
+export const ACTIVE_JOB_ARRIVAL_FIELDS = Object.freeze([
+  ...ARRIVAL_VERDICT_FIELDS, 'return_visit_required', 'return_visit_scheduled_at',
 ]);
 
 /** The date/time an operator cares about: the return visit when one is open. */
@@ -79,8 +104,13 @@ export function orderByStartTime(rows = []) {
  * being visible. The label is the server's (_stage_label), so the screen never
  * keeps its own.
  *
+ * Whether the Easer was at the address is the same verdict the Bookings list
+ * carries (arrivalVerdict), shown only while they are on site and only for the
+ * visit the row is dated for (checkInIsThisVisit). Live Ops selects the
+ * distance and accuracy it needs, never the coordinates.
+ *
  * @param {Array} operationalBookings bookings already filtered by isOperationalBooking
- * @returns {Array} each booking with _stage, _stage_label, _stage_kind, _stage_date and _stage_time
+ * @returns {Array} each booking with _stage, _stage_label, _stage_kind, _stage_date, _stage_time and _arrival
  */
 export function buildActiveJobs(operationalBookings = []) {
   return operationalBookings
@@ -93,6 +123,7 @@ export function buildActiveJobs(operationalBookings = []) {
       _stage_kind: BOOKING_STAGE_INFO[stage].kind,
       _stage_date: operationalDate(booking),
       _stage_time: operationalTime(booking),
+      _arrival: ON_SITE_STAGES.includes(stage) && checkInIsThisVisit(booking) ? arrivalVerdict(booking) : null,
     }))
     .sort((a, b) => {
       const byStage = ACTIVE_JOB_STAGE_ORDER.indexOf(a._stage) - ACTIVE_JOB_STAGE_ORDER.indexOf(b._stage);
