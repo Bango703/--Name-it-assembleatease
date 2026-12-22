@@ -134,6 +134,15 @@ function buildCatalogIndex(catalog) {
   return byService;
 }
 
+/**
+ * How the checkout engine compares catalog names (NFKC, dashes and quotes
+ * folded, spaces collapsed). Exported so a caller that groups lines by name
+ * uses the same key calculateBookingPricing looks them up by.
+ */
+export function catalogKey(value) {
+  return cleanKey(value);
+}
+
 function cleanKey(value) {
   return String(value || '')
     .normalize('NFKC')
