@@ -6,9 +6,9 @@
  * next quarter. It only covers US addresses, which is the entire service area.
  *
  * NEVER THROWS. A geocode is an enrichment: if it fails, the booking is still a
- * booking and the Easer can still check in — the owner just sees "address not
- * geocoded" instead of a distance. Failing a booking over a mapping lookup would
- * be far worse than not having the number.
+ * booking and the Easer can still check in — the owner just sees "Address not
+ * found on the map" (arrivalVerdict) instead of a distance. Failing a booking
+ * over a mapping lookup would be far worse than not having the number.
  */
 
 const CENSUS_ENDPOINT = 'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress';
@@ -93,11 +93,36 @@ export function distanceMetres(lat1, lng1, lat2, lng2) {
 export const ARRIVAL_CONFIRMED_M = 150;   // comfortably covers a large property
 export const ARRIVAL_NEARBY_M = 500;      // same block; a plausible parking spot
 
-export function describeArrival({ distanceM, accuracyM } = {}) {
+/**
+ * A phone's reported accuracy in whole metres, or null when it gave none.
+ * Number(null) and Number('') are 0, which would print as "±0m", a precision
+ * the phone never reported; CoreLocation reports -1 for an invalid fix.
+ */
+export function normalizeAccuracyM(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
+/**
+ * located: the Easer's phone sent a fix (arrived_location_source is set). With
+ * no distance that means the address could not be placed on the map, which is
+ * not the same as no location. No fix at all says only that none arrived: the
+ * Easer may have declined, had no signal, or (before 2026-12-22) been blocked by
+ * the site's own Permissions-Policy, so the label names no cause.
+ */
+export function describeArrival({ distanceM, accuracyM, located = false } = {}) {
+  const acc = normalizeAccuracyM(accuracyM);
   if (distanceM == null) {
-    return { state: 'unknown', label: 'Location not shared', detail: null };
+    if (located) {
+      return {
+        state: 'unplaced',
+        label: 'Address not found on the map',
+        detail: `Location received${acc != null ? ` (±${acc}m)` : ''}`,
+      };
+    }
+    return { state: 'unknown', label: 'No location received', detail: null };
   }
-  const acc = Number.isFinite(Number(accuracyM)) ? Math.round(Number(accuracyM)) : null;
 
   // The fix is too vague to tell us anything, whatever the distance says.
   if (acc != null && acc > ARRIVAL_NEARBY_M) {
@@ -120,10 +145,12 @@ export function describeArrival({ distanceM, accuracyM } = {}) {
 /**
  * Every booking column arrivalVerdict reads. A query whose rows carry the
  * verdict selects all of them: without arrived_distance_m every check-in would
- * read as "Location not shared", which is a confident wrong answer.
+ * read as "No location received", and without arrived_location_source a fix
+ * whose address could not be mapped would too. Both are confident wrong answers.
+ * None of these says where the Easer stood.
  */
 export const ARRIVAL_VERDICT_FIELDS = Object.freeze([
-  'checked_in_at', 'arrived_distance_m', 'arrived_accuracy_m',
+  'checked_in_at', 'arrived_distance_m', 'arrived_accuracy_m', 'arrived_location_source',
 ]);
 
 /**
@@ -136,8 +163,40 @@ export function arrivalVerdict(booking) {
   return describeArrival({
     distanceM: booking.arrived_distance_m,
     accuracyM: booking.arrived_accuracy_m,
+    located: Boolean(booking.arrived_location_source),
   });
 }
+
+/** Where the Easer stood at check-in. No owner screen shows it. */
+export const ARRIVAL_COORDINATE_FIELDS = Object.freeze(['arrived_lat', 'arrived_lng']);
+
+/**
+ * Adds the verdict to a booking row sent to the owner's browser, and removes
+ * where the Easer stood: the verdict and distance are what the owner reads.
+ */
+export function attachArrivalVerdict(booking) {
+  if (!booking) return booking;
+  booking._arrival = arrivalVerdict(booking);
+  for (const column of ARRIVAL_COORDINATE_FIELDS) delete booking[column];
+  return booking;
+}
+
+/**
+ * Every column of one check-in's fix, cleared together. Every writer that undoes
+ * a check-in (checked_in_at: null) spreads this in the same update, and every
+ * Arrived starts from it, so no check-in can show another one's location and no
+ * fix is left on a row with no check-in, where the 90-day purge never finds it.
+ */
+export const ARRIVAL_FIX_RESET = Object.freeze({
+  arrived_lat: null,
+  arrived_lng: null,
+  arrived_accuracy_m: null,
+  arrived_distance_m: null,
+  arrived_location_source: null,
+});
+
+/** Every profile column locationConsentOk reads. */
+export const LOCATION_CONSENT_FIELDS = Object.freeze(['location_consent_at', 'location_declined_at']);
 
 /** May we record this Easer's location? Consent is a recorded fact, not an assumption. */
 export function locationConsentOk(profile = {}) {

@@ -18,6 +18,7 @@ import { sendPushToUser } from '../_push.js';
 import { heldCardCanWait, SAVED_CARD_FIELDS, releaseSupersededHold } from './_held-card-reschedule.js';
 import { easerMissedVisit } from './_easer-no-show.js';
 import { hasOpenPaymentAction, openPaymentActionMessage, paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
+import { ARRIVAL_FIX_RESET } from '../_geocode.js';
 
 export const MAX_RESCHEDULES = 2;
 /** The statuses a customer may still move themselves (read by track.js for the button). */
@@ -364,6 +365,7 @@ export default async function handler(req, res) {
       en_route_at: null,
       checked_in_at: null,
       job_started_at: null,
+      ...ARRIVAL_FIX_RESET,
     });
   }
 

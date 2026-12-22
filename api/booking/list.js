@@ -3,7 +3,7 @@ import { loadBookingItems, countAddOns } from './_booking-items.js';
 import { summarizeQuoteOffers } from './_quote-offers.js';
 import { loadChangeOrders, summarizeChangeOrders, changeOrderEligibility } from './_change-orders.js';
 import { loadCrew, summarizeCrew } from './_crew.js';
-import { arrivalVerdict } from '../_geocode.js';
+import { attachArrivalVerdict } from '../_geocode.js';
 import { verifyOwner } from '../_email.js';
 import {
   allocateCollectedTaxCents,
@@ -248,8 +248,10 @@ export default async function handler(req, res) {
     // Arrival verification, decided HERE and rendered there. The thresholds and
     // the accuracy weighting are one rule in one module (Article 4) — the owner
     // dashboard must not grow a second opinion about what "at the address" means.
+    // The owner gets the verdict and distance; where the Easer stood
+    // (arrived_lat, arrived_lng) is removed before the rows leave the server.
     data.forEach(booking => {
-      booking._arrival = arrivalVerdict(booking);
+      attachArrivalVerdict(booking);
     });
 
     // Who else is on each job, and what each person is owed. Read through the one
