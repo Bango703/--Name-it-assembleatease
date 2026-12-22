@@ -20,6 +20,7 @@
 import { PAYOUT_HOLD_HOURS, easerPayoutDueCents } from './_source-of-truth.js';
 import { writeFinancialAudit } from './_financial-audit.js';
 import { logActivity } from './booking/_activity.js';
+import { appendOperationCaseEvent } from './_operation-cases.js';
 
 export const PAYOUT_PAUSE_REASON_MIN = 10;
 export const PAYOUT_PAUSE_REASON_MAX = 1000;
@@ -28,6 +29,10 @@ export const PAYOUT_PAUSE_FIELDS = 'payout_paused_at, payout_pause_reason, payou
 // The job's Contact Support thread takes text; photos go by replying to the
 // hold email (api/_payout-pause-notice.js), which is addressed back to us.
 const EASER_NEXT_STEP = 'Use Contact Support on the job to tell us what happened.';
+
+// The name a pause or resume signs on the booking's cases (noteLinkedCases).
+export const PAYOUTS_ACTOR = 'Payouts';
+const ACTIVE_CASE_STATUSES = new Set(['open', 'acknowledged', 'in_progress', 'waiting_customer', 'waiting_easer']);
 
 // The grounds Contractor Agreement 3.10 allows a payout to be held for, in the
 // owner's words (label) and the Easer's words (easerReason). Migration 139's
@@ -210,6 +215,9 @@ export async function setPayoutPause(sb, {
   const dueCents = easerPayoutDueCents(booking);
   const now = new Date().toISOString();
   const name = booking.assembler_name || 'The Easer';
+  // Before the job is done the amount is not set yet: a case note never says
+  // "$0.00 is held" (it reads "Phil H.'s pay is held").
+  const caseAmount = (strip) => (dueCents > 0 ? `${money(dueCents)} to ${strip ? name.replace(/\.$/, '') : name}` : `${name}'s pay`);
 
   if (pause) {
     const ground = payoutPauseCategory(String(category || '').trim());
@@ -237,6 +245,7 @@ export async function setPayoutPause(sb, {
     }
     const notice = await tellEaser(notifyEaser, booking, { paused: true, category: ground, dueCents });
     await recordPauseEvent(sb, booking, { paused: true, category: ground.key, text: cleanReason, actor, dueCents, at: now, notice });
+    await noteLinkedCases(sb, booking, `Payout paused: ${caseAmount(false)} is held. ${ground.label}. ${cleanReason}`, { action: 'payout_paused', category: ground.key, payoutCents: dueCents });
     return {
       ok: true,
       paused: true,
@@ -267,6 +276,7 @@ export async function setPayoutPause(sb, {
       funding = { state: 'unknown' };
     }
   }
+  const timing = resumeTiming(rows[0], { otherHolds, funding });
   const notice = await tellEaser(notifyEaser, booking, { paused: false, dueCents, stillHeld: otherHolds.length > 0 });
   await recordPauseEvent(sb, booking, {
     paused: false,
@@ -278,13 +288,49 @@ export async function setPayoutPause(sb, {
     dueCents,
     at: now,
     notice,
+    otherHolds,
   });
+  await noteLinkedCases(sb, booking, `Payout resumed: ${caseAmount(true)}. ${result.label}.${cleanNote ? ` ${cleanNote}` : ''} ${timing}`, { action: 'payout_resumed', outcome: result.key, payoutCents: dueCents, otherHolds });
   return {
     ok: true,
     paused: false,
     easerNotified: notice?.emailed === true,
-    message: `Payout resumed. ${resumeTiming(rows[0], { otherHolds, funding })}${noticeSentence(notice, name)}`,
+    message: `Payout resumed. ${timing}${noticeSentence(notice, name)}`,
   };
+}
+
+/**
+ * The owner's pause or resume, written onto every open case linked to the
+ * booking, so the case says what was decided (owner, 2026-12-21: a case stayed
+ * open after the hold on its Easer's pay was lifted). Best effort: a failure
+ * here never undoes or fails the pause or the resume.
+ */
+export async function noteLinkedCases(sb, booking, note, metadata = {}) {
+  try {
+    const { data, error } = await sb.from('operations_cases').select('id, case_ref, status').eq('booking_id', booking.id);
+    if (error) throw error;
+    const cases = (data || []).filter((c) => ACTIVE_CASE_STATUSES.has(c.status));
+    let noted = 0;
+    for (const c of cases) {
+      try {
+        await appendOperationCaseEvent(sb, {
+          caseId: c.id,
+          eventType: 'internal_note',
+          actorType: 'system',
+          actorName: PAYOUTS_ACTOR,
+          note: String(note || '').replace(/\s+/g, ' ').trim(),
+          metadata: { ...metadata, bookingRef: booking.ref || null },
+        });
+        noted += 1;
+      } catch (err) {
+        console.error('[payout-pause] case note failed:', c.case_ref, err?.message || err);
+      }
+    }
+    return noted;
+  } catch (err) {
+    console.error('[payout-pause] linked cases could not be read:', err?.message || err);
+    return 0;
+  }
 }
 
 async function tellEaser(notifyEaser, booking, details) {
@@ -297,7 +343,7 @@ async function tellEaser(notifyEaser, booking, details) {
   }
 }
 
-async function recordPauseEvent(sb, booking, { paused, category, outcome = null, text, pausedReason = null, actor, dueCents, at, notice }) {
+async function recordPauseEvent(sb, booking, { paused, category, outcome = null, text, pausedReason = null, actor, dueCents, at, notice, otherHolds = null }) {
   const who = booking.assembler_name || 'the Easer';
   const ground = payoutPauseCategory(category);
   const ended = payoutPauseOutcome(outcome);
@@ -318,6 +364,9 @@ async function recordPauseEvent(sb, booking, { paused, category, outcome = null,
       pausedReason,
       easerEmailed: notice ? notice.emailed === true : null,
       actor,
+      // What still holds the pay after a resume (read by hold_released in
+      // api/_ai-assist.js: a resume that left a hold decides nothing).
+      ...(paused ? {} : { otherHolds: Array.isArray(otherHolds) ? otherHolds : [] }),
     },
   });
   await writeFinancialAudit(sb, {

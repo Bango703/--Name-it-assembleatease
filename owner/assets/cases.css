@@ -516,6 +516,33 @@
   white-space: pre-wrap;
 }
 
+.cases-ai-earlier summary {
+  width: fit-content;
+  padding: 0.25rem 0;
+  color: var(--soft);
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.cases-ai-earlier summary:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 4px;
+}
+
+.cases-ai-earlier-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  margin-top: 0.75rem;
+}
+
+.cases-ai-full {
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px dashed #dbe3ec;
+}
+
 .cases-empty,
 .cases-error,
 .cases-loading {

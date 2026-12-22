@@ -111,7 +111,7 @@
     try {
       var data = await request('/api/owner/cases?caseId=' + encodeURIComponent(caseId));
       if (state.selectedId !== caseId) return;
-      renderDetail(data.case, data.events || []);
+      renderDetail(data.case, data.events || [], data.eventsTruncated === true);
     } catch (error) {
       if (state.selectedId !== caseId) return;
       detail.innerHTML = '<div class="cases-error">' + esc(error.message || 'Could not load this case.') + '</div>';
@@ -272,7 +272,7 @@
     }).join('') + testNote;
   }
 
-  function renderDetail(item, events) {
+  function renderDetail(item, events, eventsTruncated) {
     var detail = document.getElementById('cases-detail');
     if (!detail) return;
     var customer = item.customer || {};
@@ -404,6 +404,7 @@
       '<div data-case-pane="timeline" class="cases-pane" hidden>' +
       '<div class="cases-detail-section">' +
         '<div class="cases-section-label">Timeline</div>' +
+        (eventsTruncated ? '<div class="cases-form-status cases-timeline-truncated">Only the newest ' + events.length + ' events are shown. Older events are not shown.</div>' : '') +
         '<div class="cases-timeline">' + renderEvents(events) + '</div>' +
       '</div>' +
       '</div>';
@@ -505,22 +506,50 @@
       '<div class="cases-original-text">' + esc(original) + '</div></details>';
   }
 
+  // The server marks the AI's checks (aiCheck): the latest is shown in full,
+  // and each run of earlier ones folds behind one line where it happened, so
+  // the timeline stays in date order when it is opened.
   function renderEvents(events) {
     if (!events.length) return '<div class="cases-empty" style="min-height:100px">No timeline events recorded.</div>';
-    return events.map(function(event) {
-      var title = eventTitle(event);
-      var note = event.note ? '<div class="cases-event-note">' + esc(event.note) + '</div>' : '';
-      var publicMessage = event.publicMessage ? '<div class="cases-event-public"><strong>Customer-visible update:</strong> ' + esc(event.publicMessage) + '</div>' : '';
-      return '<div class="cases-event">' +
-        '<div class="cases-event-title">' + esc(title) + '</div>' +
-        '<div class="cases-event-meta">' + esc(event.actor && event.actor.name || event.actor && event.actor.type || 'System') + ' &middot; ' + esc(formatDate(event.createdAt)) + '</div>' +
-        note +
-        publicMessage +
-      '</div>';
-    }).join('');
+    var html = '';
+    var earlier = [];
+    function fold() {
+      if (!earlier.length) return;
+      html += '<details class="cases-ai-earlier">' +
+        '<summary>' + earlier.length + ' earlier AI check' + (earlier.length === 1 ? '' : 's') + '</summary>' +
+        '<div class="cases-ai-earlier-list">' + earlier.map(renderEvent).join('') + '</div>' +
+      '</details>';
+      earlier = [];
+    }
+    events.forEach(function(event) {
+      if (event.aiCheck === 'earlier') { earlier.push(event); return; }
+      fold();
+      html += renderEvent(event);
+    });
+    fold();
+    return html;
+  }
+
+  function renderEvent(event) {
+    var title = eventTitle(event);
+    var note = event.note ? '<div class="cases-event-note">' + esc(event.note) + '</div>' : '';
+    // A check that found nothing new is one line; the latest one also shows
+    // the review it repeated, in full.
+    var full = event.aiCheck === 'latest' && event.metadata && event.metadata.unchanged && event.metadata.fullNote
+      ? '<div class="cases-event-note cases-ai-full">' + esc(event.metadata.fullNote) + '</div>'
+      : '';
+    var publicMessage = event.publicMessage ? '<div class="cases-event-public"><strong>Customer-visible update:</strong> ' + esc(event.publicMessage) + '</div>' : '';
+    return '<div class="cases-event' + (event.aiCheck ? ' cases-ai-check' : '') + '">' +
+      '<div class="cases-event-title">' + esc(title) + '</div>' +
+      '<div class="cases-event-meta">' + esc(event.actor && event.actor.name || event.actor && event.actor.type || 'System') + ' &middot; ' + esc(formatDate(event.createdAt)) + '</div>' +
+      note +
+      full +
+      publicMessage +
+    '</div>';
   }
 
   function eventTitle(event) {
+    if (event.aiCheck) return event.aiMode === 'advise' ? 'AI recommendation' : 'AI check';
     if (event.type === 'created') return 'Case received';
     if (event.type === 'status_changed') return (event.fromStatusLabel || 'Status') + ' to ' + (event.toStatusLabel || 'Updated');
     if (event.type === 'internal_note') return 'Internal note added';

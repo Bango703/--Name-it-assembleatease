@@ -17,6 +17,10 @@ import { researchMessage, researchCase, verifyCaseClose, laterBookingsFor, softS
 import { findSmsContact } from './_sms-conversations.js';
 import { isAiOutage } from './_ai-outage.js';
 import { caseSpamContext } from './_intake-risk.js';
+import { staleLeadAgeProblem, adviseCase, adviceNote, loadPayoutResumes, loadRepliesAfterAsk, replyParties, lastAnswerToPerson } from './_ai-agent.js';
+export { loadRepliesAfterAsk };
+import { REREVIEW_BACKSTOP_MS, correctPayClaims, easerPayState, isContactShareCase } from './_case-playbook.js';
+import { SOLICITATION_EVENT } from './booking/_solicitation-alert.js';
 import { meteredClient } from './_ai-cost.js';
 import { quoteAgentOwnedCaseIds, openPriceCaseForText } from './_quote-agent.js';
 
@@ -508,7 +512,7 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
   const started = Date.now();
   // Research takes up to a minute: start a new one only with that much left.
   const timeLeft = () => Date.now() - started < deadlineMs - 60_000;
-  const summary = { enabled: aiAssistEnabled(env), autoReply: autoReplyEnabled(env), autoClose: caseAutoCloseEnabled(env), reconciled: 0, drafted: 0, failed: 0, autoSent: 0, casesReviewed: 0, casesClosed: 0, errors: [] };
+  const summary = { enabled: aiAssistEnabled(env), autoReply: autoReplyEnabled(env), autoClose: caseAutoCloseEnabled(env), reconciled: 0, drafted: 0, failed: 0, autoSent: 0, casesReviewed: 0, casesClosed: 0, casesAdvised: 0, casesUnchanged: 0, errors: [] };
   if (!summary.enabled) return summary;
 
   // Close the easy cases first, so no suggestion is written for a case that is about to close.
@@ -524,6 +528,8 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     const closing = await reviewCasesForClosing(sb, { client, env, limit: limits.closeReviews ?? 3, timeLeft, deadline: () => Date.now() - started < deadlineMs });
     summary.casesReviewed = closing.reviewed;
     summary.casesClosed = closing.closed;
+    summary.casesAdvised = closing.advised || 0;
+    summary.casesUnchanged = closing.unchanged || 0;
     summary.failed += closing.failed;
     summary.errors.push(...closing.errors);
     if (closing.aiOutage) outage(closing.aiOutage);
@@ -622,23 +628,150 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
 
 // ── Closing easy cases ───────────────────────────────────────────────────────
 
-const REREVIEW_AFTER_MS = 72 * 3600 * 1000;
 const sameSet = (a = [], b = []) => a.length === b.length && a.every((x) => b.includes(x));
+// How many of a case's newest events a review reads. The oldest 60 used to be
+// read, so on a long case the newest events (the ones that matter) were cut.
+const CASE_EVENT_WINDOW = 200;
+
+/** Events newest-first from the database, returned oldest first. */
+function oldestFirst(rows) {
+  return [...(rows || [])].sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+}
 
 /**
- * Has the AI already looked at this case with the same proven reasons? It looks
- * again when the proof changes, when someone adds to the case, or after 3 days.
+ * What a review is judged against: the linked booking's money and status, the
+ * reasons code proved, and the clocks that have run (a stale lead's 21 days).
+ * Stored on every AI review, so the next pass can tell whether anything moved.
  */
-export function alreadyReviewed(events = [], reasons = [], now = Date.now()) {
-  // Only a review that researched the account counts (2026-11-30): notes from
-  // the earlier text-only reviewer kept every case from a real look for 3 days.
+export function caseReviewState({ booking = null, clocks = [] } = {}) {
+  const bookingState = booking
+    ? [booking.status, booking.payment_status, booking.payout_status, booking.payout_paused_at, booking.stripe_transfer_id].map((v) => (v == null ? '' : String(v))).join('|')
+    : null;
+  return { bookingState, clocks: [...clocks].sort() };
+}
+
+/** The clocks that have run on a case (re-review when one passes). */
+export function caseClocks(operationCase, events = [], now = Date.now()) {
+  return !operationCase.booking_id && staleLeadAgeProblem(operationCase, events, now) === null ? ['stale_lead'] : [];
+}
+
+function lastAiReview(events = []) {
   const reviews = events.filter((e) => e.actor_name === AI_REVIEW_ACTOR && e.metadata?.aiReview === true && e.metadata?.researched === true);
-  const lastReview = reviews[reviews.length - 1];
-  if (!lastReview) return false;
+  return reviews[reviews.length - 1] || null;
+}
+
+// A review that failed (the AI gave no decision, the research threw, the note
+// could not be written) is tried again a day later, and not at all after three
+// failures in a row, until someone adds to the case. Before, it was retried
+// every five minutes and three such cases took every slot of every run.
+const FAILED_RETRY_MS = 24 * 3600 * 1000;
+const MAX_FAILURES = 3;
+
+/** Why the review of this case is resting after failures, or null. */
+export function failureBackoff(events = [], now = Date.now()) {
+  const ai = (e) => e.actor_name === AI_REVIEW_ACTOR;
+  const lastOther = [...events].reverse().find((e) => !ai(e) && e.event_type !== 'notification_attempted');
+  const lastReview = lastAiReview(events);
+  const since = Math.max(Date.parse(lastOther?.created_at || '') || 0, Date.parse(lastReview?.created_at || '') || 0);
+  const failures = events.filter((e) => ai(e) && e.metadata?.reviewFailed === true && (Date.parse(e.created_at) || 0) > since);
+  if (!failures.length) return null;
+  if (failures.length >= MAX_FAILURES) return 'failed three times; waits for new case activity';
+  if (now - Date.parse(failures[failures.length - 1].created_at) < FAILED_RETRY_MS) return 'failed less than a day ago';
+  return null;
+}
+
+/** The note a failed review leaves, so the next runs back off and the owner sees it. */
+async function recordReviewFailure(sb, operationCase, { mode, error, trigger }) {
+  try {
+    await appendOperationCaseEvent(sb, {
+      caseId: operationCase.id,
+      eventType: 'internal_note',
+      actorType: 'system',
+      actorName: AI_REVIEW_ACTOR,
+      note: 'AI review could not finish. It tries again in a day, or sooner if someone adds to the case.',
+      metadata: { aiReview: true, researched: false, reviewFailed: true, mode, trigger, error: String(error?.message || error).slice(0, 300) },
+    });
+  } catch (writeError) {
+    console.error('[ai-case-review] failure note could not be written:', operationCase.case_ref, writeError?.message || writeError);
+  }
+}
+
+/**
+ * Why the AI should look at this case again, or null when nothing changed
+ * (owner, 2026-12-21: eleven near-identical notes on one finished job). It looks
+ * again when: it never researched it; someone other than the AI added to the
+ * case; the proven reasons changed; the linked booking's status, payment,
+ * payout, pause or transfer changed; a clock ran (a stale lead's 21 days); or,
+ * unless backstop is false, seven days passed.
+ */
+export function reviewTrigger(events = [], reasons = [], now = Date.now(), state = {}) {
+  if (failureBackoff(events, now)) return null;
+  const lastReview = lastAiReview(events);
+  if (!lastReview) return 'first review';
   const lastOther = [...events].reverse().find((e) => e.actor_name !== AI_REVIEW_ACTOR && e.event_type !== 'notification_attempted');
-  if (lastOther && Date.parse(lastOther.created_at) > Date.parse(lastReview.created_at)) return false;
-  if (now - Date.parse(lastReview.created_at) >= REREVIEW_AFTER_MS) return false;
-  return sameSet(lastReview.metadata?.reasons || [], reasons);
+  if (lastOther && Date.parse(lastOther.created_at) > Date.parse(lastReview.created_at)) return 'new case activity';
+  const meta = lastReview.metadata || {};
+  // recorded: compare the reasons the case records proved before the replies
+  // were read (metadata.recordReasons), so an unchanged case costs no reads.
+  const stored = state.recorded ? (meta.recordReasons || meta.reasons || []) : (meta.reasons || []);
+  if (!sameSet(stored, reasons)) return 'the proof changed';
+  // A review written before the booking was recorded cannot be compared on it.
+  if (state.bookingState !== undefined && Object.prototype.hasOwnProperty.call(meta, 'bookingState') && meta.bookingState !== state.bookingState) return 'the booking changed';
+  if (state.clocks && !sameSet(meta.clocks || [], state.clocks)) return 'a clock ran';
+  if (state.backstop !== false && now - Date.parse(lastReview.created_at) >= REREVIEW_BACKSTOP_MS) return 'the weekly check';
+  return null;
+}
+
+/**
+ * Has the AI already looked at this case with nothing changed since? The cron
+ * runs every five minutes; an unchanged case is looked at again only by the
+ * weekly check (reviewTrigger).
+ */
+export function alreadyReviewed(events = [], reasons = [], now = Date.now(), state = {}) {
+  return reviewTrigger(events, reasons, now, state) === null;
+}
+
+const normWords = (text) => new Set(String(text || '').toLowerCase().replace(/[^a-z0-9$ ]+/g, ' ').split(/\s+/).filter((w) => w.length > 2));
+
+/** Two next steps that say the same thing in other words. */
+export function similarStep(a, b) {
+  const x = normWords(a);
+  const y = normWords(b);
+  if (!x.size && !y.size) return true;
+  if (!x.size || !y.size) return false;
+  let shared = 0;
+  for (const w of x) if (y.has(w)) shared += 1;
+  return shared / (x.size + y.size - shared) >= 0.5;
+}
+
+function nextStepOf(review) {
+  if (!review) return '';
+  if (typeof review.metadata?.nextStep === 'string') return review.metadata.nextStep;
+  const m = /\b(?:Next|Decision needed): ([\s\S]+?)(?:\s+Checked [A-Z0-9, -]+\.)?$/.exec(String(review.note || ''));
+  return m ? m[1].trim() : '';
+}
+
+/**
+ * Did this review reach what the last one did: the same decision, reason,
+ * proven reasons and next step? Then it is recorded in one line.
+ */
+export function sameReviewOutcome(previous, { decision, reason = null, reasons = [], nextStep = '' }) {
+  if (!previous) return false;
+  const meta = previous.metadata || {};
+  if (meta.decision !== decision) return false;
+  if ((meta.reason || null) !== (reason || null)) return false;
+  if (!sameSet(meta.reasons || [], reasons)) return false;
+  return similarStep(nextStepOf(previous), nextStep);
+}
+
+const dayOf = (value) => {
+  const t = typeof value === 'number' ? value : Date.parse(value || '');
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : 'an unknown date';
+};
+
+/** The one line an unchanged review leaves; the full text stays in metadata. */
+export function unchangedNote(previous, { trigger, outcome, nextStep }) {
+  return `AI review (${trigger}): same as the check on ${dayOf(previous.created_at)}, ${outcome}.${nextStep ? ` Next: ${nextStep}` : ''}`.slice(0, 600);
 }
 
 /** The internal note a close leaves; the case list reads its prefix as "Closed by AI". */
@@ -647,13 +780,126 @@ export function aiCloseNote(reason, note) {
 }
 
 /**
+ * What a close says, from the records first. hold_released names the owner's
+ * decision and where the Easer's pay stands now; request_lapsed names our ask
+ * and where we looked. The AI's own note follows, with any sentence that
+ * misstates the Easer's pay removed (correctPayClaims).
+ */
+export function closeNoteFor({ review, proof, booking = null, elsewhere = null }) {
+  if (review.reason === 'hold_released' && proof?.resume) {
+    // The note states the pay itself, so a wrong AI sentence is only dropped.
+    const aiNote = correctPayClaims(review.note, booking, { appendTruth: false }).text;
+    const decided = String(proof.resume.description || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+    return aiCloseNote('hold_released', `The owner resumed the Easer's pay on ${dayOf(proof.resume.at)}${decided ? `: ${decided}` : '.'} Easer pay now: ${easerPayState(booking).words} ${aiNote}`);
+  }
+  const aiNote = correctPayClaims(review.note, booking).text;
+  if (review.reason === 'request_lapsed' && proof?.lastAskAt) {
+    const where = ['the case', ...((elsewhere?.checked) || [])].join(', ');
+    const texts = elsewhere?.unlinkedTexts?.length || 0;
+    const messages = elsewhere?.otherMessages?.length || 0;
+    const read = [
+      texts ? `The AI read the ${texts} text${texts === 1 ? '' : 's'} they sent since that code could not tie to this booking, and found no answer to it.` : '',
+      messages ? `The AI read the ${messages} booking message${messages === 1 ? '' : 's'} between the customer and the Easer since, and found no answer to it.` : '',
+      elsewhere?.notRead?.length ? 'Email replies and phone calls are not checked by the AI.' : '',
+    ].filter(Boolean).join(' ');
+    return aiCloseNote('request_lapsed', `Our last message to them was on ${dayOf(proof.lastAskAt)}; no answer came back on ${where}.${read ? ` ${read}` : ''} ${aiNote}`);
+  }
+  return aiCloseNote(review.reason, aiNote);
+}
+
+/**
+ * The AI's next step without a false word about the Easer's pay: the wrong
+ * sentence is dropped; the note it goes with states the pay (see below).
+ */
+export function cleanNextStep(nextStep, booking) {
+  return correctPayClaims(String(nextStep || '').trim(), booking, { appendTruth: false });
+}
+
+/**
+ * Every blocked contact share by the Easer on a contact-sharing case: later
+ * attempts on this case, cases on other bookings, and the total the message
+ * guard logged. Never throws; what could not be read is named.
+ */
+export async function loadContactShareHistory(sb, operationCase, events = []) {
+  const out = {
+    onThisCase: 1 + events.filter((e) => e.event_type === 'internal_note' && /^Another blocked attempt/.test(String(e.note || ''))).length,
+    otherCases: [],
+    blockedEvents: null,
+    unavailable: [],
+  };
+  const easerId = operationCase.easer_id || String(operationCase.source_ref || '').split(':')[1] || null;
+  if (!easerId) { out.unavailable.push('no Easer is linked to the case'); return out; }
+  try {
+    const { data, error } = await sb.from('operations_cases').select('case_ref, status, created_at, source_ref')
+      .like('source_ref', `relay-contact:${easerId}:%`).limit(50);
+    if (error) throw error;
+    out.otherCases = (data || [])
+      .filter((row) => row.case_ref !== operationCase.case_ref && String(row.source_ref || '').startsWith(`relay-contact:${easerId}:`))
+      .map((row) => ({ ref: row.case_ref, status: row.status, created: dayOf(row.created_at) }));
+  } catch (error) {
+    out.unavailable.push(`other cases: ${String(error?.message || error).slice(0, 120)}`);
+  }
+  try {
+    const { data, error } = await sb.from('operational_events').select('created_at, payload')
+      .eq('event_type', SOLICITATION_EVENT).eq('payload->>easer_id', easerId).limit(500);
+    if (error) throw error;
+    out.blockedEvents = (data || []).filter((row) => !row.payload || row.payload.easer_id === undefined || row.payload.easer_id === easerId).length;
+  } catch (error) {
+    out.unavailable.push(`blocked message log: ${String(error?.message || error).slice(0, 120)}`);
+  }
+  return out;
+}
+
+/**
+ * Advise mode: one recommendation for a case only the owner may close. It
+ * never closes and never sends. Returns 'advised' or 'unchanged'.
+ */
+async function adviseOnCase(sb, { client, operationCase, booking, events, proof, state, trigger, timeLeft, advise, contactHistory, payoutResumes }) {
+  const contactShare = isContactShareCase(operationCase);
+  const history = contactShare ? await contactHistory(sb, operationCase, events) : null;
+  // Recorded in ai_runs like the close review (api/_ai-cost.js): one run per advice.
+  const metered = meteredClient(client, sb, { agent: 'case_review', step: 'advise', caseId: operationCase.id, bookingId: operationCase.booking_id || null });
+  const advice = await advise({ client: metered, sb, operationCase, booking, events, contactHistory: history, payoutResumes, timeLeft });
+  const full = adviceNote(advice, { contactHistory: history, booking, contactShare });
+  const checked = [...advice.seen.bookings.keys(), ...advice.seen.cases.keys()].filter((r) => r !== operationCase.case_ref).slice(0, 6);
+  const metadata = {
+    aiReview: true, researched: true, mode: 'advise', decision: 'advise', reasons: proof.reasons, reason: null,
+    bookingState: state.bookingState, clocks: state.clocks, nextStep: advice.decisionNeeded,
+    recipient: advice.recipient, draft: advice.draft || null, draftProblems: advice.draftProblems, scenario: advice.scenario,
+    evidence: advice.evidence, checked, model: advice.model,
+    ...(advice.softened ? { softenedSentencesRemoved: advice.softened } : {}),
+    ...(history ? { contactShare: { onThisCase: history.onThisCase, otherCases: history.otherCases.length, blockedEvents: history.blockedEvents, unavailable: history.unavailable } } : {}),
+  };
+  const previous = lastAiReview(events);
+  // A fresh draft never repeats the last one word for word: the same
+  // recommendation is the same decision, the same recipient and a draft that
+  // says the same thing (similarStep), recorded in one line.
+  const unchanged = sameReviewOutcome(previous, { decision: 'advise', reason: null, reasons: proof.reasons, nextStep: advice.decisionNeeded })
+    && (previous.metadata?.recipient || null) === (advice.recipient || null)
+    && Boolean(previous.metadata?.draft) === Boolean(advice.draft)
+    && (!advice.draft || similarStep(previous.metadata?.draft, advice.draft));
+  await appendOperationCaseEvent(sb, {
+    caseId: operationCase.id,
+    eventType: 'internal_note',
+    actorType: 'system',
+    actorName: AI_REVIEW_ACTOR,
+    note: unchanged ? unchangedNote(previous, { trigger, outcome: 'the same recommendation', nextStep: advice.decisionNeeded }) : full,
+    metadata: unchanged ? { ...metadata, unchanged: true, trigger, fullNote: full } : { ...metadata, trigger },
+  });
+  return unchanged ? 'unchanged' : 'advised';
+}
+
+/**
  * Look at open cases, close the ones the records and the AI both clear, and
  * leave an internal note either way. Closing goes through the same domain
  * function the owner's Close uses (transitionOperationCase), as the system
- * actor "AI assistant", and sends nobody a message.
+ * actor "AI assistant", and sends nobody a message. Cases only the owner may
+ * close (high, critical, and the never-close types) get one recommendation
+ * instead (advise mode). A case is looked at again only when something
+ * changed, or by the weekly check (reviewTrigger).
  */
-export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env = process.env, limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor, spamContext = caseSpamContext, ownerAddress, ownedCaseIds = quoteAgentOwnedCaseIds } = {}) {
-  const result = { reviewed: 0, closed: 0, failed: 0, errors: [], closedRefs: [], aiOutage: null };
+export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env = process.env, limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor, spamContext = caseSpamContext, ownerAddress, ownedCaseIds = quoteAgentOwnedCaseIds, advise = adviseCase, payoutResumes = loadPayoutResumes, repliesAfter = loadRepliesAfterAsk, contactHistory = loadContactShareHistory } = {}) {
+  const result = { reviewed: 0, closed: 0, advised: 0, unchanged: 0, failed: 0, errors: [], closedRefs: [], aiOutage: null };
   // Every case, whatever its age: an open case from two months ago is exactly
   // the kind that needed closing (owner, 2026-11-27: seven open cases from
   // October sat outside a 30-day window and were never reviewed). Closed cases
@@ -672,19 +918,49 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
     // Cheap blockers first: no database reads for a case that can never close.
     // A case whose only stop words are "cancel" or a price question is still
     // researched: a finished booking or an old unbooked lead may settle it
-    // (verifyCaseClose allows nothing else for it).
+    // (verifyCaseClose allows nothing else for it). A case only the owner may
+    // close is read for advice (quick.adviseOnly).
     const personText = `${operationCase.subject || ''} ${callerWords(operationCase.description)}`;
     const softOnly = softStopsOnly(personText);
     const quick = caseCloseCandidate({ operationCase, now });
-    if (quick.blockers.some((b) => /always wait|not open|less than 2 hours/.test(b) || (/mentions/.test(b) && !softOnly))) continue;
+    if (!quick.adviseOnly && quick.blockers.some((b) => /always wait|not open|less than 2 hours/.test(b) || (/mentions/.test(b) && !softOnly))) continue;
 
-    const { data: events } = await sb.from('operations_case_events')
-      .select('event_type, actor_type, actor_name, note, public_message, metadata, created_at')
-      .eq('case_id', operationCase.id).order('created_at', { ascending: true }).limit(60);
+    // The newest events, oldest first, so a long case never hides its latest;
+    // delivery rows do not take up the window. Every message the person wrote
+    // is read too, for the hard-stop words (caseCloseCandidate personEvents).
+    const { data: eventRows } = await sb.from('operations_case_events')
+      .select('event_type, actor_type, actor_name, from_status, to_status, note, public_message, metadata, created_at')
+      .eq('case_id', operationCase.id).neq('event_type', 'notification_attempted')
+      .order('created_at', { ascending: false }).limit(CASE_EVENT_WINDOW);
+    const events = oldestFirst(eventRows);
+    const { data: personEvents } = await sb.from('operations_case_events')
+      .select('event_type, actor_type, actor_name, note, public_message, created_at')
+      .eq('case_id', operationCase.id).in('actor_type', ['customer', 'easer']).limit(1000);
     const { data: booking } = operationCase.booking_id
       ? await sb.from('bookings').select('*').eq('id', operationCase.booking_id).maybeSingle()
       : { data: null };
-    let proof = caseCloseCandidate({ operationCase, booking, events: events || [], earlierCases: all, now });
+    const resumes = booking?.id ? await payoutResumes(sb, booking.id) : [];
+    let proof = caseCloseCandidate({ operationCase, booking, events, earlierCases: all, now, payoutResumes: resumes, personEvents: personEvents || [] });
+
+    if (quick.adviseOnly) {
+      // Advice is written once and again only when something changed: never
+      // on a timer (it would only repeat itself).
+      const state = { ...caseReviewState({ booking }), backstop: false };
+      const trigger = reviewTrigger(events, proof.reasons, now, state);
+      if (!trigger) continue;
+      result.reviewed += 1;
+      try {
+        const outcome = await adviseOnCase(sb, { client, operationCase, booking, events, proof, state, trigger, timeLeft: deadline, advise, contactHistory, payoutResumes: resumes });
+        if (outcome === 'unchanged') result.unchanged += 1; else result.advised += 1;
+      } catch (adviseError) {
+        result.failed += 1;
+        result.errors.push(`${operationCase.case_ref}: ${adviseError?.message || adviseError}`);
+        if (isAiOutage(adviseError)) { result.aiOutage = adviseError; break; }
+        await recordReviewFailure(sb, operationCase, { mode: 'advise', error: adviseError, trigger });
+      }
+      continue;
+    }
+
     const blockers = proof.blockers.filter((b) => !(softOnly && /mentions/.test(b)));
     if (blockers.length) continue;
     // Spam is proven only by the intake check or the owner's own verdicts
@@ -693,29 +969,60 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
     let spam = null;
     if (proof.spamProof) {
       spam = await spamContext(sb, operationCase, { text: callerWords(operationCase.description), now, ownerAddress: ownerAddress ?? ownerEmail() });
-      proof = caseCloseCandidate({ operationCase, booking, events: events || [], earlierCases: all, now, risk: spam?.risk || null, ownerSpamBefore: spam?.ownerSpamBefore === true });
+      proof = caseCloseCandidate({ operationCase, booking, events, earlierCases: all, now, risk: spam?.risk || null, ownerSpamBefore: spam?.ownerSpamBefore === true, payoutResumes: resumes, personEvents: personEvents || [] });
     }
-    if (alreadyReviewed(events || [], proof.reasons, now)) continue;
+    // Every reason that says "nobody wrote since" (answered, booking_finished,
+    // request_lapsed, hold_released) holds only if nothing came back after its
+    // moment in the booking messages, by text or as a new case either. Read
+    // before the AI is asked, so it is never offered a reason code would
+    // refuse, and so it is shown what came back; an unreadable source counts
+    // as a reply (unknown, never none).
+    const recordReasons = [...proof.reasons];
+    const state = caseReviewState({ booking, clocks: caseClocks(operationCase, events, now) });
+    // Nothing changed since the last review, by the records alone: no reads.
+    if (!reviewTrigger(events, recordReasons, now, { ...state, recorded: true })) continue;
+    let elsewhere = null;
+    const anchors = proof.replyAnchors || {};
+    const anchored = proof.reasons.filter((r) => Number.isFinite(anchors[r]));
+    if (booking && operationCase.booking_id && anchored.length) {
+      const since = Math.min(...anchored.map((r) => anchors[r]));
+      elsewhere = await repliesAfter(sb, operationCase, booking, since, { parties: replyParties(operationCase, { askRecipient: proof.askRecipient, reasons: proof.reasons }) });
+      const blocked = (r) => elsewhere.unavailable.length > 0 || elsewhere.replies.some((x) => Date.parse(x.at) > anchors[r]);
+      proof = { ...proof, reasons: proof.reasons.filter((r) => !anchored.includes(r) || !blocked(r)) };
+    }
+    const trigger = reviewTrigger(events, proof.reasons, now, state);
+    if (!trigger) continue;
 
     result.reviewed += 1;
     let review;
     let verdict;
     try {
       const metered = meteredClient(client, sb, { agent: 'case_review', step: 'close_review', caseId: operationCase.id, bookingId: operationCase.booking_id || null });
-      review = await research({ client: metered, sb, operationCase, booking, events: events || [], provenReasons: proof.reasons, duplicateOf: proof.duplicateOf, timeLeft: deadline });
+      review = await research({ client: metered, sb, operationCase, booking, events: events || [], provenReasons: proof.reasons, duplicateOf: proof.duplicateOf, timeLeft: deadline, ...(elsewhere ? { elsewhere } : {}) });
       const later = review.close && review.reason === 'stale_lead' ? await laterBookings(sb, operationCase) : [];
-      verdict = verifyCaseClose({ review, operationCase, events: events || [], provenReasons: proof.reasons, softStopOnly: softOnly, laterBookings: later, now });
+      // A linked case the AI would close as booked: what came back since our
+      // last answer is read now (verifyCaseClose refuses anything unshown).
+      if (!elsewhere && booking && operationCase.booking_id && review.close && review.reason === 'booking_resolved') {
+        const since = lastAnswerToPerson(operationCase, events) ?? Date.parse(operationCase.created_at);
+        elsewhere = await repliesAfter(sb, operationCase, booking, since, { parties: replyParties(operationCase, { askRecipient: proof.askRecipient, reasons: proof.reasons }) });
+      }
+      verdict = verifyCaseClose({ review, operationCase, events: events || [], provenReasons: proof.reasons, softStopOnly: softOnly, laterBookings: later, now, booking, elsewhere, anchors });
     } catch (reviewError) {
       result.failed += 1;
       result.errors.push(`${operationCase.case_ref}: ${reviewError?.message || reviewError}`);
       // No credit or a rejected key: every later case would fail the same way.
       if (isAiOutage(reviewError)) { result.aiOutage = reviewError; break; }
+      await recordReviewFailure(sb, operationCase, { mode: 'close', error: reviewError, trigger });
       continue;
     }
     const checked = [...review.seen.bookings.keys(), ...review.seen.cases.keys()].filter((r) => r !== operationCase.case_ref).slice(0, 6);
     const household = Array.isArray(review.household) ? review.household : [];
+    // Never a false word about the Easer's pay in the next step either.
+    const nextStep = cleanNextStep(review.nextStep, booking);
     const metadata = {
-      aiReview: true, researched: true, decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, reason: review.reason, evidence: review.evidence, checked, model: review.model,
+      aiReview: true, researched: true, mode: 'close', decision: verdict.ok ? 'close' : 'keep_open', reasons: proof.reasons, recordReasons, reason: review.reason, evidence: review.evidence, checked, model: review.model,
+      bookingState: state.bookingState, clocks: state.clocks, nextStep: verdict.ok ? '' : nextStep.text, trigger,
+      ...(elsewhere ? { repliesAfterAsk: { count: elsewhere.replies.length, first: elsewhere.replies[0] || null, unlinkedTexts: elsewhere.unlinkedTexts.length, otherMessages: (elsewhere.otherMessages || []).length, checked: elsewhere.checked, unavailable: elsewhere.unavailable } } : {}),
       ...(proof.spamProof ? { spamProof: { proven: proof.spamProof.proven, why: proof.spamProof.why, riskSource: spam?.source || null, riskLevel: spam?.risk?.level || null, missing145: spam?.missing145 === true } } : {}),
       ...(household.length ? { householdBookings: household.map((m) => ({ ref: m.ref, strength: m.strength, evidence: m.evidence })) } : {}),
     };
@@ -727,11 +1034,11 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
           targetStatus: 'closed',
           actorType: 'system',
           actorName: AI_REVIEW_ACTOR,
-          note: aiCloseNote(review.reason, review.note),
+          note: closeNoteFor({ review, proof, booking, elsewhere }),
           confirmed: true,
         });
         // The status change carries the note; this records the review for the
-        // next pass (alreadyReviewed) and for the owner's audit.
+        // next pass (reviewTrigger) and for the owner's audit.
         await appendOperationCaseEvent(sb, {
           caseId: operationCase.id,
           eventType: 'internal_note',
@@ -748,19 +1055,31 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
         const householdLine = household.length && !/same household/i.test(verdict.why || '')
           ? ` Possible booking by the same household: ${household.map((m) => `${m.ref} (${m.evidence})`).join('; ')} Confirm it to close the case.`
           : '';
-        const next = review.nextStep ? ` Next: ${review.nextStep}` : '';
+        const next = nextStep.text ? ` Next: ${nextStep.text}` : '';
+        // Never a false word about the Easer's pay (correctPayClaims). A wrong
+        // next step was dropped above; the note then states the true pay.
+        const corrected = correctPayClaims(review.note, booking);
+        const truth = nextStep.removed && !corrected.removed && booking ? ` Easer pay (from the booking): ${easerPayState(booking).words}` : '';
+        const aiNote = `${corrected.text}${truth}`.trim();
+        const full = `AI review: left open. ${aiNote || 'The AI was not certain it needs nothing more.'}${why}${householdLine}${next}${checked.length ? ` Checked ${checked.join(', ')}.` : ''}`.slice(0, 2000);
+        const previous = lastAiReview(events);
+        // The same decision, reason and next step as last time: one line, the
+        // full text kept in metadata, so copies of one note never pile up.
+        const unchanged = !householdLine && sameReviewOutcome(previous, { decision: 'keep_open', reason: review.reason, reasons: proof.reasons, nextStep: nextStep.text });
         await appendOperationCaseEvent(sb, {
           caseId: operationCase.id,
           eventType: 'internal_note',
           actorType: 'system',
           actorName: AI_REVIEW_ACTOR,
-          note: `AI review: left open. ${review.note || 'The AI was not certain it needs nothing more.'}${why}${householdLine}${next}${checked.length ? ` Checked ${checked.join(', ')}.` : ''}`.slice(0, 2000),
-          metadata,
+          note: unchanged ? unchangedNote(previous, { trigger, outcome: 'left open', nextStep: nextStep.text }) : full,
+          metadata: unchanged ? { ...metadata, unchanged: true, fullNote: full } : metadata,
         });
+        if (unchanged) result.unchanged += 1;
       }
     } catch (writeError) {
       result.failed += 1;
       result.errors.push(`${operationCase.case_ref}: ${writeError?.message || writeError}`);
+      await recordReviewFailure(sb, operationCase, { mode: 'close', error: writeError, trigger });
     }
   }
   return result;
