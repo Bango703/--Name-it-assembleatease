@@ -14,10 +14,15 @@ export { CONTRACTOR_AGREEMENT_VERSION };
 // as submitted; scripts/test-onboarding-open-applications.mjs keeps them equal).
 export const OPEN_APPLICATION_STATUSES = Object.freeze(['applied', 'waitlist']);
 
-const configuredResumeHours = Number.parseInt(process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS || '72', 10);
+// How long the applicant's link works after it is sent or refreshed: 7 days
+// (owner, 2026-12-22: applicants who missed an email opened it days later and
+// found it expired; it used to be 72 hours). IDENTITY_RESUME_TOKEN_TTL_HOURS
+// can shorten it; it is held between 1 hour and 7 days.
+export const IDENTITY_RESUME_TOKEN_DEFAULT_TTL_HOURS = 7 * 24;
+const configuredResumeHours = Number.parseInt(process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS || String(IDENTITY_RESUME_TOKEN_DEFAULT_TTL_HOURS), 10);
 export const IDENTITY_RESUME_TOKEN_TTL_MS = Math.min(
   7 * 24 * 60 * 60 * 1000,
-  Math.max(60 * 60 * 1000, (Number.isFinite(configuredResumeHours) ? configuredResumeHours : 72) * 60 * 60 * 1000),
+  Math.max(60 * 60 * 1000, (Number.isFinite(configuredResumeHours) ? configuredResumeHours : IDENTITY_RESUME_TOKEN_DEFAULT_TTL_HOURS) * 60 * 60 * 1000),
 );
 
 export function buildIdentityResumeUrl(resumeToken) {
@@ -60,9 +65,11 @@ export async function updateProfileRequired(sb, profileId, updates, context = 'p
 }
 
 /**
- * A new token value: every earlier link stops working. Only for a deliberate
- * replacement (the owner's Resend, an expired link the applicant opened, a
- * first token). Returns { token, expiresAt }.
+ * A new token value: every earlier link stops working. Only for a first token
+ * (api/assembler/apply.js) and an expired link the applicant opened, which is
+ * replaced by email (api/assembler/verification-link.js). The owner's Resend
+ * keeps the link (refreshIdentityResumeToken). scripts/test-applicant-id-step.mjs
+ * fails if any other file calls this. Returns { token, expiresAt }.
  */
 export async function issueIdentityResumeToken(sb, profileId, options = {}) {
   if (!profileId) throw new Error('Identity resume token rotation is missing the Easer profile');
@@ -77,6 +84,11 @@ export async function issueIdentityResumeToken(sb, profileId, options = {}) {
     query = query.eq('identity_resume_token', String(options.expectedToken));
     if (!options.allowExpiredExpected) {
       query = query.gt('identity_resume_token_expires_at', createdAt.toISOString());
+    } else {
+      // Replace an expired link only while it is still expired: the owner's
+      // Resend (or a reminder) can make the same value work again between
+      // this request's read and its write, and that link is in an inbox now.
+      query = query.or(`identity_resume_token_expires_at.is.null,identity_resume_token_expires_at.lte.${createdAt.toISOString()}`);
     }
   } else if (options.expectNoToken) {
     query = query.is('identity_resume_token', null);
@@ -103,8 +115,9 @@ export async function rotateIdentityResumeToken(sb, profileId, options = {}) {
  * it, and the daily reminder rotated it before a send it then suppressed, so
  * the link in the applicant's inbox died within a day and opened a dead end.
  * Now the token VALUE stays until it is used up (cleared on a verified ID) or
- * deliberately replaced; only its expiry moves, TTL from now. Returns
- * { token, expiresAt }.
+ * deliberately replaced; only its expiry moves, TTL from now. The button, the
+ * reminders, a failed check, the agreement and the owner's Resend (2026-12-22)
+ * all keep it this way. Returns { token, expiresAt }.
  *
  *   expectedToken      the link the request came in on: the CAS keeps a stale
  *                      bearer from refreshing a token that was replaced.
@@ -144,11 +157,17 @@ export async function refreshIdentityResumeToken(sb, profile, { expectedToken = 
   }
 }
 
-export async function ensureIdentityResumeToken(sb, profile, options = {}) {
-  if (!options.rotate && isIdentityResumeTokenValid(profile)) {
-    return String(profile.identity_resume_token).trim();
-  }
-  return rotateIdentityResumeToken(sb, profile?.id);
+/**
+ * The applicant's link, never a replacement: a working link on the profile
+ * handed in is returned as is; otherwise refreshIdentityResumeToken keeps the
+ * stored value (moving its expiry) or issues a first one only while the
+ * profile has none (a stale object cannot overwrite a stored link). Used for a
+ * new account (api/owner/add-easer.js) and a signed-in Easer with no link
+ * (api/assembler/verification-link.js). Returns the token.
+ */
+export async function ensureIdentityResumeToken(sb, profile) {
+  if (isIdentityResumeTokenValid(profile)) return String(profile.identity_resume_token).trim();
+  return (await refreshIdentityResumeToken(sb, profile)).token;
 }
 
 export async function clearIdentityResumeToken(sb, profileId) {
