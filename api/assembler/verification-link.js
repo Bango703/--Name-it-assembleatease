@@ -203,6 +203,16 @@ async function resolveAssemblerProfile(req, sb, deps) {
     } catch (replacementError) {
       console.error('verification-link replacement delivery failed:', replacementError?.message || replacementError);
     }
+    if (!issued) {
+      // Nothing was replaced. If the same link works again (the owner's Resend
+      // moved its expiry while this request read it), it opens the page.
+      const { data: current } = await sb.from('profiles')
+        .select(PROFILE_FIELDS)
+        .eq('id', profile.id)
+        .eq('identity_resume_token', resumeToken)
+        .maybeSingle();
+      if (current && isIdentityResumeTokenValid(current)) return { profile: current, authMode: 'token', resumeToken };
+    }
     if (issued && !replacementSent) {
       const { error: restoreError } = await sb.from('profiles').update({
         identity_resume_token: resumeToken,
