@@ -857,7 +857,9 @@ export async function loadContactShareHistory(sb, operationCase, events = []) {
 async function adviseOnCase(sb, { client, operationCase, booking, events, proof, state, trigger, timeLeft, advise, contactHistory, payoutResumes }) {
   const contactShare = isContactShareCase(operationCase);
   const history = contactShare ? await contactHistory(sb, operationCase, events) : null;
-  const advice = await advise({ client, sb, operationCase, booking, events, contactHistory: history, payoutResumes, timeLeft });
+  // Recorded in ai_runs like the close review (api/_ai-cost.js): one run per advice.
+  const metered = meteredClient(client, sb, { agent: 'case_review', step: 'advise', caseId: operationCase.id, bookingId: operationCase.booking_id || null });
+  const advice = await advise({ client: metered, sb, operationCase, booking, events, contactHistory: history, payoutResumes, timeLeft });
   const full = adviceNote(advice, { contactHistory: history, booking, contactShare });
   const checked = [...advice.seen.bookings.keys(), ...advice.seen.cases.keys()].filter((r) => r !== operationCase.case_ref).slice(0, 6);
   const metadata = {

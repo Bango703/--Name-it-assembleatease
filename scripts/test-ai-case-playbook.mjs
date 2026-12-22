@@ -867,6 +867,19 @@ console.log('PASS timeline: the server marks the latest AI check; the screen fol
   const second = await reviewCasesForClosing(adviseDb, { client: {}, now: now + 2 * HOUR, advise: reworded, ...quiet });
   assert.equal(second.unchanged, 1, 'a reworded draft is the same recommendation');
 
+  // Advice is a model call: it runs on a metered client (ai_runs, api/_ai-cost.js),
+  // and a case the quote agent owns gets no advice at all.
+  const meterDb = database(world({ operations_cases: [damage('d7', '2026-12-15T00:00:00Z'), damage('d8', '2026-12-15T01:00:00Z')], operations_case_events: [] }), { now });
+  const runs = [];
+  const meteredAdvise = async ({ client: given, operationCase }) => {
+    runs.push({ ref: operationCase.case_ref, agent: given?.aiRun?.agent, step: given?.aiRun?.step, caseId: given?.aiRun?.ids?.case_id });
+    return { whatHappened: 'x', alreadyDone: 'y', decisionNeeded: 'Decide.', recipient: null, draft: '', draftProblems: [], evidence: [], seen: { bookings: new Map(), cases: new Map() }, model: 'm', scenario: 'owner_only' };
+  };
+  const rawModel = { beta: { messages: { create: async () => { throw new Error('the stub advise never calls the model'); } } } };
+  const metered = await reviewCasesForClosing(meterDb, { client: rawModel, now, advise: meteredAdvise, ownedCaseIds: async () => new Set(['d8']), ...quiet });
+  assert.equal(metered.advised, 1, metered.errors.join('; '));
+  assert.deepEqual(runs, [{ ref: 'AAE-CS-d7', agent: 'case_review', step: 'advise', caseId: 'd7' }], 'one metered advice run; the quote agent\'s case is left alone');
+
   // The owner's case detail reads the newest events, oldest first, and says when it cut older ones.
   assert.deepEqual(newestEventsOldestFirst([{ created_at: '2026-12-03' }, { created_at: '2026-12-01' }]).map((e) => e.created_at), ['2026-12-01', '2026-12-03']);
   const casesApi = read('api/owner/cases.js');
