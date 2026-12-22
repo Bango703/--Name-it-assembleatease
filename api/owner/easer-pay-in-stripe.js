@@ -100,7 +100,8 @@ export default async function handler(req, res) {
  * Pure: the HTTP answer to approve_topup or retry_topup, from the module's
  * result. The sentence is always the server's own.
  *   200  done: Stripe is moving or has the money, a transfer now waits for
- *        the owner's OK, or one Stripe already had was recorded;
+ *        the owner's OK, one Stripe already had was recorded, or Stripe's
+ *        money already pays the payout (status 'covered' or 'not_needed');
  *   202  Stripe did not answer: the row keeps its key and is asked again
  *        (the module's sentence names when);
  *   502  Stripe refused the request;

@@ -454,9 +454,15 @@ await rule('H8', 'the owner is told which money covers a payout, and only an est
   const ed = waiting({ id: 'h8-ed', ref: 'AAE-ED', assembler_name: 'Ed' });
   const refused = fundingRow(ed, 1, 'refused', { failure_message: 'Top-ups are not enabled for this account.' });
   const LIVE = { now: NOW, bookings: [ed], funding: [refused], topupEnabled: true, floorActive: true, topupRetryHours: 24, topupMaxCents: 100000, topupWeeklyMaxCents: 200000, topupWeekCents: 0 };
-  const said = (need) => pay.buildEaserPayAlerts({ ...LIVE, coverage: { ok: true, failed: null, tagged: new Map(), needs: new Map([[ed.id, need]]) } })[0].message;
-  assert.match(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 35237, fromOnItsWayCents: 0 }), /Stripe already has enough to pay this\. Nothing else is asked\. Ed is paid at the start of the next hour\.$/);
-  assert.match(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 0, fromOnItsWayCents: 35237 }), /\$352\.37 on its way to Stripe from your bank covers this\. Nothing else is asked\. Ed is paid when the money on its way arrives\.$/);
+  // Covered by money on its way: the line under Waiting on the bank, never an
+  // alert (2026-12-21); every other state: the booking's own alert.
+  const view = (need) => pay.buildEaserPayLiveOps({ ...LIVE, coverage: { ok: true, failed: null, tagged: new Map(), needs: new Map([[ed.id, need]]) } });
+  const said = (need) => { const v = view(need); return (v.alerts[0] || v.waitingOnBank[0]).message; };
+  assert.match(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 35237, fromOnItsWayCents: 0 }), /^Stripe already has enough to pay this\. Nothing else is asked\. Ed is paid at the start of the next hour\.$/);
+  for (const onItsWay of [{ dueCents: 35237, needCents: 0, fromAvailableCents: 0, fromOnItsWayCents: 35237 }, { dueCents: 35237, needCents: 0, fromAvailableCents: 2000, fromOnItsWayCents: 33237 }]) {
+    assert.deepEqual([view(onItsWay).alerts.length, view(onItsWay).waitingOnBank.length], [0, 1], 'money on its way: listed, not an alert');
+  }
+  assert.equal(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 0, fromOnItsWayCents: 35237 }), "Ed's $352.37 for AAE-ED is approved. $352.37 on its way to Stripe from your bank covers this. Ed is paid when the money on its way arrives.");
   assert.match(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 2000, fromOnItsWayCents: 33237 }), /Stripe has \$20\.00 of it, and \$332\.37 on its way from your bank covers the rest\./);
   // Short by less than the smallest bank transfer: the cents are named, never
   // "Stripe already has enough".

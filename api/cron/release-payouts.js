@@ -156,7 +156,7 @@ export default async function handler(req, res) {
     runBalance = null;
   }
 
-  const run = { runBalance, fundingFeatures, released: [], waited: [], failed: [], skipped: [] };
+  const run = { runBalance, fundingFeatures, released: [], waited: [], waitedUnmarked: [], failed: [], skipped: [] };
   for (const b of due) {
     try {
       await releaseOneConnectPayout({ sb, stripe, booking: b, run });
@@ -169,23 +169,48 @@ export default async function handler(req, res) {
   }
 
   const { released, waited, failed, skipped } = run;
-  const summary = [
-    waited.length ? `waiting for Stripe funds: ${waited.join(', ')}` : '',
+  const { status, note } = releaseRunLog(run);
+  await logCron('release-payouts', {
+    status,
+    records: released.length,
+    errorText: note,
+    duration: Date.now() - t,
+  });
+  return res.status(200).json({ released: released.length, refs: released, waiting: waited, waitingUnmarked: run.waitedUnmarked, failed, skipped });
+}
+
+/**
+ * Pure: what one run tells cron health. A payout waiting for Stripe funds is
+ * an expected wait, not a failed run: its waiting mark gives it its own Live
+ * Ops line (api/_easer-pay-in-stripe.js buildEaserPayLiveOps: an alert, or
+ * Waiting on the bank when money on its way covers it), so cron health would
+ * only repeat that fact as an error. Its refs stay in the note. A wait whose
+ * mark could not be written (migration 141 missing, or the write failed) is
+ * shown nowhere else, so it keeps the run partial, as a failure or an Easer
+ * whose Stripe account is not ready does.
+ * run: { released[], waited[], waitedUnmarked[], failed[], skipped[] }.
+ * Returns { status: 'ok' | 'partial', note } (cron_log's error_text).
+ */
+export function releaseRunLog(run = {}) {
+  const list = key => (Array.isArray(run[key]) ? run[key] : []);
+  const waited = list('waited');
+  const unmarked = list('waitedUnmarked');
+  const failed = list('failed');
+  const skipped = list('skipped');
+  const shown = waited.filter(ref => !unmarked.includes(ref));
+  const note = [
+    shown.length ? `waiting for Stripe funds (shown in Live Ops): ${shown.join(', ')}` : '',
+    unmarked.length ? `waiting for Stripe funds, not marked for Live Ops: ${unmarked.join(', ')}` : '',
     failed.length ? `failed: ${failed.join(', ')}` : '',
     skipped.length ? `Easer Stripe account not ready: ${skipped.join(', ')}` : '',
   ].filter(Boolean).join('; ') || null;
-  await logCron('release-payouts', {
-    status: (failed.length || waited.length || skipped.length) ? 'partial' : 'ok',
-    records: released.length,
-    errorText: summary,
-    duration: Date.now() - t,
-  });
-  return res.status(200).json({ released: released.length, refs: released, waiting: waited, failed, skipped });
+  return { status: (failed.length || skipped.length || unmarked.length) ? 'partial' : 'ok', note };
 }
 
 /**
  * One booking's Connect payout. Exported so the tests can drive it with a fake
- * sb and stripe. run: { runBalance, fundingFeatures, released[], waited[], failed[], skipped[] }.
+ * sb and stripe. run: { runBalance, fundingFeatures, released[], waited[], waitedUnmarked[], failed[], skipped[] }
+ * (waitedUnmarked: a wait whose waiting mark could not be written, releaseRunLog).
  * Returns what happened: released | adopted | waiting_funds | refused |
  * connect_not_ready | evidence_hold | locked | stale_lock | held | failed.
  */
@@ -331,13 +356,14 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
     if (!resumingAmbiguous && settlement.settled === true && run?.runBalance && run.runBalance.availableCents < dueCents) {
       await releaseReservedConnectPayout(sb, b, operationKey);
       reservationHeld = false;
-      await recordWaitingForFunds(sb, b, {
+      const marked = await recordWaitingForFunds(sb, b, {
         dueCents,
         availableCents: run.runBalance.availableCents,
         cancellationPayout,
         fundingFeatures,
       });
       run.waited?.push(b.ref);
+      if (!marked) run.waitedUnmarked?.push(b.ref);
       return 'waiting_funds';
     }
 
@@ -436,6 +462,8 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
         await releaseReservedConnectPayout(sb, b, operationKey);
         reservationHeld = false;
         const nowIso = new Date().toISOString();
+        // Whether a funds refusal left its waiting mark (releaseRunLog).
+        let waitMarked = false;
         if (fundingFeatures) {
           const patch = {
             connect_transfer_revision: Math.min(50, rev + 1),
@@ -452,6 +480,7 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
             .eq('payout_status', 'pending')
             .eq('connect_transfer_revision', rev);
           if (revErr) console.error('[release-payouts] could not record the refusal for ' + b.ref + ':', revErr.message || revErr);
+          waitMarked = !revErr;
         }
         await writeFinancialAudit(sb, {
           eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
@@ -460,8 +489,10 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
           metadata: { ref: b.ref, amount: dueCents, cancellationPayout, code, definitive: true, revision: rev },
           error: auditError,
         });
-        if (code === 'balance_insufficient') run?.waited?.push(b.ref);
-        else run?.failed?.push(b.ref);
+        if (code === 'balance_insufficient') {
+          run?.waited?.push(b.ref);
+          if (!waitMarked) run?.waitedUnmarked?.push(b.ref);
+        } else run?.failed?.push(b.ref);
         return 'refused';
       }
     }
@@ -657,8 +688,10 @@ async function writeFinancialAuditOnce(sb, payload) {
   return writeFinancialAudit(sb, payload);
 }
 
+/** Marks the booking waiting for funds and audits it. Returns whether the mark was written (Live Ops reads it). */
 async function recordWaitingForFunds(sb, b, { dueCents, availableCents, cancellationPayout, fundingFeatures }) {
   const nowIso = new Date().toISOString();
+  let marked = false;
   if (fundingFeatures) {
     const { error } = await sb.from('bookings').update({
       connect_transfer_waiting_since: b.connect_transfer_waiting_since || nowIso,
@@ -668,6 +701,7 @@ async function recordWaitingForFunds(sb, b, { dueCents, availableCents, cancella
       .eq('id', b.id)
       .eq('payout_status', 'pending');
     if (error) console.error('[release-payouts] could not mark ' + b.ref + ' waiting for funds:', error.message || error);
+    marked = !error;
   }
   await writeFinancialAuditOnce(sb, {
     eventType: 'transfer_waiting_funds', eventSource: 'cron_release_payouts',
@@ -676,6 +710,7 @@ async function recordWaitingForFunds(sb, b, { dueCents, availableCents, cancella
     status: 'deferred',
     metadata: { ref: b.ref, availableCents, dueCents, cancellationPayout },
   });
+  return marked;
 }
 
 async function recordConnectNotReady(sb, b, { dueCents, cancellationPayout, connectState, fundingFeatures }) {
