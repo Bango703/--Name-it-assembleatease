@@ -135,6 +135,13 @@ async function loadCaseList({ sb, res, query }) {
   });
 }
 
+const CASE_DETAIL_EVENT_LIMIT = 500;
+
+/** Rows read newest first, returned oldest first for the timeline. */
+export function newestEventsOldestFirst(rows) {
+  return [...(rows || [])].sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+}
+
 async function loadCaseDetail({ sb, res, caseId }) {
   const { data: row, error } = await sb
     .from('operations_cases')
@@ -149,8 +156,10 @@ async function loadCaseDetail({ sb, res, caseId }) {
     sb.from('operations_case_events')
       .select('id, event_type, actor_type, actor_name, from_status, to_status, note, public_message, metadata, created_at')
       .eq('case_id', caseId)
-      .order('created_at', { ascending: true })
-      .limit(500),
+      // The newest events: on a long case the latest (and the latest AI
+      // check) must never be the ones cut. Shown oldest first.
+      .order('created_at', { ascending: false })
+      .limit(CASE_DETAIL_EVENT_LIMIT),
     loadBookingMap(sb, [row]),
     loadEaserMap(sb, [row]),
     loadNotificationMap(sb, [row]),
@@ -164,7 +173,8 @@ async function loadCaseDetail({ sb, res, caseId }) {
       easer: easerMap.get(row.easer_id) || null,
       notifications: notificationMap.get(row.id) || emptyNotificationSummary(),
     }),
-    events: formatCaseEvents(eventsResult.data || []),
+    events: formatCaseEvents(newestEventsOldestFirst(eventsResult.data)),
+    eventsTruncated: (eventsResult.data || []).length >= CASE_DETAIL_EVENT_LIMIT,
   });
 }
 

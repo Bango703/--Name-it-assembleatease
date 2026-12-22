@@ -24,11 +24,11 @@ import {
   customerPaymentState, easerPayState, isContactShareCase, sentencesOf,
 } from '../api/_case-playbook.js';
 import { caseCloseCandidate, systemPrompt, AI_CASE_CLOSE_REASONS } from '../api/_ai-assist.js';
-import { verifyCaseClose, researchCase, adviseCase, CONTACT_SHARE_DECISION, caseRecordLines, caseHistoryLines } from '../api/_ai-agent.js';
-import { reviewCasesForClosing, reviewTrigger, loadRepliesAfterAsk } from '../api/_ai-assist-runner.js';
+import { verifyCaseClose, researchCase, adviseCase, CONTACT_SHARE_DECISION, caseRecordLines, caseHistoryLines, replyParties } from '../api/_ai-agent.js';
+import { reviewCasesForClosing, reviewTrigger, loadRepliesAfterAsk, closeNoteFor } from '../api/_ai-assist-runner.js';
 import { runResearchTool, newSeen } from '../api/_ai-research.js';
 import { setPayoutPause, noteLinkedCases } from '../api/_payout-pause.js';
-import { formatCaseEvents } from '../api/owner/cases.js';
+import { formatCaseEvents, newestEventsOldestFirst } from '../api/owner/cases.js';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const HOUR = 3600000;
@@ -121,10 +121,11 @@ function scriptedModel(name, input) {
 function mockResearch(decide) {
   const calls = [];
   const fn = async (args) => {
-    calls.push({ ref: args.operationCase.case_ref, provenReasons: [...args.provenReasons] });
+    calls.push({ ref: args.operationCase.case_ref, provenReasons: [...args.provenReasons], elsewhere: args.elsewhere || null });
     const d = decide(args);
     const opened = new Map(args.booking ? [[args.booking.ref, args.booking]] : []);
-    return { close: d.close === true, reason: d.reason ?? null, certain: d.close === true, evidence: args.booking ? [args.booking.ref] : [], note: d.note || '', nextStep: d.nextStep || '', seen: { bookings: d.opened === false ? new Map() : opened, cases: new Map() }, toolCalls: 2, model: 'claude-opus-5-5', household: [] };
+    // Like researchCase: what the runner read after our ask is put in front of the AI.
+    return { close: d.close === true, reason: d.reason ?? null, certain: d.close === true, evidence: args.booking ? [args.booking.ref] : [], note: d.note || '', nextStep: d.nextStep || '', seen: { bookings: d.opened === false ? new Map() : opened, cases: new Map() }, toolCalls: 2, model: 'claude-opus-5-5', household: [], textsShown: args.elsewhere?.unlinkedTexts?.length || 0, messagesShown: args.elsewhere?.otherMessages?.length || 0 };
   };
   fn.calls = calls;
   return fn;
@@ -287,7 +288,7 @@ console.log("PASS playbook: ten scenarios, the money words and copy rules; the c
   const t = transitions(db)[0].args;
   assert.equal(t.p_target_status, 'closed');
   assert.equal(t.p_public_message, null, 'closing sends nobody a message');
-  assert.match(t.p_note, /^Closed by AI \(We asked for something and got no reply in 14 days\)\. Our last message to them was on 2026-10-26; no answer came back on the case, the booking messages, texts\. /);
+  assert.match(t.p_note, /^Closed by AI \(We asked for something and got no reply in 14 days\)\. Our last message to them was on 2026-10-26; no answer came back on the case, the booking messages, texts, new cases\. The AI read the 1 booking message between the customer and the Easer since, and found no answer to it\. Email replies and phone calls are not checked by the AI\. /);
   assert.doesNotMatch(t.p_note, /due \$105/, 'the false pay sentence never reaches the close note');
   assert.match(t.p_note, /Easer pay \(from the booking\): Paid/);
   assert.equal(lastNote(db, 'c1').metadata.mode, 'close');
@@ -322,18 +323,20 @@ console.log('PASS case 1: a finished, paid job whose ask went unanswered 14 days
   // By a text linked to this booking.
   const viaText = database(world({ sms_messages: [{ conversation_id: 'sms-phil', direction: 'inbound', booking_id: 'b1', body: 'Anchors were $18.', occurred_at: '2026-10-29T09:00:00Z' }] }));
   assert.equal((await loadRepliesAfterAsk(viaText, CASE1, BOOKING1, Date.parse('2026-10-26T20:36:54Z'))).replies[0].where, 'a text');
-  // A text linked to no booking (an Easer texts about every job): the AI is
-  // shown it and decides; a close it was not shown it for is refused. A text
-  // linked to another booking is about that job.
+  // A text linked to no booking (an Easer texts about every job) or to another
+  // booking (a text is filed under the phone's newest booking, not under what
+  // it is about): the AI is shown it and decides; a close it was not shown it
+  // for is refused.
   const unlinkedDb = database(world({ sms_messages: [
     { conversation_id: 'sms-phil', direction: 'inbound', booking_id: null, body: 'Confirmed, still in progress.', occurred_at: '2026-10-26T21:29:11Z' },
     { conversation_id: 'sms-phil', direction: 'inbound', booking_id: 'b2', body: 'On my way to the next job.', occurred_at: '2026-11-14T15:00:00Z' },
   ] }));
   const unlinked = await loadRepliesAfterAsk(unlinkedDb, CASE1, BOOKING1, Date.parse('2026-10-26T20:36:54Z'));
   assert.equal(unlinked.replies.length, 0);
-  assert.deepEqual(unlinked.unlinkedTexts.map((t) => t.body), ['Confirmed, still in progress.']);
-  assert.match(verifyCaseClose({ review, operationCase: CASE1, events: CASE1_EVENTS, provenReasons: proof.reasons, now, booking: BOOKING1, elsewhere: unlinked }).why, /The AI was not shown 1 text they sent after our ask/);
-  assert.equal(verifyCaseClose({ review: { ...review, textsShown: 1 }, operationCase: CASE1, events: CASE1_EVENTS, provenReasons: proof.reasons, now, booking: BOOKING1, elsewhere: unlinked }).ok, true);
+  assert.deepEqual(unlinked.unlinkedTexts.map((t) => t.body), ['Confirmed, still in progress.', 'On my way to the next job.']);
+  assert.match(verifyCaseClose({ review: { ...review, messagesShown: 1 }, operationCase: CASE1, events: CASE1_EVENTS, provenReasons: proof.reasons, now, booking: BOOKING1, elsewhere: unlinked }).why, /The AI was not shown 2 texts they sent after our ask/);
+  assert.match(verifyCaseClose({ review: { ...review, textsShown: 2 }, operationCase: CASE1, events: CASE1_EVENTS, provenReasons: proof.reasons, now, booking: BOOKING1, elsewhere: unlinked }).why, /The AI was not shown 1 booking message sent after our ask/, 'a message between the customer and the Easer is shown too');
+  assert.equal(verifyCaseClose({ review: { ...review, textsShown: 2, messagesShown: 1 }, operationCase: CASE1, events: CASE1_EVENTS, provenReasons: proof.reasons, now, booking: BOOKING1, elsewhere: unlinked }).ok, true);
   // End to end with the real research step: it opens the booking, is shown the text, and closes.
   const turns = [[{ name: 'get_booking', input: { ref: 'AAE-TPAID0001' } }], [{ name: 'submit_case_decision', input: { decision: 'close', reason: 'request_lapsed', certain: true, evidence: ['AAE-TPAID0001'], note: 'The text on Oct 26 confirmed the job was in progress; it does not answer the anchor cost.', next_step: '' } }]];
   let turn = 0;
@@ -347,7 +350,7 @@ console.log('PASS case 1: a finished, paid job whose ask went unanswered 14 days
   const closed = await reviewCasesForClosing(e2e, { client: model, now, ...quiet });
   assert.equal(closed.closed, 1, closed.errors.join('; '));
   assert.match(model.calls[0].messages[0].content, /Texts from them after our ask, linked to no booking[^\n]*\n- 2026-10-26 21:29: "Confirmed, still in progress\."/);
-  assert.match(transitions(e2e)[0].args.p_note, /The AI read the 1 text they sent since, linked to no booking, and found no answer to it\./);
+  assert.match(transitions(e2e)[0].args.p_note, /The AI read the 2 texts they sent since that code could not tie to this booking, and found no answer to it\. The AI read the 1 booking message between the customer and the Easer since/);
   // An unreadable source is unknown, never none.
   const broken = database(world());
   broken.fail.table = 'messages';
@@ -361,15 +364,35 @@ console.log('PASS case 1: a finished, paid job whose ask went unanswered 14 days
   await reviewCasesForClosing(db, { client: {}, now, research: asked, ...quiet });
   assert.equal(transitions(db).length, 0);
   assert.equal(asked.calls[0].provenReasons.includes('request_lapsed'), false, 'never offered once they wrote back');
-  assert.match(lastNote(db, 'c1').note, /Not closed: That reason is not proven/);
-  assert.deepEqual(lastNote(db, 'c1').metadata.repliesAfterAsk, { count: 1, first: { where: 'the booking messages', at: '2026-10-28T10:00:00Z' }, unlinkedTexts: 0, checked: ['the booking messages', 'texts'], unavailable: [] });
-  // Case 4: Luis wrote to us on Dec 18, after our Dec 15 answer; even once 14 days pass, it never lapses.
+  // Review finding close-safety-reply-found-but-answered-still-closes: the
+  // same reply removes "answered" and "booking_finished" too (both rest on
+  // "nobody wrote since"), and the AI is shown the reply.
+  assert.ok(caseCloseCandidate({ operationCase: CASE1, booking: BOOKING1, events: CASE1_EVENTS.slice(0, 3), now }).reasons.includes('answered'), 'the case events alone prove answered');
+  assert.deepEqual(asked.calls[0].provenReasons, [], 'no reason that rests on silence survives a reply');
+  assert.equal(asked.calls[0].elsewhere.replies.length, 1, 'the AI is given the reply');
+  assert.match(lastNote(db, 'c1').note, /Not closed: They wrote to us after our ask \(the booking messages, 2026-10-28\)/);
+  assert.deepEqual(lastNote(db, 'c1').metadata.repliesAfterAsk, { count: 1, first: { where: 'the booking messages', at: '2026-10-28T10:00:00Z' }, unlinkedTexts: 0, otherMessages: 1, checked: ['the booking messages', 'texts', 'new cases'], unavailable: [] });
+  // An answered close with the reply is refused by code too.
+  const answeredReview = { close: true, reason: 'answered', evidence: [BOOKING1.ref], seen: { bookings: new Map([[BOOKING1.ref, {}]]), cases: new Map() }, messagesShown: 1 };
+  const proofAnswered = caseCloseCandidate({ operationCase: CASE1, booking: BOOKING1, events: CASE1_EVENTS.slice(0, 3), now });
+  const replyRead = await loadRepliesAfterAsk(db, CASE1, BOOKING1, proofAnswered.replyAnchors.answered);
+  assert.equal(verifyCaseClose({ review: answeredReview, operationCase: CASE1, events: CASE1_EVENTS.slice(0, 3), provenReasons: proofAnswered.reasons, now, booking: BOOKING1, elsewhere: replyRead, anchors: proofAnswered.replyAnchors }).ok, false);
+  assert.equal(verifyCaseClose({ review: answeredReview, operationCase: CASE1, events: CASE1_EVENTS.slice(0, 3), provenReasons: proofAnswered.reasons, now, booking: BOOKING1, elsewhere: null, anchors: proofAnswered.replyAnchors }).ok, false, 'answered on a booking is never closed unread');
+  // The research prompt shows the reply whatever reasons remain.
+  const shown = scriptedModel('submit_case_decision', { decision: 'keep_open', reason: 'none', certain: false, evidence: [], note: 'x', next_step: 'y' });
+  await researchCase({ client: shown, sb: db, operationCase: CASE1, booking: BOOKING1, events: CASE1_EVENTS.slice(0, 3), provenReasons: [], payoutResumes: [], elsewhere: replyRead });
+  assert.match(shown.calls[0].messages[0].content, /They wrote to us after our ask: the booking messages on 2026-10-28\. Keep the case open\./);
+  // Case 4: our Dec 15 message answered Luis and asked nothing, so it never
+  // lapses; and Luis wrote to us on Dec 18 after it anyway.
   const later = Date.parse('2026-12-30T21:00:00Z');
   const proof4 = caseCloseCandidate({ operationCase: CASE4, booking: BOOKING4, events: CASE4_EVENTS, now: later, payoutResumes: ACTIVITY4 });
-  assert.ok(proof4.reasons.includes('request_lapsed'));
-  const luis = await loadRepliesAfterAsk(database(world()), CASE4, BOOKING4, proof4.lastAskAt);
+  assert.ok(!proof4.reasons.includes('request_lapsed'), 'an answer that asks nothing is not an ask');
+  const asWaiting = caseCloseCandidate({ operationCase: { ...CASE4, status: 'waiting_easer' }, booking: BOOKING4, events: CASE4_EVENTS, now: later, payoutResumes: ACTIVITY4 });
+  assert.ok(asWaiting.reasons.includes('request_lapsed'), 'a case waiting on the Easer makes our message an ask');
+  assert.equal(asWaiting.askRecipient, 'easer');
+  const luis = await loadRepliesAfterAsk(database(world()), CASE4, BOOKING4, asWaiting.lastAskAt);
   assert.equal(luis.replies.length, 2);
-  assert.equal(verifyCaseClose({ review: { ...review, evidence: [BOOKING4.ref], seen: { bookings: new Map([[BOOKING4.ref, {}]]), cases: new Map() } }, operationCase: CASE4, events: CASE4_EVENTS, provenReasons: proof4.reasons, now: later, booking: BOOKING4, elsewhere: luis }).ok, false);
+  assert.equal(verifyCaseClose({ review: { ...review, evidence: [BOOKING4.ref], seen: { bookings: new Map([[BOOKING4.ref, {}]]), cases: new Map() } }, operationCase: CASE4, events: CASE4_EVENTS, provenReasons: asWaiting.reasons, now: later, booking: BOOKING4, elsewhere: luis, anchors: asWaiting.replyAnchors }).ok, false);
 }
 console.log('PASS replies: an answer on the case, in the booking messages or by a text on the booking blocks request_lapsed; other texts are shown to the AI; an unreadable source is unknown');
 
@@ -539,12 +562,17 @@ console.log('PASS case 2: a contact-sharing case is never closed; one recommenda
   assert.match(first.note, /^AI review: left open\./);
   assert.doesNotMatch(first.note, /due \$105/, 'a left-open note never misstates the pay');
   assert.ok(first.metadata.bookingState, 'the booking fingerprint is recorded');
-  // Every five minutes for a day: never again.
+  // Every five minutes for a day: never again, and no reply reads either.
+  const realFrom = db.from.bind(db);
+  let replyReads = 0;
+  db.from = (table) => { if (['messages', 'sms_conversations'].includes(table)) replyReads += 1; return realFrom(table); };
   for (let t = start + 5 * 60000; t < start + DAY; t += 5 * 60000) {
     clock.now = t;
     await reviewCasesForClosing(db, { client: {}, now: t, research, ...quiet });
   }
+  db.from = realFrom;
   assert.equal(research.calls.length, 1, 'the five-minute cron does not re-review an unchanged case');
+  assert.equal(replyReads, 0, 'an unchanged case costs no message or text reads');
   // The weekly check: the same outcome is one line, the full text kept.
   clock.now = start + 7 * DAY + HOUR;
   await reviewCasesForClosing(db, { client: {}, now: clock.now, research, ...quiet });
@@ -649,6 +677,205 @@ console.log("PASS write-back: the owner's pause and resume land on every open ca
 }
 console.log('PASS timeline: the server marks the latest AI check; the screen folds the earlier ones');
 
+// ── 13. Review fixes (2026-12-22): every finding locked ─────────────────────
+{
+  const now = Date.parse('2026-12-21T18:00:00Z');
+  const ask = (at, text, over = {}) => ({ case_id: 'c1', event_type: 'public_update', actor_type: 'owner', actor_name: 'Owner', note: null, public_message: text, metadata: {}, created_at: at, ...over });
+  const opened = (ref) => ({ bookings: new Map([[ref, {}]]), cases: new Map() });
+
+  // A holding reply is not an ask, and not an answer either: we owe the next step.
+  const holding = [...CASE1_EVENTS.slice(0, 2), ask('2026-10-26T20:36:54Z', 'We are arranging the return visit and will confirm the date here.')];
+  const held = caseCloseCandidate({ operationCase: CASE1, booking: BOOKING1, events: holding, now });
+  assert.ok(!held.reasons.includes('request_lapsed'), 'a promise from us is not an ask');
+  assert.ok(!held.reasons.includes('answered'), 'a promise from us is not an answer');
+  assert.ok(caseCloseCandidate({ operationCase: { ...CASE1, status: 'waiting_easer' }, booking: BOOKING1, events: holding, now }).reasons.includes('request_lapsed'), 'a case waiting on them makes it an ask');
+
+  // Texts are found by the phone, not by the conversation's (newest) booking,
+  // and a text filed under another booking is shown to the AI.
+  const customerCase = { ...CASE1, id: 'cc', case_ref: 'AAE-CS-CC', source: 'customer_report', created_by_type: 'customer', easer_id: null, customer_email: 'kim@example.test', customer_phone: '+15125550199' };
+  const bookingA = { ...BOOKING1, customer_phone: '+15125550199' };
+  const relinked = database(world({ messages: [], sms_conversations: [{ id: 'sms-kim', phone: '+15125550199', booking_id: 'bNEW', easer_id: null }], sms_messages: [
+    { conversation_id: 'sms-kim', direction: 'inbound', booking_id: 'bNEW', body: 'Here is the photo you asked for.', occurred_at: '2026-10-28T10:00:00Z' },
+  ] }));
+  const kim = await loadRepliesAfterAsk(relinked, customerCase, bookingA, Date.parse('2026-10-26T20:36:54Z'));
+  assert.deepEqual(kim.unlinkedTexts.map((t) => t.body), ['Here is the photo you asked for.'], 'found by phone, shown whatever booking it is filed under');
+  assert.ok(kim.checked.includes('texts'));
+  const kimProof = caseCloseCandidate({ operationCase: customerCase, booking: bookingA, events: CASE1_EVENTS.slice(0, 3), now });
+  assert.equal(verifyCaseClose({ review: { close: true, reason: 'request_lapsed', evidence: [], seen: opened(bookingA.ref) }, operationCase: customerCase, events: CASE1_EVENTS.slice(0, 3), provenReasons: kimProof.reasons, now, booking: bookingA, elsewhere: kim, anchors: kimProof.replyAnchors }).ok, false, 'never closed unless the AI was shown it');
+  const noConversation = await loadRepliesAfterAsk(database(world({ messages: [], sms_conversations: [] })), customerCase, bookingA, Date.parse('2026-10-26T20:36:54Z'));
+  assert.ok(noConversation.checked.includes('texts') && !noConversation.unavailable.length, 'a known phone with no conversation has no texts');
+  const noPhone = await loadRepliesAfterAsk(database(world({ messages: [] })), { ...customerCase, customer_phone: null }, { ...bookingA, customer_phone: null }, Date.parse('2026-10-26T20:36:54Z'));
+  assert.ok(noPhone.unavailable.some((u) => /^texts:/.test(u)), 'no phone on record: unknown, never none');
+
+  // Email and calls are named as unread; a new case from them since is a reply.
+  assert.deepEqual(kim.notRead, ['email replies', 'phone calls']);
+  const newCase = database(world({ messages: [], sms_conversations: [], operations_cases: [customerCase, { id: 'cn', case_ref: 'AAE-CS-NEW', customer_email: 'kim@example.test', created_by_type: 'customer', booking_id: null, created_at: '2026-11-02T00:00:00Z' }] }));
+  const viaCase = await loadRepliesAfterAsk(newCase, customerCase, bookingA, Date.parse('2026-10-26T20:36:54Z'));
+  assert.deepEqual(viaCase.replies.map((r) => r.where), ['a new case AAE-CS-NEW']);
+  const lapsedNote = closeNoteFor({ review: { reason: 'request_lapsed', note: 'Nothing came back.' }, proof: { lastAskAt: Date.parse('2026-10-26T20:36:54Z') }, booking: BOOKING1, elsewhere: noConversation });
+  assert.match(lapsedNote, /Email replies and phone calls are not checked by the AI\./);
+
+  // hold_released: only after a pause the resume lifted, only when we had
+  // answered the person, never past another hold, and the AI opens the booking.
+  const after = RESUMED_AT + 25 * HOUR;
+  const resumeOnly = ACTIVITY4.filter((r) => r.event_type === 'payout_resumed');
+  assert.ok(!caseCloseCandidate({ operationCase: CASE4, booking: BOOKING4, events: CASE4_EVENTS, now: after, payoutResumes: resumeOnly }).reasons.includes('hold_released'), 'no pause on record: nothing was decided about this case');
+  const unanswered = [{ ...CASE4_EVENTS[0] }];
+  assert.ok(!caseCloseCandidate({ operationCase: { ...CASE4, last_public_update_at: null }, booking: BOOKING4, events: unanswered, now: after, payoutResumes: ACTIVITY4 }).reasons.includes('hold_released'), 'a question nobody answered is not settled by a resume');
+  const stillHeld = ACTIVITY4.map((r) => (r.event_type === 'payout_resumed' ? { ...r, metadata: { ...r.metadata, otherHolds: ['Completion photos are missing.'] } } : r));
+  assert.ok(!caseCloseCandidate({ operationCase: CASE4, booking: BOOKING4, events: CASE4_EVENTS, now: after, payoutResumes: stillHeld }).reasons.includes('hold_released'), 'a resume that left a hold decides nothing');
+  const p4 = caseCloseCandidate({ operationCase: CASE4, booking: BOOKING4, events: CASE4_EVENTS, now: after, payoutResumes: ACTIVITY4 });
+  const clean = { replies: [], otherMessages: [], unlinkedTexts: [], checked: ['the booking messages', 'texts', 'new cases'], unavailable: [], notRead: [] };
+  assert.equal(verifyCaseClose({ review: { close: true, reason: 'hold_released', evidence: [], seen: { bookings: new Map(), cases: new Map() } }, operationCase: CASE4, events: CASE4_EVENTS, provenReasons: p4.reasons, now: after, booking: BOOKING4, elsewhere: clean, anchors: p4.replyAnchors }).ok, false, 'the AI must open the booking');
+  const stillBroken = { ...clean, otherMessages: [{ at: iso(RESUMED_AT + HOUR), from: 'customer', to: 'Easer', body: 'Still broken.' }] };
+  assert.equal(verifyCaseClose({ review: { close: true, reason: 'hold_released', evidence: [], seen: opened(BOOKING4.ref) }, operationCase: CASE4, events: CASE4_EVENTS, provenReasons: p4.reasons, now: after, booking: BOOKING4, elsewhere: stillBroken, anchors: p4.replyAnchors }).ok, false, 'a message after the resume the AI was not shown');
+  assert.equal(verifyCaseClose({ review: { close: true, reason: 'hold_released', evidence: [], seen: opened(BOOKING4.ref) }, operationCase: CASE4, events: CASE4_EVENTS, provenReasons: p4.reasons, now: after, booking: BOOKING4, elsewhere: { ...clean, replies: [{ where: 'the booking messages', at: iso(RESUMED_AT + HOUR) }] }, anchors: p4.replyAnchors }).ok, false, 'a message to us after the resume');
+
+  // The resume records what still holds the pay.
+  const PAUSED4 = { ...BOOKING4, payout_paused_at: '2026-12-17T19:46:54Z', payout_pause_reason: 'Customer says it wobbles.', payout_pause_category: 'work_problem', payout_mode_snapshot: 'manual' };
+  const holdsDb = database({ bookings: [PAUSED4], operations_cases: [{ id: 'k1', case_ref: 'AAE-CS-K1', status: 'open', booking_id: 'b4' }], operations_case_events: [], activity_logs: [], financial_event_audit: [] });
+  await setPayoutPause(holdsDb, { bookingId: 'b4', pause: false, outcome: 'not_easer_fault', note: '', otherHoldsFor: async () => ['Completion photos are missing.'] });
+  assert.deepEqual(holdsDb.tables.activity_logs.find((r) => r.event_type === 'payout_resumed')?.metadata?.otherHolds, ['Completion photos are missing.']);
+
+  // Money that is not settled: a failed transfer, an open return visit.
+  assert.match(bookingMoneyOpen({ ...BOOKING1, payout_status: 'failed', stripe_transfer_id: null }), /transfer of the Easer's pay failed/);
+  assert.match(bookingMoneyOpen({ ...BOOKING1, return_visit_required: true }), /return visit/);
+  assert.match(bookingMoneyOpen({ ...BOOKING1, status: 'cancelled', cancellation_easer_payout_status: 'failed', payment_status: 'cancellation_fee_captured' }), /failed/);
+
+  // The person we asked is read, whoever opened the case and whoever they wrote to.
+  const easerCaseWaitingCustomer = caseCloseCandidate({ operationCase: { ...CASE1, status: 'waiting_customer' }, booking: BOOKING1, events: CASE1_EVENTS.slice(0, 3), now });
+  assert.equal(easerCaseWaitingCustomer.askRecipient, 'customer');
+  assert.deepEqual(replyParties(CASE1, { askRecipient: 'customer', reasons: ['request_lapsed'] }).sort(), ['assembler', 'customer']);
+  const custMsgs = database(world({ messages: [
+    { booking_id: 'b1', sender: 'customer', recipient_type: 'owner', body: 'Yes, the door code is 1234.', created_at: '2026-10-28T10:00:00Z' },
+    { booking_id: 'b1', sender: 'customer', recipient_type: 'assembler', body: 'The second bookcase is still in the box.', created_at: '2026-10-29T10:00:00Z' },
+  ] }));
+  const custRead = await loadRepliesAfterAsk(custMsgs, CASE1, BOOKING1, Date.parse('2026-10-26T20:36:54Z'), { parties: ['assembler', 'customer'] });
+  assert.equal(custRead.replies.length, 1, "the customer's answer on an Easer's case counts");
+  assert.deepEqual(custRead.otherMessages.map((m) => `${m.from} to ${m.to}: ${m.body}`), ['customer to Easer: The second bookcase is still in the box.'], 'a message to the Easer is shown to the AI');
+
+  // The next step never carries a false pay word.
+  const nextDb = database(world({ operations_cases: [CASE1], operations_case_events: CASE1_EVENTS.slice(0, 3), messages: [] }), { now: Date.parse('2026-11-01T18:00:00Z') });
+  await reviewCasesForClosing(nextDb, { client: {}, now: Date.parse('2026-11-01T18:00:00Z'), research: mockResearch(() => ({ close: false, reason: 'none', note: 'Checked the booking.', nextStep: 'Pay Phil H. the $105.00 he is still owed.' })), ...quiet });
+  const nextNote = lastNote(nextDb, 'c1');
+  assert.doesNotMatch(nextNote.note, /still owed/, 'the next step is corrected too');
+  assert.match(nextNote.note, /Easer pay \(from the booking\): Paid/);
+  assert.equal(nextNote.metadata.nextStep, '');
+
+  // Pay words: every wording of "still owed", "sent" and "received".
+  const PAIDB = { ...BOOKING1, assembler_name: 'Phil Hawkins' };
+  for (const sentence of ['Phil Hawkins completed the job on Oct 3. He is still owed $105.00.', 'Hawkins is still owed $105.00.', 'Mr. Hawkins is still owed $105.00.', "The Easer's payout of $105.00 is pending.", 'Phil Hawkins has an outstanding payout of $105.00.', 'Phil needs to be paid $105.00.', 'Phil has yet to receive his $105.', 'Phil is still waiting for his $105.00.']) {
+    assert.equal(correctPayClaims(sentence, PAIDB).removed, 1, `paid: ${sentence}`);
+  }
+  const QUEUED = { ...BOOKING4, assembler_name: 'Phil Hawkins' };
+  for (const sentence of ["Phil's $105.00 was sent on Dec 12.", 'The Easer payout was released on Dec 12.', 'Phil received $105.00 on Dec 12.', 'The $105.00 payout went out to Phil on Dec 12.']) {
+    assert.equal(correctPayClaims(sentence, QUEUED).removed, 1, `owed: ${sentence}`);
+    assert.equal(correctPayClaims(sentence, { ...QUEUED, payout_paused_at: '2026-12-20T00:00:00Z' }).removed, 1, `on hold: ${sentence}`);
+  }
+  assert.equal(correctPayClaims('Phil was sent the photo request on Dec 1.', QUEUED).removed, 0, 'a request sent is not pay sent');
+  // Not over-dropped: the customer's side, a line break, a title.
+  assert.equal(correctPayClaims('The customer paid in full and the Easer payout is queued.', QUEUED).removed, 0);
+  assert.equal(correctPayClaims('The booking is paid and the payout is waiting for funds.', QUEUED).removed, 0);
+  assert.match(correctPayClaims('Customer charged $250.00 on Dec 1\nPhil Hawkins is due $105.00', PAIDB).text, /^Customer charged \$250\.00 on Dec 1/);
+  assert.equal(correctPayClaims("The deposit to Phil's U.S. Bank account is still due.", PAIDB).removed, 1);
+  assert.deepEqual(sentencesOf('Mr. Hawkins went. Dr. Lee too.'), ['Mr. Hawkins went.', ' Dr. Lee too.']);
+  // Nothing owed: "due" is false.
+  assert.equal(correctPayClaims('Phil Hawkins is due $105.00.', { ...PAIDB, payout_status: null, paid_out_at: null, stripe_transfer_id: null, assembler_due: 0 }).removed, 1);
+  // A job not done: nothing is owed or queued yet.
+  const BOOST = { status: 'confirmed', payment_status: 'authorized', assembler_id: 'e', assembler_name: 'Phil H.', easer_bonus_cents: 2500 };
+  assert.equal(easerPayState(BOOST).state, 'not_yet');
+  assert.doesNotMatch(easerPayState(BOOST).words, /payout queue|Owed/);
+  assert.equal(easerPayState({ ...BOOST, assembler_due: 10500 }).state, 'not_yet');
+  // The cancel paths' payment states, in words, never a raw code.
+  assert.equal(customerPaymentState({ status: 'cancelled', payment_status: 'authorization_released' }).state, 'not_charged');
+  assert.equal(customerPaymentState({ status: 'cancelled', payment_status: 'not_required' }).state, 'not_charged');
+  assert.equal(bookingMoneyOpen({ status: 'cancelled', payment_status: 'authorization_released' }), null);
+  assert.match(bookingMoneyOpen({ status: 'cancelled', payment_status: 'refund_pending' }), /refund/);
+  assert.doesNotMatch(customerPaymentState({ status: 'completed', payment_status: 'weird_code' }).words, /weird_code/);
+
+  // hold_released states the pay once.
+  const once = closeNoteFor({ review: { reason: 'hold_released', note: 'The owner resumed it. Luis M. was paid on Dec 19.' }, proof: { resume: { at: RESUMED_AT, description: 'Easer payout resumed.' } }, booking: BOOKING4 });
+  assert.equal(once.split(easerPayState(BOOKING4).words).length - 1, 1, 'the pay is stated once');
+  assert.doesNotMatch(once, /was paid on Dec 19/);
+
+  // The advice draft: a false pay sentence is named for the owner, not edited.
+  const draftModel = scriptedModel('submit_case_advice', { what_happened: 'x', already_done: 'Nothing yet', decision_needed: 'Decide the hold.', recipient: 'easer', draft: 'Your payout for this job has been sent. Thank you for your patience.', evidence: [] });
+  const advice = await adviseCase({ client: draftModel, sb: database(world()), operationCase: { ...CASE4, case_type: 'damage' }, booking: PAUSED4, events: CASE4_EVENTS, payoutResumes: [] });
+  assert.equal(advice.draft, 'Your payout for this job has been sent. Thank you for your patience.');
+  assert.ok(advice.draftProblems.some((p) => /states the Easer's pay wrongly/.test(p)));
+
+  // A pause before the job is done never says "$0.00 is held".
+  const early = database({ bookings: [{ ...BOOKING4, status: 'confirmed', payment_status: 'authorized', assembler_due: null, easer_bonus_cents: 0, payout_status: null, payout_mode_snapshot: 'manual' }], operations_cases: [{ id: 'k1', case_ref: 'AAE-CS-K1', status: 'open', booking_id: 'b4' }], operations_case_events: [], activity_logs: [], financial_event_audit: [] });
+  const earlyPause = await setPayoutPause(early, { bookingId: 'b4', pause: true, category: 'work_problem', reason: 'Customer says the cable machine wobbles.' });
+  assert.equal(earlyPause.ok, true, earlyPause.error);
+  assert.doesNotMatch(early.tables.operations_case_events[0].note, /\$0\.00/);
+  assert.match(early.tables.operations_case_events[0].note, /^Payout paused: Luis M\.'s pay is held\./);
+
+  // The Payouts note answers nobody: a customer's question stays waiting.
+  const question = { case_id: 'c4', event_type: 'public_update', actor_type: 'easer', actor_name: 'Luis M.', note: null, public_message: 'Can someone call me about the setup?', metadata: {}, created_at: iso(RESUMED_AT - 30 * HOUR) };
+  const payouts = { case_id: 'c4', event_type: 'internal_note', actor_type: 'system', actor_name: PAYOUTS_ACTOR, note: 'Payout resumed: $352.37 to Luis M.', metadata: { action: 'payout_resumed' }, created_at: iso(RESUMED_AT) };
+  const waiting = caseCloseCandidate({ operationCase: CASE4, booking: BOOKING4, events: [...CASE4_EVENTS.slice(0, 2), question, payouts], now: after, payoutResumes: ACTIVITY4 });
+  assert.ok(waiting.blockers.includes('The customer or Easer wrote last and is waiting for an answer.'));
+
+  // An early hard-stop word outside the event window still blocks.
+  const early200 = caseCloseCandidate({ operationCase: CASE1, booking: BOOKING1, events: CASE1_EVENTS, now, personEvents: [{ actor_type: 'easer', event_type: 'public_update', public_message: 'The bracket scratched the floor.', created_at: '2026-10-26T21:00:00Z' }] });
+  assert.ok(early200.blockers.some((b) => /mentions/.test(b)));
+  const runnerSource = read('api/_ai-assist-runner.js');
+  assert.match(runnerSource, /\.neq\('event_type', 'notification_attempted'\)/);
+  assert.match(runnerSource, /\.in\('actor_type', \['customer', 'easer'\]\)\.limit\(1000\)/);
+
+  // The owner's reopen is final: the AI never closes that case again.
+  const reopen = { case_id: 'c1', event_type: 'status_changed', actor_type: 'owner', actor_name: 'Owner', from_status: 'closed', to_status: 'in_progress', note: 'Phil did send the cost by email.', metadata: {}, created_at: '2026-12-01T00:00:00Z' };
+  assert.ok(caseCloseCandidate({ operationCase: CASE1, booking: BOOKING1, events: [...CASE1_EVENTS, reopen], now }).blockers.includes('You reopened this case.'));
+  const reopenDb = database(world({ operations_cases: [CASE1], operations_case_events: [...CASE1_EVENTS, reopen] }), { now });
+  const reopenResearch = mockResearch(() => ({ close: true, reason: 'request_lapsed', note: 'x' }));
+  await reviewCasesForClosing(reopenDb, { client: {}, now, research: reopenResearch, ...quiet });
+  assert.equal(transitions(reopenDb).length, 0);
+  assert.equal(reopenResearch.calls.length, 0);
+
+  // A review that keeps failing rests a day, stops after three, and never
+  // takes every slot from the cases behind it.
+  const damage = (id, at) => ({ ...CASE4, id, case_ref: `AAE-CS-${id}`, case_type: 'damage', created_at: at });
+  const failCases = [damage('d1', '2026-12-15T00:00:00Z'), damage('d2', '2026-12-15T01:00:00Z'), damage('d3', '2026-12-15T02:00:00Z'), damage('d4', '2026-12-15T03:00:00Z')];
+  const failClock = { now };
+  const failDb = database(world({ operations_cases: failCases, operations_case_events: [] }), failClock);
+  const advisedRefs = [];
+  const flaky = async ({ operationCase }) => {
+    if (['d1', 'd2', 'd3'].includes(operationCase.id)) throw Object.assign(new Error('The AI gave no decision.'), { code: 'AI_NO_DECISION' });
+    advisedRefs.push(operationCase.id);
+    return { whatHappened: 'x', alreadyDone: 'y', decisionNeeded: 'Decide.', recipient: null, draft: '', draftProblems: [], evidence: [], seen: { bookings: new Map(), cases: new Map() }, model: 'm', scenario: 'owner_only' };
+  };
+  const r1 = await reviewCasesForClosing(failDb, { client: {}, now, advise: flaky, ...quiet });
+  assert.equal(r1.failed, 3);
+  assert.ok(failDb.tables.operations_case_events.filter((e) => e.metadata?.reviewFailed).length === 3, 'each failure is recorded on its case');
+  failClock.now = now + 5 * 60000;
+  await reviewCasesForClosing(failDb, { client: {}, now: failClock.now, advise: flaky, ...quiet });
+  assert.deepEqual(advisedRefs, ['d4'], 'the next run reaches the case behind them');
+  for (let n = 1; n <= 4; n += 1) {
+    failClock.now = now + n * (DAY + HOUR);
+    await reviewCasesForClosing(failDb, { client: {}, now: failClock.now, advise: flaky, ...quiet });
+  }
+  assert.equal(failDb.tables.operations_case_events.filter((e) => e.case_id === 'd1' && e.metadata?.reviewFailed).length, 3, 'three failures, then it waits for new activity');
+
+  // Advice with a reworded draft that says the same thing is one line.
+  const adviseDb = database(world({ operations_cases: [damage('d9', '2026-12-15T00:00:00Z')], operations_case_events: [] }), { now });
+  const drafts = ['We are looking into the damage you reported and will reply here.', 'We are looking into the damage you reported, and we will reply here soon.'];
+  let k = 0;
+  const reworded = async () => ({ whatHappened: 'x', alreadyDone: 'y', decisionNeeded: 'Decide whether to pay for the repair.', recipient: 'customer', draft: drafts[Math.min(k++, 1)], draftProblems: [], evidence: [], seen: { bookings: new Map(), cases: new Map() }, model: 'm', scenario: 'owner_only' });
+  await reviewCasesForClosing(adviseDb, { client: {}, now, advise: reworded, ...quiet });
+  adviseDb.tables.operations_case_events.push({ case_id: 'd9', event_type: 'internal_note', actor_type: 'owner', actor_name: 'Owner', note: 'Asked for photos.', metadata: {}, created_at: iso(now + HOUR) });
+  const second = await reviewCasesForClosing(adviseDb, { client: {}, now: now + 2 * HOUR, advise: reworded, ...quiet });
+  assert.equal(second.unchanged, 1, 'a reworded draft is the same recommendation');
+
+  // The owner's case detail reads the newest events, oldest first, and says when it cut older ones.
+  assert.deepEqual(newestEventsOldestFirst([{ created_at: '2026-12-03' }, { created_at: '2026-12-01' }]).map((e) => e.created_at), ['2026-12-01', '2026-12-03']);
+  const casesApi = read('api/owner/cases.js');
+  assert.match(casesApi, /\.order\('created_at', \{ ascending: false \}\)\s*\n\s*\.limit\(CASE_DETAIL_EVENT_LIMIT\)/);
+  assert.match(casesApi, /eventsTruncated: \(eventsResult\.data \|\| \[\]\)\.length >= CASE_DETAIL_EVENT_LIMIT/);
+  assert.match(read('owner/assets/cases.js'), /Older events are not shown\./);
+}
+console.log('PASS review fixes: every reason that rests on silence reads the booking messages, texts and new cases; asks, holds, pay words, failures and reopens are locked');
+
 // ── 12. Wiring ───────────────────────────────────────────────────────────────
 {
   const runner = read('api/_ai-assist-runner.js');
@@ -662,4 +889,4 @@ console.log('PASS timeline: the server marks the latest AI check; the screen fol
 }
 console.log('PASS wiring: advice sends nothing; the newest case events are read; the test runs with the launch gate');
 
-console.log('\nAI case playbook: 12 checks passed.');
+console.log('\nAI case playbook: 13 checks passed.');

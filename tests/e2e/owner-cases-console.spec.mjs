@@ -144,10 +144,19 @@ test('the timeline shows the latest AI check in full and folds the earlier ones'
   await expect(latest.locator('.cases-event-title')).toHaveText('AI check');
   await expect(latest).toContainText('same as the check on 2026-11-03');
   await expect(latest.locator('.cases-ai-full')).toHaveText('AI review: left open. The full review the one-line check repeated.');
-  // Everyone else's events stay in the timeline.
-  await expect(timeline).toContainText('Payout resumed: $96.00 to Phil H.');
-  await expect(timeline).toContainText('Send us a photo of the finished wall, please.');
+  // Everyone else's events stay in the timeline, visible while the fold is
+  // closed (toContainText would also pass on text hidden inside the fold).
+  await expect(timeline.getByText('Payout resumed: $96.00 to Phil H.', { exact: false })).toBeVisible();
+  await expect(timeline.getByText('Send us a photo of the finished wall, please.', { exact: false })).toBeVisible();
+  await expect(folded).not.toContainText('Payout resumed');
+  await expect(folded).not.toContainText('Send us a photo');
   await folded.locator('summary').click();
   await expect(timeline.getByText('First look.', { exact: false })).toBeVisible();
   await expect(folded.locator('.cases-ai-check')).toHaveCount(2);
+  // Opened, the timeline reads in date order: the Nov 2 and 3 checks come
+  // before the Nov 4 payout note, and the Nov 5 check after it.
+  const text = await timeline.innerText();
+  const order = ['First look.', 'Second look.', 'Payout resumed: $96.00', 'same as the check on 2026-11-03'].map((t) => text.indexOf(t));
+  expect(order.every((n) => n >= 0)).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
 });

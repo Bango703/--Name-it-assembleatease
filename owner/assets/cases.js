@@ -111,7 +111,7 @@
     try {
       var data = await request('/api/owner/cases?caseId=' + encodeURIComponent(caseId));
       if (state.selectedId !== caseId) return;
-      renderDetail(data.case, data.events || []);
+      renderDetail(data.case, data.events || [], data.eventsTruncated === true);
     } catch (error) {
       if (state.selectedId !== caseId) return;
       detail.innerHTML = '<div class="cases-error">' + esc(error.message || 'Could not load this case.') + '</div>';
@@ -272,7 +272,7 @@
     }).join('') + testNote;
   }
 
-  function renderDetail(item, events) {
+  function renderDetail(item, events, eventsTruncated) {
     var detail = document.getElementById('cases-detail');
     if (!detail) return;
     var customer = item.customer || {};
@@ -400,6 +400,7 @@
       '<div data-case-pane="timeline" class="cases-pane" hidden>' +
       '<div class="cases-detail-section">' +
         '<div class="cases-section-label">Timeline</div>' +
+        (eventsTruncated ? '<div class="cases-form-status cases-timeline-truncated">Only the newest ' + events.length + ' events are shown. Older events are not shown.</div>' : '') +
         '<div class="cases-timeline">' + renderEvents(events) + '</div>' +
       '</div>' +
       '</div>';
@@ -485,21 +486,27 @@
   }
 
   // The server marks the AI's checks (aiCheck): the latest is shown in full,
-  // the earlier ones fold behind one line just above it.
+  // and each run of earlier ones folds behind one line where it happened, so
+  // the timeline stays in date order when it is opened.
   function renderEvents(events) {
     if (!events.length) return '<div class="cases-empty" style="min-height:100px">No timeline events recorded.</div>';
-    var earlier = events.filter(function(event) { return event.aiCheck === 'earlier'; });
-    return events.map(function(event) {
-      if (event.aiCheck === 'earlier') return '';
-      var html = renderEvent(event);
-      if (event.aiCheck === 'latest' && earlier.length) {
-        html = '<details class="cases-ai-earlier">' +
-          '<summary>' + earlier.length + ' earlier AI check' + (earlier.length === 1 ? '' : 's') + '</summary>' +
-          '<div class="cases-ai-earlier-list">' + earlier.map(renderEvent).join('') + '</div>' +
-        '</details>' + html;
-      }
-      return html;
-    }).join('');
+    var html = '';
+    var earlier = [];
+    function fold() {
+      if (!earlier.length) return;
+      html += '<details class="cases-ai-earlier">' +
+        '<summary>' + earlier.length + ' earlier AI check' + (earlier.length === 1 ? '' : 's') + '</summary>' +
+        '<div class="cases-ai-earlier-list">' + earlier.map(renderEvent).join('') + '</div>' +
+      '</details>';
+      earlier = [];
+    }
+    events.forEach(function(event) {
+      if (event.aiCheck === 'earlier') { earlier.push(event); return; }
+      fold();
+      html += renderEvent(event);
+    });
+    fold();
+    return html;
   }
 
   function renderEvent(event) {

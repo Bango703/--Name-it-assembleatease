@@ -22,7 +22,7 @@
 //
 // Nothing here closes, sends or moves money. What may close is decided in
 // api/_ai-assist.js and api/_ai-agent.js; what may send is routineDecision.
-import { easerPayoutDueCents } from './_source-of-truth.js';
+import { easerPayoutDueCents, ACTIVE_BOOKING_STATUSES } from './_source-of-truth.js';
 import { isPayoutPaused, payoutPauseCategory, easerPauseMessage, PAYOUT_PAUSE_CATEGORIES, PAYOUTS_ACTOR } from './_payout-pause.js';
 import { REVIEW_ASK_RULES } from './_review-asks.js';
 
@@ -71,7 +71,7 @@ function payoutStatusOf(booking) {
 /**
  * What the customer was charged, in plain words for the owner and the AI.
  * Returns { state, words }: state is charged, refunded, part_refunded, held,
- * not_charged or unknown.
+ * refund_pending, not_charged or unknown.
  */
 export function customerPaymentState(booking) {
   if (!booking) return { state: 'unknown', words: 'No booking is linked.' };
@@ -85,17 +85,22 @@ export function customerPaymentState(booking) {
   if (status === 'offline_recorded') return { state: booking.payment_collected === true ? 'charged' : 'unknown', words: booking.payment_collected === true ? `Customer paid offline${charged}; the owner recorded it.` : 'An offline payment is expected and not recorded as collected.' };
   if (status === 'authorized') return { state: 'held', words: 'A hold is on the customer\'s card; nothing is charged yet.' };
   if (status === 'deposit_paid') return { state: 'held', words: 'The customer paid a deposit; the rest is not charged yet.' };
-  if (['card_saved', 'pending', 'failed', 'cancelled', 'canceled', 'released', 'voided', 'quote_pending_approval', 'quote_authorization_pending', ''].includes(status)) {
+  if (status === 'refund_pending') return { state: 'refund_pending', words: 'A refund to the customer is being processed.' };
+  // The cancel paths write authorization_released (the hold was let go) and
+  // not_required (a saved card never charged): money that is settled.
+  if (status === 'authorization_released') return { state: 'not_charged', words: 'The hold on the card was released; the customer was not charged.' };
+  if (['card_saved', 'not_required', 'pending', 'failed', 'cancelled', 'canceled', 'released', 'voided', 'quote_pending_approval', 'quote_authorization_pending', ''].includes(status)) {
     return { state: 'not_charged', words: 'The customer has not been charged.' };
   }
-  return { state: 'unknown', words: `The customer payment reads "${status}"; check the booking.` };
+  // Never a raw status code in a note: the AI and the owner read these words.
+  return { state: 'unknown', words: 'The customer payment state is not recognised; check the booking.' };
 }
 
 /**
  * The Easer's pay on this booking, in plain words, from payout_status,
  * stripe_transfer_id, paid_out_at, payout_paused_at and the holds. Returns
- * { state, words, cents }: state is paid, owed, on_hold, failed, none or
- * unknown. A paid or transferred payout is paid; pending is owed and waiting;
+ * { state, words, cents }: state is paid, owed, on_hold, failed, not_yet, none
+ * or unknown. not_yet: the job is not done, so nothing is owed or queued. A paid or transferred payout is paid; pending is owed and waiting;
  * a paused payout is on hold. "Due" is never said of pay that is paid.
  */
 export function easerPayState(booking) {
@@ -116,6 +121,11 @@ export function easerPayState(booking) {
   if (disputeHolds(booking)) return { state: 'on_hold', cents, words: `On hold: the customer disputed the card payment, so the Easer's ${amount} waits until the dispute closes.` };
   if (booking.damage_review_status === 'review_required') return { state: 'on_hold', cents, words: `On hold: a damage review is open, so the Easer's ${amount} waits for the owner.` };
   if (booking.payout_review_status === 'review_required') return { state: 'on_hold', cents, words: `On hold: a refund changed the booking, so the Easer's ${amount} waits for the owner's payout review.` };
+  // Pay is owed only once the job is done: a job boost or the assign-time
+  // amount on a confirmed job is not in any payout queue.
+  if (ACTIVE_BOOKING_STATUSES.includes(String(booking.status || '')) || ['pending', 'pending_payment'].includes(String(booking.status || ''))) {
+    return { state: 'not_yet', cents, words: `Nothing is owed yet: the Easer's pay${cents > 0 ? ` (${amount})` : ''} is due once the job is completed.` };
+  }
   if (cents <= 0) return { state: 'none', cents: 0, words: 'No Easer pay is owed on this booking.' };
   if (booking.connect_transfer_waiting_since) {
     return { state: 'owed', cents, words: `Owed, not paid yet: the Easer's ${amount} is in the payout queue, waiting for funds since ${day(booking.connect_transfer_waiting_since)}. Live Ops tracks it.` };
@@ -138,9 +148,12 @@ export function bookingMoneyOpen(booking) {
   if (!booking) return 'No booking is linked.';
   const payment = customerPaymentState(booking);
   if (payment.state === 'held') return 'A hold is still on the customer\'s card.';
-  if (payment.state === 'unknown') return `The customer payment is not settled (${payment.words})`;
+  if (payment.state === 'refund_pending') return 'A refund to the customer is still being processed.';
+  if (payment.state === 'unknown') return `The customer payment is not settled. ${payment.words}`;
   if (payment.state === 'not_charged' && !['cancelled', 'declined'].includes(booking.status)) return 'The customer has not been charged for the work.';
   if (isPayoutPaused(booking)) return 'The Easer\'s pay is on hold.';
+  if (payoutStatusOf(booking) === 'failed') return 'The last transfer of the Easer\'s pay failed.';
+  if (booking.status === 'completed' && booking.return_visit_required === true) return 'A return visit is still open.';
   if (disputeHolds(booking)) return 'A card dispute is open.';
   if (booking.damage_review_status === 'review_required') return 'A damage review is open.';
   if (booking.payout_review_status === 'review_required') return 'A payout review is open.';
@@ -150,57 +163,100 @@ export function bookingMoneyOpen(booking) {
 }
 
 // Sentences that claim the Easer was paid, or that pay is still owed or held.
+// "Sent", "released", "went out" and "received" claim payment only beside a
+// money word, so "Phil was sent the photo request" is never read as pay.
 const CLAIMS_PAID = /\b(?:was|were|has been|have been|got|been|is|already)\s+(?:fully\s+)?(?:paid|transferred)\b|\bpaid\s+(?:out|in full)\b|\breceived\s+(?:his|her|their|the)\s+(?:pay|payout|money)\b/i;
-const CLAIMS_OWED = /\b(?:is|are|remains?|still)\s+(?:still\s+)?(?:due|owed)\b|\b(?:due|owed)\s+\$\d|\bnot\s+(?:yet\s+)?(?:been\s+)?paid\b|\bunpaid\b|\bawaiting\s+(?:his|her|their)\s+(?:pay|payout)\b/i;
+const CLAIMS_MOVED = /\b(?:was|were|has been|have been|got|been|is|already)\s+(?:sent|released|deposited)\b|\bwent\s+out\b|\breceived\b/i;
+const MONEY_WORD = /\$\s?\d|\b(?:pay|payout|payment|earnings?|money|funds|transfer\w*)\b/i;
+const CLAIMS_OWED = /\b(?:is|are|remains?|still)\s+(?:still\s+)?(?:due|owed)\b|\b(?:due|owed)\s+\$\d|\bnot\s+(?:yet\s+)?(?:been\s+)?paid\b|\bunpaid\b|\bawaiting\s+(?:his|her|their)\s+(?:pay|payout)\b|\bpending\b|\boutstanding\b|\b(?:needs?|yet)\s+to\s+(?:be\s+paid|receive)\b|\bwaiting\s+for\s+(?:his|her|their)\b/i;
 const CLAIMS_HELD = /\b(?:is|are|remains?|stays?|still)\s+(?:still\s+)?(?:on hold|paused|held)\b|\bhas been (?:on hold|paused|held) since\b|\bheld since\b/i;
+// A clause about the customer's side of the money: never read as the Easer's pay.
+const CUSTOMER_SIDE = /\b(?:customer|client|booking|card|charged|refund\w*)\b/i;
+const EASER_WORD = /\b(?:easer|pro|payout|earnings?|pay)\b/i;
+const PRONOUN = /\b(?:he|she|they|him|his|her|their|them)\b/i;
+const ABBREVIATION = /(?:^|[\s(])(?:[A-Z]|Dr|Mr|Mrs|Ms|St|Jr|Sr|U\.S)$/;
 
 /**
  * A note split into sentences, each with its own end mark and leading space,
- * so joining them gives the text back. An initial ("Phil H.") or an amount
- * ("$105.00") does not end a sentence.
+ * so joining them gives the text back. A line break ends a sentence. An
+ * initial ("Phil H."), a title ("Mr.", "Dr.", "U.S.") or an amount ("$105.00")
+ * does not.
  */
 export function sentencesOf(text) {
-  const source = String(text || '');
   const out = [];
-  const end = /[.!?]+(?=\s+["'(]?[A-Z0-9$]|\s*$)/g;
-  let start = 0;
-  let m;
-  while ((m = end.exec(source))) {
-    if (m[0] === '.' && /(?:^|[\s(])[A-Z]$/.test(source.slice(start, m.index))) continue;
-    const stop = m.index + m[0].length;
-    out.push(source.slice(start, stop));
-    start = stop;
+  const parts = String(text || '').split(/(\n+)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i];
+    const brk = parts[i + 1] || '';
+    const pieces = [];
+    const end = /[.!?]+(?=\s+["'(]?[A-Z0-9$]|\s*$)/g;
+    let start = 0;
+    let m;
+    while ((m = end.exec(line))) {
+      if (m[0] === '.' && ABBREVIATION.test(line.slice(start, m.index))) continue;
+      const stop = m.index + m[0].length;
+      pieces.push(line.slice(start, stop));
+      start = stop;
+    }
+    if (start < line.length) pieces.push(line.slice(start));
+    if (!pieces.length && brk && out.length) { out[out.length - 1] += brk; continue; }
+    if (pieces.length) pieces[pieces.length - 1] += brk;
+    out.push(...pieces);
   }
-  if (start < source.length) out.push(source.slice(start));
   return out.filter((s) => s.trim());
 }
 
 /**
  * Drop each sentence of an AI note that contradicts the booking's Easer pay
  * (2026-12-21: "Phil Hawkins is due $105.00" on a payout paid in October; "the
- * payout of $352.37 has been on hold" after the owner resumed it). Returns
- * { text, removed }. When something was removed, the true line is added.
+ * payout of $352.37 has been on hold" after the owner resumed it). Each clause
+ * is read on its own, so "the customer paid in full and the payout is queued"
+ * keeps its true half. Returns { text, removed }. When something was removed,
+ * the true line is added, unless appendTruth is false (a note that already
+ * states the pay).
  */
-export function correctPayClaims(text, booking) {
+export function correctPayClaims(text, booking, { appendTruth = true } = {}) {
   const original = String(text || '').trim();
   if (!original || !booking) return { text: original, removed: 0 };
   const pay = easerPayState(booking);
-  const first = String(booking.assembler_name || '').trim().split(/\s+/)[0].replace(/[^\p{L}'-]/gu, '');
-  const namesEaser = first.length >= 2 ? new RegExp(`(?:^|[^\\p{L}])${first}(?:$|[^\\p{L}])`, 'iu') : null;
-  const wrong = (sentence) => {
-    if (!/\b(?:pay|paid|payout|due|owed|hold|held|paused|transfer\w*|earn\w*)\b/i.test(sentence)) return false;
-    // Only a sentence about the Easer's pay: never the customer's payment.
-    if (!/\b(?:easer|pro|payout|earnings?|pay)\b/i.test(sentence) && !(namesEaser && namesEaser.test(sentence))) return false;
-    if (pay.state === 'paid') return CLAIMS_OWED.test(sentence) || CLAIMS_HELD.test(sentence);
-    if (pay.state === 'owed') return CLAIMS_PAID.test(sentence) || CLAIMS_HELD.test(sentence);
-    if (pay.state === 'on_hold' || pay.state === 'failed') return CLAIMS_PAID.test(sentence);
+  // Every part of the Easer's name: "Hawkins" and "Mr. Hawkins" name him too.
+  const tokens = String(booking.assembler_name || '').trim().split(/\s+/)
+    .map((t) => t.replace(/[^\p{L}'-]/gu, '')).filter((t) => t.length >= 2);
+  const namesEaser = tokens.length ? new RegExp(`(?:^|[^\\p{L}])(?:${tokens.join('|')})(?:$|[^\\p{L}])`, 'iu') : null;
+  const aboutEaser = (clause) => {
+    if (CUSTOMER_SIDE.test(clause) && !EASER_WORD.test(clause) && !(namesEaser && namesEaser.test(clause))) return false;
+    return EASER_WORD.test(clause) || Boolean(namesEaser && namesEaser.test(clause))
+      || (PRONOUN.test(clause) && MONEY_WORD.test(clause)) || /\$\s?\d/.test(clause);
+  };
+  const paid = (clause) => CLAIMS_PAID.test(clause) || (CLAIMS_MOVED.test(clause) && MONEY_WORD.test(clause));
+  const wrongClause = (clause) => {
+    if (!aboutEaser(clause)) return false;
+    if (pay.state === 'paid') return CLAIMS_OWED.test(clause) || CLAIMS_HELD.test(clause);
+    if (pay.state === 'owed') return paid(clause) || CLAIMS_HELD.test(clause);
+    if (pay.state === 'on_hold' || pay.state === 'failed') return paid(clause);
+    if (pay.state === 'not_yet') return paid(clause) || CLAIMS_HELD.test(clause);
+    if (pay.state === 'none') return CLAIMS_OWED.test(clause) || CLAIMS_HELD.test(clause);
     return false;
+  };
+  // A sentence is wrong when any clause of it is. A clause that names nobody
+  // ("and paid in full") reads with the sentence's subject before it.
+  const wrong = (sentence) => {
+    const clauses = sentence.split(/,|;|\s+(?:and|but|while|so)\s+/i).map((c) => c.trim()).filter(Boolean);
+    let subject = '';
+    return clauses.some((clause) => {
+      const named = CUSTOMER_SIDE.test(clause) || EASER_WORD.test(clause) || Boolean(namesEaser && namesEaser.test(clause)) || PRONOUN.test(clause);
+      const read = named ? clause : `${subject} ${clause}`;
+      if (named) subject = clause;
+      return wrongClause(read);
+    });
   };
   const sentences = sentencesOf(original);
   const kept = sentences.filter((s) => !wrong(s));
   const removed = sentences.length - kept.length;
   if (!removed) return { text: original, removed: 0 };
-  return { text: `${kept.join('').trim()} Easer pay (from the booking): ${pay.words}`.trim(), removed };
+  const rest = kept.join('').trim();
+  if (!appendTruth) return { text: rest, removed };
+  return { text: `${rest} Easer pay (from the booking): ${pay.words}`.trim(), removed };
 }
 
 // ── The playbook ─────────────────────────────────────────────────────────────
@@ -220,8 +276,8 @@ export const CASE_PLAYBOOK = Object.freeze([
   Object.freeze({
     key: 'we_asked_no_reply',
     name: 'We asked someone for something (a cost, photos, details, a receipt) and they went quiet',
-    recognize: 'Our last message on the case asks the customer or the Easer for something, and they have not answered: not on the case, not in the booking messages, not by text.',
-    done: `The booking is finished; its money is settled (the customer was charged, refunded or never charged; the Easer's pay is not on hold; no card dispute, damage review or payout review is open); our ask is the last word on the case; and ${T.requestLapsedDays} days have passed (request_lapsed). The ask has lapsed: nothing is owed on it. If they come back later, the owner reopens the case.`,
+    recognize: 'Our last message on the case asks the customer or the Easer for something (or the case is waiting on them), and they have not answered: not on the case, not in the booking messages, not by text, not with a new case. A message that promises a next step from us ("we will confirm the date here") is not an ask: we owe them.',
+    done: `The booking is finished; its money is settled (the customer was charged, refunded or never charged; the Easer's pay is not on hold and its last transfer did not fail; no return visit, card dispute, damage review or payout review is open); our ask is the last word on the case; and ${T.requestLapsedDays} days have passed (request_lapsed). The ask has lapsed: nothing is owed on it. Email replies and phone calls cannot be read here, so never say none came that way. If they come back later, the owner reopens the case, and the AI never closes it again.`,
     weDo: 'Before closing, open the booking (get_booking) and read its messages, and read their texts (get_texts) when a phone is known. If they answered anywhere, keep it open and say where. Otherwise close it with a note naming what we asked, when, and that nothing came back.',
     weSay: 'Nothing. Closing sends no message.',
     owner: 'A cost, receipt or reimbursement the person did send; anything on a booking whose money is not settled.',
@@ -230,7 +286,7 @@ export const CASE_PLAYBOOK = Object.freeze([
     key: 'complaint_pay_hold',
     name: 'A customer complains about the work and the Easer\'s pay is on hold',
     recognize: 'The booking\'s Easer pay is on hold (the owner paused it), or its timeline shows payout_paused or payout_resumed.',
-    done: `The owner resumed the pay (payout_resumed in the booking timeline, after the case opened); the booking is completed and the customer was charged; no hold, dispute, damage review or payout review remains; ${T.holdReleasedHours} hours have passed; and nobody wrote on the case since (hold_released). The owner decided it. The Easer's pay then goes through the payout queue, and Live Ops shows when it is sent.`,
+    done: `The owner lifted a pause on the pay (payout_paused, then payout_resumed in the booking timeline, the resume after the case opened) and the resume left no other hold; the booking is completed and the customer was charged; no hold, dispute, damage review or payout review remains; we had answered the person and promised nothing more; ${T.holdReleasedHours} hours have passed; and nobody wrote on the case, in the booking messages or by text since (hold_released). The owner decided it. The Easer's pay then goes through the payout queue, and Live Ops shows when it is sent. A case on the same booking about something else is not settled by the resume.`,
     weDo: 'While the pay is on hold, keep the case open: the owner decides. After the resume, close it with a note that says how the owner resolved it and where the Easer\'s pay stands now. Say the Easer was paid only when the booking shows the pay paid or transferred.',
     weSay: `To the Easer while it is on hold: "${easerPauseMessage(PAYOUT_PAUSE_CATEGORIES[0].key)}" To the customer: we are looking into it and will reply here. Never promise a refund, a redo, a credit or a date for the Easer's pay.`,
     owner: 'Pausing, resuming, refunding, a redo, damage: always.',

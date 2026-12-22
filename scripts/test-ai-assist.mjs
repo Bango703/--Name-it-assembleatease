@@ -398,7 +398,8 @@ console.log('PASS setup: migration statuses match the code, cron every 5 minutes
     from(table) {
       const b = {
         select() { return b; }, gte() { return b; }, order() { return b; }, limit() { return b; }, eq() { return b; },
-        maybeSingle() { return Promise.resolve({ data: table === 'bookings' ? { id: 'b9', status: 'completed', completed_at: at(30) } : null, error: null }); },
+        neq() { return b; }, in() { return b; }, gt() { return b; }, like() { return b; }, ilike() { return b; },
+        maybeSingle() { return Promise.resolve({ data: table === 'bookings' ? { id: 'b9', ref: 'AAE-B9', status: 'completed', completed_at: at(30), customer_phone: '+15125550100' } : null, error: null }); },
         then(resolve) {
           resolve(table === 'operations_cases' ? { data: cases, error: null }
             : table === 'operations_case_events' ? { data: [{ event_type: 'created', actor_type: 'customer', created_at: at(72) }], error: null }

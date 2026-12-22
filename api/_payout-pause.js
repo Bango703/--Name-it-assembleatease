@@ -215,6 +215,9 @@ export async function setPayoutPause(sb, {
   const dueCents = easerPayoutDueCents(booking);
   const now = new Date().toISOString();
   const name = booking.assembler_name || 'The Easer';
+  // Before the job is done the amount is not set yet: a case note never says
+  // "$0.00 is held" (it reads "Phil H.'s pay is held").
+  const caseAmount = (strip) => (dueCents > 0 ? `${money(dueCents)} to ${strip ? name.replace(/\.$/, '') : name}` : `${name}'s pay`);
 
   if (pause) {
     const ground = payoutPauseCategory(String(category || '').trim());
@@ -242,7 +245,7 @@ export async function setPayoutPause(sb, {
     }
     const notice = await tellEaser(notifyEaser, booking, { paused: true, category: ground, dueCents });
     await recordPauseEvent(sb, booking, { paused: true, category: ground.key, text: cleanReason, actor, dueCents, at: now, notice });
-    await noteLinkedCases(sb, booking, `Payout paused: ${money(dueCents)} to ${name} is held. ${ground.label}. ${cleanReason}`, { action: 'payout_paused', category: ground.key, payoutCents: dueCents });
+    await noteLinkedCases(sb, booking, `Payout paused: ${caseAmount(false)} is held. ${ground.label}. ${cleanReason}`, { action: 'payout_paused', category: ground.key, payoutCents: dueCents });
     return {
       ok: true,
       paused: true,
@@ -285,8 +288,9 @@ export async function setPayoutPause(sb, {
     dueCents,
     at: now,
     notice,
+    otherHolds,
   });
-  await noteLinkedCases(sb, booking, `Payout resumed: ${money(dueCents)} to ${name.replace(/\.$/, '')}. ${result.label}.${cleanNote ? ` ${cleanNote}` : ''} ${timing}`, { action: 'payout_resumed', outcome: result.key, payoutCents: dueCents });
+  await noteLinkedCases(sb, booking, `Payout resumed: ${caseAmount(true)}. ${result.label}.${cleanNote ? ` ${cleanNote}` : ''} ${timing}`, { action: 'payout_resumed', outcome: result.key, payoutCents: dueCents, otherHolds });
   return {
     ok: true,
     paused: false,
@@ -339,7 +343,7 @@ async function tellEaser(notifyEaser, booking, details) {
   }
 }
 
-async function recordPauseEvent(sb, booking, { paused, category, outcome = null, text, pausedReason = null, actor, dueCents, at, notice }) {
+async function recordPauseEvent(sb, booking, { paused, category, outcome = null, text, pausedReason = null, actor, dueCents, at, notice, otherHolds = null }) {
   const who = booking.assembler_name || 'the Easer';
   const ground = payoutPauseCategory(category);
   const ended = payoutPauseOutcome(outcome);
@@ -360,6 +364,9 @@ async function recordPauseEvent(sb, booking, { paused, category, outcome = null,
       pausedReason,
       easerEmailed: notice ? notice.emailed === true : null,
       actor,
+      // What still holds the pay after a resume (read by hold_released in
+      // api/_ai-assist.js: a resume that left a hold decides nothing).
+      ...(paused ? {} : { otherHolds: Array.isArray(otherHolds) ? otherHolds : [] }),
     },
   });
   await writeFinancialAudit(sb, {

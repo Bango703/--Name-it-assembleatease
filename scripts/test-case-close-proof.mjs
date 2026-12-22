@@ -173,7 +173,7 @@ function runnerDb(cases, eventsByCase) {
     from(table) {
       let caseId = null;
       const q = {
-        select() { return q; }, gte() { return q; }, order() { return q; }, limit() { return q; },
+        select() { return q; }, gte() { return q; }, order() { return q; }, limit() { return q; }, neq() { return q; }, in() { return q; },
         eq(c, v) { if (c === 'case_id') caseId = v; return q; },
         maybeSingle() { return Promise.resolve({ data: null, error: null }); },
         then(resolve) {
