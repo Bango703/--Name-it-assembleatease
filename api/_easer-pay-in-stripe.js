@@ -31,7 +31,7 @@
 //
 // Flags (all default safe):
 //   HELD_PAY_FLOOR_ENABLED            false: compute and record only
-//   HELD_PAY_FLOOR_BASE_CENTS         2000
+//   HELD_PAY_FLOOR_BASE_CENTS         50000 (owner, 2026-12-22: keep $500 in Stripe)
 //   HELD_PAY_FLOOR_LOOKAHEAD_HOURS    26
 //   HELD_PAY_FLOOR_MAX_CENTS          500000
 //   EASER_PAY_AUTO_TOPUP_ENABLED      false
@@ -166,7 +166,7 @@ export function autoTopupEnabled() {
 export function heldPayFloorConfig() {
   return {
     enabled: heldPayFloorEnabled(),
-    baseCents: envInt('HELD_PAY_FLOOR_BASE_CENTS', 2000),
+    baseCents: envInt('HELD_PAY_FLOOR_BASE_CENTS', 50000),
     lookaheadHours: envInt('HELD_PAY_FLOOR_LOOKAHEAD_HOURS', 26),
     maxCents: envInt('HELD_PAY_FLOOR_MAX_CENTS', 500000),
   };

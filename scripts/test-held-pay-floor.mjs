@@ -14,6 +14,7 @@ import {
   applyHeldPayFloor,
   computeHeldPayFloor,
   connectPaymentReceived,
+  heldPayFloorConfig,
   loadEaserPayInStripe,
   utcHourKey,
 } from '../api/_easer-pay-in-stripe.js';
@@ -24,6 +25,14 @@ const iso = ms => new Date(ms).toISOString();
 const H = 3600000;
 
 for (const k of ['HELD_PAY_FLOOR_ENABLED', 'HELD_PAY_FLOOR_BASE_CENTS', 'HELD_PAY_FLOOR_LOOKAHEAD_HOURS', 'HELD_PAY_FLOOR_MAX_CENTS']) delete process.env[k];
+
+// The default cushion is $500 (owner, 2026-12-22: "lets up stripe balance to be 500 anything over that gets deposit").
+assert.equal(heldPayFloorConfig().baseCents, 50000, 'with no override Stripe keeps $500 on top of owed Easer pay');
+assert.deepEqual(computeHeldPayFloor({ owedCents: 35237, baseCents: heldPayFloorConfig().baseCents, maxCents: heldPayFloorConfig().maxCents }), { floorCents: 85237, capped: false },
+  'Luis owed $352.37 with the $500 cushion keeps $852.37 in Stripe');
+console.log('PASS the default cushion is $500');
+// The scenarios below replay Dec 19 (Luis owed $352.37, a $20 cushion), so they pin that cushion.
+process.env.HELD_PAY_FLOOR_BASE_CENTS = '2000';
 
 let n = 0;
 function booking(over = {}) {
