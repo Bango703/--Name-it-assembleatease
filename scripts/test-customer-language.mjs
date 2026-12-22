@@ -591,6 +591,8 @@ function stringLiterals(src) {
 // public photo routes keep their own and are listed here by name.
 const OWN_429 = new Set([
   'api/_ratelimit.js', 'api/mcp.js', 'api/job-photos.js', 'api/ai/receptionist.js', 'api/ai/support.js',
+  // An Easer's phone posting its location on the way; sendRateLimited records a customer.
+  'api/booking/en-route-location.js',
 ]);
 for (const file of await jsFiles(join(ROOT, 'api'))) {
   const rel = relative(ROOT, file).replace(/\\/g, '/');

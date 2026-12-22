@@ -116,6 +116,11 @@ export const RATE_LIMITS = Object.freeze({
   // sent inside the hour); the address limit is the refusal people see.
   identity_link_ip: { count: 10, seconds: 3600, keyedBy: 'ip', counted: 'every request' },
   identity_link_email: { count: 3, seconds: 3600, keyedBy: 'email', counted: 'every request (past it, nothing more is sent)' },
+  // An Easer's location on the way to a job. A start mints a new trip token;
+  // a point is one position from a phone that posts at most once every 30
+  // seconds.
+  en_route_start: { count: 30, seconds: 600, keyedBy: 'account', counted: 'every start or resume' },
+  en_route_location: { count: 12, seconds: 60, keyedBy: 'booking (the share)', counted: 'every point (a phone sends at most one every 30 s)' },
 });
 
 function buildLimiter(name, spec) {
