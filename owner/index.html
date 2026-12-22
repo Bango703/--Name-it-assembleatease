@@ -4164,14 +4164,19 @@ window.intelQuick = intelQuick;
   }
 
   // Status line from the dates the booking records. A step with no recorded
-  // date but reached by status says so; nothing is assumed.
+  // date but reached by status says so; nothing is assumed. A finished job
+  // whose Easer never tapped On the way or Arrived shows that step as not
+  // recorded. The arrival verdict is the server's (b._arrival from list.js).
   function renderStatusStepper(b) {
     var el = document.getElementById('dp-stepper');
     if (!el) return;
     var reached = function(statuses) { return statuses.indexOf(b.status) !== -1; };
+    var finished = !!b.completed_at || b.status === 'completed';
     var steps = [
       { label: 'Created', at: b.created_at, done: true },
       { label: 'Confirmed', at: b.confirmed_at || b.payment_authorized_at, done: !!(b.confirmed_at || b.payment_authorized_at) || reached(['confirmed', 'en_route', 'arrived', 'in_progress', 'completed']) },
+      { label: 'On the way', at: b.en_route_at, done: !!b.en_route_at || reached(['en_route', 'arrived', 'in_progress']), missed: !b.en_route_at && finished },
+      { label: 'Arrived', at: b.checked_in_at, done: !!b.checked_in_at || reached(['arrived', 'in_progress']), missed: !b.checked_in_at && finished, arrival: b._arrival },
       { label: 'Completed', at: b.completed_at, done: !!b.completed_at || b.status === 'completed' },
       { label: 'Charged', at: b.payment_captured_at, done: !!b.payment_captured_at || b.payment_status === 'captured' },
     ];
@@ -4183,10 +4188,14 @@ window.intelQuick = intelQuick;
       steps = steps.slice(0, firstOpen).concat([{ label: stop.label, at: stop.at, done: true, stop: true }]).concat(steps.slice(firstOpen).map(function(st) { return Object.assign({}, st, { skipped: true }); }));
     }
     el.innerHTML = '<ol class="dp-steps" aria-label="Booking progress">' + steps.map(function(st) {
-      var cls = st.stop ? 'stop' : (st.done ? 'done' : (st.skipped ? 'skipped' : 'todo'));
-      var date = st.at ? formatDateTime(st.at) : (st.done && !st.stop ? 'Date not recorded' : '');
+      var cls = st.stop ? 'stop' : (st.done ? 'done' : (st.skipped || st.missed ? 'skipped' : 'todo'));
+      var date = st.at ? formatDateTime(st.at) : (st.done && !st.stop ? 'Date not recorded' : (st.missed ? 'Not recorded' : ''));
+      var verdict = st.arrival && st.done
+        ? '<span class="dp-step-date dp-step-arrival" style="color:' + arrivalTone(st.arrival.state) + ';font-weight:600">' + esc(st.arrival.label) + '</span>'
+          + (st.arrival.detail ? '<span class="dp-step-date">' + esc(st.arrival.detail) + '</span>' : '')
+        : '';
       return '<li class="dp-step ' + cls + '"><span class="dp-dot" aria-hidden="true">' + (st.stop ? '&times;' : (st.done ? '&#10003;' : '')) + '</span>'
-        + '<span class="dp-step-label">' + esc(st.label) + '</span><span class="dp-step-date">' + esc(date) + '</span></li>';
+        + '<span class="dp-step-label">' + esc(st.label) + '</span><span class="dp-step-date">' + esc(date) + '</span>' + verdict + '</li>';
     }).join('') + '</ol>';
   }
 
@@ -5766,16 +5775,21 @@ window.intelQuick = intelQuick;
     el.style.display = '';
   }
 
-  function arrivalBadge(b) {
-    var a = b && b._arrival;
-    if (!a) return '';
-    var tone = {
+  // Colour for the server's arrival verdict (api/_geocode.js arrivalVerdict).
+  function arrivalTone(state) {
+    return {
       confirmed: '#059669',
       nearby:    '#00BFFF',
       far:       '#dc2626',
       imprecise: 'var(--muted)',
       unknown:   'var(--muted)'
-    }[a.state] || 'var(--muted)';
+    }[state] || 'var(--muted)';
+  }
+
+  function arrivalBadge(b) {
+    var a = b && b._arrival;
+    if (!a) return '';
+    var tone = arrivalTone(a.state);
     var dot = (a.state === 'confirmed' || a.state === 'far')
       ? '<span style="width:6px;height:6px;border-radius:50%;background:' + tone + ';display:inline-block;flex-shrink:0"></span>'
       : '';

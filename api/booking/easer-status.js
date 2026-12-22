@@ -151,6 +151,19 @@ export default async function handler(req, res) {
   // Deliberately arrival only. A continuous trail would be behavioural control
   // over an independent contractor, which is a worker-classification risk; a
   // single stamp against a contracted milestone is not.
+  //
+  // Each check-in stands on its own fix. Reassigning or rescheduling a job
+  // clears checked_in_at but not these columns, so a later check-in without a
+  // fix would otherwise show the earlier one's distance as its own.
+  if (stage === EASER_STAGE.ARRIVED) {
+    Object.assign(update, {
+      arrived_lat: null,
+      arrived_lng: null,
+      arrived_accuracy_m: null,
+      arrived_distance_m: null,
+      arrived_location_source: null,
+    });
+  }
   if (stage === EASER_STAGE.ARRIVED && lat != null && lng != null) {
     const easerLat = Number(lat);
     const easerLng = Number(lng);

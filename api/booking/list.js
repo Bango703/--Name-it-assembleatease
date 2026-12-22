@@ -3,7 +3,7 @@ import { loadBookingItems, countAddOns } from './_booking-items.js';
 import { summarizeQuoteOffers } from './_quote-offers.js';
 import { loadChangeOrders, summarizeChangeOrders, changeOrderEligibility } from './_change-orders.js';
 import { loadCrew, summarizeCrew } from './_crew.js';
-import { describeArrival } from '../_geocode.js';
+import { arrivalVerdict } from '../_geocode.js';
 import { verifyOwner } from '../_email.js';
 import {
   allocateCollectedTaxCents,
@@ -249,12 +249,7 @@ export default async function handler(req, res) {
     // the accuracy weighting are one rule in one module (Article 4) — the owner
     // dashboard must not grow a second opinion about what "at the address" means.
     data.forEach(booking => {
-      booking._arrival = booking.checked_in_at
-        ? describeArrival({
-            distanceM: booking.arrived_distance_m,
-            accuracyM: booking.arrived_accuracy_m,
-          })
-        : null;
+      booking._arrival = arrivalVerdict(booking);
     });
 
     // Who else is on each job, and what each person is owed. Read through the one

@@ -117,6 +117,28 @@ export function describeArrival({ distanceM, accuracyM } = {}) {
   return { state: 'far', label: 'Not at the address', detail: `${km} away${acc != null ? ` (±${acc}m)` : ''}` };
 }
 
+/**
+ * Every booking column arrivalVerdict reads. A query whose rows carry the
+ * verdict selects all of them: without arrived_distance_m every check-in would
+ * read as "Location not shared", which is a confident wrong answer.
+ */
+export const ARRIVAL_VERDICT_FIELDS = Object.freeze([
+  'checked_in_at', 'arrived_distance_m', 'arrived_accuracy_m',
+]);
+
+/**
+ * The arrival verdict for a booking row: null until the Easer has checked in,
+ * then describeArrival's answer. The one place a booking becomes a verdict, so
+ * the Bookings list and Live Ops cannot disagree about the same check-in.
+ */
+export function arrivalVerdict(booking) {
+  if (!booking?.checked_in_at) return null;
+  return describeArrival({
+    distanceM: booking.arrived_distance_m,
+    accuracyM: booking.arrived_accuracy_m,
+  });
+}
+
 /** May we record this Easer's location? Consent is a recorded fact, not an assumption. */
 export function locationConsentOk(profile = {}) {
   if (profile.location_declined_at) return false;

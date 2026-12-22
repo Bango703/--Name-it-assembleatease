@@ -24,6 +24,7 @@ import {
   operationalDate,
   orderByStartTime,
 } from '../api/owner/_active-jobs.js';
+import { arrivalVerdict, ARRIVAL_VERDICT_FIELDS } from '../api/_geocode.js';
 
 const booking = (overrides = {}) => ({
   id: overrides.ref || 'b',
@@ -153,6 +154,49 @@ assert.equal(buildActiveJobs([booking({ assembler_id: null, payment_status: 'fai
   ]);
   assert.deepEqual(day.map(b => b.ref), ['early', 'nine', 'late', 'afternoon', 'none'], 'by the start of the slot; unreadable last');
   assert.match(liveOps, /const todayAll = orderByStartTime\(bookings/, 'Live Ops sends today in clock order');
+}
+
+// ── 8. Did the Easer get there? Live Ops shows the server's verdict (2026-12-22)
+// list.js built _arrival, but the only screen that renders it reads Live Ops,
+// whose rows never carried it, so the badge was always empty and the owner
+// never saw an arrival verdict.
+{
+  const onSite = { assembler_id: 'e1', assembler_accepted_at: 'now', checked_in_at: '2026-12-22T15:00:00Z' };
+  const atDoor = booking({ ref: 'door', status: 'arrived', ...onSite, arrived_distance_m: 18, arrived_accuracy_m: 12 });
+  const working = booking({ ref: 'work', status: 'in_progress', ...onSite, arrived_distance_m: 3200, arrived_accuracy_m: 30 });
+  const noFix = booking({ ref: 'nofix', status: 'arrived', ...onSite });
+  const driving = booking({ ref: 'drive', status: 'en_route', assembler_id: 'e1', assembler_accepted_at: 'now' });
+  const returning = booking({ ref: 'return', status: 'completed', return_visit_required: true, ...onSite, arrived_distance_m: 18 });
+  const byRef = Object.fromEntries(buildActiveJobs([atDoor, working, noFix, driving, returning]).map(job => [job.ref, job]));
+
+  assert.deepEqual(byRef.door._arrival, arrivalVerdict(atDoor), 'the verdict is the shared function\'s, not a second opinion');
+  assert.equal(byRef.door._arrival.label, 'At the address');
+  assert.equal(byRef.work._arrival.label, 'Not at the address', 'still shown once the job has started');
+  assert.equal(byRef.nofix._arrival.label, 'Location not shared', 'a check-in with no fix says so');
+  assert.equal(byRef.drive._arrival, null, 'nothing to say before the Easer checks in');
+  assert.equal(byRef.return._arrival, null, 'a return visit never shows the first visit\'s check-in');
+
+  const activeJobsSrc = await readFile(new URL('../api/owner/_active-jobs.js', import.meta.url), 'utf8');
+  const listSrc = await readFile(new URL('../api/booking/list.js', import.meta.url), 'utf8');
+  for (const [name, src] of [['_active-jobs.js', activeJobsSrc], ['list.js', listSrc]]) {
+    assert.match(src, /import \{[^}]*\barrivalVerdict\b[^}]*\} from '\.\.\/_geocode\.js'/, `${name} takes the verdict from _geocode.js`);
+    assert.doesNotMatch(src, /describeArrival\(|ARRIVAL_(CONFIRMED|NEARBY)_M/, `${name} keeps no threshold logic of its own`);
+  }
+
+  // Every column the verdict reads is selected. Without arrived_distance_m every
+  // check-in would read "Location not shared", which is a confident wrong answer.
+  const projection = (liveOps.match(/const bookingProjection = '([^']+)'/) || [])[1] || '';
+  const selected = new Set(projection.split(',').map(column => column.trim()));
+  const missing = ARRIVAL_VERDICT_FIELDS.filter(column => !selected.has(column));
+  assert.deepEqual(missing, [], `the Live Ops projection omits columns the arrival verdict reads: ${missing.join(', ')}`);
+
+  // The verdict and distance reach the browser; where the Easer stood does not.
+  const selects = [projection, ...[...liveOps.matchAll(/\.select\('([^']*)'/g)].map(match => match[1])];
+  for (const columns of selects) {
+    assert.doesNotMatch(columns, /\barrived_l(at|ng)\b/, 'Live Ops never ships arrival coordinates');
+    assert.notEqual(columns.trim(), '*', 'Live Ops never selects every column of a booking');
+  }
+  assert.match(panel, /arrivalBadge\(b\)/, 'the Active jobs panel renders the verdict');
 }
 
 console.log('Live Ops active jobs tests: PASS');

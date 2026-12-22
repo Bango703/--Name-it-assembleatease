@@ -16,6 +16,8 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+// Run on a Windows (CRLF) checkout as well as CI.
+const readText = async url => (await fs.readFile(url, 'utf8')).replace(/\r\n/g, '\n');
 import {
   distanceMetres,
   describeArrival,
@@ -85,7 +87,87 @@ import {
   const block = src.slice(src.indexOf('// ── Arrival verification'), src.indexOf('let updateQuery'));
   assert.ok(!/return res\./.test(block), 'the location block must never return a response — it cannot block a check-in');
   assert.ok(!/throw /.test(block), 'the location block must never throw');
-  console.log('PASS location is captured at arrival only, and can never block a check-in');
+
+  // Reassigning or rescheduling clears checked_in_at but not the fix. Every
+  // check-in starts from nothing, so a later one without a fix can never show
+  // the earlier one's distance as its own.
+  const clear = block.match(/if \(stage === EASER_STAGE\.ARRIVED\) \{\s*Object\.assign\(update, \{([^}]*)\}\);/);
+  assert.ok(clear, 'every arrival clears the previous fix');
+  for (const column of ['arrived_lat', 'arrived_lng', 'arrived_accuracy_m', 'arrived_distance_m', 'arrived_location_source']) {
+    assert.match(clear[1], new RegExp(`\\b${column}: null,`), `every arrival clears ${column}`);
+  }
+  assert.ok(block.indexOf(clear[0]) < block.indexOf('if (stage === EASER_STAGE.ARRIVED && lat != null'),
+    'the clear runs before a new fix is written');
+  console.log('PASS location is captured at arrival only, can never block a check-in, and never carries over');
+}
+
+// ── The owner sees the verdict (2026-12-22) ─────────────────────────────────
+// The verdict was computed and never shown: Live Ops rows did not carry it and
+// the booking's progress line skipped On the way and Arrived. Run the
+// dashboard's own render code on the server's verdict.
+{
+  const html = await readText(new URL('../owner/index.html', import.meta.url));
+  const fn = name => {
+    const start = html.indexOf(`\n  function ${name}(`);
+    assert.ok(start > 0, `owner/index.html still defines ${name}`);
+    return html.slice(start, html.indexOf('\n  }\n', start) + 4);
+  };
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+  const stepper = { innerHTML: '' };
+  const document = { getElementById: id => (id === 'dp-stepper' ? stepper : null) };
+  const { arrivalBadge, renderStatusStepper } = new Function('esc', 'formatDateTime', 'document',
+    `${fn('arrivalTone')}\n${fn('arrivalBadge')}\n${fn('renderStatusStepper')}\nreturn { arrivalBadge, renderStatusStepper };`,
+  )(esc, at => `at ${at}`, document);
+  const text = markup => markup.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const steps = () => [...stepper.innerHTML.matchAll(/<li class="dp-step (\w+)">([\s\S]*?)<\/li>/g)]
+    .map(([, cls, inner]) => ({ cls, label: (inner.match(/dp-step-label">([^<]*)/) || [])[1], text: text(inner) }));
+  const step = label => steps().find(s => s.label === label);
+
+  // Live Ops badge.
+  const verdict = describeArrival({ distanceM: 18, accuracyM: 12 });
+  assert.match(text(arrivalBadge({ _arrival: verdict })), /At the address 18m away \(±12m\)/, 'the Live Ops badge shows the verdict');
+  assert.equal(arrivalBadge({ _arrival: null }), '', 'no check-in, no badge');
+
+  // Booking progress line: On the way and Arrived, with their times.
+  const base = { status: 'arrived', created_at: 'c', payment_authorized_at: 'p', en_route_at: 'E', checked_in_at: 'A', _arrival: verdict };
+  renderStatusStepper(base);
+  assert.deepEqual(steps().map(s => s.label), ['Created', 'Confirmed', 'On the way', 'Arrived', 'Completed', 'Charged']);
+  assert.equal(step('On the way').cls, 'done');
+  assert.match(step('On the way').text, /at E/, 'On the way shows en_route_at');
+  assert.equal(step('Arrived').cls, 'done');
+  assert.match(step('Arrived').text, /at A At the address 18m away/, 'Arrived shows checked_in_at and the server verdict');
+
+  renderStatusStepper({ ...base, checked_in_at: null, _arrival: null, status: 'en_route' });
+  assert.equal(step('Arrived').cls, 'todo', 'not arrived yet');
+  assert.doesNotMatch(step('Arrived').text, /address|shared/, 'and no verdict before a check-in');
+
+  renderStatusStepper({ ...base, _arrival: describeArrival({ distanceM: null }) });
+  assert.match(step('Arrived').text, /Location not shared/, 'a check-in with no fix says so');
+
+  renderStatusStepper({ status: 'completed', created_at: 'c', completed_at: 'D', en_route_at: null, checked_in_at: null, _arrival: null });
+  assert.equal(step('On the way').cls, 'skipped');
+  assert.match(step('Arrived').text, /Not recorded/, 'a finished job whose Easer never tapped Arrived says so');
+  assert.equal(step('Completed').cls, 'done');
+  console.log('PASS the owner sees On the way, Arrived and the arrival verdict');
+}
+
+// ── The browser may ask for a location at all (2026-12-22) ──────────────────
+// "geolocation=()" on every path meant Chrome, Android and Samsung refused
+// every request before the Easer was asked, so the Easer dashboard and the
+// Android app (a web view of this site) could never send an arrival fix.
+{
+  const vercel = JSON.parse(await fs.readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+  const policies = (vercel.headers || []).flatMap(rule => (rule.headers || [])
+    .filter(header => header.key.toLowerCase() === 'permissions-policy')
+    .map(header => ({ source: rule.source, value: header.value })));
+  assert.equal(policies.length, 1, 'one Permissions-Policy, so no path can override it');
+  assert.equal(policies[0].source, '/(.*)', 'and it covers the Easer dashboard and the app');
+  const directives = Object.fromEntries(policies[0].value.split(',').map(part => part.trim().split('=')));
+  assert.equal(directives.geolocation, '(self)', 'our own pages may ask for a location; no embedded third party can');
+  assert.equal(directives.camera, '()', 'camera stays blocked');
+  assert.equal(directives.microphone, '()', 'microphone stays blocked');
+  assert.equal(directives.payment, '(self)');
+  console.log('PASS our pages may ask for a location; camera and microphone stay blocked');
 }
 
 // ── Arrival only — never a trail ────────────────────────────────────────────
