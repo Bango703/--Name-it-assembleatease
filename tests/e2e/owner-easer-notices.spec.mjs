@@ -28,6 +28,7 @@ function fakeSb(tables) {
         gte(c, v) { q.filters.push(['gte', c, v]); return b; },
         lt() { return b; }, not() { return b; }, order() { return b; }, limit() { return b; },
         then(resolve, reject) {
+          if (tables.__fail?.[table]) return Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve, reject);
           const rows = (tables[table] || []).filter(row => q.filters.every(f => match(row, f)));
           return Promise.resolve(q.head ? { count: rows.length, error: null } : { data: rows, error: null }).then(resolve, reject);
         },
@@ -109,7 +110,12 @@ test('Counts are the server lists, the confirmation states the count, and a refu
   await expect(card.locator('[data-count="sent"]')).toHaveText('1');
   await expect(card.locator('[data-count="pending"]')).toHaveText('2');
   await expect(card.locator('[data-status]')).toHaveText('Partly sent');
-  await expect(card).toContainText('Left out: 1 demo account, 1 test account, 0 without an email.');
+  await expect(card.locator('[data-left-out]')).toHaveText('Left out: 1 demo account, 1 test account.');
+  // Each left-out number opens into the accounts it counted.
+  await card.locator('[data-list="excluded-demo"]').click();
+  await expect(card.locator('.notices-names li')).toHaveCount(1);
+  await expect(card.locator('.notices-names')).toHaveText('Demo Reviewer');
+  await card.locator('[data-list="excluded-demo"]').click();
 
   // Opening a number shows exactly the rows it counted.
   await card.locator('[data-list="pending"]').click();
@@ -120,7 +126,7 @@ test('Counts are the server lists, the confirmation states the count, and a refu
 
   // Send asks first, and says how many.
   await card.getByRole('button', { name: 'Send to 2 Easers' }).click();
-  await expect(card.locator('.notices-confirm-text')).toHaveText('Send "Holiday payout dates and the week after Christmas" to 2 Easers now? Each Easer gets it once.');
+  await expect(card.locator('.notices-confirm-text')).toHaveText('Send "Holiday payout dates (Christmas and New Year)" to 2 Easers now? Each Easer gets it once.');
   expect(srv.sent).toHaveLength(0);
 
   // Someone joined since the page loaded: the server refuses, and says why.
@@ -153,7 +159,7 @@ test('Preview opens the rendered email for one real Easer, first name only', asy
   await page.locator('[data-notice="holiday-payout-dates-2026"]').getByRole('button', { name: 'Preview' }).click();
   const modal = page.locator('#easer-notice-preview');
   await expect(modal).toBeVisible();
-  await expect(page.locator('#easer-notice-preview-subject')).toHaveText('Holiday payout dates and the week after Christmas');
+  await expect(page.locator('#easer-notice-preview-subject')).toHaveText('Holiday payout dates for Christmas and New Year');
   const frame = page.frameLocator('#easer-notice-preview-frame');
   await expect(frame.locator('h1')).toHaveText('Holiday payout dates');
   await expect(frame.locator('body')).toContainText('Hi Ana,');
@@ -163,6 +169,60 @@ test('Preview opens the rendered email for one real Easer, first name only', asy
   await expect.poll(() => page.locator('#easer-notice-preview-frame').evaluate(el => el.style.width)).toBe('390px');
   await page.getByRole('button', { name: 'Close' }).click();
   await expect(modal).toBeHidden();
+});
+
+test('A notice that cannot load shows no numbers, one reason, and a Send with no count', async ({ page }) => {
+  const srv = server();
+  srv.tables.__fail = { profiles: true };
+  await openPanel(page, srv);
+  const card = page.locator('[data-notice="holiday-payout-dates-2026"]');
+  await expect(card.locator('[data-status]')).toHaveText('Could not load');
+  await expect(card.locator('[data-reason]')).toHaveText('The Easer list could not be read.');
+  await expect(card.locator('[data-count]')).toHaveCount(0);
+  await expect(card.locator('[data-refusal]')).toHaveCount(0);
+  await expect(card.locator('[data-notice-send]')).toHaveText('Send');
+  await expect(card.locator('[data-notice-send]')).toBeDisabled();
+  await expect(card).not.toContainText('Nothing was sent');
+});
+
+test('A refresh that fails says so above the old figures; a lost connection is said plainly; loading shows a line', async ({ page }) => {
+  const srv = server();
+  await openPanel(page, srv);
+  const card = page.locator('[data-notice="holiday-payout-dates-2026"]');
+  await expect(card.locator('[data-count="pending"]')).toHaveText('2');
+  // The server answers 500.
+  await page.route('**/api/owner/easer-notices', route => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+  await page.evaluate(() => window.OwnerEaserNotices.refresh());
+  await expect(page.locator('[data-load-error]')).toHaveText('The server did not answer (status 500). Refresh to try again. The figures below are from the last successful load and may be out of date.');
+  // The connection is gone.
+  await page.unroute('**/api/owner/easer-notices');
+  await page.route('**/api/owner/easer-notices', route => route.abort('internetdisconnected'));
+  await page.evaluate(() => window.OwnerEaserNotices.refresh());
+  await expect(page.locator('[data-load-error]')).toContainText('The dashboard could not reach the server. Refresh to try again.');
+  await expect(page.locator('#easer-notices-body')).not.toContainText('Failed to fetch');
+  // A slow answer shows the loading line, not a blank panel.
+  await page.unroute('**/api/owner/easer-notices');
+  await page.route('**/api/owner/easer-notices', async route => {
+    await new Promise(resolve => setTimeout(resolve, 800));
+    const out = await srv.answer('GET');
+    await route.fulfill({ status: out.status, contentType: 'application/json', body: JSON.stringify(out.body) });
+  });
+  const reload = page.evaluate(() => window.OwnerEaserNotices.refresh());
+  await expect(page.locator('[data-loading]')).toHaveText('Loading notices');
+  await reload;
+  await expect(page.locator('[data-loading]')).toHaveCount(0);
+  await expect(page.locator('[data-load-error]')).toHaveCount(0);
+});
+
+test('On a phone the notice cards fit the screen', async ({ page }) => {
+  const srv = server();
+  await openPanel(page, srv);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = page.locator('[data-notice="holiday-payout-dates-2026"]');
+  await card.getByRole('button', { name: 'Send to 2 Easers' }).click();
+  const box = await card.boundingBox();
+  const view = await page.locator('#easer-notices-body').boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width + 0.5);
 });
 
 for (const key of ['holiday-payout-dates-2026', 'tax-details-2026']) {

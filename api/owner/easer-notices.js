@@ -1,12 +1,13 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner, sendEmail, ownerEmail, renderEmail } from '../_email.js';
-import { governedSend } from '../_send-governor.js';
+import { governedSend, remainingDailyBudget } from '../_send-governor.js';
+import { checkContactBlock } from '../_contact-blocks.js';
 import { acquireNotificationLease, releaseNotificationLease } from '../_notification-policy.js';
 import { logActivity } from '../booking/_activity.js';
 import { recordOperationalEvents } from '../_observability.js';
 import {
   EASER_NOTICES, findNotice, noticeWindow, windowRefusal, renderNotice, loadNoticeAudience,
-  loadNoticeDeliveries, noticeNotificationKey, SAMPLE_RECIPIENT,
+  loadNoticeDeliveries, noticeNotificationKey, SAMPLE_RECIPIENT, noticeSubjects, undeliverableReason, EXCLUDED_KINDS,
   EASER_NOTICE_SENT_EVENT, EASER_NOTICE_TEST_EVENT, EASER_NOTICE_TEST_TYPE,
 } from '../_easer-notices.js';
 
@@ -29,43 +30,72 @@ export function createOwnerEaserNoticesHandler({
   getSb = getSupabase, verify = verifyOwner, send = message => sendEmail(message), governed = governedSend,
   acquireLease = acquireNotificationLease, releaseLease = releaseNotificationLease,
   log = logActivity, record = recordOperationalEvents, now = () => new Date(), audienceDeps = {},
+  checkBlock = (sb, email) => checkContactBlock(sb, email, { ownerAddress: ownerEmail() }),
+  budget = sb => remainingDailyBudget(sb),
 } = {}) {
+  const emptyExcluded = () => Object.fromEntries(EXCLUDED_KINDS.map(kind => [kind, []]));
+
   async function noticeState(sb, notice) {
     const clock = now();
     const base = {
-      key: notice.key, title: notice.title, subject: notice.subject, preheader: notice.preheader,
+      key: notice.key, title: notice.title, subject: notice.subject, subjects: noticeSubjects(notice), preheader: notice.preheader,
       audienceLabel: notice.audienceLabel, availableFrom: notice.availableFrom, availableUntil: notice.availableUntil,
       window: noticeWindow(notice, clock),
     };
+    // Unknown is never shown as zero: an unavailable notice carries no lists and no counts.
+    const unavailable = (reason, excluded = null) => ({
+      ...base, status: 'unavailable', reason, canSend: false, sendRefusal: reason,
+      audience: null, sent: null, pending: null, notSendable: null,
+      audienceCount: null, sentCount: null, pendingCount: null, notSendableCount: null, thisPressCount: null,
+      excluded, _recipients: [],
+    });
     const audience = await loadNoticeAudience(sb, notice, audienceDeps);
-    if (!audience.ok) {
-      return { ...base, status: 'unavailable', reason: audience.error, canSend: false, sendRefusal: audience.error, audience: [], sent: [], pending: [], audienceCount: 0, sentCount: 0, pendingCount: 0, excluded: null, _recipients: [] };
-    }
-    let delivered;
+    if (!audience.ok) return unavailable(audience.error);
+    let deliveries;
     try {
-      delivered = await loadNoticeDeliveries(sb, notice, audience.recipients.map(r => r.id));
+      deliveries = await loadNoticeDeliveries(sb, notice, audience.recipients.map(r => r.id));
     } catch (error) {
       console.error(`[owner-easer-notices] ${notice.key} deliveries:`, error?.message || error);
-      const reason = 'Who already received this notice could not be checked. Nothing was sent.';
-      return { ...base, status: 'unavailable', reason, canSend: false, sendRefusal: reason, audience: [], sent: [], pending: [], audienceCount: 0, sentCount: 0, pendingCount: 0, excluded: audience.excluded, _recipients: [] };
+      return unavailable('Who already received this notice could not be checked.', audience.excluded);
     }
     const row = r => ({ id: r.id, name: r.name });
     const list = audience.recipients.map(row);
-    const sent = audience.recipients.filter(r => delivered.has(r.id)).map(r => ({ ...row(r), sentAt: delivered.get(r.id) }));
-    const pendingRecipients = audience.recipients.filter(r => !delivered.has(r.id));
+    const sent = [];
+    const notSendable = [];
+    const pendingRecipients = [];
+    for (const r of audience.recipients) {
+      if (deliveries.delivered.has(r.id)) { sent.push({ ...row(r), sentAt: deliveries.delivered.get(r.id) }); continue; }
+      if (deliveries.undeliverable.has(r.id)) { notSendable.push({ ...row(r), reason: deliveries.undeliverable.get(r.id) }); continue; }
+      // The owner's block list: sendEmail would refuse it silently on every press.
+      const block = await Promise.resolve(checkBlock(sb, r.email)).catch(() => null);
+      if (block?.blocked) { notSendable.push({ ...row(r), reason: undeliverableReason('blocked') }); continue; }
+      pendingRecipients.push(r);
+    }
     const pending = pendingRecipients.map(row);
+    const window = base.window;
+    // What one press can send: the per-press cap and what is left of the
+    // platform's 24-hour ceiling. Unreadable budget: the cap alone, and the
+    // send itself re-checks the ceiling before anything goes out.
+    let ceiling = null;
+    if (window === 'open' && pending.length) {
+      try { ceiling = await budget(sb); } catch { ceiling = null; }
+    }
+    const thisPressCount = Math.min(pending.length, PER_RUN_CAP, ceiling ? ceiling.remaining : Infinity);
     const refusal = windowRefusal(notice, clock)
       || (!list.length ? 'No Easer is in this audience.' : null)
-      || (!pending.length ? 'Every Easer in this audience already has this notice.' : null);
-    const status = base.window !== 'open' ? base.window
+      || (!pending.length && notSendable.length ? `Everyone this notice can reach already has it. ${notSendable.length} cannot be sent: open "Cannot be sent" for the reasons.` : null)
+      || (!pending.length ? 'Every Easer in this audience already has this notice.' : null)
+      || (ceiling && ceiling.remaining <= 0 ? `Today's email limit (${ceiling.ceiling} in 24 hours) is reached. Press Send after it clears; nobody gets it twice.` : null);
+    const status = window !== 'open' ? window
       : !list.length ? 'empty'
-      : !pending.length ? 'complete'
+      : !pending.length ? (notSendable.length ? 'complete_except' : 'complete')
       : sent.length ? 'partly_sent' : 'ready';
     return {
       ...base, status, reason: null, canSend: !refusal, sendRefusal: refusal,
-      audience: list, sent, pending,
-      audienceCount: list.length, sentCount: sent.length, pendingCount: pending.length,
-      excluded: audience.excluded,
+      audience: list, sent, pending, notSendable,
+      audienceCount: list.length, sentCount: sent.length, pendingCount: pending.length, notSendableCount: notSendable.length,
+      thisPressCount,
+      excluded: audience.excluded || emptyExcluded(),
       _recipients: audience.recipients, _pendingRecipients: pendingRecipients,
     };
   }
@@ -136,7 +166,7 @@ export function createOwnerEaserNoticesHandler({
     if (action !== 'send') return res.status(400).json({ error: 'Unknown action.' });
 
     const state = await noticeState(sb, notice);
-    if (state.status === 'unavailable') return res.status(503).json({ error: state.reason, notice: publicState(state) });
+    if (state.status === 'unavailable') return res.status(503).json({ error: `${state.reason} Nothing was sent.`, notice: publicState(state) });
     if (!state.canSend) return res.status(409).json({ error: state.sendRefusal, notice: publicState(state) });
     const confirmed = Number(req.body?.confirmCount);
     if (!Number.isInteger(confirmed) || confirmed !== state.pendingCount) {
@@ -148,18 +178,21 @@ export function createOwnerEaserNoticesHandler({
 
     const startedAt = Date.now();
     const clock = now();
-    const outcomes = [];
+    // One final outcome per Easer: the governor calls again on a 429 or a
+    // timeout, and the last attempt is what happened.
+    const outcomes = new Map();
+    const note = (recipient, outcome, error = null) => outcomes.set(recipient.id, { id: recipient.id, name: recipient.name, outcome, error });
     let run;
     try {
       run = await governed(state._pendingRecipients, async recipient => {
         if (Date.now() - startedAt > TIME_BUDGET_MS) {
-          outcomes.push({ id: recipient.id, name: recipient.name, outcome: 'not_reached' });
+          note(recipient, 'not_reached');
           return { ok: false, deferred: true, error: 'time budget' };
         }
         const leaseKey = noticeNotificationKey(notice.key, recipient.id);
         const lease = await acquireLease(sb, leaseKey);
         if (!lease.ok) {
-          outcomes.push({ id: recipient.id, name: recipient.name, outcome: lease.error ? 'failed' : 'in_progress', error: lease.error ? 'Send lock unavailable.' : 'Another send to this Easer is in progress.' });
+          note(recipient, lease.error ? 'failed' : 'in_progress', lease.error ? 'Send lock unavailable.' : 'Another send to this Easer is in progress.');
           return { ok: false, deferred: !lease.error, error: lease.reason };
         }
         try {
@@ -176,10 +209,17 @@ export function createOwnerEaserNoticesHandler({
               noticeKey: notice.key,
             },
           }).catch(error => ({ ok: false, error: error?.message || String(error) }));
+          // The reserve refusing a key for good (migration 096 'blocked') and the
+          // owner's block list are "cannot be sent", not failures to retry.
           const outcome = result?.ok
-            ? (result.suppressed ? (result.reason === 'blocked' ? 'blocked' : 'already_sent') : 'sent')
-            : (result?.deferred ? 'queued' : 'failed');
-          outcomes.push({ id: recipient.id, name: recipient.name, outcome, error: result?.ok ? null : (result?.error || null) });
+            ? (result.suppressed ? (result.reason === 'blocked' ? 'not_sendable' : 'already_sent') : 'sent')
+            : result?.deferred || result?.retryScheduled ? 'queued'
+            : result?.logged && result?.skipped ? 'not_sendable'
+            : 'failed';
+          const error = outcome === 'not_sendable'
+            ? undeliverableReason(result?.ok ? 'blocked' : null, result?.ok ? null : (result?.skipped || result?.error))
+            : outcome === 'failed' ? (result?.error || null) : null;
+          note(recipient, outcome, error);
           return result;
         } finally {
           await releaseLease(sb, leaseKey, lease.token);
@@ -190,17 +230,20 @@ export function createOwnerEaserNoticesHandler({
       return res.status(503).json({ error: 'Today\'s email count could not be read, so nothing was sent. Try again in a few minutes.' });
     }
 
-    const count = kind => outcomes.filter(o => o.outcome === kind).length;
+    const final = [...outcomes.values()];
+    const count = kind => final.filter(o => o.outcome === kind).length;
     const summary = {
-      sent: count('sent'), alreadySent: count('already_sent'), blocked: count('blocked'),
-      failed: count('failed'), queued: count('queued') + count('in_progress'), notReached: count('not_reached'),
-      leftForNextPress: Math.max(0, state.pendingCount - outcomes.length),
+      sent: count('sent'), alreadySent: count('already_sent'), notSendable: count('not_sendable'),
+      failed: count('failed'), queued: count('queued'), inProgress: count('in_progress'), notReached: count('not_reached'),
+      // Easers this press never reached (per-press cap or the 24-hour ceiling).
+      leftForNextPress: Math.max(0, state.pendingCount - outcomes.size),
     };
-    const failures = outcomes.filter(o => o.outcome === 'failed').map(o => ({ name: o.name, error: o.error || 'Not accepted by the email provider.' }));
+    const failures = final.filter(o => o.outcome === 'failed').map(o => ({ name: o.name, error: o.error || 'Not accepted by the email provider.' }));
+    const cannotSend = final.filter(o => o.outcome === 'not_sendable').map(o => ({ name: o.name, error: o.error }));
     await log(sb, {
       bookingId: null, eventType: EASER_NOTICE_SENT_EVENT, actorType: 'owner', actorName: 'Owner',
       description: `Sent "${notice.title}" to ${summary.sent} ${summary.sent === 1 ? 'Easer' : 'Easers'}${summary.failed ? `; ${summary.failed} failed` : ''}${summary.leftForNextPress + summary.notReached ? `; ${summary.leftForNextPress + summary.notReached} left for the next press` : ''}.`,
-      metadata: { noticeKey: notice.key, ...summary, sentTo: outcomes.filter(o => o.outcome === 'sent').map(o => o.id), failures, stoppedBy: run.stoppedBy || null },
+      metadata: { noticeKey: notice.key, ...summary, sentTo: final.filter(o => o.outcome === 'sent').map(o => o.id), failures, cannotSend, stoppedBy: run.stoppedBy || null },
     });
     await record(sb, {
       event_type: EASER_NOTICE_SENT_EVENT,
@@ -215,15 +258,16 @@ export function createOwnerEaserNoticesHandler({
     });
 
     const after = publicState(await noticeState(sb, notice));
-    const left = summary.leftForNextPress + summary.notReached + summary.queued;
+    const left = summary.leftForNextPress + summary.notReached + summary.inProgress;
     const parts = [`${summary.sent} sent`];
     if (summary.alreadySent) parts.push(`${summary.alreadySent} already had it`);
-    if (summary.blocked) parts.push(`${summary.blocked} on your block list, not sent`);
+    if (summary.queued) parts.push(`${summary.queued} queued and retried automatically`);
+    if (summary.notSendable) parts.push(`${summary.notSendable} cannot be sent`);
     if (summary.failed) parts.push(`${summary.failed} failed`);
     let message = `${parts.join(', ')}.`;
     if (left && run.stoppedBy === 'daily_ceiling') message += ` ${left} not sent yet: today's email limit (${run.ceiling} in 24 hours) is reached. Press Send again after it clears; nobody gets it twice.`;
     else if (left) message += ` ${left} not sent yet. Press Send again to continue; nobody gets it twice.`;
-    return res.status(200).json({ ok: summary.failed === 0, message, summary, failures, notice: after });
+    return res.status(200).json({ ok: summary.failed === 0, message, summary, failures, cannotSend, notice: after });
   };
 }
 

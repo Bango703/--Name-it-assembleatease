@@ -32,7 +32,7 @@ const { NOTIFICATION_SUCCESS_STATUSES } = await import('../api/_notification-pol
 const {
   EASER_NOTICES, findNotice, selectAudience, isTestEaserAccount, renderNotice, noticeWindow,
   noticeNotificationKey, HOLIDAY_2026_CLOSURES, TAX_FORMS_BY, TAX_DETAILS_BY, TAX_YEAR, EASER_NOTICE_FOOTER,
-  EASER_NOTICE_TEST_TYPE, EASER_NOTICE_SENT_EVENT,
+  EASER_NOTICE_TEST_TYPE, EASER_NOTICE_SENT_EVENT, undeliverableReason,
 } = notices;
 
 const HOLIDAY = findNotice('holiday-payout-dates-2026');
@@ -55,9 +55,9 @@ function fakeSb(tables) {
   return {
     calls,
     from(table) {
-      const q = { table, filters: [], opts: null };
+      const q = { table, filters: [], opts: null, cols: '' };
       const b = {
-        select(_cols, opts) { q.opts = opts || null; return b; },
+        select(cols, opts) { q.cols = String(cols || ''); q.opts = opts || null; return b; },
         eq(c, v) { q.filters.push(['eq', c, v]); return b; },
         in(c, v) { q.filters.push(['in', c, v]); return b; },
         gte(c, v) { q.filters.push(['gte', c, v]); return b; },
@@ -69,6 +69,8 @@ function fakeSb(tables) {
         then(resolve, reject) {
           calls.push(q);
           if (tables.__fail?.[table]) return Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve, reject);
+          const missing = (tables.__missingColumns?.[table] || []).find(c => q.cols.includes(c));
+          if (missing) return Promise.resolve({ data: null, error: { code: '42703', message: `column ${table}.${missing} does not exist` } }).then(resolve, reject);
           const rows = rowsOf(table).filter(row => q.filters.every(f => match(row, f)));
           const out = q.opts?.head ? { count: rows.length, error: null } : { data: rows, error: null };
           return Promise.resolve(out).then(resolve, reject);
@@ -171,8 +173,11 @@ const textOf = html => htmlToText(html);
   // The holiday note closes when its first date is in the past.
   assert.equal(noticeWindow(HOLIDAY, new Date('2026-12-24T23:00:00Z')), 'open');
   assert.equal(noticeWindow(HOLIDAY, new Date('2026-12-25T06:00:00Z')), 'closed');
-  assert.equal(noticeWindow(TAX, new Date('2027-01-15T20:00:00Z')), 'open');
-  assert.equal(noticeWindow(TAX, new Date('2027-01-16T06:00:00Z')), 'closed');
+  assert.equal(noticeWindow(TAX, new Date('2027-01-11T20:00:00Z')), 'open');
+  assert.equal(noticeWindow(TAX, new Date('2027-01-12T06:00:00Z')), 'closed', 'TAX-5: closes days before its own update-by date');
+  for (const n of EASER_NOTICES) {
+    for (const v of notices.noticeSubjects(n)) assert.ok(v.subject.length > 10 && v.subject.length <= 70, `${n.key}: every subject variant fits an inbox line`);
+  }
   console.log('PASS registry: two notices, unique keys, inventoried types, real send windows');
 }
 
@@ -195,7 +200,9 @@ const textOf = html => htmlToText(html);
   ];
   const { recipients, excluded } = selectAudience(rows, { demoIds: new Set([u(9)]) });
   assert.deepEqual(recipients.map(r => r.id), [u(6), u(1)], 'demo, test, closed and email-less accounts are left out; duplicates once; sorted by name');
-  assert.deepEqual(excluded, { demo: 1, test: 1, noEmail: 1, closed: 1 });
+  // F6: each left-out number is a list of the accounts it counted.
+  assert.deepEqual(Object.fromEntries(Object.entries(excluded).map(([k, v]) => [k, v.map(r => r.id)])), { demo: [u(2)], test: [u(3)], noEmail: [u(4)], closed: [u(5)] });
+  assert.deepEqual(excluded.noEmail[0], { id: u(4), name: 'Easer Number4' }, 'id and name only, never the address');
   assert.equal(recipients[0].firstName, 'Ana', 'greets by first name in ordinary casing');
 
   // Holiday: active and paused Easers only, demo flag honoured from its own query.
@@ -203,6 +210,7 @@ const textOf = html => htmlToText(html);
     profiles: [
       profile(1), profile(2, { status: 'suspended', stripe_connect_payouts_enabled: false }), profile(3, { status: 'deactivated' }),
       profile(4, { status: 'pending' }), profile(5, { is_demo_account: true }), profile(6, { role: 'customer' }),
+      profile(7, { account_closure_status: 'reviewing' }),
     ],
     bookings: [
       { assembler_id: u(1), status: 'completed', completed_at: '2026-06-01T00:00:00Z', is_test_booking: false },
@@ -211,10 +219,11 @@ const textOf = html => htmlToText(html);
   });
   const audience = await HOLIDAY.loadAudience(h.sb, { isStripeConnectEnabled: () => true });
   assert.equal(audience.ok, true);
-  assert.deepEqual(audience.recipients.map(r => r.id).sort(), [u(1), u(2)], 'only active and paused Easers');
+  assert.deepEqual(audience.recipients.map(r => r.id).sort(), [u(1), u(2), u(7)], 'only active and suspended Easers');
   const byId = Object.fromEntries(audience.recipients.map(r => [r.id, r.facts]));
-  assert.deepEqual(byId[u(1)], { paused: false, bankPayouts: true, workedThisYear: true });
-  assert.deepEqual(byId[u(2)], { paused: true, bankPayouts: false, workedThisYear: false }, 'a test booking is not a job worked');
+  assert.deepEqual(byId[u(1)], { suspended: false, closing: false, bankPayouts: true, workedThisYear: true });
+  assert.deepEqual(byId[u(2)], { suspended: true, closing: false, bankPayouts: false, workedThisYear: false }, 'a test booking is not a job worked');
+  assert.equal(byId[u(7)].closing, true, 'HOL-3: a closure in review is closing');
   const offAudience = await HOLIDAY.loadAudience(h.sb, { isStripeConnectEnabled: () => false });
   assert.ok(offAudience.recipients.every(r => r.facts.bankPayouts === false), 'no bank-payout line when payouts are manual');
 
@@ -228,14 +237,25 @@ const textOf = html => htmlToText(html);
       { assemblerId: u(4), stripePaidCents: 10000, ytdPaidCents: 10000 },
     ],
   };
-  const t = harness({ profiles: [profile(1), profile(2), profile(3, { status: 'deactivated', account_closure_status: 'completed' }), profile(4, { email: 'x+test@mail.co' })] });
-  const taxAudience = await TAX.loadAudience(t.sb, { loadContractorTaxYear: async () => taxYear });
-  assert.deepEqual(taxAudience.recipients.map(r => r.id).sort(), [u(1), u(3)], 'paid through Stripe; a closed account still gets its tax note; a test account does not');
-  assert.deepEqual(taxAudience.recipients.find(r => r.id === u(1)).facts, { paidCents: 260000, tipCents: 5000, reimbursedCents: 0 });
+  // TAX-2: paid $2,000 or more only by manual payout, never through Stripe.
+  taxYear.easers.push({ assemblerId: u(5), stripePaidCents: 0, manualPaidCents: 240000, ytdPaidCents: 240000 });
+  const t = harness({ profiles: [profile(1), profile(2), profile(3, { status: 'deactivated', account_closure_status: 'completed' }), profile(4, { email: 'x+test@mail.co' }), profile(5)] });
+  const taxDeps = { loadContractorTaxYear: async () => taxYear, isStripeConnectEnabled: () => true };
+  const taxAudience = await TAX.loadAudience(t.sb, taxDeps);
+  assert.deepEqual(taxAudience.recipients.map(r => r.id).sort(), [u(1), u(3), u(5)], 'paid through Stripe or paid the threshold any way; a closed account still gets its tax note; a test account does not');
+  assert.deepEqual(taxAudience.recipients.find(r => r.id === u(1)).facts, { paidCents: 260000, tipCents: 5000, reimbursedCents: 0, formDue: true, payoutAccount: true });
+  assert.equal(taxAudience.recipients.find(r => r.id === u(5)).facts.payoutAccount, false, 'TAX-2: no Stripe payments, so no payout-account step');
+  assert.equal(taxAudience.recipients.find(r => r.id === u(5)).facts.formDue, true);
+  assert.equal(taxAudience.recipients.find(r => r.id === u(3)).facts.payoutAccount, false, 'F1/TAX-3: a closed account cannot open payout management');
   const unavailable = await TAX.loadAudience(t.sb, { loadContractorTaxYear: async () => ({ available: false }) });
   assert.equal(unavailable.ok, false);
-  assert.match(unavailable.error, /could not be read.*Nothing was sent/);
-  console.log('PASS audience: active/paused for payout dates, paid-through-Stripe for tax; demo, test, closed, email-less left out');
+  assert.match(unavailable.error, /could not be read/);
+  assert.doesNotMatch(unavailable.error, /Nothing was sent/, 'F7: a load error does not claim a send was attempted');
+  // F4 (tips): a tips lookup failure refuses the notice instead of under-stating every total.
+  const noTips = await TAX.loadAudience(t.sb, { ...taxDeps, loadContractorTaxYear: async () => ({ ...taxYear, tipsAvailable: false }) });
+  assert.equal(noTips.ok, false);
+  assert.match(noTips.error, /tip totals could not be read/);
+  console.log('PASS audience: active/suspended for payout dates, paid through Stripe or paid the threshold for tax; demo, test, closed, email-less left out and listed');
 }
 
 // ── 3 + 6. Idempotency and the owner endpoint ───────────────────────────────
@@ -257,6 +277,7 @@ const textOf = html => htmlToText(html);
   // The confirmed number must be the number waiting now.
   const stale = await h.call('POST', { action: 'send', key: HOLIDAY.key, confirmCount: 5 });
   assert.equal(stale.statusCode, 409);
+  assert.equal(holiday.thisPressCount, 3, 'F5: one press sends to everyone waiting when under the cap');
   assert.match(stale.body.error, /The list changed: 3 Easers are waiting for this notice now, not 5/);
   assert.equal(h.provider.sent.length, 0, 'nothing sent on a stale confirmation');
 
@@ -305,7 +326,7 @@ const textOf = html => htmlToText(html);
   const l = harness({ profiles: [profile(1), profile(2)], leaseFails: new Set([noticeNotificationKey(HOLIDAY.key, u(1))]) });
   const leased = await l.call('POST', { action: 'send', key: HOLIDAY.key, confirmCount: 2 });
   assert.deepEqual(l.provider.sent.map(m => m.meta.recipientUserId), [u(2)]);
-  assert.equal(leased.body.summary.queued, 1);
+  assert.equal(leased.body.summary.inProgress, 1);
   assert.match(leased.body.message, /1 not sent yet\. Press Send again/);
 
   // Closed window: refused with the date.
@@ -322,8 +343,11 @@ const textOf = html => htmlToText(html);
   const downHoliday = downList.body.notices.find(n => n.key === HOLIDAY.key);
   assert.equal(downHoliday.status, 'unavailable');
   assert.match(downHoliday.reason, /could not be read/);
+  assert.equal(downHoliday.audienceCount, null, 'F7: unknown is not zero');
+  assert.equal(downHoliday.pending, null);
   const downSend = await down.call('POST', { action: 'send', key: HOLIDAY.key, confirmCount: 1 });
   assert.equal(downSend.statusCode, 503);
+  assert.match(downSend.body.error, /could not be read\. Nothing was sent\.$/, 'a refused send says nothing went out');
   assert.equal(down.provider.sent.length, 0);
 
   // Preview: the email one real Easer would get, first name only.
@@ -409,12 +433,15 @@ const textOf = html => htmlToText(html);
   const INTERNAL = /owner|admin|internal|dispatch|finance|operations|payment verification|payment collection|manual review|reconcil|release this earning/i;
   const variants = {
     [HOLIDAY.key]: [
-      { paused: false, bankPayouts: true, workedThisYear: true },
-      { paused: true, bankPayouts: false, workedThisYear: false },
+      { suspended: false, closing: false, bankPayouts: true, workedThisYear: true },
+      { suspended: true, closing: false, bankPayouts: false, workedThisYear: true },
+      { suspended: false, closing: true, bankPayouts: true, workedThisYear: false },
     ],
     [TAX.key]: [
-      { paidCents: 312450, tipCents: 4500, reimbursedCents: 1800 },
-      { paidCents: 50000, tipCents: 0, reimbursedCents: 0 },
+      { paidCents: 312450, tipCents: 4500, reimbursedCents: 1800, formDue: true, payoutAccount: true },
+      { paidCents: 50000, tipCents: 0, reimbursedCents: 0, formDue: false, payoutAccount: true },
+      { paidCents: 240000, tipCents: 0, reimbursedCents: 0, formDue: true, payoutAccount: false },
+      { paidCents: 34000, tipCents: 0, reimbursedCents: 0, formDue: false, payoutAccount: false },
     ],
   };
   for (const n of EASER_NOTICES) {
@@ -442,9 +469,10 @@ const textOf = html => htmlToText(html);
         assert.match(text, /\(979\) 232-5139/);
         assert.match(text, /service@assembleatease\.com/);
         assert.ok(text.includes(EASER_NOTICE_FOOTER), `${label}: says why the Easer receives it`);
-        assert.equal((text.match(/\(https:\/\/www\.assembleatease\.com\/assembler[^)]*\)/g) || []).length, 1, `${label}: one call to action, once in the text copy`);
+        assert.equal((text.match(/\((?:https:\/\/www\.assembleatease\.com\/assembler[^)]*|service@assembleatease\.com)\)/g) || []).length, 1, `${label}: one call to action, once in the text copy`);
         assert.match(sent.html, /<title>[^<]+<\/title>/);
-        assert.ok(sent.html.includes(n.preheader), `${label}: preheader`);
+        assert.ok(sent.html.includes(doc.preheader), `${label}: preheader`);
+        assert.ok(doc.subject.length <= 70, `${label}: subject fits`);
       }
     }
   }
@@ -457,24 +485,39 @@ const textOf = html => htmlToText(html);
     assert.equal((Date.parse(c.nextBusinessDay) - Date.parse(c.date)) / 86400000, 3, `${c.name}: Fri closure, the weekend, then Monday`);
   }
   const holidayFor = facts => htmlToText(renderNotice(HOLIDAY, { firstName: 'Marcus', facts }, { now: OPEN_NOW }).html);
-  const active = holidayFor({ paused: false, bankPayouts: true, workedThisYear: true });
+  const active = holidayFor({ suspended: false, closing: false, bankPayouts: true, workedThisYear: true });
   assert.match(active, /Banks are closed on Friday, December 25 and Friday, January 1\./);
   assert.match(active, /Payouts due Dec 25 to Dec 27 arrive Mon, Dec 28/);
   assert.match(active, /Payouts due Jan 1 to Jan 3 arrive Mon, Jan 4/);
   assert.match(active, /Your Payouts page shows the date to expect each payout sent to your bank\./);
-  assert.match(active, /stay Online in your dashboard/);
+  assert.match(active, /If you would like offers on those days, be Online in your dashboard\./, 'HOL-3: true for an Easer who is Offline today');
+  assert.doesNotMatch(active, /stay Online/);
   assert.match(active, /switch to Offline/);
   assert.match(active, /Open your dashboard \(https:\/\/www\.assembleatease\.com\/assembler\)/);
   assert.match(active, /care you brought to customers’ homes this year/);
   // The week after Christmas is general seasonal demand, never our own numbers.
-  assert.match(active, /often in higher demand in the days after Christmas/);
+  assert.match(active, /Furniture and fitness equipment assembly are often in higher demand in the days after Christmas/);
+  assert.doesNotMatch(active, /TV mounting/, 'HOL-5: no post-Christmas TV-mounting claim without a source');
   assert.doesNotMatch(active, /our bookings|we saw|we see|\d+%|usually book more/i, 'not stated as our own data');
   assert.doesNotMatch(active, /mark those days unavailable/i, 'there is no per-date availability, so the note does not offer one');
-  const paused = holidayFor({ paused: true, bankPayouts: false, workedThisYear: false });
-  assert.doesNotMatch(paused, /Online|Offline|week after Christmas/, 'a paused Easer is not told about offers');
-  assert.doesNotMatch(paused, /Payouts page shows the date/, 'no expected-date line when payouts are manual');
-  assert.match(paused, /View your payouts \(https:\/\/www\.assembleatease\.com\/assembler\/payouts\)/);
-  assert.match(paused, /Thank you for being part of AssembleAtEase/);
+  const suspended = holidayFor({ suspended: true, closing: false, bankPayouts: false, workedThisYear: true });
+  assert.doesNotMatch(suspended, /Online|Offline|week after Christmas/, 'a suspended Easer is not told about offers');
+  assert.doesNotMatch(suspended, /Payouts page shows the date/, 'no expected-date line when payouts are manual');
+  assert.match(suspended, /View your payouts \(https:\/\/www\.assembleatease\.com\/assembler\/payouts\)/);
+  assert.doesNotMatch(suspended, /care you brought|Thank you/, 'HOL-1: a suspended Easer is never thanked for their work, even after jobs this year');
+  assert.match(suspended, /We wish you a restful holiday\./);
+  const quiet = holidayFor({ suspended: false, closing: false, bankPayouts: false, workedThisYear: false });
+  assert.match(quiet, /Thank you for being part of AssembleAtEase/);
+  const closing = holidayFor({ suspended: false, closing: true, bankPayouts: true, workedThisYear: true });
+  assert.doesNotMatch(closing, /Online|Offline|week after Christmas/, 'HOL-3: an Easer closing their account cannot receive offers, so is not told how to get them');
+  assert.match(closing, /View your payouts/);
+  // HOL-2 / HOL-4: one subject for everyone, payout dates only, no demand topic.
+  for (const facts of [{ suspended: true }, { suspended: false }, { closing: true }]) {
+    const { subject, preheader } = renderNotice(HOLIDAY, { firstName: 'M', facts }, { now: OPEN_NOW });
+    assert.equal(subject, 'Holiday payout dates for Christmas and New Year');
+    assert.doesNotMatch(subject + preheader, /week after|demand|offers|busy/i, 'the subject is the operational purpose only');
+  }
+  assert.doesNotMatch(HOLIDAY.audienceLabel + HOLIDAY.title, /paused/i, 'HOL-1: a suspension is called a suspension');
 
   // Tax: threshold and dates from the agreement and the IRS calendar.
   assert.equal(necThresholdCents(TAX_YEAR), 200000);
@@ -485,10 +528,12 @@ const textOf = html => htmlToText(html);
   assert.equal(TAX_FORMS_BY, '2027-02-01', 'so recipient copies are due Monday, Feb 1, 2027');
   assert.equal(day(TAX_DETAILS_BY), 5, 'the update-by date is a Friday');
   assert.ok(Date.parse(TAX_DETAILS_BY) < Date.parse('2027-01-22'), 'details are due before the filing date in Stripe');
-  assert.equal(TAX.availableUntil, '2027-01-16T06:00:00Z', 'the note closes when its update-by date passes');
-  const taxText = htmlToText(renderNotice(TAX, { firstName: 'Marcus', facts: { paidCents: 312450, tipCents: 4500, reimbursedCents: 1800 } }, { now: OPEN_NOW }).html);
-  assert.match(taxText, /If we paid you \$2,000 or more in 2026, we will send you a Form 1099-NEC by Monday, February 1, 2027 \(contractor agreement, section 4\.3\)\./);
-  assert.match(taxText, /update it by Friday, January 15, 2027\./);
+  // TAX-5 / F9: the last possible send still leaves at least three days before the update-by date.
+  assert.ok(Date.parse(`${TAX_DETAILS_BY}T06:00:00Z`) - Date.parse(TAX.availableUntil) >= 3 * 86400000, 'the window closes days before the update-by date');
+  assert.match(notices.windowRefusal(TAX, new Date('2027-01-13T15:00:00Z')), /could be sent through January 11, 2027 \(Central time\)\./);
+  const taxText = htmlToText(renderNotice(TAX, { firstName: 'Marcus', facts: { paidCents: 312450, tipCents: 4500, reimbursedCents: 1800, formDue: true, payoutAccount: true } }, { now: OPEN_NOW }).html);
+  assert.match(taxText, /We have paid you \$2,000 or more in 2026, so we will send you a Form 1099-NEC by Monday, February 1, 2027 \(contractor agreement, section 4\.3\)\./);
+  assert.match(taxText, /choose Manage payout account\. If any of them has changed, update it by Friday, January 15, 2027\./);
   assert.match(taxText, /Your 2026 so far, as of December 22/);
   assert.match(taxText, /Paid to you[\s\S]*\$3,124\.50/);
   assert.match(taxText, /Reimbursed costs are not included\./);
@@ -496,9 +541,35 @@ const textOf = html => htmlToText(html);
   assert.match(taxText, /We do not withhold taxes from your pay \(section 4\.2\)\./);
   assert.match(taxText, /ask a tax professional or visit irs\.gov \(https:\/\/www\.irs\.gov\)/);
   assert.doesNotMatch(taxText, /you should|we recommend|deduct|estimated tax payments|owe \d/i, 'no tax advice');
-  const noTips = htmlToText(renderNotice(TAX, { firstName: 'Ana', facts: { paidCents: 50000, tipCents: 0, reimbursedCents: 0 } }, { now: new Date('2027-01-05T15:00:00Z') }).html);
+  const noTips = htmlToText(renderNotice(TAX, { firstName: 'Ana', facts: { paidCents: 50000, tipCents: 0, reimbursedCents: 0, formDue: false, payoutAccount: true } }, { now: new Date('2027-01-05T15:00:00Z') }).html);
   assert.doesNotMatch(noTips, /Of which tips|Reimbursed/);
   assert.match(noTips, /Your 2026 payments/, 'after the year ends the table is the whole year');
+
+  // TAX-1: an Easer paid $340 is never told a form is coming.
+  const small = renderNotice(TAX, { firstName: 'Ana', facts: { paidCents: 34000, tipCents: 0, reimbursedCents: 0, formDue: false, payoutAccount: true } }, { now: OPEN_NOW });
+  assert.equal(small.subject, 'Your 2026 payments and tax information');
+  assert.doesNotMatch(small.subject + ' ' + small.preheader, /1099|\bforms?\b/i, 'TAX-1: subject and preheader make no form claim below the threshold');
+  const smallText = htmlToText(small.html);
+  assert.match(smallText, /If we paid you \$2,000 or more in 2026, we will send you a Form 1099-NEC by Monday, February 1, 2027 \(contractor agreement, section 4\.3\)\. Income below that amount is still yours to report\./);
+  assert.doesNotMatch(smallText, /We have paid you/);
+  // TAX-4 / F3: no promise that a form will NOT come (FILE_EVEN_IF_BELOW_THRESHOLD is undecided).
+  for (const facts of variants[TAX.key]) {
+    const text = htmlToText(renderNotice(TAX, { firstName: 'A', facts }, { now: OPEN_NOW }).html);
+    assert.doesNotMatch(text, /do not send a form|will not (?:send|get|receive) a form|no form/i, 'TAX-4: never says no form is sent');
+  }
+  const big = renderNotice(TAX, { firstName: 'Ana', facts: { paidCents: 250000, tipCents: 0, reimbursedCents: 0, formDue: true, payoutAccount: true } }, { now: OPEN_NOW });
+  assert.equal(big.subject, 'Confirm your tax information for your 2026 Form 1099-NEC');
+  assert.match(big.preheader, /using the details in your payout account/);
+
+  // TAX-2 / TAX-3 / F1: anyone who cannot open Manage payout account is given the one step they can take.
+  const contact = renderNotice(TAX, { firstName: 'Ana', facts: { paidCents: 240000, tipCents: 0, reimbursedCents: 0, formDue: true, payoutAccount: false } }, { now: OPEN_NOW });
+  const contactText = htmlToText(contact.html);
+  assert.match(contactText, /legal name, address and tax ID number we have on file for you\. If any of them has changed, email service@assembleatease\.com by Friday, January 15, 2027 \(contractor agreement, section 4\.4\)\./);
+  assert.doesNotMatch(contactText, /Manage payout account|Payouts page|\/assembler\/payouts/, 'no step the server would refuse');
+  assert.match(contactText, /Email us \(service@assembleatease\.com\)/);
+  assert.match(contact.html, /href="mailto:service@assembleatease\.com"/);
+  assert.match(contact.preheader, /using the details we have on file/);
+  assert.match(agreement, /4\.4[\s\S]{0,80}Form W-9[\s\S]{0,400}promptly notify the Company of any change in their tax identification number, legal name/, 'agreement 4.4 is the change-notice clause the note cites');
 
   // Every value is escaped.
   const hostile = { firstName: '<script>alert(1)</script>"\'', facts: { paidCents: 1, tipCents: 0, reimbursedCents: 0 } };
@@ -536,6 +607,143 @@ const textOf = html => htmlToText(html);
   // Outlook's copy of the button is not in the text version.
   assert.equal((htmlToText(layout.button('Open your dashboard', 'https://x.test')).match(/Open your dashboard/g) || []).length, 1);
   console.log('PASS copy and layout: dates and threshold correct, contractor-safe wording, footer, escaping, one sign-off');
+}
+
+// ── Review round: delivery truth, retries, demo safety, press size ──────────
+{
+  process.env.EMAIL_MIN_SEND_INTERVAL_MS = '1';
+  // F2: a final refusal (cancelled, bounced, failed with no retry) and the
+  // owner's block list are "Cannot be sent", never "Waiting", with plain reasons.
+  const h = harness({ profiles: [profile(1), profile(2), profile(3), profile(4), profile(5), profile(6)] });
+  const row = (n, status, extra = {}) => ({ channel: 'email', notification_type: HOLIDAY.notificationType, recipient_user_id: u(n), status, sent_at: '2026-12-22T15:00:00Z', ...extra });
+  h.tables.notification_log.push(
+    row(1, 'cancelled', { error_text: 'Notification expired or retry limit reached; owner review required' }),
+    row(2, 'bounced'),
+    row(3, 'failed', { next_attempt_at: null, error_text: 'The to address is invalid' }),
+    row(4, 'failed', { next_attempt_at: '2026-12-22T18:05:00Z', error_text: 'Email provider rejected the send (HTTP 429).' }),
+  );
+  h.tables.contact_blocks = [{ id: 'blk1', kind: 'email', value: 'easer5@mail.co' }];
+  const state = (await h.call('GET')).body.notices.find(n => n.key === HOLIDAY.key);
+  assert.deepEqual(state.pending.map(r => r.id), [u(4), u(6)], 'a retry still scheduled is waiting; final refusals are not');
+  assert.deepEqual(state.notSendable.map(r => r.id).sort(), [u(1), u(2), u(3), u(5)]);
+  assert.equal(state.notSendableCount, state.notSendable.length);
+  assert.equal(state.audienceCount, state.sentCount + state.pendingCount + state.notSendableCount, 'every Easer in the audience is in exactly one list');
+  const reasons = Object.fromEntries(state.notSendable.map(r => [r.id, r.reason]));
+  assert.equal(reasons[u(1)], 'The email provider did not accept it after several tries.');
+  assert.equal(reasons[u(2)], 'The email bounced. Check this Easer\'s email address.');
+  assert.equal(reasons[u(3)], 'The email provider did not accept it (The to address is invalid).');
+  assert.equal(reasons[u(5)], 'On your block list, so it is not sent.');
+  assert.doesNotMatch(JSON.stringify(state), /expired_or_retry_limit|send_in_progress/, 'no internal reason code reaches the owner');
+  const press = await h.call('POST', { action: 'send', key: HOLIDAY.key, confirmCount: 2 });
+  assert.equal(press.statusCode, 200);
+  assert.deepEqual(h.provider.sent.map(m => m.meta.recipientUserId).sort(), [u(4), u(6)], 'a press only tries Easers it can reach');
+
+  // A reserve refusal during a press is "cannot be sent" with owner wording, not a failure.
+  for (const [skipped, expected] of [
+    ['expired_or_retry_limit', 'The email provider did not accept it after several tries.'],
+    ['bounced', 'The email bounced. Check this Easer\'s email address.'],
+    ['complained', 'This Easer marked an earlier email from us as spam.'],
+    ['uncertain', 'It may have arrived: the email provider never confirmed it.'],
+  ]) {
+    const r = harness({ profiles: [profile(1)] });
+    const handler = createOwnerEaserNoticesHandler({
+      getSb: () => r.sb, verify: () => true,
+      send: async () => ({ ok: false, deferred: false, skipped, error: skipped, logged: true }),
+      acquireLease: async () => ({ ok: true, token: 't' }), releaseLease: async () => {},
+      log: async () => ({ ok: true }), record: async () => ({ ok: true }), now: () => OPEN_NOW,
+      audienceDeps: { isStripeConnectEnabled: () => true },
+    });
+    const out = res();
+    await handler({ method: 'POST', headers: {}, body: { action: 'send', key: HOLIDAY.key, confirmCount: 1 } }, out);
+    assert.equal(out.body.ok, true, `${skipped}: not reported as a failure`);
+    assert.equal(out.body.summary.failed, 0);
+    assert.equal(out.body.summary.notSendable, 1);
+    assert.deepEqual(out.body.cannotSend, [{ name: 'Easer Number1', error: expected }]);
+    assert.doesNotMatch(out.body.message, /Press Send again/, `${skipped}: pressing again would not help, so the owner is not told to`);
+  }
+  assert.equal(undeliverableReason(null, null), 'It could not be sent. No reason was recorded.', 'an unknown reason is said to be unknown');
+
+  // F3 / F1: the governor retries a 429; the last attempt is the outcome.
+  for (const [label, second, expect] of [
+    ['429 then accepted', { ok: true, providerAccepted: true }, { sent: 2, failed: 0, queued: 0 }],
+    ['429 then deferred', { ok: false, deferred: true, skipped: 'deferred', error: 'deferred', logged: true }, { sent: 1, failed: 0, queued: 1 }],
+  ]) {
+    const r = harness({ profiles: [profile(1), profile(2)] });
+    const calls = new Map();
+    const activity = [];
+    const events = [];
+    const handler = createOwnerEaserNoticesHandler({
+      getSb: () => r.sb, verify: () => true,
+      send: async m => {
+        const id = m.meta.recipientUserId;
+        const n = (calls.get(id) || 0) + 1;
+        calls.set(id, n);
+        if (id === u(1) && n === 1) return { ok: false, error: 'Email provider rejected the send (HTTP 429).', retryScheduled: false };
+        if (id === u(1)) return second;
+        return { ok: true, providerAccepted: true };
+      },
+      acquireLease: async () => ({ ok: true, token: 't' }), releaseLease: async () => {},
+      log: async (_sb, a) => { activity.push(a); return { ok: true }; },
+      record: async (_sb, e) => { events.push(e); return { ok: true }; },
+      now: () => OPEN_NOW,
+      audienceDeps: { isStripeConnectEnabled: () => true },
+    });
+    const out = res();
+    await handler({ method: 'POST', headers: {}, body: { action: 'send', key: HOLIDAY.key, confirmCount: 2 } }, out);
+    assert.equal(calls.get(u(1)), 2, `${label}: the governor retried`);
+    assert.equal(out.body.summary.sent, expect.sent, `${label}: sent`);
+    assert.equal(out.body.summary.failed, expect.failed, `${label}: one Easer, one outcome`);
+    assert.equal(out.body.summary.queued, expect.queued, `${label}: queued`);
+    assert.equal(out.body.summary.leftForNextPress, 0, `${label}: nobody left over`);
+    assert.equal(out.body.ok, true, `${label}: not shown to the owner as an error`);
+    assert.deepEqual(out.body.failures, []);
+    assert.doesNotMatch(activity[0].description, /failed/, `${label}: the activity log tells the truth`);
+    assert.equal(events[0].reason_code, 'easer_notice_sent');
+    const total = expect.sent + expect.queued;
+    assert.equal(total, 2, `${label}: two Easers, two outcomes`);
+  }
+
+  // F4 (demo): a failed demo lookup does not let a demo account in.
+  const demo = harness({ profiles: [profile(1), profile(2, { is_demo_account: true })] });
+  const failOpen = { loadDemoEaserIds: async () => new Set(), isStripeConnectEnabled: () => true };
+  const demoAudience = await HOLIDAY.loadAudience(demo.sb, failOpen);
+  assert.deepEqual(demoAudience.recipients.map(r => r.id), [u(1)], 'the row flag keeps a demo account out');
+  assert.deepEqual(demoAudience.excluded.demo.map(r => r.id), [u(2)]);
+  const demoCall = demo.sb.calls.find(c => c.table === 'profiles');
+  assert.match(demoCall.cols, /is_demo_account/, 'the audience query reads the flag itself');
+  const taxDemo = await TAX.loadAudience(demo.sb, { ...failOpen, loadContractorTaxYear: async () => ({ available: true, easers: [{ assemblerId: u(2), stripePaidCents: 300000, ytdPaidCents: 300000 }] }) });
+  assert.equal(taxDemo.recipients.length, 0, 'the tax audience too');
+  // Before migration 106 the column is missing: the audience still loads.
+  const old = harness({ profiles: [profile(1)] });
+  old.tables.__missingColumns = { profiles: ['is_demo_account'] };
+  const oldAudience = await HOLIDAY.loadAudience(old.sb, failOpen);
+  assert.equal(oldAudience.ok, true);
+  assert.deepEqual(oldAudience.recipients.map(r => r.id), [u(1)]);
+
+  // F5: the confirmation states what one press sends.
+  const many = Array.from({ length: PER_RUN_CAP + 7 }, (_, i) => profile(300 + i));
+  const big = harness({ profiles: many });
+  const bigState = (await big.call('GET')).body.notices.find(n => n.key === HOLIDAY.key);
+  assert.equal(bigState.pendingCount, PER_RUN_CAP + 7);
+  assert.equal(bigState.thisPressCount, PER_RUN_CAP, 'one press sends at most the per-press cap');
+  process.env.EMAIL_DAILY_CEILING = '3';
+  const ceiling = harness({ profiles: [profile(1), profile(2), profile(3), profile(4)] });
+  ceiling.tables.notification_log.push({ channel: 'email', status: 'provider_accepted', sent_at: new Date().toISOString(), notification_type: 'other' });
+  const ceilingState = (await ceiling.call('GET')).body.notices.find(n => n.key === HOLIDAY.key);
+  assert.equal(ceilingState.thisPressCount, 2, 'and no more than is left of the 24-hour ceiling');
+  ceiling.tables.notification_log.push({ channel: 'email', status: 'provider_accepted', sent_at: new Date().toISOString(), notification_type: 'other' }, { channel: 'email', status: 'provider_accepted', sent_at: new Date().toISOString(), notification_type: 'other' });
+  const fullState = (await ceiling.call('GET')).body.notices.find(n => n.key === HOLIDAY.key);
+  assert.equal(fullState.canSend, false);
+  assert.match(fullState.sendRefusal, /^Today's email limit \(3 in 24 hours\) is reached\./, 'a spent ceiling disables Send with the reason');
+  delete process.env.EMAIL_DAILY_CEILING;
+
+  // F6: the owner payload carries the left-out lists (names, never addresses).
+  const ex = harness({ profiles: [profile(1), profile(2, { email: 'not-an-email' }), profile(3, { is_demo_account: true })] });
+  const exState = (await ex.call('GET')).body.notices.find(n => n.key === HOLIDAY.key);
+  assert.deepEqual(exState.excluded.noEmail, [{ id: u(2), name: 'Easer Number2' }]);
+  assert.deepEqual(exState.excluded.demo, [{ id: u(3), name: 'Easer Number3' }]);
+  assert.ok(!JSON.stringify(exState).includes('not-an-email'));
+  console.log('PASS review round: final refusals and block list are "Cannot be sent", one outcome per Easer, demo safe, press size stated');
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────

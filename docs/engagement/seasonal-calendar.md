@@ -119,7 +119,9 @@ Variants by holiday (one line added under the first paragraph):
 This is the note in the `easer-holiday-schedule` mockup. The bank lines adapt to the year
 (for example, 2027 has no Christmas closure and a Dec 31 opening for New Year's Day 2028).
 
-**Subject:** Holiday payout dates and the week after Christmas
+**Subject:** Holiday payout dates for Christmas and New Year
+(Review 2026-12-22: the subject is the payout dates only. The note has no unsubscribe link, so
+the seasonal section stays short and informational and is not advertised in the subject.)
 **Preheader:** Banks are closed {christmas_closure_short} and {new_year_closure_short}. Here is when payouts arrive.
 
 Hi {first_name},
@@ -132,8 +134,11 @@ on a bank holiday or a weekend arrives on the next business day.
 
 Your Payouts page shows the expected arrival date for every payout, including these.
 
-**The week after Christmas.** Furniture, fitness equipment and TV mounting usually book more
-often from December 26 to January 3, as new gifts and deliveries arrive.
+**The week after Christmas.** Furniture and fitness equipment assembly are often in higher demand
+in the days after Christmas, as gifts and deliveries arrive. (TV mounting is left out: the only
+TV-mounting source in the research is the Super Bowl in February.) Suspended Easers and Easers
+closing their account get the payout dates only, with no offer lines; a suspended Easer is never
+thanked for their work.
 
 - If you would like offers on those days, turn on availability for them in your profile.
 - If you are taking time off, mark those days unavailable and you will not receive offers for
@@ -147,6 +152,14 @@ Thank you for the care you brought to customers' homes this year. We wish you a 
 
 **Subject:** Confirm your tax details for your {tax_year} Form 1099-NEC
 **Preheader:** We file Forms 1099-NEC in January using the details in your payout account.
+
+(Review 2026-12-22, as built in `api/_easer-notices.js`: the audience is every Easer paid through
+Stripe in {tax_year} or paid {nec_threshold} or more by any payout. Only an Easer already paid the
+threshold gets the form subject; below it the subject is "Your {tax_year} payments and tax
+information" with no form claim, and the note never says a form will not come, because filing
+below the threshold for tipped Easers is undecided (backlog TIP-1099 D3). An Easer who cannot open
+Manage payout account (closed, closing, suspended, payouts off, or paid only outside Stripe) is
+asked to email service@ instead (agreement 4.4). The note can be sent only through Jan 11, 2027.)
 
 Hi {first_name},
 

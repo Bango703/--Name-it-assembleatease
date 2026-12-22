@@ -21,6 +21,7 @@ import { NOTIFICATION_SUCCESS_STATUSES } from './_notification-policy.js';
 import { loadDemoEaserIds } from './_demo-accounts.js';
 import { greetingFirstName, normalizePersonName } from './_person-name.js';
 import { isStripeConnectEnabled } from './_stripe-connect.js';
+import { isEaserClosureBlocking, normalizeEaserClosureStatus } from './_easer-closure.js';
 import { loadContractorTaxYear, necThresholdCents } from './owner/_contractor-tax.js';
 import { BOOKING_STATUS } from './_source-of-truth.js';
 import {
@@ -35,6 +36,7 @@ export const EASER_NOTICE_TEST_TYPE = 'easer_notice_test';
 export const EASER_NOTICE_FOOTER = 'This notice is sent to AssembleAtEase Easers about payouts and tax forms.';
 
 const DASHBOARD_URL = `${SITE}/assembler`;
+const SUPPORT_EMAIL = 'service@assembleatease.com';
 const PAYOUTS_URL = `${SITE}/assembler/payouts`;
 const IRS_URL = 'https://www.irs.gov';
 const CENTRAL = 'America/Chicago';
@@ -66,28 +68,54 @@ export function isTestEaserAccount(profile = {}) {
 
 const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** The kinds of account an audience leaves out, in the order the owner reads them. */
+export const EXCLUDED_KINDS = Object.freeze(['demo', 'test', 'noEmail', 'closed']);
+
+const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+
 /**
  * The one audience filter. rows are profiles; demoIds the demo Easer ids.
- * Returns the recipients in a stable order, and what was left out and why,
- * so the owner sees every Easer the rule skipped.
+ * Returns the recipients in a stable order, and every Easer left out, listed
+ * by reason (id and name only), so each "Left out" number the owner sees opens
+ * into the accounts it counted. keepClosed keeps closed accounts (a closed
+ * account still receives its tax form).
  */
-export function selectAudience(rows = [], { demoIds = new Set(), facts = () => ({}) } = {}) {
+export function selectAudience(rows = [], { demoIds = new Set(), facts = () => ({}), keepClosed = false } = {}) {
   const recipients = [];
-  const excluded = { demo: 0, test: 0, noEmail: 0, closed: 0 };
+  const excluded = Object.fromEntries(EXCLUDED_KINDS.map(kind => [kind, []]));
   const seen = new Set();
   for (const row of rows || []) {
     if (!row?.id || seen.has(row.id)) continue;
     seen.add(row.id);
-    if (demoIds.has(row.id) || row.is_demo_account === true) { excluded.demo += 1; continue; }
-    if (isTestEaserAccount(row)) { excluded.test += 1; continue; }
-    if (String(row.account_closure_status || '').toLowerCase() === 'completed') { excluded.closed += 1; continue; }
-    const email = String(row.email || '').trim().toLowerCase();
-    if (!VALID_EMAIL.test(email)) { excluded.noEmail += 1; continue; }
     const name = normalizePersonName(row.full_name || '') || 'Easer';
+    const leave = kind => excluded[kind].push({ id: row.id, name });
+    if (demoIds.has(row.id) || row.is_demo_account === true) { leave('demo'); continue; }
+    if (isTestEaserAccount(row)) { leave('test'); continue; }
+    if (!keepClosed && normalizeEaserClosureStatus(row) === 'completed') { leave('closed'); continue; }
+    const email = String(row.email || '').trim().toLowerCase();
+    if (!VALID_EMAIL.test(email)) { leave('noEmail'); continue; }
     recipients.push({ id: row.id, email, name, firstName: greetingFirstName(row.full_name), facts: facts(row) });
   }
-  recipients.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  recipients.sort(byName);
+  for (const kind of EXCLUDED_KINDS) excluded[kind].sort(byName);
   return { recipients, excluded };
+}
+
+function isMissingColumn(error) {
+  return /42703|PGRST204|is_demo_account/i.test(`${error?.code || ''} ${error?.message || ''}`);
+}
+
+/**
+ * Easer profiles with the demo flag on the row itself, so a demo account stays
+ * out even when the separate demo lookup (loadDemoEaserIds) fails open. A
+ * database without the column (before migration 106) has no demo accounts.
+ */
+async function loadEaserProfiles(sb, columns, narrow) {
+  let result = await narrow(sb.from('profiles').select(`${columns}, is_demo_account`).eq('role', 'assembler'));
+  if (result.error && isMissingColumn(result.error)) {
+    result = await narrow(sb.from('profiles').select(columns).eq('role', 'assembler'));
+  }
+  return result;
 }
 
 /* ---------- dates ---------- */
@@ -121,11 +149,10 @@ function holidayScheduleRows() {
 
 async function loadHolidayAudience(sb, deps = {}) {
   const demoIds = await (deps.loadDemoEaserIds || loadDemoEaserIds)(sb);
-  const { data, error } = await sb.from('profiles')
-    .select('id, full_name, email, status, account_closure_status, stripe_connect_account_id, stripe_connect_payouts_enabled')
-    .eq('role', 'assembler')
-    .in('status', ['active', 'suspended']);
-  if (error) return { ok: false, error: 'The Easer list could not be read. Nothing was sent.' };
+  const { data, error } = await loadEaserProfiles(sb,
+    'id, full_name, email, status, account_closure_status, stripe_connect_account_id, stripe_connect_payouts_enabled',
+    q => q.in('status', ['active', 'suspended']));
+  if (error) return { ok: false, error: 'The Easer list could not be read.' };
   const ids = (data || []).map(row => row.id).filter(Boolean);
   // Whether each Easer finished a job this year decides the closing line.
   const worked = new Set();
@@ -135,7 +162,7 @@ async function loadHolidayAudience(sb, deps = {}) {
       .eq('status', BOOKING_STATUS.COMPLETED)
       .gte('completed_at', '2026-01-01T06:00:00Z')
       .in('assembler_id', ids);
-    if (jobsError) return { ok: false, error: 'Completed jobs could not be read. Nothing was sent.' };
+    if (jobsError) return { ok: false, error: 'Completed jobs could not be read.' };
     for (const job of jobs || []) if (job.assembler_id && job.is_test_booking !== true) worked.add(job.assembler_id);
   }
   const connect = (deps.isStripeConnectEnabled || isStripeConnectEnabled)();
@@ -144,7 +171,11 @@ async function loadHolidayAudience(sb, deps = {}) {
     ...selectAudience(data, {
       demoIds,
       facts: row => ({
-        paused: row.status === 'suspended',
+        // 'suspended' is the owner's suspension (api/assembler/update.js
+        // SUSPENSION_REASONS), often for cause: payout dates only.
+        suspended: row.status === 'suspended',
+        // A closure request in progress: no new offers (api/_easer-closure.js).
+        closing: row.status !== 'suspended' && isEaserClosureBlocking(row),
         bankPayouts: connect && row.stripe_connect_payouts_enabled === true,
         workedThisYear: worked.has(row.id),
       }),
@@ -154,9 +185,13 @@ async function loadHolidayAudience(sb, deps = {}) {
 
 function buildHolidayBody(recipient) {
   const f = recipient.facts || {};
-  const thanks = f.workedThisYear
-    ? 'Thank you for the care you brought to customers&rsquo; homes this year. We wish you a restful holiday.'
-    : 'Thank you for being part of AssembleAtEase. We wish you a restful holiday.';
+  // A suspended Easer gets the payout dates and a holiday wish, never praise
+  // for their work: a suspension is often for cause.
+  const thanks = f.suspended ? 'We wish you a restful holiday.'
+    : f.workedThisYear
+      ? 'Thank you for the care you brought to customers&rsquo; homes this year. We wish you a restful holiday.'
+      : 'Thank you for being part of AssembleAtEase. We wish you a restful holiday.';
+  const offers = !f.suspended && !f.closing;
   return [
     eyebrow('Payout dates'),
     h1('Holiday payout dates'),
@@ -164,16 +199,16 @@ function buildHolidayBody(recipient) {
     p(`Banks are closed on ${longDay(HOLIDAY_2026_CLOSURES[0].date)} and ${longDay(HOLIDAY_2026_CLOSURES[1].date)}. A payout due to arrive on a bank holiday or a weekend arrives on the next business day.`),
     scheduleRows(holidayScheduleRows()),
     f.bankPayouts ? small('Your Payouts page shows the date to expect each payout sent to your bank.', { bottom: 8 }) : '',
-    ...(f.paused ? [] : [
+    ...(!offers ? [] : [
       h2('The week after Christmas'),
-      p('Furniture assembly, fitness equipment and TV mounting are often in higher demand in the days after Christmas, as gifts and deliveries arrive.'),
+      p('Furniture and fitness equipment assembly are often in higher demand in the days after Christmas, as gifts and deliveries arrive.'),
       bullets([
-        'If you would like offers on those days, stay Online in your dashboard.',
+        'If you would like offers on those days, be Online in your dashboard.',
         'If you are taking time off, switch to Offline. You will not receive offers until you switch back to Online.',
       ]),
     ]),
     p(thanks),
-    f.paused ? button('View your payouts', PAYOUTS_URL) : button('Open your dashboard', DASHBOARD_URL),
+    offers ? button('Open your dashboard', DASHBOARD_URL) : button('View your payouts', PAYOUTS_URL),
   ].join('');
 }
 
@@ -185,31 +220,50 @@ export const TAX_YEAR = 2026;
 // Easers are asked to correct their details a week before that.
 export const TAX_FORMS_BY = '2027-02-01';
 export const TAX_DETAILS_BY = '2027-01-15';
+// The note stops being sendable at the end of Mon Jan 11 (Central), so the last
+// Easer to receive it still has four days before TAX_DETAILS_BY.
+export const TAX_NOTICE_UNTIL = '2027-01-12T06:00:00Z';
 
 async function loadTaxAudience(sb, deps = {}) {
   const taxYear = await (deps.loadContractorTaxYear || loadContractorTaxYear)(sb, TAX_YEAR);
-  if (!taxYear?.available) return { ok: false, error: `${TAX_YEAR} payment totals could not be read, so no Easer can be listed for this notice. Nothing was sent.` };
-  // Paid through Stripe this year: the payout account holds their tax details.
-  const paid = new Map((taxYear.easers || []).filter(e => Number(e.stripePaidCents) > 0).map(e => [e.assemblerId, e]));
-  if (!paid.size) return { ok: true, recipients: [], excluded: { demo: 0, test: 0, noEmail: 0, closed: 0 } };
+  if (!taxYear?.available) return { ok: false, error: `${TAX_YEAR} payment totals could not be read, so no Easer can be listed for this notice.` };
+  // Without tips every total would be short and a tip-only Easer would be missing.
+  if (taxYear.tipsAvailable === false) return { ok: false, error: `${TAX_YEAR} tip totals could not be read, so the amounts in this notice would be wrong.` };
+  const threshold = necThresholdCents(TAX_YEAR);
+  // Paid through Stripe this year (the payout account holds their tax details),
+  // or paid at least the threshold by any rail (agreement 4.3: they get a form).
+  const inScope = e => Number(e.stripePaidCents) > 0 || (threshold != null && Number(e.ytdPaidCents) >= threshold);
+  const paid = new Map((taxYear.easers || []).filter(inScope).map(e => [e.assemblerId, e]));
+  if (!paid.size) return { ok: true, recipients: [], excluded: Object.fromEntries(EXCLUDED_KINDS.map(kind => [kind, []])) };
   const demoIds = await (deps.loadDemoEaserIds || loadDemoEaserIds)(sb);
-  const { data, error } = await sb.from('profiles')
-    .select('id, full_name, email, status, account_closure_status')
-    .eq('role', 'assembler')
-    .in('id', [...paid.keys()]);
-  if (error) return { ok: false, error: 'The Easer list could not be read. Nothing was sent.' };
-  // A closed account still receives its tax form, so it stays in this audience.
-  const rows = (data || []).map(row => ({ ...row, account_closure_status: null }));
+  const { data, error } = await loadEaserProfiles(sb,
+    'id, full_name, email, status, account_closure_status, stripe_connect_payouts_enabled',
+    q => q.in('id', [...paid.keys()]));
+  if (error) return { ok: false, error: 'The Easer list could not be read.' };
+  const connect = (deps.isStripeConnectEnabled || isStripeConnectEnabled)();
   return {
     ok: true,
-    ...selectAudience(rows, {
+    // A closed account still receives its tax form, so it stays in this audience.
+    ...selectAudience(data, {
       demoIds,
+      keepClosed: true,
       facts: row => {
         const e = paid.get(row.id) || {};
+        const paidCents = Math.max(0, Number(e.ytdPaidCents || 0));
         return {
-          paidCents: Math.max(0, Number(e.ytdPaidCents || 0)),
+          paidCents,
           tipCents: Math.max(0, Number(e.tipCents || 0)),
           reimbursedCents: Math.max(0, Number(e.ytdReimbursedCents || 0)),
+          formDue: threshold != null && paidCents >= threshold,
+          // Only an active Easer with no closure in progress, paid through
+          // Stripe and with payouts on, can open Manage payout account
+          // (api/assembler/connect-login.js, assembler/payouts.html). Everyone
+          // else is given the one step they can take: write to us.
+          payoutAccount: connect
+            && Number(e.stripePaidCents) > 0
+            && row.status === 'active'
+            && !isEaserClosureBlocking(row)
+            && row.stripe_connect_payouts_enabled === true,
         };
       },
     }),
@@ -226,17 +280,37 @@ function buildTaxBody(recipient, { now = new Date() } = {}) {
     note: f.reimbursedCents > 0 ? 'Reimbursed costs are not included.' : undefined,
   }];
   if (f.tipCents > 0) rows.push({ label: 'Of which tips', amount: f.tipCents });
+  const formsBy = fmt(TAX_FORMS_BY, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const detailsBy = fmt(TAX_DETAILS_BY, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  // Only what agreement 4.3 says. Whether a form goes to an Easer below the
+  // threshold is not decided (FILE_EVEN_IF_BELOW_THRESHOLD, backlog TIP-1099 D3),
+  // so the note never says one will not come.
+  const formLine = f.formDue
+    ? `We have paid you ${threshold} or more in ${TAX_YEAR}, so we will send you a Form 1099-NEC by ${formsBy} (contractor agreement, section 4.3).`
+    : `If we paid you ${threshold} or more in ${TAX_YEAR}, we will send you a Form 1099-NEC by ${formsBy} (contractor agreement, section 4.3). Income below that amount is still yours to report.`;
+  const details = f.payoutAccount
+    ? [
+      p(`A Form 1099-NEC uses the legal name, address and tax ID number in your payout account. To check them, open your Payouts page and choose Manage payout account. If any of them has changed, update it by ${detailsBy}.`),
+      p(`We do not withhold taxes from your pay (section 4.2). For questions about what you owe, ask a tax professional or visit ${link('irs.gov', IRS_URL)}.`),
+      button('Check your tax information', PAYOUTS_URL),
+    ]
+    : [
+      p(`A Form 1099-NEC uses the legal name, address and tax ID number we have on file for you. If any of them has changed, email ${SUPPORT_EMAIL} by ${detailsBy} (contractor agreement, section 4.4).`),
+      p(`We do not withhold taxes from your pay (section 4.2). For questions about what you owe, ask a tax professional or visit ${link('irs.gov', IRS_URL)}.`),
+      button('Email us', `mailto:${SUPPORT_EMAIL}`),
+    ];
   return [
     eyebrow('Tax forms'),
-    h1('Confirm your tax information'),
+    h1(f.formDue ? 'Confirm your tax information' : 'Your payments and tax information'),
     greeting(recipient.firstName),
-    p(`If we paid you ${threshold} or more in ${TAX_YEAR}, we will send you a Form 1099-NEC by ${fmt(TAX_FORMS_BY, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} (contractor agreement, section 4.3). If we paid you less, we do not send a form, and the income is still yours to report.`),
+    p(formLine),
     moneyTable({ caption: yearOver ? `Your ${TAX_YEAR} payments` : `Your ${TAX_YEAR} so far, as of ${centralDate(now)}`, rows }),
-    p(`The form uses the legal name, address and tax ID number in your payout account. To check them, open your Payouts page and choose Manage payout account. If any of them has changed, update it by ${fmt(TAX_DETAILS_BY, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}.`),
-    p(`We do not withhold taxes from your pay (section 4.2). For questions about what you owe, ask a tax professional or visit ${link('irs.gov', IRS_URL)}.`),
-    button('Check your tax information', PAYOUTS_URL),
+    ...details,
   ].join('');
 }
+
+const FORM_SUBJECT = `Confirm your tax information for your ${TAX_YEAR} Form 1099-NEC`;
+const NO_FORM_SUBJECT = `Your ${TAX_YEAR} payments and tax information`;
 
 /* ---------- the registry ---------- */
 
@@ -245,13 +319,15 @@ export const EASER_NOTICES = Object.freeze([
     key: 'holiday-payout-dates-2026',
     title: 'Holiday payout dates (Christmas and New Year)',
     notificationType: 'easer_notice_holiday_payout_dates',
-    subject: 'Holiday payout dates and the week after Christmas',
+    // Payout dates only: the subject is the operational purpose of the note.
+    subject: 'Holiday payout dates for Christmas and New Year',
     preheader: 'Banks are closed Dec 25 and Jan 1. Here is when payouts arrive.',
-    audienceLabel: 'Active and paused Easers with an email. Demo and test accounts are left out.',
+    audienceLabel: 'Active and suspended Easers with an email (suspended Easers get the payout dates only). Demo and test accounts are left out.',
     // Midnight Central on Dec 22 to midnight Central on Dec 25: after that the
     // first date in the note is in the past.
     availableFrom: '2026-12-22T06:00:00Z',
     availableUntil: '2026-12-25T06:00:00Z',
+    closedReason: 'Its dates are now in the past, so it is closed.',
     loadAudience: loadHolidayAudience,
     buildBody: buildHolidayBody,
   }),
@@ -259,12 +335,22 @@ export const EASER_NOTICES = Object.freeze([
     key: 'tax-details-2026',
     title: 'Confirm your tax information (2026 Forms 1099-NEC)',
     notificationType: 'easer_notice_tax_details',
-    subject: 'Confirm your tax information for your 2026 Form 1099-NEC',
-    preheader: 'Forms 1099-NEC go out by February 1, 2027, using the details in your payout account.',
-    audienceLabel: 'Easers paid through Stripe in 2026, including closed accounts. Demo and test accounts are left out.',
-    // Until the date the note asks Easers to update their details by.
+    subject: FORM_SUBJECT,
+    // Per Easer: only someone already paid the threshold is told a form is coming.
+    subjects: Object.freeze([
+      Object.freeze({ when: 'Paid $2,000 or more', subject: FORM_SUBJECT }),
+      Object.freeze({ when: 'Paid less', subject: NO_FORM_SUBJECT }),
+    ]),
+    subjectFor: recipient => (recipient?.facts?.formDue === false ? NO_FORM_SUBJECT : FORM_SUBJECT),
+    preheader: 'Forms 1099-NEC go out by February 1, 2027.',
+    preheaderFor: recipient => (recipient?.facts?.formDue === false
+      ? 'Check that your legal name, address and tax ID number are up to date.'
+      : `Forms 1099-NEC go out by February 1, 2027, using the details ${recipient?.facts?.payoutAccount === false ? 'we have on file' : 'in your payout account'}.`),
+    audienceLabel: 'Easers paid through Stripe in 2026, or paid $2,000 or more by any payout, including closed accounts. Demo and test accounts are left out.',
+    // Closes four days before the date the note asks Easers to update their details by.
     availableFrom: '2026-12-22T06:00:00Z',
-    availableUntil: '2027-01-16T06:00:00Z',
+    availableUntil: TAX_NOTICE_UNTIL,
+    closedReason: 'It closes four days before its January 15 update-by date, so every Easer who gets it has time to act.',
     loadAudience: loadTaxAudience,
     buildBody: buildTaxBody,
   }),
@@ -287,7 +373,7 @@ export function windowRefusal(notice, now = new Date()) {
   const state = noticeWindow(notice, now);
   const day = ms => new Intl.DateTimeFormat('en-US', { timeZone: CENTRAL, month: 'long', day: 'numeric', year: 'numeric' }).format(new Date(ms));
   if (state === 'not_yet') return `This notice can be sent from ${day(Date.parse(notice.availableFrom))} (Central time).`;
-  if (state === 'closed') return `This notice could be sent through ${day(Date.parse(notice.availableUntil) - 1)} (Central time). Its dates are now in the past, so it is closed.`;
+  if (state === 'closed') return `This notice could be sent through ${day(Date.parse(notice.availableUntil) - 1)} (Central time). ${notice.closedReason || 'It is closed.'}`;
   return null;
 }
 
@@ -296,13 +382,19 @@ export function windowRefusal(notice, now = new Date()) {
  * document carries the sign-off slot; sendEmail() / renderEmail() in
  * api/_email.js fill it, exactly once.
  */
+export function noticeSubjects(notice) {
+  return notice.subjects ? notice.subjects.map(s => ({ ...s })) : [{ when: null, subject: notice.subject }];
+}
+
 export function renderNotice(notice, recipient, { now = new Date() } = {}) {
+  const subject = notice.subjectFor ? notice.subjectFor(recipient) : notice.subject;
+  const preheader = notice.preheaderFor ? notice.preheaderFor(recipient) : notice.preheader;
   return {
-    subject: notice.subject,
-    preheader: notice.preheader,
+    subject,
+    preheader,
     html: renderEmailDocument({
-      title: notice.subject,
-      preheader: notice.preheader,
+      title: subject,
+      preheader,
       body: notice.buildBody(recipient, { now }),
       footerNote: EASER_NOTICE_FOOTER,
     }),
@@ -315,37 +407,68 @@ export async function loadNoticeAudience(sb, notice, deps = {}) {
     return await notice.loadAudience(sb, deps);
   } catch (error) {
     console.error(`[easer-notices] ${notice.key} audience failed:`, error?.message || error);
-    return { ok: false, error: 'The audience for this notice could not be worked out. Nothing was sent.' };
+    return { ok: false, error: 'The audience for this notice could not be worked out.' };
   }
 }
 
 /**
- * Who has already received this notice: Easer id -> when, read from
- * notification_log rows the provider accepted. A throw means "unknown", and
+ * Why a notice can never reach an Easer, in the owner's words. status is the
+ * notification_log status (or 'blocked' for the owner's block list); text is
+ * the recorded reason. A reason that was not recorded is said to be unknown.
+ */
+export function undeliverableReason(status, text) {
+  const t = String(text || '');
+  // The reserve reports a refused row by its status when no reason was written.
+  const s = String(status || (/^(bounced|complained|uncertain|failed|cancelled)$/i.test(t) ? t : '')).toLowerCase();
+  if (s === 'blocked') return 'On your block list, so it is not sent.';
+  if (s === 'bounced' || /bounce/i.test(t)) return 'The email bounced. Check this Easer\'s email address.';
+  if (s === 'complained' || /complain/i.test(t)) return 'This Easer marked an earlier email from us as spam.';
+  if (s === 'uncertain') return 'It may have arrived: the email provider never confirmed it.';
+  if (/expired|retry limit/i.test(t)) return 'The email provider did not accept it after several tries.';
+  if (t && !/^(failed|cancelled)$/i.test(t)) return `The email provider did not accept it (${t.slice(0, 160)}).`;
+  if (s === 'failed' || s === 'cancelled') return 'The email provider did not accept it.';
+  return 'It could not be sent. No reason was recorded.';
+}
+
+const SUCCESS = new Set(NOTIFICATION_SUCCESS_STATUSES);
+// Rows reserve_notification_send_v1 (migration 096) refuses for good: a press
+// would only be told 'blocked' again, so these Easers are not "waiting".
+const TERMINAL = new Set(['uncertain', 'cancelled', 'bounced', 'complained']);
+
+/**
+ * Who has received this notice and who never can: { delivered: Map(id -> when),
+ * undeliverable: Map(id -> owner reason) }, read from notification_log. A
+ * failed row with no retry scheduled is final. A throw means "unknown", and
  * callers refuse to send rather than guess.
  */
 export async function loadNoticeDeliveries(sb, notice, easerIds = []) {
-  const out = new Map();
+  const delivered = new Map();
+  const undeliverable = new Map();
   const ids = [...new Set(easerIds.filter(Boolean))];
   for (let i = 0; i < ids.length; i += 200) {
     const { data, error } = await sb.from('notification_log')
-      .select('recipient_user_id, status, sent_at')
+      .select('recipient_user_id, status, sent_at, next_attempt_at, error_text')
       .eq('channel', 'email')
       .eq('notification_type', notice.notificationType)
-      .in('status', NOTIFICATION_SUCCESS_STATUSES)
       .in('recipient_user_id', ids.slice(i, i + 200));
     if (error) throw new Error(`notice deliveries unreadable: ${error.message}`);
     for (const row of data || []) {
-      if (!row.recipient_user_id) continue;
-      const prior = out.get(row.recipient_user_id);
-      if (!prior || String(row.sent_at || '') < String(prior)) out.set(row.recipient_user_id, row.sent_at || null);
+      const id = row.recipient_user_id;
+      if (!id) continue;
+      if (SUCCESS.has(row.status)) {
+        const prior = delivered.get(id);
+        if (!prior || String(row.sent_at || '') < String(prior)) delivered.set(id, row.sent_at || null);
+      } else if (TERMINAL.has(row.status) || (row.status === 'failed' && !row.next_attempt_at)) {
+        undeliverable.set(id, undeliverableReason(row.status, row.error_text));
+      }
     }
   }
-  return out;
+  for (const id of delivered.keys()) undeliverable.delete(id);
+  return { delivered, undeliverable };
 }
 
 /** A fixed sample, used only to preview a notice whose audience is empty. */
 export const SAMPLE_RECIPIENT = Object.freeze({
   id: 'sample', email: 'sample@assembleatease.com', name: 'Sample Easer', firstName: 'Alex',
-  facts: Object.freeze({ paused: false, bankPayouts: true, workedThisYear: true, paidCents: 248000, tipCents: 6000, reimbursedCents: 0 }),
+  facts: Object.freeze({ suspended: false, closing: false, bankPayouts: true, workedThisYear: true, paidCents: 248000, tipCents: 6000, reimbursedCents: 0, formDue: true, payoutAccount: true }),
 });
