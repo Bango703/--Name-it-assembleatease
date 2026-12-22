@@ -184,6 +184,14 @@ enum Format {
         return raw
     }
 
+    /// True when a "2026-10-12..." day is before today in Central time, the
+    /// server's rule for an "expect it by" day. A saved snapshot shown offline
+    /// can hold a day that has since gone by. Anything that is not a day is false.
+    static func dayHasPassed(_ raw: String?, now: Date = Date()) -> Bool {
+        guard let raw, dayIn.date(from: String(raw.prefix(10))) != nil else { return false }
+        return String(raw.prefix(10)) < dayIn.string(from: now)
+    }
+
     static func timestamp(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
         let withFraction = ISO8601DateFormatter()

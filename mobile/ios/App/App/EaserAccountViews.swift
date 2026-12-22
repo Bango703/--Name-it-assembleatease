@@ -761,14 +761,17 @@ struct PayoutsView: View {
 
 /// One earning, compact: job, amount, status and date. The server's longer
 /// explanation appears only when the payout needs attention. A payout on its
-/// way to the bank shows the day to expect it, when the server sends one.
+/// way to the bank shows the day to expect it, when the server sends one and
+/// that day has not passed (earnings saved from an earlier launch can be shown).
 struct EarningRow: View {
     let earning: Earning
 
     private var paid: Bool { earning.disposition == "paid" }
     private var needsAttention: Bool { earning.disposition == "on_hold" }
     private var arrival: String? {
-        earning.disposition == "transferred" ? Format.day(earning.expectedBankArrivalAt) : nil
+        guard earning.disposition == "transferred",
+              !Format.dayHasPassed(earning.expectedBankArrivalAt) else { return nil }
+        return Format.day(earning.expectedBankArrivalAt)
     }
 
     var body: some View {

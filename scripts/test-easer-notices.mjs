@@ -494,8 +494,8 @@ const textOf = html => htmlToText(html);
   assert.doesNotMatch(holidayFor({ suspended: false, closing: false, bankPayouts: false, workedThisYear: false }), /We send payouts as usual/, 'the as-usual line is only for Easers paid to a bank');
   assert.match(active, /Payouts due Dec 25 to Dec 27 arrive Mon, Dec 28/);
   assert.match(active, /Payouts due Jan 1 to Jan 3 arrive Mon, Jan 4/);
-  // Article 16: the Payouts page never shows an arrival date (EASER-ARRIVAL-DATE), so the note does not point to one.
-  assert.doesNotMatch(active, /Payouts page shows/, 'no promise of a date the Payouts page does not show');
+  // The note does not point to a date on the Payouts page until EASER-ARRIVAL-DATE is verified live (see the backlog).
+  assert.doesNotMatch(active, /Payouts page shows/, 'no Payouts-page date line until EASER-ARRIVAL-DATE is verified live');
   assert.match(active, /If you would like offers on those days, be Online in your dashboard\./, 'HOL-3: true for an Easer who is Offline today');
   assert.doesNotMatch(active, /stay Online/);
   assert.match(active, /switch to Offline/);

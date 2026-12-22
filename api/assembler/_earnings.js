@@ -1,5 +1,6 @@
 import { easerPauseMessage } from '../_payout-pause.js';
 import { chicagoDateIso } from '../_source-of-truth.js';
+import { isBankBusinessDay, nextBankBusinessDay } from '../_bank-holidays.js';
 
 // Contractor Agreement 3.10 (version 2026-10-18): "The Company will show the
 // reason for a hold in the Easer dashboard." The holds 3.10 names (a customer
@@ -126,12 +127,36 @@ function holdMessage(code, row) {
 // Carried only while the payout is processing, and only while the day has not
 // passed in Central time: "Expect it by" a day that has gone by is no longer
 // true, and the status line already says the payout is processing.
+//
+// Not carried once Stripe reports the bank payout failed (payout.failed sets
+// stripe_bank_payout_status 'failed' and leaves payout_status 'transferred'):
+// no day is coming until Stripe pays it again.
+//
+// Our own estimate (no stripe_bank_payout_id yet) never lands on a bank
+// holiday or weekend. One stored before the estimate skipped holidays can say
+// Fri Dec 25 or Fri Jan 1, so it moves to the next bank day, keeping its time
+// of day the way expectedPayoutArrival does. A date Stripe wrote stays as
+// Stripe wrote it: an instant payout can arrive on any day.
 function expectedBankArrival(row, isTransferred, now) {
   if (!isTransferred || !row.expectedBankArrivalAt) return null;
+  if (String(row.stripeBankPayoutStatus || '').trim().toLowerCase() === 'failed') return null;
   const at = new Date(row.expectedBankArrivalAt);
   if (Number.isNaN(at.getTime())) return null;
+  let value = row.expectedBankArrivalAt;
+  let day = at.toISOString().slice(0, 10);
+  if (!row.stripeBankPayoutId) {
+    try {
+      if (!isBankBusinessDay(day)) {
+        const bankDay = nextBankBusinessDay(day);
+        value = new Date(at.getTime() + (Date.parse(bankDay) - Date.parse(day))).toISOString();
+        day = bankDay;
+      }
+    } catch {
+      return null;   // a year the bank calendar does not cover: no date rather than a guessed one
+    }
+  }
   const today = chicagoDateIso(now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date());
-  return at.toISOString().slice(0, 10) >= today ? row.expectedBankArrivalAt : null;
+  return day >= today ? value : null;
 }
 
 // `now` decides only whether an expected arrival day has passed. A caller that

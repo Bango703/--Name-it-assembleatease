@@ -293,11 +293,20 @@ const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     expected_bank_arrival_at: '2026-12-29T00:00:00+00:00',
   });
   const pendingRow = base({ id: 'P', expected_bank_arrival_at: '2026-12-29T00:00:00+00:00' });
-  const sb = mockSb({ bookings: [transferredRow, pendingRow], payout_ledger: [] });
+  // Stripe's own date for a bank payout it created (payout.created writes the
+  // payout id and arrival_date together). An instant payout can land on a holiday.
+  const stripeDatedRow = base({
+    id: 'S', payout_status: 'transferred', payout_amount: 7113, stripe_transfer_id: 'tr_stripe_dated',
+    stripe_transfer_status: 'succeeded', stripe_bank_payout_status: 'pending', stripe_bank_payout_id: 'po_instant',
+    expected_bank_arrival_at: '2026-12-25T00:00:00+00:00',
+  });
+  const sb = mockSb({ bookings: [transferredRow, pendingRow, stripeDatedRow], payout_ledger: [] });
   const finance = await loadLedgerFirstFinanceRows(sb, { assemblerId: EID });
   const byRef = new Map(finance.rows.map(r => [r.ref, r]));
   assert.equal(byRef.get('T').payoutDisposition, 'transferred', 'sanity: the Connect transfer is processing');
   assert.equal(byRef.get('T').expectedBankArrivalAt, '2026-12-29T00:00:00+00:00', 'the finance row carries the column the select fetched');
+  assert.equal(byRef.get('S').stripeBankPayoutId, 'po_instant', 'the finance row carries the Stripe payout id the select fetched');
+  assert.equal(byRef.get('T').stripeBankPayoutId, null, 'no Stripe payout yet: the stored date is our estimate');
 
   const now = new Date('2026-12-24T18:00:00Z');
   const dto = toEaserEarningDto(byRef.get('T'), { now });
@@ -320,6 +329,29 @@ const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   assert.equal(at('2026-12-24T18:00:00Z', { paidOut: true, payoutStatus: 'paid', payoutDisposition: 'paid' }), null, 'paid: the paid date shows instead');
   assert.equal(at('2026-12-24T18:00:00Z', { stripeBankPayoutStatus: 'paid', stripeBankPayoutPaidAt: '2026-12-29T00:00:00Z' }), null, 'Stripe says paid: no "expect it by"');
   assert.equal(at('2026-12-24T18:00:00Z', { payoutDisposition: 'on_hold', payoutHoldCodes: ['payout_state_reconciliation'] }), null);
+
+  // Stripe reported the bank payout failed. payout.failed sets only
+  // stripe_bank_payout_status, so the payout is still the processing case,
+  // but no day is coming until Stripe pays it again.
+  const failedNow = new Date('2026-12-28T18:00:00Z');
+  const failedDto = toEaserEarningDto({ ...row, stripeBankPayoutStatus: 'failed' }, { now: failedNow });
+  assert.equal(failedDto.payout.disposition, 'transferred', 'sanity: a failed bank payout is still disposition transferred');
+  assert.equal(failedDto.expected_bank_arrival_at, null, 'a failed bank payout shows no "expect it by"');
+  assert.equal(at('2026-12-28T18:00:00Z', { stripeBankPayoutStatus: 'FAILED' }), null);
+  assert.equal(at('2026-12-28T18:00:00Z', { stripeBankPayoutStatus: 'pending' }), row.expectedBankArrivalAt, 'sanity: pending still shows');
+
+  // Our estimate stored before it skipped holidays (weekends only): Wed Dec 23
+  // + 2 and Thu Dec 24 + 1 were stored as Fri Dec 25, Wed Dec 30 + 2 and
+  // Thu Dec 31 + 1 as Fri Jan 1. Each reads as the next bank day.
+  assert.equal(at('2026-12-23T18:00:00Z', { expectedBankArrivalAt: '2026-12-25T18:30:00.000Z' }), '2026-12-28T18:30:00.000Z', 'a stored Dec 25 estimate reads Mon Dec 28');
+  assert.equal(at('2026-12-30T18:00:00Z', { expectedBankArrivalAt: '2027-01-01T18:30:00.000Z' }), '2027-01-04T18:30:00.000Z', 'a stored Jan 1 estimate reads Mon Jan 4');
+  assert.equal(at('2026-12-27T18:00:00Z', { expectedBankArrivalAt: '2026-12-25T18:30:00.000Z' }), '2026-12-28T18:30:00.000Z', 'the bank day, not the stored day, decides whether it has passed');
+  assert.equal(at('2026-12-29T18:00:00Z', { expectedBankArrivalAt: '2026-12-25T18:30:00.000Z' }), null, 'and once that bank day has passed, no line');
+  assert.equal(at('2026-12-23T18:00:00Z', { expectedBankArrivalAt: '2026-12-26T00:00:00+00:00' }), '2026-12-28T00:00:00.000Z', 'a weekend estimate reads the next bank day too');
+  assert.equal(at('2026-12-23T18:00:00Z', { expectedBankArrivalAt: '2200-01-01T00:00:00.000Z' }), null, 'past the calendar: no date rather than a guess');
+  // Stripe's date stays exactly as Stripe wrote it.
+  assert.equal(toEaserEarningDto(byRef.get('S'), { now: new Date('2026-12-23T18:00:00Z') }).expected_bank_arrival_at, '2026-12-25T00:00:00+00:00', "Stripe's arrival_date is never moved");
+  assert.equal(at('2026-12-23T18:00:00Z', { expectedBankArrivalAt: '2026-12-25T18:30:00.000Z', stripeBankPayoutId: 'po_x' }), '2026-12-25T18:30:00.000Z');
 
   // The select itself: every column the loader reads off a booking is fetched.
   const ledgerSrc = read('api/owner/_finance-ledger.js');
@@ -367,12 +399,20 @@ const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const text = html => html.replace(/<[^>]*>/g, '');
   assert.equal(text(render(dto, true, escape)), 'Expect it by Tuesday, December 29', 'the Easer sees the holiday-correct day');
   assert.equal(render({ ...dto, expected_bank_arrival_at: null }, true, escape), '', 'no day, no line');
+  const movedDto = toEaserEarningDto({ ...row, expectedBankArrivalAt: '2026-12-25T18:30:00.000Z' }, { now: new Date('2026-12-23T18:00:00Z') });
+  assert.equal(text(render(movedDto, true, escape)), 'Expect it by Monday, December 28', 'a stored Christmas estimate is never shown as Christmas');
+  assert.equal(render(failedDto, true, escape), '', 'a failed bank payout shows no day');
 
   // The iPhone app decodes the same key and shows it only while processing.
   const models = read('mobile/ios/App/App/EaserModels.swift');
   const rowView = read('mobile/ios/App/App/EaserAccountViews.swift');
   assert.match(models, /expectedBankArrivalAt = c\.string\("expected_bank_arrival_at"\)/);
-  assert.match(rowView, /earning\.disposition == "transferred" \? Format\.day\(earning\.expectedBankArrivalAt\) : nil/);
+  assert.match(rowView, /guard earning\.disposition == "transferred",\s*!Format\.dayHasPassed\(earning\.expectedBankArrivalAt\) else \{ return nil \}\s*return Format\.day\(earning\.expectedBankArrivalAt\)/,
+    'the app hides a saved day that has passed (earnings restored from the last launch, or kept when a refresh fails)');
+  // The app's "passed" is the server's: before today in Central time, compared as a day.
+  const foundation = read('mobile/ios/Shared/AppFoundation.swift');
+  assert.match(foundation, /private static let dayIn: DateFormatter = \{[^}]*TimeZone\(identifier: "America\/Chicago"\)[^}]*"yyyy-MM-dd"/);
+  assert.match(foundation, /static func dayHasPassed\(_ raw: String\?, now: Date = Date\(\)\) -> Bool \{\s*guard let raw, dayIn\.date\(from: String\(raw\.prefix\(10\)\)\) != nil else \{ return false \}\s*return String\(raw\.prefix\(10\)\) < dayIn\.string\(from: now\)/);
   assert.match(rowView, /Text\("Expect it by \\\(arrival\)"\)/);
   console.log('PASS expected_bank_arrival_at goes select -> finance row -> earnings DTO -> "Expect it by Tuesday, December 29"');
 }
