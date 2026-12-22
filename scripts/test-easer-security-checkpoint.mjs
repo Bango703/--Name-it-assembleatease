@@ -325,7 +325,7 @@ assert.match(verificationApi, /identity_resume_token_expires_at/);
 assert.match(verificationApi, /isIdentityResumeTokenValid/);
 assert.match(verificationApi, /identity_resume_link_reissued/);
 assert.match(verificationApi, /replacementSent/);
-assert.match(verificationApi, /Agreement acceptance could not be saved/);
+assert.match(verificationApi, /Your agreement could not be saved/);
 assert.match(verificationApi, /signed name must match the full legal name/i);
 assert.match(ownerAddEaserApi, /time-limited onboarding link/);
 assert.doesNotMatch(ownerAddEaserApi, /reusable onboarding link/);

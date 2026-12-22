@@ -260,8 +260,8 @@ assertSignedOnce(renderEmail({ html: gc.buildRecipientEmail(card, 'AAE-GIFT-TEST
 assertSignedOnce(renderEmail({ html: gc.buildPurchaserReceipt(card).html, recipientType: 'customer' }), 'Reply to this email.</p>', 'gift card receipt');
 
 const { buildIdentityFollowupEmail } = await import('../api/_identity-followup.js');
-const followup = buildIdentityFollowupEmail({ fullName: 'Pat Doe', stage: 'not_started', url: 'https://www.assembleatease.com/v', esc: s => String(s) });
-assertSignedOnce(renderEmail({ html: followup.html, recipientType: 'easer' }), 'This link works for 72 hours.</p>', 'identity follow-up');
+const followup = buildIdentityFollowupEmail({ fullName: 'Pat Doe', stage: 'not_started', url: 'https://www.assembleatease.com/v', esc: s => String(s), expiresAt: '2026-12-24T11:17:00Z' });
+assertSignedOnce(renderEmail({ html: followup.html, recipientType: 'easer' }), 'This link works until Thursday, Dec 24 at 5:17 AM Central.</p>', 'identity follow-up');
 
 const { priceApprovedNotice } = await import('../api/booking/_quote-offer-invites.js');
 const priceApproved = priceApprovedNotice({ ref: 'AAE-Q', service: 'Custom job', date: null }, { earnings_cents: 15000 }, 'Luis Munoz');

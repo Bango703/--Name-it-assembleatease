@@ -93,8 +93,9 @@ export default async function handler(req, res) {
     // drift apart, which is the failure this platform keeps paying for.
     //
     // They are the more valuable half of this list: they completed a full
-    // application, verified identity, and accepted the terms. A waitlist that
-    // hides them is worse than no waitlist.
+    // application and accepted the terms. Whether their ID is verified is its
+    // own fact (identityVerified, shown on the row): not every one of them has
+    // finished the ID step. A waitlist that hides them is worse than no waitlist.
     const { data: applicantRows, error: applicantError } = await sb
       .from('profiles')
       .select('id, full_name, email, phone, city, state, zip, created_at, identity_verified, application_fee_waived')

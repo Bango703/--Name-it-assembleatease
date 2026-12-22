@@ -71,7 +71,10 @@ await check('the follow-up reminders read Persona when Persona holds the check',
   assert.equal(identityFollowupStage(p, null, { sessionLookupFailed: true }), 'unknown');
   assert.equal(identityFollowupStage({ stripe_identity_session_id: 'vs_1' }, { status: 'processing' }), 'in_review', 'Stripe unchanged');
   const cron = read('api/cron/identity-followup.js');
-  assert.match(cron, /async function loadPersonaRefs\(sb, ids\)/, 'Persona columns read with their own query');
+  // The Persona columns are read with their own query, in the one module the
+  // cron, the owner list and the ID page share (api/_identity-followup.js).
+  assert.match(cron, /loadIdentityProviderRefs\(sb, /, 'the cron reads the provider columns through the shared loader');
+  assert.match(read('api/_identity-followup.js'), /export async function loadIdentityProviderRefs\(sb, ids = \[\]\) \{[\s\S]{0,200}select\('id, identity_provider, persona_inquiry_id'\)/, 'Persona columns read with their own query');
   assert.doesNotMatch(cron.match(/const PROFILE_SELECT = '[^']*'/)[0], /persona/, 'the main select works before migration 133');
 });
 

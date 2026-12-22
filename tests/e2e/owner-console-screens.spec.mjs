@@ -54,7 +54,15 @@ const easer = (i, status) => ({
   created_at: '2026-10-01T12:00:00Z', completed_jobs: i, identity_verified: true,
   readiness: { requirementsVerified: true, offerStatus: 'ready', jobTextsEnabled: true },
 });
-const ASSEMBLERS = [...Array.from({ length: 22 }, (_, i) => easer(i, 'active')), easer(30, 'pending'), easer(31, 'pending'), easer(32, 'suspended')];
+// One applicant waits on the ID step: the server sends its verdict and lists it
+// in stats.idStepWaiting (api/assembler/list.js); the page only renders them.
+const ID_STEP = {
+  stage: 'started_not_finished', label: 'Started, not finished', sentence: 'Started the ID check and stopped.',
+  remindable: true, retryReason: null, remindersSent: 1, remindersTotal: 3, lastReminderAt: '2026-11-15T15:17:00Z',
+  nextReminderAt: '2026-11-17T15:17:00Z', linkWorksUntil: '2026-11-18T15:17:00Z', ownerAction: null,
+};
+const ASSEMBLERS = [...Array.from({ length: 22 }, (_, i) => easer(i, 'active')),
+  { ...easer(30, 'pending'), identity_verified: false, identityStep: ID_STEP }, easer(31, 'pending'), easer(32, 'suspended')];
 
 const WL_STATUS = i => (i < 15 ? 'pending' : i < 25 ? 'invited' : 'applied');
 const WAITLIST = Array.from({ length: 30 }, (_, i) => ({
@@ -119,7 +127,7 @@ const API = {
   '/api/booking/list': { bookings: BOOKINGS, count: BOOKINGS.length },
   '/api/owner/financial-dashboard': FINANCE,
   '/api/owner/live-ops': LIVE,
-  '/api/assembler/list': { assemblers: ASSEMBLERS, stats: { pending: 2 }, services: [] },
+  '/api/assembler/list': { assemblers: ASSEMBLERS, stats: { pending: 2, idStepWaiting: [u(130)] }, services: [] },
   '/api/owner/waitlist': { entries: WAITLIST, stats: { pending: 15 } },
   '/api/owner/partners': PARTNER_DATA,
   '/api/owner/gift-cards': GIFT,
@@ -246,7 +254,7 @@ test('Phone Calls: cards over the loaded calls, list beside the call, page holds
 
 test('Easers: one card per status, each equal to its tab; a 25-person roster scrolls inside', async ({ page }) => {
   await openView(page, 'assemblers');
-  expect(await cardValues(page, '#asm-stats-row')).toEqual(['22', '2', '1', '0', '0']);
+  expect(await cardValues(page, '#asm-stats-row')).toEqual(['22', '2', '1', '1', '0', '0']);
   // A status with nobody in it has no tab, so its card does not open.
   await expect(page.locator('#asm-stats-row div.kpi.is-static')).toHaveCount(2);
   await expect(page.locator('#asm-tbody tr')).toHaveCount(22);
@@ -258,6 +266,14 @@ test('Easers: one card per status, each equal to its tab; a 25-person roster scr
   await expect(page.locator('#asm-tbody tr')).toHaveCount(2);
   await page.click('#asm-stats-row [data-kpi="suspended"]');
   await expect(page.locator('#asm-tbody tr')).toHaveCount(1);
+  // Waiting on ID: the server's list, with its verdict as written.
+  await page.click('#asm-stats-row [data-kpi="idstep"]');
+  await expect(page.locator('#asm-tabs .tab.active')).toHaveAttribute('data-tier', 'idstep');
+  await expect(page.locator('#asm-tabs [data-tier="idstep"] .tab-count')).toHaveText('1');
+  await expect(page.locator('#asm-tbody tr')).toHaveCount(1);
+  await expect(page.locator('#asm-tbody tr').first()).toContainText('Started, not finished');
+  await expect(page.locator('#asm-tbody tr').first()).toContainText('Reminder 1 of 3 sent');
+  await expect(page.locator('#asm-tbody tr').first()).toContainText('Link works until');
 });
 
 test('Easer Waitlist: cards are the tabs, thirty people scroll inside the card', async ({ page }) => {

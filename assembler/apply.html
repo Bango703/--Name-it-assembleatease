@@ -647,7 +647,7 @@
       margin: 1rem 1.1rem 0;
     }
     .alert-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
-    .alert-success { background: #ecfdf5; border: 1px solid #bbf7d0; color: #166534; }
+    .alert-success { background: #e8f7fe; border: 1px solid #b2ebf2; color: #002b3a; }
     .alert.hidden { display: none; }
 
     .apply-aside {
@@ -765,32 +765,9 @@
       line-height: 1.7;
       font-size: 0.95rem;
     }
-    .verify-card {
-      display: none;
-      margin: 1.25rem auto 0;
-      max-width: 430px;
-      padding: 1rem;
-      border-radius: 12px;
-      background: #f8fbfd;
-      border: 1px solid var(--apply-border);
-    }
-    .verify-card .btn-apply {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      text-decoration: none;
-      margin-top: 0.6rem;
-    }
-    .verification-complete {
-      display: none;
-      margin-top: 1rem;
-      padding: 0.9rem;
-      background: #ecfdf5;
-      border: 1px solid #bbf7d0;
-      color: #166534;
-      border-radius: 10px;
-      font-size: 0.9rem;
-      line-height: 1.6;
+    .success-box .success-needs {
+      color: var(--apply-ink);
+      font-weight: 600;
     }
 
     .apply-footer {
@@ -1281,8 +1258,8 @@
         <p>Submitting this application does not guarantee work. Approved Easers are matched to jobs based on service fit, availability, and operational readiness.</p>
         <div class="step-list">
           <div class="mini-step"><div class="mini-num">1</div><div><strong>Submit application</strong><span>We receive your profile and the services you handle.</span></div></div>
-          <div class="mini-step"><div class="mini-num">2</div><div><strong>Verify identity</strong><span>Use the time-limited secure AssembleAtEase link sent after submission. If another attempt is required, use the newest link emailed to you.</span></div></div>
-          <div class="mini-step"><div class="mini-num">3</div><div><strong>Application status</strong><span>We will email you when your application status changes.</span></div></div>
+          <div class="mini-step"><div class="mini-num">2</div><div><strong>Verify your ID</strong><span>We email you a link to take a photo of your ID and a selfie. It takes about 5 minutes.</span></div></div>
+          <div class="mini-step"><div class="mini-num">3</div><div><strong>Our decision</strong><span>We email you when we have reviewed your application.</span></div></div>
         </div>
       </div>
 
@@ -1300,8 +1277,9 @@
   <div class="success-box">
     <div class="success-icon">&#10003;</div>
     <h2 id="success-heading">Application submitted</h2>
-    <p id="success-msg">Thank you for applying. Check your email for the time-limited secure identity-verification link and next steps.</p>
-    <div id="verification-complete-section" class="verification-complete">Verification submitted. We will email you when your application status changes.</div>
+    <p id="success-msg">Thank you for applying. Next, verify your ID.</p>
+    <p id="success-next">We emailed you a link to verify your ID.</p>
+    <p id="success-needs" class="success-needs">You need your driver's license, government ID card or passport (not expired) and a phone with a camera. You take a photo of your ID and a selfie. It takes about 5 minutes.</p>
   </div>
 </div>
 
@@ -1504,7 +1482,6 @@
     button.textContent = 'Application fee unavailable';
   });
 
-  // -- Handle verification=complete return from Stripe Identity --
   var params = new URLSearchParams(window.location.search);
   // Pre-fill the city when arriving from a city recruitment page (/easer-jobs-<city>-tx).
   var cityParam = params.get('city');
@@ -1526,16 +1503,6 @@
     easerApplicationStartTracked = true;
     trackEaserApplicationEvent('easer_application_start');
   }
-  if (params.get('verification') === 'complete') {
-    var panel = document.getElementById('application-panel');
-    if (panel) panel.style.display = 'none';
-    var successEl = document.getElementById('success-state');
-    successEl.style.display = 'block';
-    document.getElementById('success-heading').textContent = 'Verification submitted';
-    document.getElementById('success-msg').textContent = 'Your identity verification has been submitted. We will email you when your application status changes.';
-    document.getElementById('verification-complete-section').style.display = 'block';
-  }
-
   function formatUsPhoneForDisplay(value) {
     var original = String(value || '').trim();
     var digits = original.replace(/\D/g, '');
@@ -1976,12 +1943,15 @@
     document.getElementById('application-panel').style.display = 'none';
     var successEl = document.getElementById('success-state');
     successEl.style.display = 'block';
-    var message = result.feeWaived
-      ? 'Thank you for applying. Your application was submitted with no application fee.'
-      : 'Thank you for applying. Stripe confirmed the exact ' + (result.applicationFee?.amountDisplay || '$30.00') + ' application fee.';
-    message += ' Check your email for the time-limited secure identity-verification link and next steps.';
-    if (result.warning) message += ' ' + result.warning;
-    document.getElementById('success-msg').textContent = message;
+    // The fee sentence only when a fee was charged; nothing about a fee otherwise.
+    document.getElementById('success-msg').textContent = result.feeWaived
+      ? 'Thank you for applying.'
+      : 'Thank you for applying. We received your ' + (result.applicationFee?.amountDisplay || '$30.00') + ' application fee.';
+    // The server says when the ID link email did not go; then that sentence
+    // replaces "We emailed you a link" rather than contradicting it. When it
+    // went, the server's line says until when the link works.
+    document.getElementById('success-next').textContent = result.warning
+      || ('We emailed you a link to verify your ID.' + (result.idLinkExpiryLine ? ' ' + result.idLinkExpiryLine.replace(/^This link works/, 'It works') : ''));
     successEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 

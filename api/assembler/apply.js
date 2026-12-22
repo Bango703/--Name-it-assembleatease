@@ -14,7 +14,7 @@ import {
   getClientIp,
   CONTRACTOR_AGREEMENT_VERSION,
   recordAgreementAcceptance,
-  rotateIdentityResumeToken,
+  issueIdentityResumeToken,
   updateProfileRequired,
 } from '../_assembler-onboarding.js';
 import {
@@ -39,6 +39,7 @@ import {
 } from '../_easer-application-refund.js';
 import { isEaserClosureBlocking } from '../_easer-closure.js';
 import { inspectApplicationText, describeApplicationFindings } from '../booking/_relay-contact-guard.js';
+import { IDENTITY_BUTTON_LABEL, identityButtonHtml, identityLinkExpiryLine, identityNeedsLine } from '../_identity-copy.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const APPLICATION_PAYMENT_PENDING = 'payment_pending';
@@ -650,20 +651,21 @@ async function preparePaidApplication({
   };
 }
 
+/** The applicant's link and when it stops working: { token, expiresAt }. */
 async function ensureFinalizationIdentityToken(sb, profile) {
   if (profile.identity_resume_token && profile.identity_resume_token_expires_at
       && new Date(profile.identity_resume_token_expires_at).getTime() > Date.now()) {
-    return profile.identity_resume_token;
+    return { token: profile.identity_resume_token, expiresAt: profile.identity_resume_token_expires_at };
   }
 
   try {
     if (profile.identity_resume_token) {
-      return await rotateIdentityResumeToken(sb, profile.id, {
+      return await issueIdentityResumeToken(sb, profile.id, {
         expectedToken: profile.identity_resume_token,
         allowExpiredExpected: true,
       });
     }
-    return await rotateIdentityResumeToken(sb, profile.id, { expectNoToken: true });
+    return await issueIdentityResumeToken(sb, profile.id, { expectNoToken: true });
   } catch (rotationError) {
     // A concurrent webhook/browser finalizer may have won token creation. Use
     // only the now-persisted valid token; never send a losing token value.
@@ -674,7 +676,7 @@ async function ensureFinalizationIdentityToken(sb, profile) {
       .maybeSingle();
     if (!error && refreshed?.identity_resume_token
         && new Date(refreshed.identity_resume_token_expires_at).getTime() > Date.now()) {
-      return refreshed.identity_resume_token;
+      return { token: refreshed.identity_resume_token, expiresAt: refreshed.identity_resume_token_expires_at };
     }
     throw rotationError;
   }
@@ -785,8 +787,8 @@ export async function finalizeEaserApplicationSubmission({
     throw new Error('Application finalization lost its authoritative state transition');
   }
 
-  const identityResumeToken = await ensureFinalizationIdentityToken(sb, finalizedProfile);
-  const verificationResumeUrl = buildIdentityResumeUrl(identityResumeToken);
+  const identityLink = await ensureFinalizationIdentityToken(sb, finalizedProfile);
+  const verificationResumeUrl = buildIdentityResumeUrl(identityLink.token);
 
   const finalizedFeeWaived = finalizedProfile.application_fee_waived === true
     || finalizedProfile.fee_waived_by_owner === true;
@@ -825,44 +827,17 @@ export async function finalizeEaserApplicationSubmission({
   const servicesList = (finalizedProfile.services_offered || [])
     .map(service => `<li style="padding:3px 0">${esc(service)}</li>`)
     .join('');
-  let ownerNotification = { ok: false, error: 'Owner notification not attempted' };
-  try {
-    ownerNotification = await sendEmail({
-      to: ownerEmail(),
-      replyTo: finalizedProfile.email,
-      subject: (inspectApplicationText(finalizedProfile.bio).flagged ? 'Review needed: possible own business - ' : 'New Easer Application - ') + finalizedProfile.full_name,
-      html: buildOwnerEmail({
-        cleanName: finalizedProfile.full_name,
-        cleanEmail: finalizedProfile.email,
-        cleanPhone: finalizedProfile.phone,
-        city: finalizedProfile.city,
-        state: finalizedProfile.state,
-        zip: finalizedProfile.zip,
-        yearsExperience: finalizedProfile.years_experience,
-        hasTools: finalizedProfile.has_tools,
-        hasTransport: finalizedProfile.has_transport,
-        bio: finalizedProfile.bio,
-        servicesList,
-        paymentIntentId: finalizedProfile.stripe_payment_intent_id,
-        feeWaived: finalizedFeeWaived,
-        foundingNumber: finalizedProfile.founding_easer_number,
-        verificationResumeUrl,
-      }),
-      meta: { notificationType: 'easer_application_owner_notice', recipientType: 'owner', disableDedupe: true },
-    });
-  } catch (error) {
-    console.error('Owner application email error:', error);
-    ownerNotification = { ok: false, error: error?.message || String(error) };
-  }
-
+  // The applicant's email goes first, so the owner email states what happened
+  // to it instead of asserting a send that had not happened yet.
   let applicantNotification = { ok: false, error: 'Applicant notification not attempted' };
   try {
     applicantNotification = await sendEmail({
       to: finalizedProfile.email,
-      subject: 'Application Received - AssembleAtEase',
+      subject: 'Application received: next, verify your ID',
       html: buildApplicantEmail(String(finalizedProfile.full_name || '').split(' ')[0], {
-        feeWaived: finalizedFeeWaived,
+        feePaid: finalizedProfile.application_fee_paid === true && !finalizedFeeWaived,
         verificationResumeUrl,
+        linkExpiresAt: identityLink.expiresAt,
       }),
       replyTo: ownerEmail(),
       meta: {
@@ -876,15 +851,49 @@ export async function finalizeEaserApplicationSubmission({
     console.error('Applicant application email error:', error);
     applicantNotification = { ok: false, error: error?.message || String(error) };
   }
+  const applicantDelivered = applicantNotification?.ok === true && !applicantNotification?.suppressed;
+
+  let ownerNotification = { ok: false, error: 'Owner notification not attempted' };
+  try {
+    ownerNotification = await sendEmail({
+      to: ownerEmail(),
+      replyTo: finalizedProfile.email,
+      subject: (inspectApplicationText(finalizedProfile.bio).flagged ? 'Review needed: possible own business - ' : 'New Easer application: ') + finalizedProfile.full_name,
+      html: buildOwnerEmail({
+        cleanName: finalizedProfile.full_name,
+        cleanEmail: finalizedProfile.email,
+        cleanPhone: finalizedProfile.phone,
+        city: finalizedProfile.city,
+        state: finalizedProfile.state,
+        zip: finalizedProfile.zip,
+        yearsExperience: finalizedProfile.years_experience,
+        hasTools: finalizedProfile.has_tools,
+        hasTransport: finalizedProfile.has_transport,
+        bio: finalizedProfile.bio,
+        servicesList,
+        paymentIntentId: finalizedProfile.stripe_payment_intent_id,
+        feePaid: finalizedProfile.application_fee_paid === true && !finalizedFeeWaived,
+        idLinkDelivered: applicantDelivered,
+      }),
+      meta: { notificationType: 'easer_application_owner_notice', recipientType: 'owner', disableDedupe: true },
+    });
+  } catch (error) {
+    console.error('Owner application email error:', error);
+    ownerNotification = { ok: false, error: error?.message || String(error) };
+  }
 
   const ownerDelivered = ownerNotification?.ok === true && !ownerNotification?.suppressed;
-  const applicantDelivered = applicantNotification?.ok === true && !applicantNotification?.suppressed;
   return applicationSuccessResponse(finalizedProfile, {
     ownerDelivered,
     applicantDelivered,
+    // Our email failed, not the applicant: the owner email says so, and the
+    // daily reminder sends the same link (api/cron/identity-followup.js).
     warning: applicantDelivered
       ? null
-      : 'Application saved, but the secure verification email could not be delivered. Contact support for a new link.',
+      : 'We could not email your ID link just now. We will send it again.',
+    // Until when the emailed link works (never the link itself: the anonymous
+    // response carries no bearer URL).
+    idLinkExpiryLine: applicantDelivered ? identityLinkExpiryLine(identityLink.expiresAt) : '',
   });
 }
 
@@ -903,6 +912,7 @@ function applicationSuccessResponse(profile, {
   ownerDelivered,
   applicantDelivered,
   warning = null,
+  idLinkExpiryLine = '',
 } = {}) {
   const feeWaived = profile.application_fee_waived === true || profile.fee_waived_by_owner === true;
   const response = {
@@ -920,6 +930,7 @@ function applicationSuccessResponse(profile, {
     },
     warning,
   };
+  if (idLinkExpiryLine) response.idLinkExpiryLine = idLinkExpiryLine;
   if (typeof applicantDelivered === 'boolean') {
     response.notificationSent = applicantDelivered === true;
   }
@@ -950,11 +961,12 @@ async function findAuthUserByEmail(sb, email) {
   return null;
 }
 
-function buildOwnerEmail({ cleanName, cleanEmail, cleanPhone, city, state, zip, yearsExperience, hasTools, hasTransport, bio, servicesList, paymentIntentId, feeWaived, foundingNumber, verificationResumeUrl }) {
-  const paymentLine = feeWaived
-    ? `&#10003; Founding Easer application &bull; ${EASER_APPLICATION_FEE_DISPLAY} fee waived${foundingNumber ? ` &bull; Founding #${foundingNumber}` : ''}`
-    : `&#10003; ${EASER_APPLICATION_FEE_DISPLAY} application fee paid`;
-  const verificationLine = verificationResumeUrl ? ' &bull; Time-limited identity-verification link sent' : ' &bull; Identity verification follow-up needed';
+export function buildOwnerEmail({ cleanName, cleanEmail, cleanPhone, city, state, zip, yearsExperience, hasTools, hasTransport, bio, servicesList, paymentIntentId, feePaid, idLinkDelivered }) {
+  const feeLine = feePaid ? `Application fee: ${EASER_APPLICATION_FEE_DISPLAY} paid` : 'Application fee: none';
+  const linkLine = idLinkDelivered
+    ? 'ID link email: delivered'
+    : 'ID link email: not delivered. Use Resend Secure Onboarding Link on this Easer.';
+  const nextLine = 'Next: nothing yet. Approve after the ID check passes. If it is not done, we remind them 1, 3 and 7 days after their last ID step and email you after the third.';
   const screen = inspectApplicationText(bio);
   const screenBanner = screen.flagged
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 20px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px"><tr><td style="padding:14px 18px">
@@ -969,9 +981,9 @@ function buildOwnerEmail({ cleanName, cleanEmail, cleanPhone, city, state, zip, 
       <td><img src="${LOGO}" alt="AssembleAtEase" width="36" height="36" style="border-radius:50%;display:block"/></td>
       <td style="padding-left:12px;font-size:16px;font-weight:700;color:#1a1a1a">AssembleAtEase</td>
     </tr></table>
-  </td><td style="padding:20px 24px;text-align:right;font-size:12px;color:#71717a">New Application</td></tr></table>
+  </td><td style="padding:20px 24px;text-align:right;font-size:12px;color:#71717a">New application</td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:28px 24px">
-    <p style="margin:0 0 4px;font-size:20px;font-weight:700;color:#1a1a1a">New Assembler Application</p>
+    <p style="margin:0 0 4px;font-size:20px;font-weight:700;color:#1a1a1a">New Easer application</p>
     <p style="margin:0 0 20px;font-size:13px;color:#71717a">${esc(cleanName)} wants to join the team</p>
     ${screenBanner}
     <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px">
@@ -985,9 +997,11 @@ function buildOwnerEmail({ cleanName, cleanEmail, cleanPhone, city, state, zip, 
       <tr><td style="padding:8px 0;border-bottom:1px solid #f0f0f0;color:#71717a;vertical-align:top">Services</td><td style="padding:8px 0;border-bottom:1px solid #f0f0f0"><ul style="margin:0;padding-left:16px">${servicesList}</ul></td></tr>
       <tr><td style="padding:8px 0;color:#71717a;vertical-align:top">About</td><td style="padding:8px 0">${esc(bio?.trim() || 'Not provided')}</td></tr>
     </table>
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px"><tr><td style="padding:14px 18px">
-      <p style="margin:0;font-size:13px;color:#166534;font-weight:600">${paymentLine}${verificationLine}</p>
-      ${paymentIntentId ? `<p style="margin:4px 0 0;font-size:12px;color:#15803d">Stripe Payment ID: ${esc(paymentIntentId)}</p>` : ''}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px;background:#fafafa;border:1px solid #e4e4e7;border-radius:6px"><tr><td style="padding:14px 18px">
+      <p style="margin:0 0 4px;font-size:13px;color:#1a1a1a;font-weight:600">${esc(feeLine)}</p>
+      <p style="margin:0 0 4px;font-size:13px;color:#1a1a1a;font-weight:600">${esc(linkLine)}</p>
+      <p style="margin:0;font-size:13px;color:#1a1a1a;line-height:1.6">${esc(nextLine)}</p>
+      ${paymentIntentId ? `<p style="margin:6px 0 0;font-size:12px;color:#71717a">Stripe Payment ID: ${esc(paymentIntentId)}</p>` : ''}
     </td></tr></table>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:16px 24px;text-align:center;font-size:11px;color:#a1a1aa">
@@ -996,19 +1010,15 @@ function buildOwnerEmail({ cleanName, cleanEmail, cleanPhone, city, state, zip, 
 </div></body></html>`;
 }
 
-function buildApplicantEmail(firstName, { feeWaived, verificationResumeUrl }) {
-  const paymentCopy = feeWaived
-    ? 'Your application was submitted with no application fee.'
-    : `Your ${EASER_APPLICATION_FEE_DISPLAY} application fee has been received.`;
-  const statusCopy = verificationResumeUrl
-    ? '&#10003; Application submitted &bull; Identity verification required'
-    : '&#10003; Application submitted &bull; Identity verification follow-up required';
-  const verificationBlock = verificationResumeUrl ? `
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 18px"><tr><td style="background:#00BFFF;border-radius:8px">
-      <a href="${esc(verificationResumeUrl)}" style="display:inline-block;padding:13px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none;border-radius:8px">Continue Identity Verification</a>
-    </td></tr></table>
-    <p style="margin:0 0 18px;font-size:13px;color:#52525b;line-height:1.7">This secure link is time-limited. If Stripe requires another attempt, AssembleAtEase will email you a new link.</p>`
-    : `<p style="margin:0 0 18px;font-size:13px;color:#92400e;line-height:1.7">Identity verification is temporarily unavailable. Reply to this email if you need help completing your application.</p>`;
+/**
+ * The applicant's email after submitting (owner, 2026-12-21). Says what to do
+ * next, what it takes and until when the link works; a fee line only when a
+ * fee was paid; no processor name, no status box, no sign-off (sendEmail adds
+ * the team's).
+ */
+export function buildApplicantEmail(firstName, { feePaid = false, verificationResumeUrl, linkExpiresAt = null }) {
+  const thanks = `Thank you for applying to AssembleAtEase. Your next step is to verify your ID.${feePaid ? ` We received your ${EASER_APPLICATION_FEE_DISPLAY} application fee.` : ''}`;
+  const expiry = identityLinkExpiryLine(linkExpiresAt);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">
 <div style="max-width:600px;margin:0 auto;padding:24px 16px">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px 8px 0 0;border-bottom:1px solid #e4e4e7"><tr><td style="padding:20px 24px;text-align:center">
@@ -1016,21 +1026,21 @@ function buildApplicantEmail(firstName, { feeWaived, verificationResumeUrl }) {
     <p style="margin:8px 0 0;font-size:17px;font-weight:700;color:#1a1a1a">AssembleAtEase</p>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:32px 24px 24px">
-    <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#1a1a1a">Application received, ${esc(firstName)}!</p>
-    <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.7">Thank you for applying to join AssembleAtEase. ${paymentCopy} Your application is now on file. Your next required step is identity verification.</p>
-    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;text-align:center">
-      <p style="margin:0;font-size:13px;color:#166534;font-weight:600">${statusCopy}</p>
-    </td></tr></table>
-    ${verificationBlock}
+    <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#1a1a1a">Application received</p>
+    <p style="margin:0 0 12px;font-size:14px;color:#1a1a1a;line-height:1.7">Hi ${esc(firstName || 'there')},</p>
+    <p style="margin:0 0 12px;font-size:14px;color:#52525b;line-height:1.7">${esc(thanks)}</p>
+    <p style="margin:0 0 18px;font-size:14px;color:#52525b;line-height:1.7">${esc(identityNeedsLine())}</p>
+    ${identityButtonHtml(verificationResumeUrl, esc, IDENTITY_BUTTON_LABEL)}
+    ${expiry ? `<p style="margin:0 0 18px;font-size:13px;color:#52525b;line-height:1.7">${esc(expiry)} If it has expired when you open it, we email you a new one.</p>` : ''}
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px"><tr><td style="padding:18px 20px">
-      <p style="margin:0 0 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">What happens next</p>
+      <p style="margin:0 0 4px;font-size:14px;font-weight:700;color:#1a1a1a">What happens next</p>
       <ol style="margin:8px 0 0;padding-left:16px;font-size:14px;color:#52525b;line-height:1.8">
-        <li>Complete identity verification through the secure AssembleAtEase link above.</li>
-        <li>We will email you when your application status changes.</li>
-        <li>If your application is approved, you will receive password setup and dashboard access.</li>
+        <li>Verify your ID with the button above.</li>
+        <li>We review your application and email you our decision.</li>
+        <li>If you're approved, we email you a link to set your password and open your Easer account.</li>
       </ol>
     </td></tr></table>
-    <p style="margin:20px 0 0;font-size:13px;color:#52525b;line-height:1.6">Questions? Email <a href="mailto:service@assembleatease.com" style="color:#00BFFF;text-decoration:none">service@assembleatease.com</a>.</p>
+    <p style="margin:20px 0 0;font-size:13px;color:#52525b;line-height:1.6">Questions? Reply to this email or write to <a href="mailto:service@assembleatease.com" style="color:#0077a8;text-decoration:none">service@assembleatease.com</a>.</p>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:16px 24px;text-align:center;font-size:11px;color:#a1a1aa">
     AssembleAtEase &bull; Texas Professional Network &bull; <a href="mailto:service@assembleatease.com" style="color:#71717a">service@assembleatease.com</a>

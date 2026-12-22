@@ -187,13 +187,17 @@ export default async function handler(req, res) {
         if (!userId) { console.warn('No userId in verified session metadata'); break; }
 
         const { data: profile, error: profileError } = await sb.from('profiles')
-          .select('full_name, email, stripe_identity_session_id')
+          .select('full_name, email, stripe_identity_session_id, identity_verified')
           .eq('id', userId)
           .maybeSingle();
         if (profileError || !profile) {
           throw new Error(`Verified Easer profile lookup failed: ${profileError?.message || 'profile not found'}`);
         }
-        if (profile.stripe_identity_session_id && profile.stripe_identity_session_id !== session.id) {
+        // A pass on an earlier session still counts while the profile is not
+        // verified (a second session opened while the first was processing
+        // used to drop a real pass as stale). The name and age rule below runs
+        // either way, and this session becomes the current one.
+        if (profile.stripe_identity_session_id && profile.stripe_identity_session_id !== session.id && profile.identity_verified === true) {
           webhookMetadata = { ...webhookMetadata, ignored: true, reason: 'stale-identity-session', sessionId: session.id };
           break;
         }
@@ -250,6 +254,7 @@ export default async function handler(req, res) {
           profile,
           referenceUpdates: { stripe_identity_session_id: session.id },
           reason: session.last_error?.reason || 'verification could not be completed',
+          errorCode: session.last_error?.code || null,
           context: 'Stripe Identity retry state',
         });
         break;
