@@ -280,7 +280,8 @@ console.log('PASS automatic replies: on unless switched off; routine replies to 
   assert.match(read('owner/assets/messages.js'), /input\.value = suggestion\.draft;/);
   const cases = read('owner/assets/cases.js');
   assert.match(cases, /message\.value = suggestion\.draft;/);
-  assert.match(cases, /aiHtml \+\n\s+'<div class="cases-tabs" role="tablist">'/, 'the case summary sits above the tabs');
+  // The quote agent's draft (owner/assets/quote-agent.js) may sit between them; both stay above the tabs.
+  assert.match(cases, /aiHtml \+\n\s+(?:quoteAgentHtml \+\n\s+)?'<div class="cases-tabs" role="tablist">'/, 'the case summary sits above the tabs');
 }
 console.log('PASS dashboard: Use this reply fills the reply box on all three screens; the card itself sends nothing');
 
@@ -498,5 +499,116 @@ console.log('PASS intake wording: our disclaimer is skipped, the caller’s word
   }
   console.log('PASS AI errors: the service\'s own reason, status and request id reach the owner; none is invented');
 }
+
+// ── 11. The quote agent's requests (PR 2) ───────────────────────────────────
+// A request the quote agent is drafting gets no generic suggestion and no
+// close review; a price text from a number we have no record of becomes a
+// request on the Leads board; every AI assist call is metered in ai_runs.
+{
+  const { quoteAgentOwnedCaseIds, openPriceCaseForText } = await import('../api/_quote-agent.js');
+  const { draftForText, draftForCase } = await import('../api/_ai-assist-runner.js');
+  const { caseLeadSource, LEAD_SOURCES } = await import('../api/_lead-queue.js');
+  const { createFakeSupabase } = await import('./lib/fake-supabase.mjs');
+  const { agentDb, caseRow, scriptedClient, response, toolUse, ENABLED_ENV, NOW, CASE_ID } = await import('./lib/quote-agent-fixtures.mjs');
+  const ownerAddress = 'owner@example.com';
+  const proposal = (status) => ({ id: `p-${status}`, case_id: CASE_ID, status, attempts: 1, updated_at: new Date(NOW - 60000).toISOString(), created_at: new Date(NOW - 60000).toISOString() });
+
+  // a. Which requests are the agent's.
+  const owned = async (db, env = ENABLED_ENV) => [...await quoteAgentOwnedCaseIds(db, [caseRow()], { env, now: NOW, ownerAddress })];
+  assert.deepEqual(await owned(agentDb()), [CASE_ID], 'a quote request waiting for its first draft');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('drafted')] } })), [CASE_ID], 'a draft waiting for the owner');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [{ ...proposal('failed'), next_attempt_at: new Date(NOW + 600000).toISOString() }] } })), [CASE_ID], 'a draft that will be retried');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [{ ...proposal('failed'), attempts: 3, next_attempt_at: null }] } })), [], 'a final failed draft is AI assist\'s again');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('sent')] } })), [], 'once sent it is AI assist\'s again');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('dismissed')] } })), [], 'once dismissed it is AI assist\'s again');
+  assert.deepEqual(await owned(agentDb(), { ANTHROPIC_API_KEY: 'k' }), [], 'agent off: AI assist works as before');
+  assert.deepEqual(await owned(agentDb({ controls: [{ agent: 'quote_agent', paused: true, autosend_paused: true }] })), [], 'agent paused');
+  assert.deepEqual(await owned(agentDb({ missing145: true })), [], 'migration 145 missing');
+
+  // b. The close review leaves the agent's requests alone.
+  const H = 3600 * 1000;
+  const k1 = { id: 'k1', case_ref: 'AAE-CS-K1', status: 'open', case_type: 'support', severity: 'normal', source: 'booking', subject: 'Arrival', description: 'When does the pro come?', booking_id: 'b9', created_by_type: 'customer', created_at: new Date(NOW - 72 * H).toISOString() };
+  const closeDb = () => createFakeSupabase({
+    tables: {
+      operations_cases: [k1],
+      operations_case_events: [{ case_id: 'k1', event_type: 'created', actor_type: 'customer', created_at: k1.created_at }],
+      bookings: [{ id: 'b9', ref: 'AAE-B9', status: 'completed', completed_at: new Date(NOW - 30 * H).toISOString() }],
+    },
+    rpc: { transition_operations_case_v1: (args) => ({ data: [{ id: args.p_case_id, case_ref: 'AAE-CS-K1' }], error: null }), append_operations_case_event_v1: () => ({ data: [{ id: 'e1' }], error: null }) },
+  });
+  const looked = [];
+  const research = async ({ operationCase }) => { looked.push(operationCase.case_ref); return { close: false, reason: 'none', certain: false, evidence: [], note: 'n', nextStep: '', seen: { bookings: new Map(), cases: new Map() }, toolCalls: 0, model: 'm' }; };
+  await reviewCasesForClosing(closeDb(), { client: {}, now: NOW, research, ownerAddress, ownedCaseIds: async () => new Set(['k1']) });
+  assert.deepEqual(looked, [], 'the agent\'s request is not reviewed for closing');
+  await reviewCasesForClosing(closeDb(), { client: {}, now: NOW, research, ownerAddress, ownedCaseIds: async () => { throw new Error('read failed'); } });
+  assert.deepEqual(looked, ['AAE-CS-K1'], 'when ownership cannot be read, the review works as before');
+
+  // c. A price text from a number we have no record of.
+  const conversation = { id: 'conv1', phone: '+15125550177', booking_id: null, easer_id: null };
+  const text = { id: 't1', conversation_id: 'conv1', body: 'How much to assemble a treadmill?', occurred_at: new Date(NOW).toISOString() };
+  const textDb = (conv = conversation, extra = {}) => createFakeSupabase({
+    tables: {
+      sms_conversations: [conv],
+      sms_messages: [{ conversation_id: conv.id, direction: 'inbound', sender: 'customer', body: text.body, occurred_at: text.occurred_at }],
+      ai_assist_drafts: [], bookings: [], profiles: [], ai_runs: [],
+      ...extra,
+    },
+    unique: { ai_assist_drafts: [['source_sms_id']] },
+  });
+  const replyClient = () => scriptedClient([response({ stop_reason: 'tool_use', content: [toolUse('submit_reply', { category: 'other', answerable_from_record: false, urgent: false, summary: 'Asks a price.', reply: 'Thanks for reaching out. We will check and reply here.', evidence: [] })] })]);
+  const opened = [];
+  const openPriceCase = async (sb, args, opts) => { opened.push({ args, opts }); return { opened: true, caseId: 'c9', caseRef: 'AAE-CS-T9' }; };
+  const unknownDb = textDb();
+  const saved = await draftForText(unknownDb, text, { client: replyClient(), env: ENABLED_ENV, openPriceCase });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].args.knownContact, false);
+  assert.equal(opened[0].opts.env, ENABLED_ENV);
+  assert.match(saved.review_note, /Opened price request AAE-CS-T9 on the Leads board; the quote agent prepares the price\.$/);
+  const textRun = unknownDb.db.ai_runs[0];
+  assert.deepEqual([textRun.agent, textRun.step, textRun.status, textRun.turns], ['ai_assist', 'text_reply', 'ok', 1], 'the text suggestion is metered');
+  await draftForText(textDb({ ...conversation, easer_id: 'e1' }), text, { client: replyClient(), env: ENABLED_ENV, openPriceCase });
+  assert.equal(opened.length, 1, 'never for an Easer\'s number');
+  await draftForText(textDb(conversation, { bookings: [{ id: 'b1', ref: 'AAE-B1', customer_phone: '+15125550177', created_at: new Date(NOW - 86400000).toISOString() }] }), text, { client: replyClient(), env: ENABLED_ENV, openPriceCase });
+  assert.equal(opened.length, 1, 'never for a number on record (AI assist answers it from the booking)');
+
+  // The case itself: a phone lead on the Leads board, one per conversation.
+  const created = [];
+  const create = async (sb, input) => { created.push(input); return { id: `case-${created.length}`, case_ref: `AAE-CS-S${created.length}`, status: 'open', source: input.source, source_ref: input.sourceRef, subject: input.subject, description: input.description, customer_phone: input.customerPhone, created_by_type: input.createdByType, created_by_name: input.createdByName, metadata: input.metadata }; };
+  const first = await openPriceCaseForText(null, { conversation, text }, { env: ENABLED_ENV, create });
+  assert.deepEqual([first.opened, first.caseRef], [true, 'AAE-CS-S1']);
+  assert.deepEqual([created[0].source, created[0].sourceRef, created[0].createdByName, created[0].customerPhone], ['system', 'sms:conv1', 'Text intake', '+15125550177']);
+  const row = await create(null, created[0]);
+  created.pop();
+  assert.equal(caseLeadSource(row, { ownerAddress }), LEAD_SOURCES.PHONE, 'it joins the lead queue as a phone request');
+  assert.equal(caseLeadSource({ ...row, source_ref: 'support:1' }, { ownerAddress }), null, 'only our own price-text cases');
+  for (const [args, env, why] of [
+    [{ conversation, text }, { ANTHROPIC_API_KEY: 'k' }, 'The quote agent is off.'],
+    [{ conversation, text, knownContact: true }, ENABLED_ENV, 'The number is on record.'],
+    [{ conversation: { ...conversation, easer_id: 'e1' }, text }, ENABLED_ENV, 'An Easer\'s number.'],
+    [{ conversation, text: { ...text, body: 'Thanks, see you Tuesday' } }, ENABLED_ENV, 'Not a price request.'],
+  ]) {
+    const r = await openPriceCaseForText(null, args, { env, create });
+    assert.deepEqual([r.opened, r.reason], [false, why]);
+  }
+  assert.equal(created.length, 1, 'nothing else was created');
+  // The conversation's case was finished: a new price text gets its own case.
+  const closedFirst = async (sb, input) => (input.sourceRef === 'sms:conv1'
+    ? { id: 'old', case_ref: 'AAE-CS-OLD', status: 'closed', metadata: { smsMessageId: 't0' } }
+    : create(sb, input));
+  const later = await openPriceCaseForText(null, { conversation, text: { ...text, id: 't2' } }, { env: ENABLED_ENV, create: closedFirst });
+  assert.equal(later.opened, true);
+  assert.equal(created.at(-1).sourceRef, 'sms:conv1:t2');
+  // Still open: the new text is added to it, not a second case.
+  const stillOpen = await openPriceCaseForText(null, { conversation, text: { ...text, id: 't3' } }, { env: ENABLED_ENV, create: async () => ({ id: 'old', case_ref: 'AAE-CS-OLD', status: 'open', metadata: { smsMessageId: 't0' } }) });
+  assert.deepEqual([stillOpen.opened, stillOpen.alreadyOpen, stillOpen.caseRef], [false, true, 'AAE-CS-OLD']);
+
+  // d. The case summary is metered too.
+  const caseDb = createFakeSupabase({ tables: { ai_assist_drafts: [], operations_case_events: [], ai_runs: [] } });
+  await draftForCase(caseDb, { id: 'k5', case_type: 'support', status: 'open', severity: 'normal', subject: 'Question', description: 'When is my visit?', created_by_type: 'customer', created_at: new Date(NOW).toISOString() }, {
+    client: fakeClient({ summary: 'Asks the visit time.', priority: 'normal', next_step: 'Reply with the time.', recipient: 'none', update: '', urgent: false }),
+  });
+  assert.deepEqual([caseDb.db.ai_runs[0].agent, caseDb.db.ai_runs[0].step, caseDb.db.ai_runs[0].case_id, caseDb.db.ai_runs[0].status], ['ai_assist', 'case_summary', 'k5', 'ok']);
+}
+console.log('PASS quote agent requests: no generic suggestion or close review while the agent drafts; a price text from a new number becomes a phone request; AI assist spend is metered');
 
 console.log('\nAI assist tests passed.');

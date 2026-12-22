@@ -1,0 +1,106 @@
+/* The quote agent on the owner dashboard (owner/assets/quote-agent.js): the
+   proposal card (Leads board window, case view, quote window) and the agent
+   panel on Live Ops. Console tokens only (owner/assets/console.css), one
+   meaning per color as there. Desktop-first. */
+
+.qa-mount[hidden] { display: none; }
+
+/* ── The card ─────────────────────────────────────────────────────────────── */
+.qa-card { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--c-text); }
+.qa-card-title { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-soft); }
+.qa-proposal { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--c-line); border-left: 3px solid var(--c-brand); border-radius: var(--c-radius); padding: 12px 14px; background: var(--c-surface); }
+.qa-proposal[data-qa-proposal-status="failed"] { border-left-color: var(--c-warn); }
+.qa-proposal[data-qa-proposal-status="dismissed"],
+.qa-proposal[data-qa-proposal-status="superseded"] { border-left-color: var(--c-line-strong); }
+.qa-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qa-outcome { font-weight: 600; color: var(--c-text); }
+.qa-when { margin-left: auto; font-size: 12px; color: var(--c-muted); }
+.qa-muted { margin: 0; font-size: 12.5px; color: var(--c-muted); }
+.qa-text { margin: 0; color: var(--c-soft); }
+.qa-sub { display: block; font-size: 12px; color: var(--c-muted); }
+.qa-tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 4px; background: var(--c-info-wash); color: var(--c-info); margin-left: 4px; vertical-align: 1px; }
+.qa-note { font-size: 12.5px; border-radius: 6px; padding: 7px 10px; color: var(--c-soft); background: var(--c-info-wash); }
+.qa-note--warn { background: var(--c-warn-wash); color: var(--c-warn); }
+.qa-note--bad { background: var(--c-bad-wash); color: var(--c-bad); }
+.qa-problem { font-size: 13px; font-weight: 600; color: var(--c-warn); background: var(--c-warn-wash); border-radius: 6px; padding: 8px 10px; }
+.qa-error { font-size: 12.5px; color: var(--c-bad); background: var(--c-bad-wash); border-radius: 6px; padding: 7px 10px; }
+.qa-foot { margin: 0; font-size: 12px; color: var(--c-muted); }
+
+.qa-money { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.qa-price { width: 100%; border-collapse: collapse; font-size: 13px; }
+.qa-price td { padding: 4px 0; border-bottom: 1px solid var(--c-line); vertical-align: top; }
+.qa-price .qa-num { text-align: right; white-space: nowrap; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.qa-price-sub td { color: var(--c-soft); }
+.qa-price-total td { font-weight: 700; font-size: 14px; border-bottom: 0; color: var(--c-text); }
+.qa-qty { color: var(--c-muted); }
+.qa-facts { margin: 0; padding: 10px 12px; list-style: none; background: var(--c-sunken); border-radius: 6px; font-size: 12.5px; color: var(--c-soft); display: flex; flex-direction: column; gap: 4px; }
+.qa-checks { font-size: 12.5px; color: var(--c-warn); background: var(--c-warn-wash); border-radius: 6px; padding: 8px 10px; }
+.qa-checks .qa-list { margin-top: 4px; color: var(--c-warn); }
+
+.qa-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* Outranks console.css .btn.c-sm (fixed 28px), so a long label grows its button. */
+.qa-actions .btn, .qa-actions .btn.c-sm { white-space: normal; height: auto; min-height: var(--c-h-sm); line-height: 1.3; padding: 4px 12px; }
+.qa-actions .btn[disabled] { opacity: .6; cursor: not-allowed; }
+.qa-btn-bad { color: var(--c-bad); border-color: var(--c-bad); }
+.qa-dismiss { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--c-line); border-radius: 6px; background: var(--c-sunken); }
+.qa-dismiss label { font-size: 12.5px; font-weight: 600; color: var(--c-soft); }
+.qa-dismiss textarea { width: 100%; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--c-line); border-radius: 6px; resize: vertical; background: var(--c-surface); color: var(--c-text); }
+
+.qa-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+.qa-section { min-width: 0; }
+.qa-section-title { margin: 0 0 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-muted); }
+.qa-list { margin: 0; padding-left: 18px; color: var(--c-soft); }
+.qa-list li { margin: 2px 0; overflow-wrap: anywhere; }
+.qa-message { white-space: pre-wrap; font-size: 13px; color: var(--c-text); background: var(--c-sunken); border: 1px solid var(--c-line); border-radius: 6px; padding: 8px 10px; }
+.qa-link { color: var(--c-brand-ink); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.qa-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.qa-ai-view { margin-top: 6px; font-size: 12.5px; color: var(--c-soft); }
+.qa-more summary, .qa-history summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--c-brand-ink); }
+.qa-more .qa-grid { margin-top: 8px; grid-template-columns: minmax(0, 1fr); }
+.qa-history { font-size: 12.5px; }
+.qa-history .qa-list { margin-top: 6px; }
+
+/* ── The window opened from the Leads board ───────────────────────────────── */
+.qa-overlay .qa-modal { max-width: 960px; width: 100%; max-height: 92vh; overflow-y: auto; padding: 20px 24px; }
+.qa-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.qa-modal-head h3 { margin: 0; }
+.qa-modal-sub { font-size: 12.5px; color: var(--c-muted); }
+
+/* ── Inside the owner's quote window ──────────────────────────────────────── */
+#qm-agent { margin-bottom: 0.9rem; }
+#qm-agent .qa-money { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#qm-agent .qa-proposal { padding: 10px 12px; gap: 8px; }
+#qm-agent .qa-when { margin-left: 0; }
+.qa-compact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.qa-compact strong { font-size: 15px; color: var(--c-text); }
+.qa-pf { font-size: 0.79rem; }
+.qa-pf-title { font-weight: 700; margin-bottom: 4px; color: var(--c-text); }
+.qa-pf-row { display: flex; justify-content: space-between; gap: 12px; color: var(--c-soft); }
+.qa-pf-row span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qa-pf-total { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--c-line); color: var(--c-text); font-size: 0.82rem; }
+
+/* ── The agent panel on Live Ops ──────────────────────────────────────────── */
+.qa-agent { border-bottom: 1px solid var(--c-line); padding: 10px 16px; font-size: 13px; }
+.qa-agent:empty { display: none; }
+.qa-agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.qa-agent-name { font-size: 13px; color: var(--c-text); }
+.qa-agent-state { color: var(--c-soft); }
+.qa-agent-facts { color: var(--c-muted); font-size: 12.5px; margin-right: auto; }
+.qa-agent-notes { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.qa-agent .btn.c-sm { white-space: nowrap; }
+.qa-agent > .qa-error { margin-top: 8px; }
+.qa-agent-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px 24px; margin-top: 12px; }
+.qa-agent-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.qa-group + .qa-group { margin-top: 6px; }
+.qa-group-head { font-size: 12.5px; color: var(--c-soft); }
+.qa-linkbtn { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; color: var(--c-brand-ink); text-decoration: underline; text-underline-offset: 2px; }
+.qa-runs { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.qa-runs th { text-align: left; font-weight: 600; color: var(--c-muted); padding: 3px 6px 3px 0; border-bottom: 1px solid var(--c-line); }
+.qa-runs td { padding: 3px 6px 3px 0; border-bottom: 1px solid var(--c-line); color: var(--c-soft); vertical-align: top; }
+.qa-runs .qa-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qa-runs .qa-price-total td { font-weight: 700; color: var(--c-text); border-bottom: 0; }
+
+@media (max-width: 900px) {
+  .qa-money, .qa-grid, .qa-agent-details { grid-template-columns: minmax(0, 1fr); }
+  .qa-when { margin-left: 0; }
+}

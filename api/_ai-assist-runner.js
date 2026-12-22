@@ -21,6 +21,8 @@ import { staleLeadAgeProblem, adviseCase, adviceNote, loadPayoutResumes, loadRep
 export { loadRepliesAfterAsk };
 import { REREVIEW_BACKSTOP_MS, correctPayClaims, easerPayState, isContactShareCase } from './_case-playbook.js';
 import { SOLICITATION_EVENT } from './booking/_solicitation-alert.js';
+import { meteredClient } from './_ai-cost.js';
+import { quoteAgentOwnedCaseIds, openPriceCaseForText } from './_quote-agent.js';
 
 // AI assist, the database side: which messages, texts and cases need a
 // suggestion, saving it, and recording what the owner did with it. The rules
@@ -36,6 +38,17 @@ import { SOLICITATION_EVENT } from './booking/_solicitation-alert.js';
 //   AI_CASE_AUTOCLOSE_ENABLED  on unless set to "false" (owner, 2026-11-26:
 //                          "close it without me"). Closes only cases the
 //                          records AND the AI both clear (api/_ai-assist.js).
+//
+// With the quote agent (api/_quote-agent.js, QUOTE_AGENT_ENABLED=true):
+//   - a contact-form or phone request the agent is drafting gets no generic
+//     suggestion and no close review here (quoteAgentOwnedCaseIds); once the
+//     agent's draft is sent or dismissed, the case is AI assist's again;
+//   - a text from a number we have no record of, asking what a job costs,
+//     opens a case (openPriceCaseForText), so it joins the lead queue and the
+//     agent drafts a priced proposal for the owner. Nothing is sent.
+// Every model call made here is recorded in ai_runs (api/_ai-cost.js
+// meteredClient): one run per suggestion or case review; before migration 145
+// recording turns itself off and the call goes ahead.
 
 const ACTIVE = ['pending', 'drafted'];
 const LOOKBACK_HOURS = 48;
@@ -220,7 +233,7 @@ async function saveFailure(sb, draft, error) {
 }
 
 /** Write (or rewrite) the suggestion for one booking message. */
-export async function draftForMessage(sb, { message, audience }, { client = aiAssistClient(), force = false, timeLeft = () => true } = {}) {
+export async function draftForMessage(sb, { message, audience }, { client: baseClient = aiAssistClient(), force = false, timeLeft = () => true } = {}) {
   let { draft, claimed } = await claim(sb, {
     kind: 'message',
     booking_id: message.booking_id,
@@ -249,6 +262,7 @@ export async function draftForMessage(sb, { message, audience }, { client = aiAs
       .order('created_at', { ascending: true })
       .limit(60);
     // Research the account first: the person, their bookings, the Easer (api/_ai-agent.js).
+    const client = meteredClient(baseClient, sb, { agent: 'ai_assist', step: 'message_reply', bookingId: message.booking_id || null });
     const result = await researchMessage({ client, sb, kind: 'message', audience, booking, thread: thread || [], inbound: message, timeLeft });
     const { data: saved } = await sb.from('ai_assist_drafts').update({
       status: 'drafted',
@@ -274,7 +288,7 @@ export async function draftForMessage(sb, { message, audience }, { client = aiAs
 }
 
 /** Write (or rewrite) the suggestion for one inbound text. It may send only when the number is on record. */
-export async function draftForText(sb, text, { client = aiAssistClient(), force = false, timeLeft = () => true } = {}) {
+export async function draftForText(sb, text, { client: baseClient = aiAssistClient(), force = false, timeLeft = () => true, env = process.env, openPriceCase = openPriceCaseForText } = {}) {
   const { data: conversation } = await sb.from('sms_conversations').select('id, phone, booking_id, easer_id').eq('id', text.conversation_id).maybeSingle();
   const audience = conversation?.easer_id ? 'easer' : 'customer';
   let { draft, claimed } = await claim(sb, {
@@ -302,7 +316,17 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
     // Who is this number? A customer on a booking or an Easer on record (the
     // same lookup the owner's text reply uses).
     let contact = { booking: null, easer: null };
-    try { contact = conversation?.phone ? await findSmsContact(sb, conversation.phone) : contact; } catch { /* unknown number */ }
+    let contactKnown = null;
+    try {
+      contact = conversation?.phone ? await findSmsContact(sb, conversation.phone) : contact;
+      contactKnown = Boolean(contact.booking || contact.easer);
+    } catch { /* unknown number */ }
+    // A price request from a number we have no record of becomes a lead for
+    // the quote agent. Only when the lookup answered: a failed lookup opens nothing.
+    let priceCase = null;
+    if (audience === 'customer' && contactKnown === false) {
+      try { priceCase = await openPriceCase(sb, { conversation, text, knownContact: false }, { env }); } catch { priceCase = null; }
+    }
     const booking = await loadBookingContext(sb, draft.booking_id || contact.booking?.id || null);
     const { data: texts } = await sb.from('sms_messages')
       .select('direction, sender, body, occurred_at')
@@ -314,10 +338,14 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
       recipient_type: t.direction === 'outbound' ? audience : 'owner',
       body: t.body,
     }));
+    const client = meteredClient(baseClient, sb, { agent: 'ai_assist', step: 'text_reply', bookingId: draft.booking_id || contact.booking?.id || null });
     const result = await researchMessage({
       client, sb, kind: 'sms', audience: audience === 'easer' ? 'assembler' : 'customer', booking, thread, inbound: text,
       phone: conversation?.phone || null, knownContact: Boolean(contact.booking || contact.easer), timeLeft,
     });
+    const priceCaseNote = priceCase?.caseRef
+      ? `${priceCase.opened ? 'Opened' : 'Added to'} price request ${priceCase.caseRef} on the Leads board; the quote agent prepares the price.`
+      : null;
     const { data: saved } = await sb.from('ai_assist_drafts').update({
       status: 'drafted',
       category: result.category,
@@ -325,7 +353,7 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
       urgent: result.urgent,
       summary: result.summary,
       draft_body: result.reply,
-      review_note: result.reviewNote,
+      review_note: [result.reviewNote, priceCaseNote].filter(Boolean).join(' ') || null,
       model: result.model,
       error_text: null,
       updated_at: new Date().toISOString(),
@@ -341,7 +369,7 @@ export async function draftForText(sb, text, { client = aiAssistClient(), force 
 }
 
 /** Write the summary and suggested update for one case. Cases never send on their own. */
-export async function draftForCase(sb, operationCase, { client = aiAssistClient(), force = false } = {}) {
+export async function draftForCase(sb, operationCase, { client: baseClient = aiAssistClient(), force = false } = {}) {
   if (force) {
     await sb.from('ai_assist_drafts').update({ status: 'superseded', decided_at: new Date().toISOString(), updated_at: new Date().toISOString() })
       .eq('case_id', operationCase.id).in('status', ACTIVE);
@@ -363,6 +391,7 @@ export async function draftForCase(sb, operationCase, { client = aiAssistClient(
       .eq('case_id', operationCase.id)
       .order('created_at', { ascending: true })
       .limit(30);
+    const client = meteredClient(baseClient, sb, { agent: 'ai_assist', step: 'case_summary', caseId: operationCase.id, bookingId: operationCase.booking_id || null });
     const result = await assessCase({ client, operationCase, booking, events: events || [] });
     const { data: saved } = await sb.from('ai_assist_drafts').update({
       status: 'drafted',
@@ -496,7 +525,7 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     return true;
   };
   if (summary.autoClose) {
-    const closing = await reviewCasesForClosing(sb, { client, limit: limits.closeReviews ?? 3, timeLeft, deadline: () => Date.now() - started < deadlineMs });
+    const closing = await reviewCasesForClosing(sb, { client, env, limit: limits.closeReviews ?? 3, timeLeft, deadline: () => Date.now() - started < deadlineMs });
     summary.casesReviewed = closing.reviewed;
     summary.casesClosed = closing.closed;
     summary.casesAdvised = closing.advised || 0;
@@ -555,7 +584,7 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     const row = knownTexts.get(text.id);
     if (row && !(row.status === 'failed' && row.attempts < MAX_ATTEMPTS)) continue;
     textBudget -= 1;
-    const draft = await draftForText(sb, text, { client, timeLeft: () => Date.now() - started < deadlineMs });
+    const draft = await draftForText(sb, text, { client, env, timeLeft: () => Date.now() - started < deadlineMs });
     if (draft?.status === 'drafted') {
       summary.drafted += 1;
       const auto = await maybeAutoSend(sb, draft, { env });
@@ -578,10 +607,13 @@ export async function runAiAssist(sb, { env = process.env, client = aiAssistClie
     ? await sb.from('ai_assist_drafts').select('case_id').in('case_id', caseIds)
     : { data: [] };
   const assessed = new Set((caseRows || []).map((row) => row.case_id));
+  // A request the quote agent is drafting gets its priced proposal there, not a generic suggestion here.
+  const agentOwned = await quoteAgentOwnedCaseIds(sb, cases || [], { env });
+  summary.quoteAgentCases = agentOwned.size;
   let caseBudget = limits.cases;
   for (const operationCase of cases || []) {
     if (!timeLeft() || caseBudget <= 0) break;
-    if (assessed.has(operationCase.id)) continue;
+    if (assessed.has(operationCase.id) || agentOwned.has(operationCase.id)) continue;
     caseBudget -= 1;
     const draft = await draftForCase(sb, operationCase, { client });
     if (draft?.status === 'drafted') summary.drafted += 1;
@@ -864,7 +896,7 @@ async function adviseOnCase(sb, { client, operationCase, booking, events, proof,
  * instead (advise mode). A case is looked at again only when something
  * changed, or by the weekly check (reviewTrigger).
  */
-export async function reviewCasesForClosing(sb, { client = aiAssistClient(), limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor, spamContext = caseSpamContext, ownerAddress, advise = adviseCase, payoutResumes = loadPayoutResumes, repliesAfter = loadRepliesAfterAsk, contactHistory = loadContactShareHistory } = {}) {
+export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env = process.env, limit = 3, timeLeft = () => true, deadline = timeLeft, now = Date.now(), research = researchCase, laterBookings = laterBookingsFor, spamContext = caseSpamContext, ownerAddress, ownedCaseIds = quoteAgentOwnedCaseIds, advise = adviseCase, payoutResumes = loadPayoutResumes, repliesAfter = loadRepliesAfterAsk, contactHistory = loadContactShareHistory } = {}) {
   const result = { reviewed: 0, closed: 0, advised: 0, unchanged: 0, failed: 0, errors: [], closedRefs: [], aiOutage: null };
   // Every case, whatever its age: an open case from two months ago is exactly
   // the kind that needed closing (owner, 2026-11-27: seven open cases from
@@ -875,8 +907,12 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
   if (error) throw error;
   const all = cases || [];
   const open = all.filter((c) => ['open', 'acknowledged', 'in_progress', 'waiting_customer', 'waiting_easer'].includes(c.status));
+  // A request the quote agent is drafting is never reviewed for closing while it works on it.
+  let agentOwned = new Set();
+  try { agentOwned = await ownedCaseIds(sb, open, { env, now, ...(ownerAddress ? { ownerAddress } : {}) }); } catch { agentOwned = new Set(); }
   for (const operationCase of open) {
     if (result.reviewed >= limit || !timeLeft()) break;
+    if (agentOwned.has(operationCase.id)) continue;
     // Cheap blockers first: no database reads for a case that can never close.
     // A case whose only stop words are "cancel" or a price question is still
     // researched: a finished booking or an old unbooked lead may settle it
@@ -959,7 +995,8 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), lim
     let review;
     let verdict;
     try {
-      review = await research({ client, sb, operationCase, booking, events: events || [], provenReasons: proof.reasons, duplicateOf: proof.duplicateOf, timeLeft: deadline, ...(elsewhere ? { elsewhere } : {}) });
+      const metered = meteredClient(client, sb, { agent: 'case_review', step: 'close_review', caseId: operationCase.id, bookingId: operationCase.booking_id || null });
+      review = await research({ client: metered, sb, operationCase, booking, events: events || [], provenReasons: proof.reasons, duplicateOf: proof.duplicateOf, timeLeft: deadline, ...(elsewhere ? { elsewhere } : {}) });
       const later = review.close && review.reason === 'stale_lead' ? await laterBookings(sb, operationCase) : [];
       // A linked case the AI would close as booked: what came back since our
       // last answer is read now (verifyCaseClose refuses anything unshown).

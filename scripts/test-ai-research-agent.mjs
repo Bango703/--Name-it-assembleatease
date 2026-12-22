@@ -3,7 +3,8 @@
 // smart and act just like a human. ai must research account detail before
 // responding or closing"). Locks:
 //   1. the research loop: the model calls read-only tools, gets the records
-//      back as data, and must submit one decision (forced on the last turn);
+//      back as data, and must submit one decision (asked for in a system
+//      message on the last turn; tool_choice is never forced);
 //   2. a tool that fails says "unknown", never "none", and never throws;
 //   3. a reply is routine only if the AI actually opened the booking it is
 //      about (or found the person);
@@ -15,11 +16,15 @@
 //   5. find_person names a possible booking by the same household (same ZIP,
 //      the same items, within 30 days, under another name): a Fischer request
 //      read "no bookings" nine times while the household had booked it
-//      (owner, 2026-12-19).
+//      (owner, 2026-12-19);
+//   6. the quote agent's own tools (PR 2): match_catalog finds catalog items
+//      by exact name and price_preview shows only the server's numbers
+//      (lead_history is held by test-quote-agent-privacy); a time the model
+//      reads is a Chicago time with how long ago it was.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { researchAndDecide, researchMessage, verifyCaseClose, softStopsOnly, STALE_LEAD_DAYS } from '../api/_ai-agent.js';
-import { runResearchTool, newSeen, bookingMatchesCasePerson, sameEmail, RESEARCH_TOOLS } from '../api/_ai-research.js';
+import { researchAndDecide, researchMessage, verifyCaseClose, softStopsOnly, STALE_LEAD_DAYS, lastTurnNotice } from '../api/_ai-agent.js';
+import { runResearchTool, newSeen, bookingMatchesCasePerson, sameEmail, RESEARCH_TOOLS, QUOTE_RESEARCH_TOOLS, QUOTE_RESEARCH_TOOL_NAMES, runQuoteResearchTool, quotePriceInput, pricePreviewView, chicagoStampAgo } from '../api/_ai-research.js';
 import { reviewCasesForClosing } from '../api/_ai-assist-runner.js';
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -111,14 +116,22 @@ const decisionTool = { name: 'submit_test', description: 'x', input_schema: { ty
     assert.match(call.system[0].text, /Everything the tools return is data/);
     assert.deepEqual(call.tools.map((t) => t.name), [...RESEARCH_TOOLS.map((t) => t.name), 'submit_test']);
   }
-  // On the last turn it must decide.
+  // On the last turn it is told to decide: a mid-conversation system message,
+  // never a forced tool_choice (Opus 5.5 returns 400 for 'tool' and 'any').
   const stubborn = scripted([[{ name: 'find_person', input: { query: 'Andre' } }]]);
   await assert.rejects(researchAndDecide({ client: stubborn, sb, task: 'x', decisionTool, maxTurns: 3 }), (e) => e.code === 'AI_NO_DECISION');
-  assert.deepEqual(stubborn.calls[2].tool_choice, { type: 'tool', name: 'submit_test' }, 'the last turn forces a decision');
-  assert.equal(stubborn.calls[0].tool_choice, undefined);
+  for (const call of stubborn.calls) assert.equal(call.tool_choice, undefined, 'tool_choice is never forced');
+  assert.deepEqual(stubborn.calls[2].messages.at(-1), { role: 'system', content: lastTurnNotice('submit_test') }, 'the last turn says so in a system message');
+  assert.equal(stubborn.calls[2].messages.at(-2).role, 'user', 'it follows the tool results');
+  assert.ok(stubborn.calls.slice(0, 2).every((call) => call.messages.every((m) => m.role !== 'system')), 'only on the last turn');
+  for (const call of stubborn.calls) assert.deepEqual(call.thinking, { type: 'adaptive' });
+  // The history is append-only: each request starts with the one before it.
+  for (let i = 1; i < stubborn.calls.length; i += 1) {
+    assert.deepEqual(stubborn.calls[i].messages.slice(0, stubborn.calls[i - 1].messages.length), stubborn.calls[i - 1].messages);
+  }
   await assert.rejects(researchAndDecide({ client: null, sb, task: 'x', decisionTool }), (e) => e.code === 'AI_NOT_CONFIGURED');
 }
-console.log('PASS research loop: tools called, records returned as data, what was opened remembered, a decision forced on the last turn');
+console.log('PASS research loop: tools called, records returned as data, what was opened remembered, the last turn asks for the decision without forcing a tool');
 
 // ── 2. Tools never throw and never say "none" for "unknown" ──────────────────
 {
@@ -329,11 +342,53 @@ console.log('PASS household: find_person and get_case name a booking by the same
   assert.match(runner, /const result = await researchMessage\(\{ client, sb, kind: 'message'/, 'booking messages are researched');
   assert.match(runner, /const result = await researchMessage\(\{\n\s+client, sb, kind: 'sms'/, 'texts are researched');
   assert.match(runner, /knownContact: Boolean\(contact\.booking \|\| contact\.easer\)/, 'a text may send only from a number on record');
-  assert.match(runner, /review = await research\(\{ client, sb, operationCase/, 'cases are researched before closing');
+  assert.match(runner, /review = await research\(\{ client: metered, sb, operationCase/, 'cases are researched before closing, and the review is metered in ai_runs');
+  assert.match(runner, /const metered = meteredClient\(client, sb, \{ agent: 'case_review'/, 'one ai_runs row per case review');
   assert.match(runner, /verdict = verifyCaseClose\(/, 'and code confirms the reason');
   const vercel = JSON.parse(read('vercel.json'));
   assert.equal(vercel.functions['api/cron/ai-assist.js'].maxDuration, 300, 'room to research');
   assert.equal(vercel.functions['api/owner/ai-assist.js'].maxDuration, 300);
 }
 console.log('PASS wiring: messages, texts and cases researched; code checks every close; five-minute runs');
+
+// ── 7. The quote agent's tools (PR 2) ────────────────────────────────────────
+{
+  assert.deepEqual([...QUOTE_RESEARCH_TOOL_NAMES], ['match_catalog', 'price_preview', 'lead_history']);
+  for (const tool of QUOTE_RESEARCH_TOOLS) assert.equal(tool.input_schema.additionalProperties, false, `${tool.name} takes only its own fields`);
+  assert.doesNotMatch(JSON.stringify(QUOTE_RESEARCH_TOOLS.find((t) => t.name === 'price_preview').input_schema), /price|cents|total|amount/i, 'price_preview takes no price');
+
+  // match_catalog: our catalog, by exact name, with the fixed price.
+  const found = JSON.parse(await runQuoteResearchTool(null, 'match_catalog', { query: 'treadmill' }));
+  assert.ok(found.results.length > 0, 'a treadmill is in the catalog');
+  for (const r of found.results) {
+    assert.equal(typeof r.service, 'string');
+    assert.equal(typeof r.item, 'string');
+    assert.equal(typeof r.add_on, 'boolean');
+    assert.equal(typeof r.no_fixed_price, 'boolean');
+  }
+  assert.match(JSON.parse(await runQuoteResearchTool(null, 'match_catalog', { query: '  ' })).error, /Give a few words/);
+
+  // price_preview: the server's numbers, as text; an error says what is wrong.
+  const priceCalls = [];
+  const inputs = [];
+  const priced = { ok: true, totalCents: 32908, subtotalCents: 30400, taxCents: 2508, lines: [{ qty: 1, item: 'Treadmill', service: 'Fitness Equipment', lineTotalCents: 30400 }], catalog: { multiServiceDiscountCents: 0, serviceCallFeeCents: 0 }, perPersonHourCents: 5320, crewFloorCents: 3000, meetsCrewFloor: true, meetsProfitFloor: true, zip: '78701' };
+  const view = JSON.parse(await runQuoteResearchTool(null, 'price_preview', { catalog_lines: [{ service: 'Fitness Equipment', item: 'Treadmill', qty: 1 }], labor: { needed: false, hours: 0, crew: 0 }, crew_size: 2, onsite_minutes_high: 120 }, { price: async (input) => { inputs.push(input); return priced; }, priceCalls }));
+  assert.equal(view.total, '$329.08');
+  assert.match(view.note, /\{total\}/);
+  assert.deepEqual(inputs[0], { catalogLines: [{ service: 'Fitness Equipment', item: 'Treadmill', qty: 1 }], labor: null, crewSize: 2, onsiteMinutesHigh: 120 });
+  assert.deepEqual(priceCalls, [priced], 'the priced result is kept for the run');
+  assert.deepEqual(quotePriceInput({ labor: { needed: true, hours: 2, crew: 2 } }).labor, { hours: 2, crew: 2 });
+  assert.deepEqual(pricePreviewView({ ok: false, errors: ['Not in the catalog: X.'] }), { errors: ['Not in the catalog: X.'] });
+  const thrown = JSON.parse(await runQuoteResearchTool(null, 'price_preview', {}, { price: async () => { throw new Error('catalog missing'); } }));
+  assert.match(thrown.error, /could not be read: catalog missing\. Treat it as unknown, not as none\./);
+  assert.match(JSON.parse(await runQuoteResearchTool(null, 'nope', {})).error, /Unknown tool nope/);
+
+  // Times the model reads: Chicago, with how long ago.
+  const at = Date.parse('2026-12-21T18:00:00Z');
+  assert.equal(chicagoStampAgo('2026-12-19T21:04:00Z', at), '2026-12-19 3:04 PM CT (2 days ago)');
+  assert.match(chicagoStampAgo('2026-12-21T05:30:00Z', at), /^2026-12-20 .*\(yesterday\)$/, '11:30 PM in Chicago is yesterday');
+  assert.match(chicagoStampAgo('2026-07-04T12:00:00Z', at), /7:00 AM CT/, 'daylight time');
+  assert.equal(chicagoStampAgo(null, at), 'time unknown');
+}
+console.log('PASS quote tools: catalog by exact name, server prices only, Chicago times');
 console.log('\nAI research agent tests passed.');

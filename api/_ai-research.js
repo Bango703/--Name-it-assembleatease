@@ -21,6 +21,9 @@ import { householdLeadFromCase, householdLinks, loadHouseholdCandidates, exactEm
 // 2026-12-21: the AI wrote "Phil Hawkins is due $105.00" ten times from the
 // timeline's "Easer due" line while the payout had been paid in October.
 import { customerPaymentState, easerPayState } from './_case-playbook.js';
+import { withoutContactDetails } from './_lead-queue.js';
+import { callTool } from './_mcp-tools.js';
+import { formatCents } from './booking/_quote-draft.js';
 
 const MAX_RESULT_CHARS = 6000;
 const NOISE_EVENTS = /email|notification|sms|push|reminder|viewed|tracking|ops_alert|terms|nudge|relay_sent|escalated/i;
@@ -31,7 +34,43 @@ const last10 = (value) => digits(value).slice(-10);
 /** Search text with nothing PostgREST reads as syntax. */
 const safeTerm = (value) => String(value || '').replace(/[^\p{L}\p{N}@._+\- ]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 const money = (cents) => (Number.isFinite(Number(cents)) && Number(cents) > 0 ? `$${(Number(cents) / 100).toFixed(2)}` : null);
-const day = (iso) => (iso ? String(iso).slice(0, 10) : null);
+// Times go to the model already in America/Chicago, with "days ago" counted
+// by code (design 2026-12-19, section 2 "Dates"): the prompt forbids date
+// arithmetic, so the tools do it.
+const CHICAGO = 'America/Chicago';
+const plainSpaces = (text) => text.replace(/[\u202f\u00a0]/g, ' ');
+const chicagoDate = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: CHICAGO, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+/** Whole calendar days between two instants, in Chicago. */
+function chicagoDaysBetween(fromMs, toMs) {
+  return Math.round((Date.parse(`${chicagoDate(toMs)}T00:00:00Z`) - Date.parse(`${chicagoDate(fromMs)}T00:00:00Z`)) / 86400000);
+}
+function agoWords(days) {
+  if (days === 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days > 1) return `${days} days ago`;
+  if (days === -1) return 'tomorrow';
+  return `in ${-days} days`;
+}
+/** "2026-12-19 (2 days ago)": the Chicago calendar day of an instant. */
+export function chicagoDay(iso, now = Date.now()) {
+  const ms = Date.parse(iso || '');
+  if (!Number.isFinite(ms)) return null;
+  return `${chicagoDate(ms)} (${agoWords(chicagoDaysBetween(ms, now))})`;
+}
+/** "2026-12-19 3:04 PM CT": the Chicago wall time of an instant. */
+export function chicagoStamp(iso) {
+  const ms = Date.parse(iso || '');
+  if (!Number.isFinite(ms)) return 'time unknown';
+  const time = plainSpaces(new Intl.DateTimeFormat('en-US', { timeZone: CHICAGO, hour: 'numeric', minute: '2-digit' }).format(new Date(ms)));
+  return `${chicagoDate(ms)} ${time} CT`;
+}
+/** "2026-12-19 3:04 PM CT (2 days ago)": the Chicago wall time and how long ago. */
+export function chicagoStampAgo(iso, now = Date.now()) {
+  const ms = Date.parse(iso || '');
+  if (!Number.isFinite(ms)) return 'time unknown';
+  return `${chicagoStamp(iso)} (${agoWords(chicagoDaysBetween(ms, now))})`;
+}
+const day = (iso, now) => chicagoDay(iso, now);
 const clip = (text, n) => {
   const s = String(text || '').replace(/\s+/g, ' ').trim();
   return s.length > n ? `${s.slice(0, n - 3)}...` : s;
@@ -108,7 +147,7 @@ export async function runResearchTool(sb, name, input = {}, seen = newSeen()) {
       case 'get_booking': return out(await getBooking(sb, input.ref, seen));
       case 'get_easer': return out(await getEaser(sb, input.name_or_id));
       case 'get_case': return out(await getCase(sb, input.case_ref, seen));
-      case 'get_texts': return out(await getTexts(sb, input.phone));
+      case 'get_texts': return out(await getTexts(sb, input.phone, seen));
       default: return out({ error: `Unknown tool ${name}.` });
     }
   } catch (error) {
@@ -116,10 +155,11 @@ export async function runResearchTool(sb, name, input = {}, seen = newSeen()) {
   }
 }
 
-export function newSeen({ focusCase = null } = {}) {
+export function newSeen({ focusCase = null, now = Date.now() } = {}) {
   // households: case id -> householdBookingsForCase result, read once per run.
   // focusCase: the case under review, so find_person also checks its household.
-  return { bookings: new Map(), cases: new Map(), households: new Map(), focusCase };
+  // now: the clock "days ago" is counted from.
+  return { bookings: new Map(), cases: new Map(), households: new Map(), focusCase, now };
 }
 
 const DAY_MS = 86400000;
@@ -154,7 +194,7 @@ export async function householdBookingsForCase(sb, operationCase, { seen = null,
         matches: found.map((m) => ({
           ref: m.booking.ref,
           status: m.booking.status,
-          created: day(m.booking.createdAt),
+          created: day(m.booking.createdAt, seen?.now),
           strength: m.strength,
           summary: m.summary,
           evidence: clip(m.evidence, 300),
@@ -181,7 +221,7 @@ function householdFields(household) {
   return fields;
 }
 
-function bookingSummary(booking, loss) {
+function bookingSummary(booking, loss, now = Date.now()) {
   const status = customerStatusLabel(booking);
   return {
     ref: booking.ref,
@@ -191,7 +231,7 @@ function bookingSummary(booking, loss) {
     service: clip(booking.service, 80),
     appointment: booking.date ? `${formatAppointmentDate(booking.date)}${booking.time ? `, ${booking.time}` : ''}` : null,
     city: booking.service_city || null,
-    created: day(booking.created_at),
+    created: day(booking.created_at, now),
     test_booking: booking.is_test_booking === true ? true : undefined,
   };
 }
@@ -238,9 +278,9 @@ async function findPerson(sb, rawQuery, seen) {
 
   return {
     searched_by: phone ? 'phone' : email ? 'email' : 'name',
-    bookings: (bookings || []).map((b) => bookingSummary(b, losses.get(b.id))),
-    price_requests: (requests || []).map((r) => ({ ref: r.request_ref, status: r.status, service: clip(r.requested_service, 60), city: r.city, created: day(r.created_at), became_booking: Boolean(r.converted_booking_id) })),
-    support_cases: (cases || []).map((c) => ({ ref: c.case_ref, type: operationCaseTypeLabel(c.case_type), status: operationCaseOwnerStatusLabel(c.status), subject: clip(c.subject, 80), created: day(c.created_at) })),
+    bookings: (bookings || []).map((b) => bookingSummary(b, losses.get(b.id), seen.now)),
+    price_requests: (requests || []).map((r) => ({ ref: r.request_ref, status: r.status, service: clip(r.requested_service, 60), city: r.city, created: day(r.created_at, seen.now), became_booking: Boolean(r.converted_booking_id) })),
+    support_cases: (cases || []).map((c) => ({ ref: c.case_ref, type: operationCaseTypeLabel(c.case_type), status: operationCaseOwnerStatusLabel(c.status), subject: clip(c.subject, 80), created: day(c.created_at, seen.now) })),
     easer_accounts: (easers || []).map((e) => ({ id: e.id, name: e.full_name, status: e.status, application: e.application_status, city: e.city })),
     ...(focus ? householdFields(household) : {}),
     note: (bookings || []).length
@@ -266,14 +306,14 @@ async function getBooking(sb, rawRef, seen) {
     .select('event_type, actor_type, actor_name, description, created_at')
     .eq('booking_id', booking.id).order('created_at', { ascending: true }).limit(200);
   const timeline = (events || []).filter((e) => !NOISE_EVENTS.test(e.event_type)).slice(-25)
-    .map((e) => `${String(e.created_at).slice(0, 16).replace('T', ' ')} ${e.event_type}${e.actor_name ? ` (${e.actor_name})` : ''}: ${clip(e.description, 160)}`);
+    .map((e) => `${chicagoStamp(e.created_at)} ${e.event_type}${e.actor_name ? ` (${e.actor_name})` : ''}: ${clip(e.description, 160)}`);
   const { data: messages } = await sb.from('messages')
     .select('sender, recipient_type, body, created_at')
     .eq('booking_id', booking.id).order('created_at', { ascending: true }).limit(80);
   const { data: cases } = await sb.from('operations_cases').select('case_ref, status, subject, created_at').eq('booking_id', booking.id).limit(10);
   const easerFirst = booking.assembler_name ? String(booking.assembler_name).trim().split(/\s+/)[0] : null;
   return {
-    ...bookingSummary(booking, loss),
+    ...bookingSummary(booking, loss, seen.now),
     customer: { name: booking.customer_name || null, email: booking.customer_email || null, phone: booking.customer_phone || null },
     zip: booking.service_zip || null,
     easer: booking.assembler_id ? { name: booking.assembler_name || null, first_name: easerFirst, accepted: Boolean(booking.assembler_accepted_at) } : null,
@@ -289,8 +329,8 @@ async function getBooking(sb, rawRef, seen) {
     easer_pay: booking.assembler_id || booking.assembler_name ? easerPayState(booking).words : 'No Easer is assigned.',
     customer_notes: booking.details ? clip(booking.details, 500) : null,
     timeline,
-    messages: (messages || []).slice(-15).map((m) => `${String(m.created_at).slice(0, 16).replace('T', ' ')} ${m.sender} to ${m.recipient_type || 'team'}: ${clip(m.body, 300)}`),
-    cases: (cases || []).map((c) => ({ ref: c.case_ref, status: operationCaseOwnerStatusLabel(c.status), subject: clip(c.subject, 80), created: day(c.created_at) })),
+    messages: (messages || []).slice(-15).map((m) => `${chicagoStamp(m.created_at)} ${m.sender} to ${m.recipient_type || 'team'}: ${clip(m.body, 300)}`),
+    cases: (cases || []).map((c) => ({ ref: c.case_ref, status: operationCaseOwnerStatusLabel(c.status), subject: clip(c.subject, 80), created: day(c.created_at, seen.now) })),
   };
 }
 
@@ -351,14 +391,14 @@ async function getCase(sb, rawRef, seen) {
     description: clip(c.description, 1500),
     person: { name: c.customer_name || c.created_by_name || null, email: c.customer_email || null, phone: c.customer_phone || null },
     booking: bookingRef,
-    created: c.created_at,
+    created: chicagoStampAgo(c.created_at, seen.now),
     history: (events || []).filter((e) => e.event_type !== 'notification_attempted').slice(-15)
-      .map((e) => `${String(e.created_at).slice(0, 16).replace('T', ' ')} ${e.event_type} by ${e.actor_name || e.actor_type}: ${clip(e.public_message || e.note, 300)}`),
+      .map((e) => `${chicagoStamp(e.created_at)} ${e.event_type} by ${e.actor_name || e.actor_type}: ${clip(e.public_message || e.note, 300)}`),
     ...householdFields(household),
   };
 }
 
-async function getTexts(sb, rawPhone) {
+async function getTexts(sb, rawPhone, seen = newSeen()) {
   const phone = last10(rawPhone);
   if (phone.length !== 10) return { error: 'Give a 10-digit US phone number.' };
   const { data: conversations, error } = await sb.from('sms_conversations').select('id, phone, booking_id, easer_id').like('phone', `%${phone}`).limit(1);
@@ -369,7 +409,7 @@ async function getTexts(sb, rawPhone) {
     .eq('conversation_id', conversation.id).order('occurred_at', { ascending: true }).limit(200);
   return {
     with_easer: Boolean(conversation.easer_id),
-    texts: (texts || []).slice(-15).map((t) => `${String(t.occurred_at).slice(0, 16).replace('T', ' ')} ${t.direction === 'outbound' ? 'us' : 'them'}: ${clip(t.body, 300)}`),
+    texts: (texts || []).slice(-15).map((t) => `${chicagoStamp(t.occurred_at)} ${t.direction === 'outbound' ? 'us' : 'them'}: ${clip(t.body, 300)}`),
   };
 }
 
@@ -418,3 +458,207 @@ function editDistance(a, b) {
 }
 
 export { last10 };
+
+// ── Quote research (api/_quote-agent.js) ─────────────────────────────────────
+// The quote agent's own tools. They never return an email address, a phone
+// number or a street: the sender's contact details stay in code (design
+// 2026-12-19, section 2 "Privacy"), which is why the agent does not get
+// find_person, get_booking, get_case or get_texts.
+
+/** A catalog line as the model writes it: exact names from match_catalog. */
+export const QUOTE_LINE_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    service: { type: 'string', description: 'The service name exactly as match_catalog returns it.' },
+    item: { type: 'string', description: 'The item name exactly as match_catalog returns it.' },
+    qty: { type: 'integer', description: 'How many, 1 to 99.' },
+  },
+  required: ['service', 'item', 'qty'],
+  additionalProperties: false,
+});
+
+/** Labor for work the catalog does not list. Code sets the rate. */
+export const QUOTE_LABOR_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    needed: { type: 'boolean', description: 'True only when the work is not covered by catalog lines.' },
+    hours: { type: 'number', description: 'Hours each person works on site, 0.5 to 24 in half hours. 0 when not needed.' },
+    crew: { type: 'integer', description: 'People the labor needs, 1 to 4. 0 when not needed.' },
+  },
+  required: ['needed', 'hours', 'crew'],
+  additionalProperties: false,
+});
+
+export const QUOTE_RESEARCH_TOOLS = Object.freeze([
+  {
+    name: 'match_catalog',
+    description: 'Search our catalog for items that match the job, for example "treadmill", "65 inch TV wall mount" or "dresser". Returns each item\'s exact service and item name, its fixed price, whether it is an add-on, and whether it has no fixed price (custom quote). A catalog item is always the price when the job matches it.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'A few words describing the item or job.' },
+        service: { type: 'string', description: 'Optional: search within one service, by its exact name.' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'price_preview',
+    description: 'Price a proposal with the engine checkout uses: catalog items, any multi-service discount, the service-call fee, a first-booking promo the sender qualifies for, labor at our rate, Texas sales tax, the Easer\'s pay per person-hour against our floor, and our profit floor. These are the only prices. You cannot change them: to change the price, change the lines, the labor, the crew or the time on site.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        catalog_lines: { type: 'array', items: QUOTE_LINE_SCHEMA },
+        labor: QUOTE_LABOR_SCHEMA,
+        crew_size: { type: 'integer', description: 'People on site, 1 to 4.' },
+        onsite_minutes_high: { type: 'integer', description: 'The longest the job should take on site, in minutes.' },
+      },
+      required: ['catalog_lines', 'labor', 'crew_size', 'onsite_minutes_high'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lead_history',
+    description: 'This sender\'s earlier requests, bookings and quotes with us, and what our team decided about them (a real customer, spam, a sent or dismissed quote). No contact details.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+]);
+
+export const QUOTE_RESEARCH_TOOL_NAMES = Object.freeze(QUOTE_RESEARCH_TOOLS.map((tool) => tool.name));
+
+/** The pricer's input from a price_preview call or a decision. */
+export function quotePriceInput(input = {}) {
+  const labor = input.labor && input.labor.needed === true ? { hours: Number(input.labor.hours), crew: Number(input.labor.crew) } : null;
+  return {
+    catalogLines: Array.isArray(input.catalog_lines) ? input.catalog_lines.map((l) => ({ service: l?.service, item: l?.item, qty: Number(l?.qty) })) : [],
+    labor,
+    crewSize: Number.isFinite(Number(input.crew_size)) && Number(input.crew_size) > 0 ? Number(input.crew_size) : null,
+    onsiteMinutesHigh: Number.isFinite(Number(input.onsite_minutes_high)) && Number(input.onsite_minutes_high) > 0 ? Number(input.onsite_minutes_high) : null,
+  };
+}
+
+/** What the model reads from the pricer: the server's numbers, as text it cannot edit into the decision. */
+export function pricePreviewView(priced) {
+  if (!priced?.ok) return { errors: priced?.errors || ['This could not be priced.'] };
+  return {
+    total: formatCents(priced.totalCents),
+    subtotal: formatCents(priced.subtotalCents),
+    tax: formatCents(priced.taxCents),
+    catalog_lines: priced.lines.map((l) => `${l.qty} x ${l.item} (${l.service}) ${formatCents(l.lineTotalCents)}`),
+    multi_service_discount: priced.catalog?.multiServiceDiscountCents ? `-${formatCents(priced.catalog.multiServiceDiscountCents)}` : null,
+    service_call_fee: priced.catalog ? formatCents(priced.catalog.serviceCallFeeCents) : null,
+    promo: priced.promoCode ? `${priced.promoCode} -${formatCents(priced.promoDiscountCents)} (catalog items only)` : null,
+    labor: priced.labor ? `${priced.labor.crew} x ${priced.labor.hours} h at ${formatCents(priced.labor.rateCents)} per person-hour: ${formatCents(priced.labor.subtotalCents)} before tax` : null,
+    easer_pay_per_person_hour: priced.perPersonHourCents == null ? 'unknown (give crew_size and onsite_minutes_high)' : `${formatCents(priced.perPersonHourCents)} (floor ${formatCents(priced.crewFloorCents)}: ${priced.meetsCrewFloor ? 'met' : 'NOT met, under-priced for the crew'})`,
+    profit_floor: priced.meetsProfitFloor ? 'met' : 'NOT met',
+    zip: priced.zipAssumed ? 'No Texas ZIP is known; priced for Texas. Ask for the ZIP if the job may be outside Texas.' : priced.zip,
+    note: 'Server prices. The customer message uses {total}; code fills it from these numbers.',
+  };
+}
+
+async function matchCatalog(input = {}) {
+  const query = String(input.query || '').trim();
+  if (!query) return { error: 'Give a few words describing the item.' };
+  const result = callTool('search_services', { query: query.slice(0, 120), ...(input.service ? { service: String(input.service) } : {}) }, { source: 'ai_assistant' });
+  if (result.isError) return { error: clip(result.content?.[0]?.text || 'The search could not run.', 300) };
+  const found = result.structuredContent || {};
+  return {
+    match: found.match,
+    results: (found.results || []).map((r) => ({ service: r.service, group: r.group, item: r.item, price: r.price, add_on: r.addOn === true, no_fixed_price: r.customQuote === true })),
+    more_results: found.moreResults || 0,
+  };
+}
+
+/**
+ * The sender's earlier requests and bookings, and the owner's verdicts. The
+ * lookup uses the email and phone in code; none of it is returned.
+ */
+async function leadHistory(sb, lead = {}, now = Date.now()) {
+  const email = String(lead.contact?.email || '').trim().toLowerCase();
+  const phone = last10(lead.contact?.phone);
+  if (!email && phone.length !== 10) return { note: 'No email or phone is on this request, so earlier requests cannot be matched.' };
+  const unknown = [];
+  const read = async (label, build) => {
+    try {
+      const { data, error } = await build();
+      if (error) throw error;
+      return data || [];
+    } catch {
+      if (!unknown.includes(label)) unknown.push(label);
+      return [];
+    }
+  };
+  // One read per contact detail, merged: the same email OR the same phone.
+  const byContact = async (label, table, fields) => {
+    const rows = new Map();
+    // The database match is wide (an underscore in ilike matches any letter);
+    // only an identical email or the same last 10 digits is kept.
+    if (email) {
+      for (const r of await read(label, () => sb.from(table).select(`${fields}, customer_email`).ilike('customer_email', safeTerm(email)).order('created_at', { ascending: false }).limit(10))) {
+        if (String(r.customer_email || '').trim().toLowerCase() === email) rows.set(r.id, r);
+      }
+    }
+    if (phone.length === 10) {
+      // Phones are stored as +1 and ten digits, and on a few older bookings as
+      // 512-555-0100 (read-only production check, 2026-12-21): both are read.
+      for (const pattern of [`%${phone}`, `%${phone.slice(0, 3)}-${phone.slice(3, 6)}-${phone.slice(6)}`]) {
+        for (const r of await read(label, () => sb.from(table).select(`${fields}, customer_phone`).like('customer_phone', pattern).order('created_at', { ascending: false }).limit(10))) {
+          if (last10(r.customer_phone) === phone) rows.set(r.id, r);
+        }
+      }
+    }
+    return [...rows.values()].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  };
+  const [bookings, cases, requests] = await Promise.all([
+    byContact('bookings', 'bookings', 'id, ref, status, service, service_city, created_at, is_test_booking'),
+    byContact('cases', 'operations_cases', 'id, case_ref, status, subject, source, created_at'),
+    byContact('price requests', 'market_requests', 'id, request_ref, status, requested_service, created_at'),
+  ]);
+  const earlierBookings = bookings.filter((b) => b.id !== lead.bookingId && b.is_test_booking !== true).slice(0, 10);
+  const earlierCases = cases.filter((c) => c.id !== lead.caseId).slice(0, 10);
+  const earlierRequests = requests.filter((r) => r.id !== lead.marketRequestId).slice(0, 5);
+  const verdicts = new Map();
+  const proposals = new Map();
+  for (const [column, list] of [['case_id', earlierCases.map((c) => c.id)], ['booking_id', earlierBookings.map((b) => b.id)]]) {
+    if (!list.length) continue;
+    for (const row of await read('owner verdicts', () => sb.from('intake_risk_assessments').select('case_id, booking_id, owner_verdict').in(column, list).limit(50))) {
+      if (row.owner_verdict) verdicts.set(row[column], row.owner_verdict);
+    }
+    for (const row of await read('earlier quotes', () => sb.from('ai_quote_proposals').select('case_id, booking_id, status, outcome, total_cents, dismiss_reason, updated_at').in(column, list).in('status', ['sent', 'edited_sent', 'auto_sent', 'dismissed']).order('updated_at', { ascending: false }).limit(50))) {
+      if (!proposals.has(row[column])) proposals.set(row[column], row);
+    }
+  }
+  const quoteLine = (row) => (row ? `${row.status === 'dismissed' ? 'dismissed' : 'sent'}${row.total_cents ? ` at ${formatCents(row.total_cents)}` : ''}${row.dismiss_reason ? ` (${clip(withoutContactDetails(row.dismiss_reason), 120)})` : ''}` : undefined);
+  const verdictLine = (v) => (v ? { legit: 'marked a real customer', spam: 'marked spam', scam: 'marked a scam' }[v] : undefined);
+  return {
+    earlier_bookings: earlierBookings.map((b) => ({ ref: b.ref, status: b.status, service: clip(b.service, 80), city: b.service_city || null, created: day(b.created_at, now), our_verdict: verdictLine(verdicts.get(b.id)), our_quote: quoteLine(proposals.get(b.id)) })),
+    earlier_requests: [
+      ...earlierCases.map((c) => ({ ref: c.case_ref, kind: c.source === 'contact_form' ? 'contact form' : 'phone or other', status: operationCaseOwnerStatusLabel(c.status), subject: clip(withoutContactDetails(c.subject), 100), created: day(c.created_at, now), our_verdict: verdictLine(verdicts.get(c.id)), our_quote: quoteLine(proposals.get(c.id)) })),
+      ...earlierRequests.map((r) => ({ ref: r.request_ref, kind: 'started a quote online', status: r.status, subject: clip(withoutContactDetails(r.requested_service), 100), created: day(r.created_at, now) })),
+    ],
+    ...(unknown.length ? { could_not_read: `${unknown.join(', ')}. Treat those as unknown, not as none.` } : {}),
+  };
+}
+
+/**
+ * Run one quote research tool. ctx: { lead, price(input) -> priced result
+ * (api/booking/_quote-draft.js through the agent), now, priceCalls }.
+ * Never throws.
+ */
+export async function runQuoteResearchTool(sb, name, input = {}, ctx = {}) {
+  try {
+    switch (name) {
+      case 'match_catalog': return out(await matchCatalog(input));
+      case 'price_preview': {
+        const priced = await ctx.price(quotePriceInput(input));
+        if (Array.isArray(ctx.priceCalls)) ctx.priceCalls.push(priced);
+        return out(pricePreviewView(priced));
+      }
+      case 'lead_history': return out(await leadHistory(sb, ctx.lead, ctx.now ?? Date.now()));
+      default: return out({ error: `Unknown tool ${name}.` });
+    }
+  } catch (error) {
+    return out({ error: `This could not be read: ${clip(error?.message || error, 200)}. Treat it as unknown, not as none.` });
+  }
+}
