@@ -85,9 +85,14 @@ const PAYOUT_SETTLED = new Set(['paid', 'partial']);
  *
  * Removed rows are excluded by default — they are audit history, not crew.
  *
+ * strict: a failed read throws instead of answering "no crew". For callers
+ * that move money by who is on the job (the tip split, api/booking/_tips.js),
+ * where "no crew" would pay the lead a helper's share. A missing booking_crew
+ * table still answers "no crew": there can be none.
+ *
  * @returns {Promise<Map<string, Array>>} bookingId -> crew rows, lead first
  */
-export async function loadCrew(bookingIds, { sb, includeRemoved = false } = {}) {
+export async function loadCrew(bookingIds, { sb, includeRemoved = false, strict = false } = {}) {
   const ids = [...new Set((Array.isArray(bookingIds) ? bookingIds : [bookingIds]).filter(Boolean))];
   const byBooking = new Map(ids.map(id => [id, []]));
   if (!ids.length || !sb) return byBooking;
@@ -100,6 +105,9 @@ export async function loadCrew(bookingIds, { sb, includeRemoved = false } = {}) 
 
   const { data, error } = await query;
   if (error) {
+    const missingTable = error.code === '42P01' || error.code === 'PGRST205'
+      || (/booking_crew/.test(error.message || '') && /does not exist|schema cache/.test(error.message || ''));
+    if (strict && !missingTable) throw new Error(`Crew could not be read: ${error.message || error.code || 'unknown error'}`);
     // A crew lookup failure must not blank out a booking view. Callers get empty
     // crew and the booking still renders from assembler_id.
     console.error('[crew] load failed:', error?.message || error);

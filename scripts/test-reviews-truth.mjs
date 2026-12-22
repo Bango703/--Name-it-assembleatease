@@ -31,7 +31,10 @@ assert.equal(summarizeReviews([]).average, null, 'no reviews means no average, n
 const read = f => readFileSync(f, 'utf8');
 assert.match(read('api/owner/reviews.js'), /summary: summarizeReviews\(reviews\)/, 'the owner panel gets its counts from the server');
 assert.match(read('api/owner/financial-dashboard.js'), /summarizeReviews\(await loadReviews\(sb, \{ approvedOnly: true \}\)\)/);
-assert.match(read('api/owner/monitor.js'), /\.filter\(r => r\.is_test !== true\)/, 'the monitor leaves test reviews out');
+// The monitor counts what the Easer's rating counts (approved, non-test,
+// completed), through the same predicate, and never reads reviews itself.
+assert.match(read('api/owner/monitor.js'), /\.filter\(countsTowardRating\)/, 'the monitor counts reviews the way the rating does');
+assert.doesNotMatch(read('api/owner/monitor.js'), /\.from\('reviews'\)/, 'the monitor reads reviews only through loadReviews');
 const owner = read('owner/index.html');
 assert.match(owner, /reviewSummary = data\.summary/, 'the panel renders the server counts');
 assert.doesNotMatch(owner, /allReviews\.reduce\(/, 'the panel never computes its own average');

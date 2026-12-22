@@ -8,7 +8,7 @@ As of: 2026-09-24
 - Canonical split arithmetic and same-day owner/Easer parity.
 - Easer payout truth and owner payout synchronization.
 - Stripe Connect `payout.paid` linkage.
-- Instant payout request shape and Stripe eligibility alignment.
+- Instant payout request shape and Stripe eligibility alignment (code only: as of 2026-12-21 Stripe refuses every instant payout because the platform's daily Instant Payouts volume limit is $0, and none has ever succeeded; backlog INSTANT-PAYOUT-PLATFORM-LIMIT).
 - Aggregate refund truth across payment topology.
 - Refund pagination and pending-refund capacity.
 - Refund idempotency, lock rotation, and webhook ordering.

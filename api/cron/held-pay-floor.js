@@ -14,7 +14,10 @@ import {
  * Keeps owed Easer pay in Stripe (api/_easer-pay-in-stripe.js owns the rules):
  *   1. syncTopups          mirror every open top-up from Stripe;
  *   2. planAndCreateTopups pull a waiting payout's shortfall back from the bank
- *                          (only when EASER_PAY_AUTO_TOPUP_ENABLED=true);
+ *                          (only when EASER_PAY_AUTO_TOPUP_ENABLED=true, and
+ *                          only from the bank the owner allowed Stripe to pull
+ *                          from: Allow bank pulls. This run reads that OK once
+ *                          and never creates it);
  *   3. applyHeldPayFloor   set the platform's minimum balance to the owed pay
  *                          (writes to Stripe only when HELD_PAY_FLOOR_ENABLED=true,
  *                          except the one-time restore of a floor it wrote).
@@ -79,7 +82,22 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
   if (heldForFloor.length) problems.push(`top-up not made, minimum balance not on: ${heldForFloor.map(r => r.ref).join(', ')}`);
   const unreadable = (topups.skipped || []).filter(r => r.why === 'stripe_unreadable');
   if (unreadable.length) problems.push(`top-up not made, Stripe top-ups could not be read (${unreadable[0].error || 'no reason'}): ${unreadable.map(r => r.ref).join(', ')}`);
+  const balanceUnread = (topups.skipped || []).filter(r => r.why === 'balance_unreadable');
+  if (balanceUnread.length) problems.push(`top-up not made, Stripe's balance could not be read (${balanceUnread[0].error || 'no reason'}): ${balanceUnread.map(r => r.ref).join(', ')}`);
   if (topups.adopted?.length) problems.push(`top-up found in Stripe and recorded: ${topups.adopted.map(r => `${r.ref} (${r.topupId})`).join(', ')}`);
+  const bankBlocked = (topups.skipped || []).filter(r => r.why === 'bank_pulls_needed');
+  if (bankBlocked.length) {
+    const state = topups.bankPulls?.state;
+    const why = [state, topups.bankPulls?.reason].filter(Boolean).join(', ') || 'not allowed';
+    // What Stripe is waiting on, as the owner's screens say it.
+    const until = state === 'confirming' ? 'until Stripe finishes confirming the owner\'s OK'
+      : state === 'requires_action' ? 'until the owner presses Enter deposits'
+        : 'until the owner presses Allow bank pulls';
+    problems.push(`top-up not made, Stripe may not pull from the bank ${until} (${why}): ${bankBlocked.map(r => r.ref).join(', ')}`);
+  }
+  const bankUnchecked = (topups.skipped || []).filter(r => r.why === 'bank_pulls_unchecked');
+  if (bankUnchecked.length) problems.push(`top-up not made, whether Stripe may pull from the bank could not be read (${bankUnchecked[0].error || 'no reason'}): ${bankUnchecked.map(r => r.ref).join(', ')}`);
+  if (topups.bankPulls?.needsMigration) problems.push('migration 146 is not applied: the bank-pull OK is read from Stripe each run and not stored');
   const restBlocked = (topups.skipped || []).filter(r => r.why === 'needs_migration_142');
   if (restBlocked.length) problems.push(`top-up for the rest not made, migration 142 is not applied: ${restBlocked.map(r => r.ref).join(', ')}`);
   if (['refused', 'capped', 'skipped_read_error', 'error'].includes(floor.status)) {
@@ -103,6 +121,7 @@ export async function runHeldPayFloor({ sb, stripe, now } = {}) {
       needsOk: topups.needsOk || [],
       refused: topups.refused || [],
       adopted: topups.adopted || [],
+      bankPulls: topups.bankPulls ? { state: topups.bankPulls.state, reason: topups.bankPulls.reason, needsMigration: topups.bankPulls.needsMigration } : null,
     },
     synced: sync.updated || [],
   };

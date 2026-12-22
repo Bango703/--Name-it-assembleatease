@@ -364,14 +364,19 @@ const app = Object.values(customer).join('\n');
   const review = read('api/review.js');
   assert.match(review, /const viaApp = !token && usesCustomerAccount\(req\)/);
   assert.match(review, /customerOwnsBooking\(booking, appCustomer\)/, 'only the owner of the booking reviews it from the app');
-  assert.match(review, /notificationType: 'customer_review', recipientType: 'easer'/, 'the Easer hears about a review');
+  // The Easer's push is sent by api/_review-alerts.js, which api/review.js calls.
+  assert.match(review, /handleReviewAlerts\(sb, \{/, 'a saved review sets the alerts in motion');
+  assert.match(read('api/_review-alerts.js'), /notificationType: 'customer_review', recipientType: 'easer'/, 'the Easer hears about a review');
   const tip = read('api/booking/tip.js');
   assert.match(tip, /const viaApp = !token && usesCustomerAccount\(req\)/);
-  assert.match(tip, /stripeAccount: accountId/, 'a tip is still created on the Easer\'s own account');
-  assert.match(tip, /notificationType: 'customer_tip', recipientType: 'easer'/, 'the Easer hears about a tip once Stripe confirms it');
+  assert.match(tip, /stripeAccount: null/, 'a tip is a platform charge: the app confirms on our own account (owner, 2026-12-20)');
+  assert.match(read('api/booking/_tips.js'), /notificationType: 'customer_tip', recipientType: 'easer'/, 'the Easer hears about a tip once Stripe confirms it (api/booking/_tips.js)');
   assert.match(read('api/booking/track.js'), /safe\.review = /);
   assert.match(customer['CustomerModels.swift'], /"can_review"/);
-  assert.match(customer['CustomerPayments.swift'], /client\.stripeAccount = stripeAccount/, 'the tip sheet pays the Easer\'s account');
+  assert.match(customer['CustomerPayments.swift'], /client\.stripeAccount = stripeAccount/, 'a tip charged the old way still confirms on the Easer\'s account');
+  assert.match(customer['CustomerModels.swift'], /presetsCents = \(try\? c\.decodeIfPresent\(\[Int\]\.self, forKey: DynamicKey\("presetsCents"\)\)\)/, 'the app offers the server\'s amounts');
+  assert.match(customer['CustomerViews.swift'], /@State private var cents: Int\?/, 'nothing is preselected in the app');
+  assert.doesNotMatch(customer['CustomerViews.swift'], /case \.failed\(let reason\):\s*try\? await store\.api\.finishTip\(ref: ref, succeeded: false\)/, 'a card error keeps the attempt open in the app');
 
   // Extra work: the pro asks in the Easer app, the customer answers in theirs, the pro hears back.
   const approve = read('api/booking/change-order-approve.js');

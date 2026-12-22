@@ -87,10 +87,11 @@
     "Finish payout setup": "Terminar configuración de pagos",
     "Your 1099 tax form is in the same Stripe account.": "Tu formulario de impuestos 1099 está en la misma cuenta de Stripe.",
     "Available now": "Disponible ahora",
-    "Instant fee (%@%%)": "Tarifa instantánea (%@%%)",
+    "Instant fee": "Tarifa instantánea",
     "You receive": "Recibes",
     "Get paid now": "Cobrar ahora",
-    "Arrives in about 30 minutes. Standard payouts are free.": "Llega en unos 30 minutos. Los pagos estándar son gratis.",
+    "Usually arrives within 30 minutes. Standard payouts are free.": "Normalmente llega en menos de 30 minutos. Los pagos estándar son gratis.",
+    "No fee. Usually arrives within 30 minutes.": "Sin tarifa. Normalmente llega en menos de 30 minutos.",
     "Preferred method": "Método preferido",
     "Choose a method": "Elige un método",
     "How you get paid": "Cómo te pagamos",
@@ -309,7 +310,6 @@
     "Crew of %lld": "Equipo de %lld",
     "Tip %@": "Propina de %@",
     "Paid to your Stripe account.": "Se paga a tu cuenta de Stripe.",
-    "You keep %@ after Stripe's fee.": "Te quedas con %@ después de la tarifa de Stripe.",
     "Return visit": "Otra visita",
     "AssembleAtEase will confirm the day.": "AssembleAtEase confirmará el día.",
     "Still to do": "Por hacer",
@@ -455,7 +455,6 @@
     "See all %lld": "Ver los %lld",
     "Recent": "Recientes",
     "Tips received": "Propinas recibidas",
-    "You keep": "Te quedas con",
     "Tips": "Propinas",
     "Tips are paid to your Stripe account.": "Las propinas se pagan a tu cuenta de Stripe.",
     "New jobs are paused": "Los trabajos nuevos están en pausa",
@@ -679,7 +678,8 @@
     "Approve": "Aprobar",
     "You tipped %@ %@. Thank you.": "Le diste a %@ una propina de %@. Gracias.",
     "Send %@ tip": "Enviar propina de %@",
-    "All of it goes to %@.": "Todo es para %@.",
+    "All of your tip goes to %@.": "Toda tu propina es para %@.",
+    "Choose an amount": "Elige una cantidad",
     "Your tip is on its way. Thank you.": "Tu propina va en camino. Gracias.",
     "You rated %@": "Calificaste a %@",
     "How did %@ do?": "¿Qué tal lo hizo %@?",
@@ -728,6 +728,7 @@
     "Card saved.": "Tarjeta guardada.",
     "Card removed.": "Tarjeta quitada.",
     "Referral links are not open yet.": "Los enlaces para recomendar todavía no están abiertos.",
-    "Your referral link could not be loaded. Pull down to try again.": "No se pudo cargar tu enlace para recomendar. Desliza hacia abajo para intentarlo de nuevo."
+    "Your referral link could not be loaded. Pull down to try again.": "No se pudo cargar tu enlace para recomendar. Desliza hacia abajo para intentarlo de nuevo.",
+    "Your $10 thank-you code": "Tu código de agradecimiento de $10"
   }
 }

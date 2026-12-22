@@ -170,6 +170,8 @@ struct BookingDetail: Decodable {
     let proFirstName: String?
     let proPhoto: String?
     let proRating: Double?
+    /// The server's one-line disclosure under the pro's rating (track.js pro_rating_note).
+    let proRatingNote: String?
     let proJobs: Int?
     let proVerified: Bool
     let completionPhotoURL: URL?
@@ -185,6 +187,9 @@ struct BookingDetail: Decodable {
     /// Decided by the server (track.js review): a completed job can be rated once.
     let canReview: Bool
     let myRating: Int?
+    /// The $10 thank-you code once this customer's review is saved (track.js review.reward_*).
+    let reviewRewardCode: String?
+    let reviewRewardTerms: String?
     /// Extra work the pro asked for, waiting on this customer (track.js change_orders).
     let changeOrders: [ChangeOrder]
 
@@ -216,6 +221,7 @@ struct BookingDetail: Decodable {
         proFirstName = c.string("pro_first_name")
         proPhoto = c.string("pro_photo")
         proRating = c.number("pro_rating")
+        proRatingNote = c.string("pro_rating_note")
         proJobs = c.number("pro_jobs").map { Int($0) }
         proVerified = c.bool("pro_verified") ?? false
         completionPhotoURL = c.string("completion_photo_url").flatMap(URL.init(string:))
@@ -232,6 +238,8 @@ struct BookingDetail: Decodable {
         let review = try? c.nestedContainer(keyedBy: DynamicKey.self, forKey: DynamicKey("review"))
         canReview = review?.bool("can_review") ?? false
         myRating = review?.number("rating").map { Int($0) }
+        reviewRewardCode = review?.string("reward_code")
+        reviewRewardTerms = review?.string("reward_terms")
         changeOrders = (try? c.decodeIfPresent([ChangeOrder].self, forKey: DynamicKey("change_orders"))) ?? []
     }
 
@@ -590,6 +598,12 @@ struct TipQuote: Decodable {
     let alreadyTippedCents: Double?
     let reason: String?
     let minCents: Double
+    /// The amounts to offer, from the server; nothing is preselected.
+    let presetsCents: [Int]
+    /// The customer said "No thanks"; the card stops asking.
+    let declined: Bool
+    /// The server's one sentence about where the tip goes.
+    let sentence: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
@@ -599,6 +613,9 @@ struct TipQuote: Decodable {
         alreadyTippedCents = already?.number("amountCents")
         reason = c.string("reason")
         minCents = c.number("minCents") ?? 100
+        presetsCents = (try? c.decodeIfPresent([Int].self, forKey: DynamicKey("presetsCents"))) ?? [1000, 2000, 3000]
+        declined = c.bool("declined") ?? false
+        sentence = c.string("sentence")
     }
 }
 

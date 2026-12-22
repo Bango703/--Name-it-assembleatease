@@ -93,9 +93,14 @@ const stripeTopup = (b, seq, amount, status, money, over = {}) => ({
   ...over,
 });
 
+// The owner allowed bank pulls a month ago (migration 146): every new top-up
+// names that bank. scripts/test-easer-pay-topup-mandate.mjs covers the rest.
+const BANK = 'ba_test';
+const ACTIVE_BANK = { currency: 'usd', status: 'active', reason: null, payment_method_id: BANK, bank_account_id: BANK, setup_intent_id: 'seti_test', mandate_id: 'mandate_test', mandate_status: 'active', attempt: 1, activated_at: iso(NOW - 30 * 24 * H) };
+const keyFor = (bookingId, seq) => `easer-pay-topup-${bookingId}-${seq}-${BANK}`;
 function setup({ bookings = [], funding = [], available = 2000, stripeTopups = [], unique = UNIQUE_142, tables = {}, failOn = {} } = {}) {
   const calls = { create: [], list: [] };
-  const sb = createFakeSupabase({ tables: { bookings, easer_pay_funding: funding, financial_event_audit: [], profiles: [], platform_held_pay_floor: [], ...tables }, unique, failOn });
+  const sb = createFakeSupabase({ tables: { bookings, easer_pay_funding: funding, financial_event_audit: [], profiles: [], platform_held_pay_floor: [], platform_topup_funding_source: [{ ...ACTIVE_BANK }], ...tables }, unique, failOn });
   const store = stripeTopups.map(t => ({ ...t }));
   const stripe = {
     calls, store, available,
@@ -208,7 +213,7 @@ await rule('H2', 'after a top-up arrives, a payout still short is asked for the 
   const t = make();
   const out = await plan(t);
   assert.equal(out.ok, true, out.error);
-  assert.deepEqual(t.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[13237, `easer-pay-topup-${a.id}-2`]]);
+  assert.deepEqual(t.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[13237, keyFor(a.id, 2)]]);
   // Over a cap: the rest waits for the owner's OK, and Stripe is not asked.
   const t2 = make();
   const capped = await plan(t2, { config: { maxCents: 10000 } });
@@ -254,7 +259,7 @@ await rule('H2', 'after a top-up arrives, a payout still short is asked for the 
   assert.equal(waitAlert.action, 'retry_easer_pay_topup', 'the button is where the words point');
   const pressed = await pay.retryTopup(tr.sb, tr.stripe, r.id, 'owner', ON);
   assert.equal(pressed.ok, true, pressed.error);
-  assert.deepEqual(tr.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[33237, `easer-pay-topup-${r.id}-3`]]);
+  assert.deepEqual(tr.calls.create.map(c => [c.params.amount, c.opts.idempotencyKey]), [[33237, keyFor(r.id, 3)]]);
 });
 
 // ── H3 ──────────────────────────────────────────────────────────────────────

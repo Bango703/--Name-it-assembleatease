@@ -78,6 +78,8 @@ const publicReadiness = toPublicEaserReadiness({
 assert.deepEqual(publicReadiness, {
   isReady: false,
   agreementCurrent: true,
+  // Set only while a prior agreement version still counts (api/_agreement-standing.js).
+  agreementUpdateDueDate: null,
   codeOfConductAccepted: true,
   missingItems: ['Application approved', 'Payout setup complete'],
   requirementsReady: null,

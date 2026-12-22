@@ -397,13 +397,13 @@
         }
       }
     },
-    "All of it goes to %@." : {
+    "All of your tip goes to %@." : {
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Todo es para %@."
+            "value" : "Toda tu propina es para %@."
           }
         }
       }
@@ -767,6 +767,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se cobra con el trabajo cuando termina."
+          }
+        }
+      }
+    },
+    "Choose an amount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige una cantidad"
           }
         }
       }
@@ -2736,6 +2747,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tú: "
+          }
+        }
+      }
+    },
+    "Your $10 thank-you code" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu código de agradecimiento de $10"
           }
         }
       }

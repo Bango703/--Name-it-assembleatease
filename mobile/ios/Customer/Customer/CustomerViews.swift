@@ -317,7 +317,8 @@ struct BookingDetailView: View {
                         ChangeOrderCard(order: order) { await load() }
                     }
                     if detail.canReview || detail.myRating != nil {
-                        RatingCard(ref: detail.ref, proName: detail.proFirstName, canReview: detail.canReview, given: detail.myRating) {
+                        RatingCard(ref: detail.ref, proName: detail.proFirstName, canReview: detail.canReview, given: detail.myRating,
+                                   rewardCode: detail.reviewRewardCode, rewardTerms: detail.reviewRewardTerms) {
                             await load()
                         }
                     }
@@ -561,6 +562,10 @@ struct BookingDetailView: View {
                         if detail.proVerified { Label("ID verified", systemImage: "checkmark.seal") }
                     }
                     .font(.caption).foregroundStyle(.secondary)
+                    // The server's disclosure under any rating it shows.
+                    if detail.proRating != nil, let note = detail.proRatingNote {
+                        Text(verbatim: note).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -661,21 +666,22 @@ private struct ChangeOrderCard: View {
     }
 }
 
-/// A tip for the pro after a finished job. It goes to the pro's own account.
+/// A tip for the pros after a finished job. All of it goes to them (api/booking/_tips.js).
 private struct TipCard: View {
     let ref: String
     @EnvironmentObject private var store: CustomerStore
     @EnvironmentObject private var flow: BookingFlow
     @State private var quote: TipQuote?
-    @State private var cents = 1000
+    @State private var cents: Int?
     @State private var working = false
     @State private var problem: String?
 
-    private let choices = [500, 1000, 1500, 2000]
+    private var choices: [Int] { quote?.presetsCents ?? [1000, 2000, 3000] }
 
     var body: some View {
         Group {
-            if let quote {
+            // "No thanks" stops the asking; a tip already given still shows.
+            if let quote, !(quote.declined && quote.alreadyTippedCents == nil) {
                 VStack(alignment: .leading, spacing: 12) {
                     if let given = quote.alreadyTippedCents {
                         Label("You tipped \(quote.easerFirstName) \(Format.money(cents: given)). Thank you.", systemImage: "heart.fill")
@@ -705,11 +711,17 @@ private struct TipCard: View {
                         Button {
                             Task { await send() }
                         } label: {
-                            if working { ProgressView().tint(Brand.ink) } else { Text("Send \(wholeDollars(Double(cents))) tip") }
+                            if working {
+                                ProgressView().tint(Brand.ink)
+                            } else if let cents {
+                                Text("Send \(wholeDollars(Double(cents))) tip")
+                            } else {
+                                Text("Choose an amount")
+                            }
                         }
-                        .buttonStyle(PrimaryButtonStyle(enabled: !working))
-                        .disabled(working)
-                        Text("All of it goes to \(quote.easerFirstName).").font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(PrimaryButtonStyle(enabled: !working && cents != nil))
+                        .disabled(working || cents == nil)
+                        Text(quote.sentence ?? String(localized: "All of your tip goes to \(quote.easerFirstName).")).font(.caption).foregroundStyle(.secondary)
                         if let problem { Text(problem).font(.footnote).foregroundStyle(Brand.attention) }
                     }
                 }
@@ -726,6 +738,7 @@ private struct TipCard: View {
     }
 
     private func send() async {
+        guard let cents else { return }
         working = true
         problem = nil
         defer { working = false }
@@ -741,9 +754,16 @@ private struct TipCard: View {
                 store.banner = CustomerBanner(text: String(localized: "Your tip is on its way. Thank you."), kind: .success)
             case .cancelled:
                 try? await store.api.finishTip(ref: ref, succeeded: false)
-            case .failed(let reason):
-                try? await store.api.finishTip(ref: ref, succeeded: false)
-                problem = reason
+            case .failed:
+                // Ask the server what Stripe has before saying anything: it records a
+                // tip that went through, and otherwise answers in its own words
+                // ("not charged" only when Stripe says so). The attempt stays open.
+                do {
+                    try await store.api.finishTip(ref: ref, succeeded: true)
+                    store.banner = CustomerBanner(text: String(localized: "Your tip is on its way. Thank you."), kind: .success)
+                } catch {
+                    problem = error.localizedDescription
+                }
             }
         } catch {
             problem = error.localizedDescription
@@ -758,6 +778,9 @@ private struct RatingCard: View {
     let proName: String?
     let canReview: Bool
     let given: Int?
+    /// The thank-you code and its terms, from the server once the review is saved.
+    let rewardCode: String?
+    let rewardTerms: String?
     let done: () async -> Void
     @EnvironmentObject private var store: CustomerStore
     @Environment(\.requestReview) private var requestReview
@@ -772,6 +795,20 @@ private struct RatingCard: View {
             if let given, !canReview {
                 Text("You rated \(who)").font(.subheadline.weight(.semibold))
                 starRow(value: given, editable: false)
+                if let rewardCode {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your $10 thank-you code").font(.subheadline.weight(.semibold))
+                        Text(verbatim: rewardCode)
+                            .font(.system(.title3, design: .monospaced).weight(.bold))
+                            .textSelection(.enabled)
+                        if let rewardTerms {
+                            Text(verbatim: rewardTerms).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Brand.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
             } else {
                 Text("How did \(who) do?").font(.headline)
                 starRow(value: stars, editable: true)

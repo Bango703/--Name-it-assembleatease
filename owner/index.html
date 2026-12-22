@@ -1136,6 +1136,7 @@
           <div class="fin-card" id="fin-easer-pay-card" style="display:none">
             <div class="fin-card-head"><h3>Easer pay kept in Stripe</h3><span class="fin-card-note" id="fin-easer-pay-note"></span></div>
             <div id="fin-easer-pay-figures" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px"></div>
+            <div id="fin-easer-pay-bank" style="display:none;margin-top:0.6rem;font-size:0.85rem"></div>
             <div id="fin-easer-pay-errors" role="alert" style="display:none;color:var(--red);font-size:0.78rem;margin-top:0.6rem"></div>
             <div id="fin-easer-pay-rows" class="fin-table-wrap" style="display:none;margin-top:0.75rem"></div>
           </div>
@@ -1154,6 +1155,7 @@
           <div class="c-group-title">Operating estimate</div>
           <div class="fin-metrics fin-metrics-detail">
             <div class="fin-metric"><span class="fin-metric-label">Business Expenses Paid</span><span class="fin-metric-value" id="an-opex-allocated">&mdash;</span></div>
+            <div class="fin-metric"><span class="fin-metric-label">Stripe Fees on Tips</span><span class="fin-metric-value" id="an-tip-fees">&mdash;</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Reserve</span><span class="fin-metric-text" id="fin-assumption-reserve">Loading...</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Processing</span><span class="fin-metric-text" id="fin-assumption-processing">Loading...</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Expenses paid</span><span class="fin-metric-text" id="fin-assumption-expenses">Loading...</span></div>
@@ -1174,15 +1176,17 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem">
             <div>
               <div class="detail-section-title" style="margin:0">Contractor Tax &mdash; 1099 Tracking <span id="ct-year" style="color:var(--muted);font-weight:400"></span></div>
-              <div style="font-size:0.76rem;color:var(--muted);margin-top:0.25rem;max-width:70ch">Paid to each Easer this year, by Stripe transfer and manually. Reimbursements are not income and are left out. An Easer paid $2,000 or more needs a 1099-NEC.</div>
+              <div style="font-size:0.76rem;color:var(--muted);margin-top:0.25rem;max-width:70ch">Paid to each Easer this year, by Stripe transfer and manually, tips included. Reimbursements are not income and are left out. An Easer paid <span id="ct-threshold">$2,000</span> or more needs a 1099-NEC; tips also go on their own line (box 1b) with occupation code <span id="ct-ttoc">401</span> (box 1c).</div>
+              <div id="ct-warning" style="display:none;font-size:0.76rem;color:#9a3412;margin-top:0.25rem"></div>
             </div>
             <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
               <div id="ct-summary" style="font-size:0.82rem;color:var(--muted);white-space:nowrap"></div>
               <button type="button" class="btn" id="ct-stripe-file" style="display:none">Download Stripe adjustment file</button>
+              <button type="button" class="btn" id="ct-stripe-tips-file" style="display:none">Download Stripe tips file</button>
             </div>
           </div>
           <div style="background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:0.75rem 0.9rem;margin-bottom:0.9rem;font-size:0.76rem;color:var(--soft);line-height:1.55">
-            <strong style="color:var(--text)">Filing through Stripe:</strong> in the Stripe Dashboard, open Connect, then Tax reporting. Stripe totals each Easer's transfers, including reimbursements. Before filing (by January 22), import the Stripe adjustment file there with Import, 1099-NEC, Delta, so those totals match the column here. File manual payouts separately.
+            <strong style="color:var(--text)">Filing through Stripe:</strong> in the Stripe Dashboard, open Connect, then Tax reporting. Stripe totals each Easer's transfers, including reimbursements. Before filing (by January 22), import the Stripe adjustment file there with Import, 1099-NEC, Delta, so those totals match the column here. File manual payouts separately. Tips are transfers too, so Stripe's total already includes them; import the Stripe tips file with Import, 1099-NEC, Update to fill the cash tips line and occupation code. Check both files against Stripe's current templates before filing.
           </div>
           <div style="background:#f8fafc;border:1px solid var(--border);border-radius:9px;padding:0.75rem 0.9rem;margin-bottom:0.9rem;font-size:0.76rem;color:var(--soft);line-height:1.55">
             <strong style="color:var(--text)">Manual payout process:</strong> send the exact Easer amount through the agreed external method first, then open that booking and record the confirmation reference. Recording a payout does not send money. Never store bank credentials in this dashboard.
@@ -1190,8 +1194,8 @@
           <div id="payout-adoption-card" style="display:none;background:#eff9ff;border:1px solid rgba(0,191,255,0.3);border-radius:9px;padding:0.85rem 0.9rem;margin-bottom:0.9rem;font-size:0.8rem;color:var(--soft);line-height:1.5"></div>
           <div class="finance-scroll">
             <table class="pro-table finance-table" id="ct-table">
-              <thead><tr><th>Easer</th><th style="text-align:right">Paid by Stripe</th><th style="text-align:right">Paid manually</th><th style="text-align:right">Reimbursed (not income)</th><th style="text-align:right">1099 total</th><th style="text-align:right">1099 required</th></tr></thead>
-              <tbody id="ct-body"><tr><td colspan="6" style="padding:1rem;text-align:center;color:var(--muted)">Loading&hellip;</td></tr></tbody>
+              <thead><tr><th>Easer</th><th style="text-align:right">Paid by Stripe</th><th style="text-align:right">Paid manually</th><th style="text-align:right">Reimbursed (not income)</th><th style="text-align:right">Tips (in total, box 1b)</th><th style="text-align:right">1099 total</th><th style="text-align:right">1099 required</th></tr></thead>
+              <tbody id="ct-body"><tr><td colspan="7" style="padding:1rem;text-align:center;color:var(--muted)">Loading&hellip;</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -1388,6 +1392,33 @@
             </table>
           </div>
         </div>
+
+        <!-- Tips (api/owner/tips.js, api/booking/_tips.js): paid to Easers in full, never revenue. -->
+        <div class="detail-panel open" id="owner-tips-panel" style="margin-top:1.5rem">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
+            <div>
+              <div class="detail-section-title" style="margin:0">Tips <span class="fin-card-note">Paid to Easers in full. Not revenue, not taxed.</span></div>
+              <div id="owner-tips-summary" style="font-size:0.76rem;color:var(--muted);margin-top:0.25rem"></div>
+            </div>
+          </div>
+          <div class="finance-scroll">
+            <table class="finance-table" style="width:100%;min-width:56rem;border-collapse:collapse;font-size:0.82rem" id="owner-tips-table">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border)">
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Booking</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Easers</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:right;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Amount</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Status</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:left;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em">Date</th>
+                  <th style="padding:0.5rem 0.75rem;text-align:right;color:var(--muted);font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em"></th>
+                </tr>
+              </thead>
+              <tbody id="owner-tips-body">
+                <tr><td colspan="6" style="padding:1.5rem;text-align:center;color:var(--muted)">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
     </div>
@@ -1434,7 +1465,7 @@ async function runIntelligence() {
     var urgent = (alerts.stalePendingCount||0) + (alerts.missedJobsCount||0) + (alerts.ownerManualNeedsAssignmentCount||0);
     document.getElementById('intel-urgent').textContent = urgent || 'Clear';
     document.getElementById('intel-velocity').textContent = pd.growth ? pd.growth.velocityTrendPct : '—';
-    document.getElementById('intel-needs-review').textContent = alerts.needsReviewCount || 0;
+    document.getElementById('intel-needs-review').textContent = ((pd.reviews || {}).requestsDue || []).length;
     document.getElementById('intel-payouts').textContent = '$' + (alerts.payablePayoutsDollars || '0.00');
 
     // Alert cards
@@ -1443,11 +1474,20 @@ async function runIntelligence() {
     if (alerts.stalePendingCount > 0) alertItems.push({ level:'red', msg: alerts.stalePendingCount + ' pending booking(s) unactioned for 2+ hours: ' + alerts.stalePendingRefs });
     if (alerts.missedJobsCount > 0) alertItems.push({ level:'red', msg: alerts.missedJobsCount + ' confirmed job(s) date has passed — not marked complete: ' + alerts.missedJobRefs });
     if (alerts.ownerManualNeedsAssignmentCount > 0) alertItems.push({ level:'red', msg: alerts.ownerManualNeedsAssignmentCount + ' owner-created job(s) still need an Easer: ' + alerts.ownerManualNeedsAssignmentRefs });
-    if (alerts.needsReviewCount > 0) alertItems.push({ level:'amber', msg: alerts.needsReviewCount + ' completed job(s) haven\'t had a review request sent yet.' });
+    // Review requests: the server ships the rows (api/_review-asks.js, the
+    // automatic sender's own rule); the count above is their length and each
+    // row opens its booking.
+    var reviewInfo = pd.reviews || {};
+    var dueRows = reviewInfo.requestsDue || [];
+    var heldRows = reviewInfo.requestsHeld || [];
+    var notSentRows = reviewInfo.requestsNotSent || [];
+    if (dueRows.length) alertItems.push({ level:'amber', msg: dueRows.length + ' review request' + (dueRows.length === 1 ? '' : 's') + ' due. The automatic sender sends ' + (dueRows.length === 1 ? 'it' : 'them') + ' on its next run.', rows: dueRows });
+    if (heldRows.length) alertItems.push({ level:'amber', msg: heldRows.length + ' review request' + (heldRows.length === 1 ? ' is' : 's are') + ' held until the open case closes.', rows: heldRows });
+    if (notSentRows.length) alertItems.push({ level:'amber', msg: notSentRows.length + ' review request' + (notSentRows.length === 1 ? ' was' : 's were') + ' not sent and will not be sent automatically: ' + notSentRows.map(function (row) { return (row.ref || 'Booking') + ' (' + String(row.reason || 'reason unknown').replace(/\.+$/, '') + ')'; }).join(', ') + '. Open the booking and use Request Review.', rows: notSentRows });
     if (parseFloat(alerts.payablePayoutsDollars) > 0) alertItems.push({ level:'amber', msg: 'Manual Easer payout action required: $' + alerts.payablePayoutsDollars + '.' });
     if (parseFloat(alerts.connectPendingPayoutsDollars) > 0) alertItems.push({ level:'amber', msg: '$' + alerts.connectPendingPayoutsDollars + ' is pending automatic Stripe transfer. No manual payout action is required.' });
     if (parseFloat(alerts.heldPayoutsDollars) > 0) alertItems.push({ level:'amber', msg: '$' + alerts.heldPayoutsDollars + ' in Easer earnings is on hold and requires review.' });
-    if (pd.reviews && pd.reviews.lowRatingCount > 0) alertItems.push({ level:'red', msg: pd.reviews.lowRatingCount + ' review(s) rated 2 stars or below — check and respond.' });
+    if (pd.reviews && pd.reviews.lowRatingCount > 0) alertItems.push({ level:'red', msg: pd.reviews.lowRatingCount + ' review(s) rated 2 stars or below: ' + (pd.reviews.lowRatingRefs || '') + '.' });
 
     if (!alertItems.length) {
       alertList.innerHTML = '<div class="c-note c-note--ok" style="border:1px solid var(--c-line);border-radius:8px">No alerts found in this intelligence check. Review Live Ops for operational health.</div>';
@@ -1455,7 +1495,10 @@ async function runIntelligence() {
       var colors = { red:'#ef4444', amber:'#f59e0b' };
       alertList.innerHTML = alertItems.map(function(a) {
         var safeLevel = a.level === 'red' ? 'red' : 'amber';
-        return '<div class="c-note ' + (safeLevel === 'red' ? 'c-note--bad' : 'c-note--warn') + '" style="border:1px solid var(--c-line);border-radius:8px">' + intelEsc(a.msg) + '</div>';
+        var rowButtons = (a.rows || []).filter(function (row) { return /^[0-9a-f-]{36}$/i.test(String(row.bookingId || '')); }).map(function (row) {
+          return '<button type="button" class="btn c-sm" style="margin:6px 6px 0 0" onclick="opsAction(\'review_timeline\',\'' + row.bookingId + '\')">' + intelEsc(row.ref || 'Booking') + (row.caseRef ? ' &middot; case ' + intelEsc(row.caseRef) : '') + '</button>';
+        }).join('');
+        return '<div class="c-note ' + (safeLevel === 'red' ? 'c-note--bad' : 'c-note--warn') + '" style="border:1px solid var(--c-line);border-radius:8px">' + intelEsc(a.msg) + (rowButtons ? '<div>' + rowButtons + '</div>' : '') + '</div>';
       }).join('');
     }
 
@@ -5742,12 +5785,24 @@ window.intelQuick = intelQuick;
   // Money-neutral post-completion customer actions — IDENTICAL for online and owner-
   // manual bookings, so a completed job always offers Review + Rebook regardless of lane.
   // (Neither touches payment/payout; both no-op safely when there's no customer email.)
-  function addCompletedCustomerActions(b, btns) {
+  function addCompletedCustomerActions(b, btns, notices) {
     if (!b.customer_email) return;
-    if (b.review_requested_at) {
+    // Whether a review may be asked for is the server's verdict
+    // (api/_review-asks.js via api/booking/list.js _review_ask): never after a
+    // review, never past 3 asks in total; an open case is shown, then confirmed.
+    var ask = b._review_ask || null;
+    if (ask && ask.canSend === false) {
+      if (notices) notices.push('<div style="flex-basis:100%;font-size:0.74rem;color:var(--muted)"><strong>Review request:</strong> ' + esc(ask.blockedReason || 'No more review requests can be sent.') + '</div>');
+    } else if (b.review_requested_at) {
       btns.push('<button class="btn" data-action="request-review" data-id="' + b.id + '">Resend Review Request</button>');
     } else {
       btns.push('<button class="btn btn-teal" data-action="request-review" data-id="' + b.id + '">Request Review</button>');
+    }
+    if (ask && ask.canSend !== false && ask.caseWarning && notices) {
+      notices.push('<div style="flex-basis:100%;font-size:0.74rem;color:#9a3412"><strong>Review request:</strong> ' + esc(ask.caseWarning) + '</div>');
+    }
+    if (ask && ask.unknown && notices) {
+      notices.push('<div style="flex-basis:100%;font-size:0.74rem;color:var(--muted)">Earlier review requests could not be checked. Sending re-checks them first.</div>');
     }
     btns.push('<button class="btn" onclick="rebookCustomer(\'' + jsAttr(b.customer_email) + '\',\'' + jsAttr(b.customer_name || '') + '\',\'' + jsAttr(b.customer_phone || '') + '\')">Email to Rebook</button>');
   }
@@ -5997,7 +6052,7 @@ window.intelQuick = intelQuick;
       }
       // Same money-neutral post-completion actions as an online completed booking, so
       // offline jobs can also request a review and rebook the customer.
-      if (b.status === 'completed') addCompletedCustomerActions(b, btns);
+      if (b.status === 'completed') addCompletedCustomerActions(b, btns, notices);
       pushTestBookingToggle(b, notices, btns);
       renderOwnerActionCollection(notices, btns);
       return;
@@ -6182,7 +6237,7 @@ window.intelQuick = intelQuick;
         notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Damage payout hold:</strong> review the saved damage evidence and document the outcome before any Easer payout. Resolving this review does not send money or change earnings.</div>');
         btns.push('<button class="btn btn-amber" data-action="damage-review" data-id="' + b.id + '">Resolve Damage Review</button>');
       }
-      addCompletedCustomerActions(b, btns);
+      addCompletedCustomerActions(b, btns, notices);
       if (b.assembler_id && !b.evidence_requested_at) {
         btns.push('<button class="btn btn-amber" data-action="request-evidence" data-id="' + b.id + '">Request Evidence</button>');
       } else if (b.evidence_requested_at) {
@@ -6527,7 +6582,9 @@ window.intelQuick = intelQuick;
         });
         var markBody = await markResp.json().catch(function(){ return {}; });
         if (!markResp.ok) { toast(markBody.error || 'The booking could not be updated.', 'error'); return; }
-        toast(markingTest ? 'Marked as a test booking. It no longer counts in your figures.' : 'Back in the business. It counts again.', 'success');
+        // The server recalculates the Easer's rating with the flag and says
+        // what it is now, or why it could not (api/owner/mark-test-booking.js).
+        toast((markingTest ? 'Marked as a test booking. It no longer counts in your figures.' : 'Back in the business. It counts again.') + (markBody.ratingNote ? ' ' + markBody.ratingNote : ''), markBody.ratingError ? 'error' : 'success');
         await loadBookings(true);
         await window.openPayoutBooking(id, 'booking');
       } catch (e) {
@@ -6811,10 +6868,13 @@ window.intelQuick = intelQuick;
       }
       var isReviewResend = !!reviewBooking.review_requested_at;
       var reviewRecipient = reviewBooking.customer_name || reviewBooking.customer_email;
+      var reviewAsk = reviewBooking._review_ask || {};
       if (!confirm(
-        (isReviewResend ? 'Resend' : 'Send') + ' the review request to '
+        (reviewAsk.caseWarning ? reviewAsk.caseWarning + '\n\n' : '')
+          + (isReviewResend ? 'Resend' : 'Send') + ' the review request to '
           + reviewRecipient + ' at ' + reviewBooking.customer_email + '?'
           + (isReviewResend ? ' This sends another email.' : '')
+          + (Number.isFinite(reviewAsk.asks) && reviewAsk.maxAsks ? ' This is ask ' + (reviewAsk.asks + 1) + ' of ' + reviewAsk.maxAsks + '.' : '')
       )) return;
       btn.disabled = true;
       var originalReviewText = btn.textContent;
@@ -6827,10 +6887,24 @@ window.intelQuick = intelQuick;
             bookingId: id,
             resend: isReviewResend,
             ownerAcknowledged: true,
+            // The confirm above showed any open-case warning the list carried.
+            caseAcknowledged: Boolean(reviewAsk.caseWarning),
           }),
         });
         var reviewData = await reviewRes.json().catch(function(){ return {}; });
-        if (!reviewRes.ok || reviewData.error) throw new Error(reviewData.error || 'Review request could not be sent');
+        if (reviewRes.status === 409 && reviewData.code === 'REVIEW_CASE_OPEN') {
+          // A case opened after the list loaded: show it and ask again.
+          if (confirm(reviewData.error)) {
+            reviewRes = await fetch('/api/review-request', { method: 'POST', headers: headers(), body: JSON.stringify({ bookingId: id, resend: isReviewResend, ownerAcknowledged: true, caseAcknowledged: true }) });
+            reviewData = await reviewRes.json().catch(function(){ return {}; });
+          } else {
+            return;
+          }
+        }
+        if (!reviewRes.ok || reviewData.error) {
+          if (reviewRes.status === 409 && ['REVIEW_EXISTS', 'REVIEW_ASK_LIMIT'].includes(reviewData.code)) await loadBookings();
+          throw new Error(reviewData.error || 'Review request could not be sent');
+        }
         if (reviewData.deferred) {
           var sendAt = reviewData.nextAttemptAt
             ? new Date(reviewData.nextAttemptAt).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' })
@@ -9318,7 +9392,7 @@ window.intelQuick = intelQuick;
     // The count above is the length of this list, never a separate figure.
     var alertsEl = document.getElementById('ops-alerts-bar');
     var alerts = d.alerts || [];
-    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', open_case:'Open case', open_leads:'Open Leads' };
+    var actionLabels = { dispatch:'Dispatch', redispatch:'Re-dispatch', reassign:'View booking', contact_easer:'Contact Easer', review_timeline:'Open booking', review_damage_evidence:'Review and close', enable_job_texts:'Send job-text opt-in', approve_easer_pay_topup:'Approve bank transfer', retry_easer_pay_topup:'Try again now', allow_bank_pulls:'Allow bank pulls', verify_bank_pulls:'Enter deposits', resume_instant_payouts:'Turn back on', open_case:'Open case', open_leads:'Open Leads' };
     var severityKind = { critical: 'bad', high: 'bad', medium: 'warn', low: 'info' };
     var severityLabel = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
     var alertRows = alerts.map(function(a) {
@@ -9591,6 +9665,41 @@ window.intelQuick = intelQuick;
     window.OwnerFrame.reveal(target);
   });
 
+  // Allow bank pulls and Enter deposits (POST /api/owner/easer-pay-in-stripe),
+  // from Live Ops and the Finance card alike. info: the server's terms
+  // (consent) and the kind of deposit Stripe sent (microdepositType). The
+  // confirm is the owner's OK; the toast is the server's own sentence.
+  async function ownerBankPulls(action, info) {
+    var body;
+    if (action === 'allow_bank_pulls') {
+      if (!info || !info.consent) { toast('The terms for bank pulls did not load. Refresh the page and press Allow bank pulls again.', 'error'); return false; }
+      if (!confirm(info.consent)) return false;
+      body = { action: 'allow_bank_pulls' };
+    } else {
+      var isCode = info && info.microdepositType === 'descriptor_code';
+      var typed = prompt(isCode
+        ? 'Type the 6-character code from the deposit. It starts with SM.'
+        : 'Type both deposit amounts, for example 0.32 and 0.45.');
+      if (typed == null || !String(typed).trim()) return false;
+      body = isCode ? { action: 'verify_bank_pulls', code: String(typed).trim() } : { action: 'verify_bank_pulls', amounts: String(typed).trim() };
+    }
+    try {
+      var bankResp = await fetch('/api/owner/easer-pay-in-stripe', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+        body: JSON.stringify(body)
+      });
+      var bankBody = await bankResp.json().catch(function(){ return {}; });
+      // No body (a timeout page) says nothing about Stripe: never claim an outcome.
+      var said = bankBody.message || bankBody.error;
+      if (!bankResp.ok || bankBody.success === false) toast(said || 'No answer from the server. Live Ops shows whether Stripe may pull from your bank.', 'error');
+      else toast(said || 'The server did not say what happened. Live Ops shows whether Stripe may pull from your bank.', 'success');
+    } catch (e) {
+      toast('No answer from the server. Live Ops shows whether Stripe may pull from your bank.', 'error');
+    }
+    return true;
+  }
+
   async function opsAction(action, bookingId, encodedRecipient) {
     if (action === 'dispatch' || action === 'redispatch') {
       // Confirm before sending real notifications
@@ -9651,6 +9760,14 @@ window.intelQuick = intelQuick;
       loadLiveOps();
       return;
     }
+    if (action === 'allow_bank_pulls' || action === 'verify_bank_pulls') {
+      // The server's alert carries the terms the owner agrees to and the kind
+      // of deposit Stripe sent; the server checks and does the rest.
+      var bankAlert = ((lastOpsData && lastOpsData.alerts) || []).find(function (a) { return a.type === 'easer_pay_bank_pulls'; }) || {};
+      var bankPressed = await ownerBankPulls(action, bankAlert);
+      if (bankPressed) loadLiveOps();
+      return;
+    }
     if (action === 'retry_easer_pay_topup') {
       // Try again now, after a bank transfer that moved no money. The server
       // checks the payout still needs it, works out the amount and asks Stripe.
@@ -9667,6 +9784,24 @@ window.intelQuick = intelQuick;
         else toast(retryBody.message || 'The request was sent. The server did not say what happened.', retryBody.success === false ? 'error' : 'success');
       } catch (e) {
         toast('No answer from the server. Live Ops below shows whether a bank transfer started.', 'error');
+      }
+      loadLiveOps();
+      return;
+    }
+    if (action === 'resume_instant_payouts') {
+      // Pressed once Stripe has turned instant payouts on. The server lifts
+      // every pause; if Stripe refuses again, the alert comes back.
+      try {
+        var instantResp = await fetch('/api/owner/instant-payouts', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+          body: JSON.stringify({ action: 'resume' })
+        });
+        var instantBody = await instantResp.json().catch(function(){ return {}; });
+        if (!instantResp.ok) toast(instantBody.error || 'No answer from the server. Live Ops below shows whether instant payout is still off.', 'error');
+        else toast(instantBody.message || 'Done.', 'success');
+      } catch (e) {
+        toast('No answer from the server. Live Ops below shows whether instant payout is still off.', 'error');
       }
       loadLiveOps();
       return;
@@ -9940,7 +10075,7 @@ window.intelQuick = intelQuick;
       { key: 'all', id: 'rev-total', tone: 'brand', icon: 'star', value: counts.all, label: 'Reviews', sub: 'From finished jobs', active: reviewsTab === 'all' },
       { key: 'avg', id: 'rev-avg', tone: 'ok', icon: 'chart', value: sum.average != null ? Number(sum.average).toFixed(1) + ' / 5' : '\u2014', label: 'Average rating', sub: 'Across counted reviews', open: false },
       { key: 'five', id: 'rev-five', tone: 'ok', icon: 'check', value: counts.five, label: '5-star', sub: 'Top rating', active: reviewsTab === 'five' },
-      { key: 'hidden', id: 'rev-pending', tone: counts.hidden ? 'warn' : 'info', icon: 'eyeOff', value: counts.hidden, label: 'Hidden', sub: 'Not shown on the site', active: reviewsTab === 'hidden' },
+      { key: 'hidden', id: 'rev-pending', tone: counts.hidden ? 'warn' : 'info', icon: 'eyeOff', value: counts.hidden, label: 'Hidden', sub: 'Left out of the Easer\'s rating', active: reviewsTab === 'hidden' },
     ]);
     document.getElementById('reviews-tabs').innerHTML = window.OwnerFrame.tabs(REVIEW_TABS.filter(function (t) {
       return t.key !== 'test' || counts.test > 0 || reviewsTab === 'test';
@@ -9960,7 +10095,7 @@ window.intelQuick = intelQuick;
         + '<div class="v2-item-side">'
         + (r.is_test ? '<span class="c-tag" style="margin:0">Test booking, not counted</span>' : '')
         + cPill(r.approved ? 'ok' : 'warn', r.approved ? 'Visible' : 'Hidden')
-        + '<button onclick="toggleReview(\''+r.id+'\','+(r.approved ? 'false' : 'true')+')" class="btn c-sm">'+(r.approved ? 'Hide' : 'Show')+'</button>'
+        + '<button onclick="toggleReview(\''+r.id+'\','+(r.approved ? 'false' : 'true')+')" class="btn c-sm" title="'+(r.approved ? 'Takes it out of the Easer\'s reviews and rating' : 'Puts it back in the Easer\'s reviews and rating')+'">'+(r.approved ? 'Hide' : 'Show')+'</button>'
         + '</div></div>';
     }).join('');
   }
@@ -9974,11 +10109,13 @@ window.intelQuick = intelQuick;
     try {
       var r = await fetch('/api/owner/reviews', { method:'PATCH', headers:headers(), body:JSON.stringify({id:id,approved:approved}) });
       var d = await r.json();
-      if(d.error){toast(d.error,'error');return;}
+      if(!r.ok || d.error){toast(d.error || 'Failed to update review','error');return;}
+      // Only the server's confirmed answer changes the row; its message says
+      // what Hide or Show did to the Easer's rating (api/owner/reviews.js).
       var rev = allReviews.find(function(x){return x.id===id;});
-      if(rev) rev.approved = approved;
+      if(rev) rev.approved = d.approved === true;
       renderReviews();
-      toast(approved ? 'Review now visible on site' : 'Review hidden from site', 'success');
+      toast(d.message || (d.approved ? 'Review shown.' : 'Review hidden.'), /could not be recalculated/.test(d.message || '') ? 'error' : 'success');
     } catch { toast('Failed to update review','error'); }
   };
   // ─── CUSTOMERS VIEW ───
@@ -10530,7 +10667,7 @@ window.intelQuick = intelQuick;
     if (has('#an-expansion-summary, #fin-details, #fin-formula')) return 'more';
     if (has('#ct-year, #clawback-panel, [id^="tax-"]')) return 'tax';
     if (has('#an-monthly, #an-status, #an-job-duration')) return 'more';
-    if (has('#an-ledger, #an-payout-table')) return 'ledger';
+    if (has('#an-ledger, #an-payout-table, #owner-tips-panel')) return 'ledger';
     return 'overview';
   }
   function applyFinTab() {
@@ -10735,6 +10872,8 @@ window.intelQuick = intelQuick;
       renderFinancialBreakdowns(d);
       renderContractorTax(d.contractorTax || {});
       renderClawbacks(d.clawbacks || {});
+      setText('an-tip-fees', d.tips && d.tips.available === false ? 'Unavailable' : fmt$((d.summary && d.summary.tipProcessingFees) || 0));
+      loadOwnerTipsPanel();
     } catch (e) {
       if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:1rem;color:var(--red);font-size:0.85rem">Failed to load financial dashboard</td></tr>';
       ['fin-total-platform-gross', 'fin-gross-per-job', 'fin-gross-margin', 'fin-costed-gross-per-job',
@@ -10951,7 +11090,20 @@ window.intelQuick = intelQuick;
       figure('floor', 'Minimum balance', unknown(floor.currentCents) ? 'None set' : fmt$(floor.currentCents), floor.enabled ? 'On: kept to Easer pay owed' : 'Off: not changed by us', floor.enabled ? 'info' : 'warn'),
       figure('floor', 'Last change', floor.lastChangeAt ? formatDateTime(floor.lastChangeAt) : 'Never'),
       figure('topups', 'Open bank transfers', String(topups.count || 0), topups.enabled ? 'Automatic: on' : 'Automatic: off'),
+      d.bankPulls ? figure('', 'Bank pulls', d.bankPulls.value || 'Unknown', d.bankPulls.needsMigration ? 'Migration 146 is not applied' : '', d.bankPulls.state === 'active' ? 'info' : 'bad') : '',
     ].join('');
+    // Whether Stripe may pull from the bank: the server's sentence and the
+    // one button it honours. No button: the sentence says why.
+    var bankEl = document.getElementById('fin-easer-pay-bank');
+    var bank = d.bankPulls;
+    if (bankEl) {
+      if (bank && bank.state !== 'active' && bank.sentence) {
+        var bankLabels = { allow_bank_pulls: 'Allow bank pulls', verify_bank_pulls: 'Enter deposits' };
+        var bankBtn = bankLabels[bank.action] ? ' <button type="button" class="btn c-sm btn-teal" data-easer-pay-bank="' + bank.action + '">' + bankLabels[bank.action] + '</button>' : '';
+        bankEl.innerHTML = esc(bank.sentence) + (bank.step ? ' ' + esc(bank.step) : '') + bankBtn;
+        bankEl.style.display = '';
+      } else { bankEl.innerHTML = ''; bankEl.style.display = 'none'; }
+    }
     setText('fin-easer-pay-note', d.nextRunAt ? 'Next check ' + formatDateTime(d.nextRunAt) : '');
     var errEl = document.getElementById('fin-easer-pay-errors');
     var errors = Array.isArray(d.errors) ? d.errors.filter(Boolean) : [];
@@ -11004,6 +11156,11 @@ window.intelQuick = intelQuick;
       if (easerPayKept) renderEaserPayKept(easerPayKept);
       return;
     }
+    var bankBtn = event.target.closest('[data-easer-pay-bank]');
+    if (bankBtn && easerPayKept && easerPayKept.bankPulls) {
+      ownerBankPulls(bankBtn.dataset.easerPayBank, easerPayKept.bankPulls).then(function (pressed) { if (pressed) loadEaserPayKept(); });
+      return;
+    }
     var booking = event.target.closest('[data-easer-pay-booking]');
     if (booking) window.openPayoutBooking(booking.dataset.easerPayBooking, booking.dataset.easerPayRef, 'booking');
   });
@@ -11034,26 +11191,42 @@ window.intelQuick = intelQuick;
     var easers = ct.easers || [];
     var download = document.getElementById('ct-stripe-file');
     if (download) download.style.display = ct.stripeAdjustmentRows ? '' : 'none';
+    var tipsDownload = document.getElementById('ct-stripe-tips-file');
+    if (tipsDownload) tipsDownload.style.display = ct.stripeTipRows ? '' : 'none';
+    if (ct.thresholdCents) setText('ct-threshold', fmt$(ct.thresholdCents).replace(/\.00$/, ''));
+    if (ct.tipOccupationCode) setText('ct-ttoc', ct.tipOccupationCode);
+    var ctWarn = document.getElementById('ct-warning');
+    if (ctWarn) {
+      var warn = [ct.warning, ct.tipsAvailable === false ? 'Tip records could not be loaded; the totals below leave tips out. Refresh to try again.' : '',
+        ct.countTippedBelowThreshold ? ct.countTippedBelowThreshold + ' Easer' + (ct.countTippedBelowThreshold === 1 ? ' has' : 's have') + ' tips but is under the threshold. Ask the CPA whether to file a 1099-NEC for them anyway.' : ''].filter(Boolean).join(' ');
+      ctWarn.textContent = warn;
+      ctWarn.style.display = warn ? '' : 'none';
+    }
     if (ct.available === false) {
-      body.innerHTML = '<tr><td colspan="6" style="padding:1rem;text-align:center;color:var(--muted)">Payout records could not be loaded. Refresh to try again.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" style="padding:1rem;text-align:center;color:var(--muted)">Payout records could not be loaded. Refresh to try again.</td></tr>';
       setText('ct-summary', '');
       return;
     }
     if (!easers.length) {
-      body.innerHTML = '<tr><td colspan="6" style="padding:1rem;text-align:center;color:var(--muted)">No Easer payouts this year yet.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" style="padding:1rem;text-align:center;color:var(--muted)">No Easer payouts this year yet.</td></tr>';
       setText('ct-summary', '');
       return;
     }
     body.innerHTML = easers.map(function(e) {
       var nm = String(e.name || 'Easer').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      var flag = e.needs1099
-        ? '<span style="color:#dc2626;font-weight:700">Yes</span>'
-        : '<span style="color:var(--muted)">Not yet</span>';
+      var flag = e.needs1099 === null
+        ? '<span style="color:#9a3412;font-weight:700">Ask the CPA</span>'
+        : e.needs1099
+          ? '<span style="color:#dc2626;font-weight:700">Yes</span>'
+          : e.tippedBelowThreshold
+            ? '<span style="color:#9a3412">Not yet (tipped: ask the CPA)</span>'
+            : '<span style="color:var(--muted)">Not yet</span>';
       var dash = '<span style="color:var(--muted)">&mdash;</span>';
       return '<tr><td>' + nm + '</td>'
         + '<td style="text-align:right">' + (e.stripePaidCents ? fmt$(e.stripePaidCents) : dash) + '</td>'
         + '<td style="text-align:right">' + (e.manualPaidCents ? fmt$(e.manualPaidCents) : dash) + '</td>'
         + '<td style="text-align:right">' + (e.ytdReimbursedCents ? fmt$(e.ytdReimbursedCents) : dash) + '</td>'
+        + '<td style="text-align:right">' + (e.cashTipsCents ? fmt$(e.cashTipsCents) : dash) + '</td>'
         + '<td style="text-align:right;font-weight:700">' + fmt$(e.ytdPaidCents || 0) + '</td>'
         + '<td style="text-align:right">' + flag + '</td></tr>';
     }).join('');
@@ -11080,6 +11253,107 @@ window.intelQuick = intelQuick;
       setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
     } catch (err) {
       toast('Network error. No file was made.', 'error');
+    }
+  });
+
+  // The Update file for Stripe Tax reporting: cash tips (box 1b) and the
+  // tipped occupation code (box 1c) per connected account.
+  var ctStripeTipsFile = document.getElementById('ct-stripe-tips-file');
+  if (ctStripeTipsFile) ctStripeTipsFile.addEventListener('click', async function() {
+    try {
+      var r = await fetch('/api/owner/stripe-1099-adjustments?file=tips', { headers: headers() });
+      if (!r.ok) {
+        var d = await r.json().catch(function(){ return {}; });
+        toast(d.error || 'The Stripe tips file could not be made, and the server did not say why.', 'error');
+        return;
+      }
+      var name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+      var url = URL.createObjectURL(await r.blob());
+      var a = document.createElement('a');
+      a.href = url; a.download = name ? name[1] : 'stripe-1099-nec-cash-tips.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    } catch (err) {
+      toast('Network error. No file was made.', 'error');
+    }
+  });
+
+  // Tips (api/owner/tips.js): every tip, each Easer's share, and the refund.
+  var TIP_STATUS_WORDS = {
+    pending: 'Customer paying', succeeded: 'Paid', partially_refunded: 'Partly refunded', refunded: 'Refunded',
+    disputed: 'Bank dispute open', dispute_won: 'Dispute won', dispute_lost: 'Dispute lost'
+  };
+  var TIP_SHARE_WORDS = { pending: 'not sent yet', sending: 'sending', sent: 'sent', waiting: 'waiting for payout setup', cancelled: 'refunded before sending' };
+  function tipEsc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  async function loadOwnerTipsPanel() {
+    var body = document.getElementById('owner-tips-body');
+    if (!body) return;
+    try {
+      var r = await fetch('/api/owner/tips', { headers: headers() });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) throw new Error(d.error || 'Tips could not be loaded, and the server did not say why.');
+      var s = d.summary || {};
+      setText('owner-tips-summary', (s.count || 0) + ' paid tip' + (s.count === 1 ? '' : 's') + ' \u00b7 ' + fmt$(s.paidToEasersCents || 0) + ' to Easers'
+        + (s.refundedCents ? ' \u00b7 ' + fmt$(s.refundedCents) + ' refunded' : '')
+        + (s.disputeLostCents ? ' \u00b7 ' + fmt$(s.disputeLostCents) + ' taken back by bank disputes' : '')
+        + (s.owedBackByEasersCents ? ' \u00b7 ' + fmt$(s.owedBackByEasersCents) + ' still to take back from Easers' : '')
+        + ' \u00b7 Stripe fees we paid ' + fmt$(s.platformFeeCents || 0)
+        + (s.sharesWaitingCount ? ' \u00b7 ' + s.sharesWaitingCount + ' share' + (s.sharesWaitingCount === 1 ? '' : 's') + ' waiting' : ''));
+      var tips = d.tips || [];
+      if (!tips.length) {
+        body.innerHTML = '<tr><td colspan="6" style="padding:1.5rem;text-align:center;color:var(--muted)">No tips yet.</td></tr>';
+        return;
+      }
+      body.innerHTML = tips.map(function(t) {
+        var shares = (t.shares && t.shares.length)
+          ? t.shares.map(function(x) {
+              return tipEsc(x.name) + ' ' + fmt$(x.amountCents) + ' <span style="color:var(--muted)">(' + tipEsc(TIP_SHARE_WORDS[x.status] || x.status)
+                + (x.reversedCents ? ', ' + fmt$(x.reversedCents) + ' taken back' : '') + ')</span>';
+            }).join('<br>')
+          : tipEsc(t.easerName) + (t.platformCharge ? '' : ' <span style="color:var(--muted)">(charged on their own account)</span>');
+        var amount = fmt$(t.amountCents) + (t.refundedCents ? '<div style="font-size:0.72rem;color:var(--muted)">' + fmt$(t.refundedCents) + ' refunded</div>' : '');
+        var status = tipEsc(TIP_STATUS_WORDS[t.status] || t.status) + (t.isTestBooking ? ' <span style="color:var(--muted)">(test)</span>' : '');
+        var actions = (t.stripeUrl ? '<a href="' + tipEsc(t.stripeUrl) + '" target="_blank" rel="noopener" style="margin-right:0.6rem">Stripe</a>' : '')
+          + (t.canRefund ? '<button type="button" class="btn btn-sm" data-tip-refund="' + tipEsc(t.id) + '" data-tip-amount="' + (t.amountCents - (t.refundedCents || 0)) + '" data-tip-ref="' + tipEsc(t.ref || '') + '">Refund tip</button>' : '');
+        return '<tr style="border-bottom:1px solid var(--border)">'
+          + '<td style="padding:0.5rem 0.75rem">' + tipEsc(t.ref || '') + '<div style="font-size:0.72rem;color:var(--muted)">' + tipEsc(t.service || '') + '</div></td>'
+          + '<td style="padding:0.5rem 0.75rem">' + shares + '</td>'
+          + '<td style="padding:0.5rem 0.75rem;text-align:right">' + amount + '</td>'
+          + '<td style="padding:0.5rem 0.75rem">' + status + '</td>'
+          + '<td style="padding:0.5rem 0.75rem">' + tipEsc(t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '') + '</td>'
+          + '<td style="padding:0.5rem 0.75rem;text-align:right;white-space:nowrap">' + actions + '</td></tr>';
+      }).join('');
+    } catch (err) {
+      body.innerHTML = '<tr><td colspan="6" style="padding:1rem;color:var(--red);font-size:0.85rem">' + tipEsc(err.message) + '</td></tr>';
+    }
+  }
+  document.addEventListener('click', async function(e) {
+    var btn = e.target && e.target.closest ? e.target.closest('[data-tip-refund]') : null;
+    if (!btn) return;
+    var cents = Number(btn.getAttribute('data-tip-amount') || 0);
+    var ref = btn.getAttribute('data-tip-ref') || 'this booking';
+    if (!window.confirm('Refund ' + fmt$(cents) + ' of the tip on ' + ref + ' to the customer? Each Easer\'s share is taken back in proportion.')) return;
+    btn.disabled = true;
+    try {
+      var r = await fetch('/api/owner/tips', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+        body: JSON.stringify({ tipId: btn.getAttribute('data-tip-refund') })
+      });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) {
+        toast(d.error || 'The server did not answer, so whether the tip was refunded is not known. The list is refreshing.', 'error');
+        btn.disabled = false;
+        loadOwnerTipsPanel();
+        return;
+      }
+      toast(d.message || 'Refunded.', 'success');
+      loadOwnerTipsPanel();
+    } catch (err) {
+      // The request may have reached the server: the result is not known.
+      toast('Network error. Whether the tip was refunded is not known. The list is refreshing.', 'error');
+      btn.disabled = false;
+      loadOwnerTipsPanel();
     }
   });
 
@@ -12699,6 +12973,42 @@ window.intelQuick = intelQuick;
     }
   });
 
+  // The server's agreement standing (api/_agreement-standing.js), rendered as
+  // given: signed the current version, the prior one (not emailed yet, or
+  // inside the 30 days after the email, with the date it went out), or not
+  // signed. The email goes only when the owner presses the button, once: after
+  // it is sent the label says when, and the button is gone.
+  function agreementStandingCell(r) {
+    if (r.agreementCurrent) return readinessChip(true);
+    var label = r.agreementStandingLabel ? esc(r.agreementStandingLabel) : '';
+    var cell = r.agreementStanding === 'window'
+      ? '<span style="display:inline-block;background:#fef3c7;color:#92400e;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px">' + label + '</span>'
+      : readinessChip(false) + (label ? ' <span style="font-size:0.75rem;color:var(--muted)">' + label + '</span>' : '');
+    if (r.contractorAgreementAccepted && !r.agreementNoticeSentAt && (r.accountStatus === 'active' || r.accountStatus === 'suspended')) {
+      cell += ' <button type="button" class="btn btn-sm" style="font-size:0.72rem;padding:2px 10px" onclick="sendAgreementUpdateNotice(currentAssemblerDetailId,this)">Email the agreement update</button>';
+    }
+    return cell;
+  }
+  async function sendAgreementUpdateNotice(id, button) {
+    if (!id || !confirm('Email this Easer the updated contractor agreement? They are asked to review and sign it.')) return;
+    button.disabled = true;
+    button.textContent = 'Sending...';
+    try {
+      var r = await fetch('/api/assembler/update', { method: 'POST', headers: headers(), body: JSON.stringify({ assemblerId: id, action: 'agreement_update_notice' }) });
+      var data = await r.json().catch(function() { return {}; });
+      if (!r.ok || data.error) throw new Error(data.error || 'The agreement update email did not send. Try again.');
+      toast(data.warning || (data.alreadySent ? 'This Easer was already emailed the agreement update.' : 'Agreement update emailed.'), data.warning ? 'error' : 'success');
+      button.textContent = 'Emailed';
+      // The panel then shows the date it went out and the due date, from the server.
+      if (currentAssemblerDetailId === id) loadEaserOnboardingReadiness(id);
+    } catch (err) {
+      toast(err.message || 'The agreement update email did not send. Try again.', 'error');
+      button.disabled = false;
+      button.textContent = 'Email the agreement update';
+    }
+  }
+  window.sendAgreementUpdateNotice = sendAgreementUpdateNotice;
+
   function readinessChip(ok) {
     return ok
       ? '<span style="display:inline-block;background:#d1fae5;color:#065f46;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px">YES</span>'
@@ -12738,7 +13048,7 @@ window.intelQuick = intelQuick;
     var rows = [
       ['Application Submitted', readinessChip(!!r.applicationSubmitted)],
       ['Contractor Agreement Accepted', readinessChip(!!r.contractorAgreementAccepted)],
-      ['Current Agreement Accepted', readinessChip(!!r.agreementCurrent)],
+      ['Current Agreement Accepted', agreementStandingCell(r)],
       ['Agreement Version', r.agreementVersion ? esc(r.agreementVersion) : '<span style="color:var(--red)">Missing</span>'],
       // These four gate dispatch and manual assignment exactly as hard as the ones
       // above, but were absent from this panel. An Easer failing any of them is

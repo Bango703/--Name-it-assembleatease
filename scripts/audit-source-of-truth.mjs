@@ -237,7 +237,7 @@ function linesMatching(file, re) {
   const standardFee = (sot.match(/NON_MEMBER:\s*([\d.]+)/) || [])[1];
   const agreementPath = join(ROOT, 'assembler/contractor-agreement.html');
   const agreement = readFileSync(agreementPath, 'utf8').replace(/<style[\s\S]*?<\/style>/gi, ' ');
-  const version = (readFileSync(join(ROOT, 'api/_assembler-onboarding.js'), 'utf8')
+  const version = (readFileSync(join(ROOT, 'api/_agreement-standing.js'), 'utf8')
     .match(/CONTRACTOR_AGREEMENT_VERSION = '([^']+)'/) || [])[1];
 
   if (standardFee) {
@@ -247,7 +247,7 @@ function linesMatching(file, re) {
       statesFee && statesShare
         ? `agreement ${version} states ${standardFee}% / ${100 - Number(standardFee)}%, matching getPlatformFeePct() — no re-acceptance owed`
         : `agreement ${version} does NOT state the live ${standardFee}%/${100 - Number(standardFee)}% split. Easers are working under terms that no longer match what they are paid — publish a new CONTRACTOR_AGREEMENT_VERSION and require re-acceptance.`,
-      ['assembler/contractor-agreement.html', 'api/_assembler-onboarding.js']);
+      ['assembler/contractor-agreement.html', 'api/_agreement-standing.js']);
   }
 }
 
@@ -442,6 +442,62 @@ function linesMatching(file, re) {
       ? `customer SMS chain is incomplete: ${missing.join('; ')}`
       : 'checkout consent, server evidence, status delivery, and opt-out truth remain connected',
     ['book.html', 'api/booking.js', 'api/booking-confirmed.js', 'api/booking/easer-status.js', 'api/migrations/076_sms_consent_and_delivery.sql']);
+}
+
+// ── 4g. One review truth ─────────────────────────────────────────────────────
+// Until 2026-12-21 the Easer's rating was recalculated in three files with three
+// rules (review.js counted hidden reviews, cleanup-test-data.js did not, the
+// owner's Hide/Show recalculated nothing), monitor.js counted reviews with its
+// own filter, and the "Review requests due" tile was a count the cron never
+// used. api/_reviews-truth.js owns which review counts and the rating write;
+// api/_review-asks.js owns when a review is asked for. Everything else reads
+// them.
+{
+  const offenders = [];
+  // Only the truth module writes an Easer's rating. create-test-easer.js seeds
+  // a demo Easer's starting profile once and never recalculates.
+  const ratingWriterAllow = new Set(['api/_reviews-truth.js', 'api/owner/create-test-easer.js']);
+  for (const file of walk(join(ROOT, 'api'), ['.js'])) {
+    const path = rel(file);
+    if (path.startsWith('api/migrations/') || ratingWriterAllow.has(path)) continue;
+    const src = readFileSync(file, 'utf8');
+    for (const chunk of src.split(".from('profiles')").slice(1)) {
+      const statement = chunk.split(';')[0];
+      if (statement.includes('.update(') && /\b(rating|review_count)\s*:/.test(statement)) {
+        offenders.push(`${path}: writes profiles.rating/review_count itself; call recalcEaserRating`);
+      }
+    }
+  }
+  const mustUse = [
+    ['api/review.js', 'recalcEaserRating(', '_reviews-truth.js'],
+    ['api/owner/reviews.js', 'recalcEaserRating(', '_reviews-truth.js'],
+    ['api/owner/cleanup-test-data.js', 'recalcEaserRating(', '_reviews-truth.js'],
+    // Flipping is_test_booking moves which reviews count (2026-12-21 review pass).
+    ['api/owner/mark-test-booking.js', 'recalcEaserRating(', '_reviews-truth.js'],
+    // A recalculation that failed anywhere is repaired by the daily review run.
+    ['api/cron/review-request.js', 'healEaserRatings(', '_reviews-truth.js'],
+    ['api/owner/monitor.js', 'countsTowardRating', '_reviews-truth.js'],
+    ['api/owner/monitor.js', 'planReviewAsks(', '_review-asks.js'],
+    ['api/cron/review-request.js', 'planReviewAsks(', '_review-asks.js'],
+    ['api/review-request.js', 'reviewAskStatus(', '_review-asks.js'],
+    ['api/_notification-retry-eligibility.js', 'reviewAskStatus(', '_review-asks.js'],
+    ['api/booking/_dispatch-internal.js', 'dispatchRatingPoints(', '_reviews-truth.js'],
+    // Quote price invites rank Easers the way dispatch does.
+    ['api/booking/_quote-offer-invites.js', 'rankingOrder', '_reviews-truth.js'],
+    ['api/cron/tier-check.js', 'meetsTierRating(', '_reviews-truth.js'],
+    ['api/assembler/tier-status.js', 'meetsTierRating(', '_reviews-truth.js'],
+  ];
+  for (const [path, call, module] of mustUse) {
+    const src = readFileSync(join(ROOT, path), 'utf8');
+    if (!src.includes(call) || !src.includes(module)) offenders.push(`${path}: must call ${call.replace('(', '')} from ${module}`);
+  }
+  const monitor = readFileSync(join(ROOT, 'api/owner/monitor.js'), 'utf8');
+  if (/\.from\('reviews'\)/.test(monitor)) offenders.push('api/owner/monitor.js: reads reviews itself; use loadReviews');
+  report(offenders.length ? 'FAIL' : 'PASS', 'Review truth',
+    offenders.length
+      ? `review counting, rating or ask rules restated outside their module: ${offenders.join('; ')}`
+      : 'the rating is written only by recalcEaserRating, review counts and asks read _reviews-truth.js and _review-asks.js',
+    offenders.length ? offenders : ['api/_reviews-truth.js', 'api/_review-asks.js']);
 }
 
 // ── 5. Server error/reason text discarded by the UI ──────────────────────────

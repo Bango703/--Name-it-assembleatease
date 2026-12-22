@@ -756,7 +756,7 @@
           + '<div style="height:8px;border-radius:999px;background:var(--pro-elevated);overflow:hidden;margin-bottom:0.6rem"><div style="height:100%;width:' + (Number(n.jobsPct) || 0) + '%;background:#00BFFF"></div></div>'
           + '<div style="font-size:0.75rem;color:var(--pro-muted);line-height:1.7">'
           + '<div>' + (n.jobsHave >= n.jobsNeed ? '✓' : '•') + ' Jobs: ' + n.jobsHave + ' / ' + n.jobsNeed + '</div>'
-          + '<div>' + (n.ratingMet ? '✓' : '•') + ' Rating: ' + (t.rating == null ? '—' : Number(t.rating).toFixed(1)) + ' / ' + Number(n.ratingNeed).toFixed(1) + ' required</div>'
+          + '<div>' + (n.ratingMet ? '✓' : '•') + ' ' + (n.ratingText ? _e(n.ratingText) : 'Rating: ' + (t.rating == null ? '—' : Number(t.rating).toFixed(1)) + ' / ' + Number(n.ratingNeed).toFixed(1) + ' required') + '</div>'
           + '<div>' + (n.acceptanceMet ? '✓' : '•') + ' Acceptance: ' + (t.acceptanceRate == null ? '—' : Math.round(Number(t.acceptanceRate)) + '%') + ' / ' + n.acceptanceNeed + '% required</div>'
           + '<div>' + (n.completionMet ? '✓' : '•') + ' Completion: ' + (t.completionRate == null ? 'No scored misses' : Math.round(Number(t.completionRate)) + '%') + ' / ' + n.completionNeed + '% required</div>'
           + '</div>'

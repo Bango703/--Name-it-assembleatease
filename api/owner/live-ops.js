@@ -7,6 +7,7 @@ import {
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { loadEaserPayAlerts } from '../_easer-pay-in-stripe.js';
+import { loadInstantPayoutAlerts } from '../_instant-payout.js';
 import { notificationOwnerAction } from '../_notification-display.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
@@ -30,6 +31,7 @@ import {
 import { BOOKING_STAGE } from '../booking/_booking-stage.js';
 import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
 import { buildLeadQueue } from '../_lead-queue.js';
+import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../_review-alerts.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -311,7 +313,7 @@ export default async function handler(req, res) {
   // and deadline; this page only ships its lists. Read alongside the rest.
   const leadQueuePromise = buildLeadQueue(sb, { now })
     .then(queue => ({ queue }), error => ({ error }));
-  const [bookingsRes, financialHoldsRes, easersRes, activeOffersRes, runtimeErrorsRes, failedNotificationsRes, cronErrorsRes, damageReportsRes, customerThreadRes, pausedPayoutsRes] = await Promise.all([
+  const [bookingsRes, financialHoldsRes, easersRes, activeOffersRes, runtimeErrorsRes, failedNotificationsRes, cronErrorsRes, damageReportsRes, customerThreadRes, pausedPayoutsRes, reviewCasesRes] = await Promise.all([
     sb.from('bookings')
       .select(bookingProjection)
       .not('status', 'in', '("cancelled","declined")')
@@ -378,6 +380,15 @@ export default async function handler(req, res) {
       .not('payout_paused_at', 'is', null)
       .order('payout_paused_at', { ascending: true })
       .limit(50),
+    // Quality cases a 1-2 star review opened (api/_review-alerts.js), told
+    // apart by their source_ref below. Each one stays here until it is
+    // resolved in Cases.
+    sb.from('operations_cases')
+      .select('id, case_ref, booking_id, source_ref, subject, severity, status, created_at')
+      .eq('case_type', 'quality')
+      .not('status', 'in', '("resolved","closed")')
+      .order('created_at', { ascending: true })
+      .limit(200),
   ]);
 
   const essentialErrors = [
@@ -401,6 +412,7 @@ export default async function handler(req, res) {
     ['cron failures', cronErrorsRes.error],
     ['damage reports', damageReportsRes.error],
     ['paused Easer payouts', pausedPayoutsRes.error],
+    ['low-rating review cases', reviewCasesRes.error],
   ].filter(([, error]) => error);
 
   const leadResult = await leadQueuePromise;
@@ -584,6 +596,20 @@ export default async function handler(req, res) {
           ? `${booking.ref} return visit was due ${returnDate} and the remaining work is still open.`
           : `TODAY: ${booking.ref} return visit at ${operationalTime(booking) || 'TBD'} — ${booking.return_visit_remaining_scope || 'remaining work'}.`,
         action: 'review_timeline',
+      });
+    });
+
+  (reviewCasesRes.data || [])
+    .filter(reviewCase => String(reviewCase.source_ref || '').startsWith(REVIEW_CASE_SOURCE_PREFIX))
+    .forEach(reviewCase => {
+      const review = parseReviewCaseSubject(reviewCase.subject);
+      alerts.push({
+        type: 'low_rating_review_case',
+        severity: 'high',
+        ref: review.ref || '',
+        bookingId: reviewCase.booking_id || '',
+        message: `${review.ref || 'A booking'} got a ${review.rating ? `${review.rating}-star` : 'low'} review. Case ${reviewCase.case_ref} stays here until it is resolved in Cases.`,
+        action: reviewCase.booking_id ? 'review_timeline' : null,
       });
     });
 
@@ -1092,6 +1118,20 @@ export default async function handler(req, res) {
     bookingId: '',
     message: 'Live Ops could not load Easer pay waiting in Stripe. Counts may be incomplete; do not treat zero as confirmed.',
     detail: payAlerts.error,
+    action: null,
+  });
+
+  // Instant payout Stripe refused for a reason the owner can fix (api/_instant-payout.js):
+  // the offer is withdrawn from Easers until Stripe allows it and the owner turns it back on.
+  const instantAlerts = await loadInstantPayoutAlerts(sb, { now });
+  if (instantAlerts.ok) alerts.push(...instantAlerts.alerts);
+  else alerts.push({
+    type: 'live_ops_partial_data',
+    severity: 'high',
+    ref: '',
+    bookingId: '',
+    message: 'Live Ops could not load instant payout status. Do not treat no alert as confirmed.',
+    detail: instantAlerts.error,
     action: null,
   });
 

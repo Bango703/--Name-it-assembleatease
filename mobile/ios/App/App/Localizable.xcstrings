@@ -540,17 +540,6 @@
         }
       }
     },
-    "Arrives in about 30 minutes. Standard payouts are free." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Llega en unos 30 minutos. Los pagos estándar son gratis."
-          }
-        }
-      }
-    },
     "Ask each time" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1948,13 +1937,13 @@
         }
       }
     },
-    "Instant fee (%@%%)" : {
+    "Instant fee" : {
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tarifa instantánea (%@%%)"
+            "value" : "Tarifa instantánea"
           }
         }
       }
@@ -2483,6 +2472,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Todavía no hay ganancias."
+          }
+        }
+      }
+    },
+    "No fee. Usually arrives within 30 minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin tarifa. Normalmente llega en menos de 30 minutos."
           }
         }
       }
@@ -4940,6 +4940,17 @@
         }
       }
     },
+    "Usually arrives within 30 minutes. Standard payouts are free." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normalmente llega en menos de 30 minutos. Los pagos estándar son gratis."
+          }
+        }
+      }
+    },
     "Vehicle issue" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5222,28 +5233,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Recibes ofertas de trabajo a %lld millas o menos de %@"
-          }
-        }
-      }
-    },
-    "You keep" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Te quedas con"
-          }
-        }
-      }
-    },
-    "You keep %@ after Stripe's fee." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Te quedas con %@ después de la tarifa de Stripe."
           }
         }
       }

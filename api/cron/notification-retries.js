@@ -93,8 +93,13 @@ export default async function handler(req, res) {
       }
       if (outcome.ok) {
         accepted++;
-        if (row.channel === 'email' && row.notification_type === 'review_request' && row.booking_id) {
-          const step = Math.max(1, Number(payload.meta?.reviewRequestStep) || 1);
+        // A review ask, the owner's (review_request) or the automatic sender's
+        // (review_request_N, queued by the timing policy), is written on the
+        // booking the moment it goes out, so the due list, the tile and the
+        // Request Review button count it at once (api/_review-asks.js).
+        const automaticAsk = /^review_request_(\d+)$/.exec(String(row.notification_type || ''));
+        if (row.channel === 'email' && row.booking_id && (row.notification_type === 'review_request' || automaticAsk)) {
+          const step = automaticAsk ? Math.max(1, Number(automaticAsk[1])) : Math.max(1, Number(payload.meta?.reviewRequestStep) || 1);
           const reviewPatch = {
             review_requested_at: new Date().toISOString(),
             review_request_count: step,

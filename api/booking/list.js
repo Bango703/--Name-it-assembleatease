@@ -12,6 +12,7 @@ import {
 import { describeBookingStage } from './_booking-stage.js';
 import { bookingHasPaymentActivity } from './_cancellation-stripe-truth.js';
 import { ownerCanMoveAppointment, ownerCanUpdateReturnVisit, ownerScheduleEditLock } from '../owner/_schedule-edit-lock.js';
+import { loadReviewAskVerdicts } from '../_review-asks.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -227,6 +228,21 @@ export default async function handler(req, res) {
           ? { status: row.status, sentAt: row.provider_accepted_at || row.sent_at, deliveredAt: row.delivered_at || null }
           : null;
       });
+    }
+
+    // Whether the owner may ask this customer for a review, and the open case
+    // to warn about: the rule api/review-request.js enforces (api/_review-asks.js).
+    // Optional: an unreadable source leaves the button, marked unchecked, and
+    // the send re-checks everything first.
+    const reviewable = data.filter(booking => booking.status === 'completed' && booking.customer_email);
+    if (reviewable.length) {
+      try {
+        const verdicts = await loadReviewAskVerdicts(sb, reviewable);
+        reviewable.forEach(booking => { booking._review_ask = verdicts.get(booking.id) || { unknown: true }; });
+      } catch (reviewAskError) {
+        console.error('[list] review ask lookup failed:', reviewAskError?.message || reviewAskError);
+        reviewable.forEach(booking => { booking._review_ask = { unknown: true }; });
+      }
     }
 
     // Arrival verification, decided HERE and rendered there. The thresholds and

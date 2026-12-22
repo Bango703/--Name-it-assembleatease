@@ -2,11 +2,14 @@ import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
+import { clientIp, limitOrRespond } from '../_ratelimit.js';
 import {
+  allowBankPulls,
   approveTopup,
   loadBookingFundingLine,
   loadOwnerEaserPaySummary,
   retryTopup,
+  verifyBankPulls,
 } from '../_easer-pay-in-stripe.js';
 
 /**
@@ -27,6 +30,14 @@ import {
  *   first; one it already made for the booking is recorded, not asked again.
  *   Both actions answer through topupActionResponse: { success, status,
  *   message } or { success: false, error } with the server's reason.
+ * POST /api/owner/easer-pay-in-stripe { action: 'allow_bank_pulls' }
+ *   Allow bank pulls: the owner's OK (Stripe's mandate) for Stripe to pull
+ *   money from the platform's bank into its balance for Easer pay. Only this
+ *   press creates it; once Stripe may pull, waiting payouts are asked for at
+ *   once. The address (hashed) and browser are kept with the OK.
+ * POST /api/owner/easer-pay-in-stripe { action: 'verify_bank_pulls', amounts | code }
+ *   Enter deposits: the small deposits (or SM code) Stripe sent to check the bank.
+ *   Both answer through bankPullsActionResponse. Rate limited per address.
  * Owner only.
  */
 export default async function handler(req, res) {
@@ -54,7 +65,27 @@ export default async function handler(req, res) {
 
   const action = String(req.body?.action || '').trim();
   const bookingId = String(req.body?.bookingId || '').trim();
-  if (!['approve_topup', 'retry_topup'].includes(action)) return res.status(400).json({ error: 'action must be approve_topup or retry_topup' });
+  if (!['approve_topup', 'retry_topup', 'allow_bank_pulls', 'verify_bank_pulls'].includes(action)) {
+    return res.status(400).json({ error: 'action must be approve_topup, retry_topup, allow_bank_pulls or verify_bank_pulls' });
+  }
+
+  if (action === 'allow_bank_pulls' || action === 'verify_bank_pulls') {
+    if (!(await limitOrRespond(req, res, [{ type: 'booking', key: `owner-bank-pulls:${clientIp(req)}` }], { route: '/api/owner/easer-pay-in-stripe', note: 'Nothing was changed.' }))) return;
+    if (!connectEnabled) return res.status(409).json({ error: 'Automatic Easer payouts are off. Nothing was changed.' });
+    const result = action === 'allow_bank_pulls'
+      ? await allowBankPulls(sb, stripe, {
+        actor: 'owner',
+        consent: { ip: clientIp(req), userAgent: String(req.headers?.['user-agent'] || '').slice(0, 200) || null },
+      })
+      : await verifyBankPulls(sb, stripe, {
+        actor: 'owner',
+        amounts: req.body?.amounts == null ? null : String(req.body.amounts).slice(0, 40),
+        code: req.body?.code == null ? null : String(req.body.code).slice(0, 20),
+      });
+    const answer = bankPullsActionResponse(result);
+    return res.status(answer.code).json(answer.body);
+  }
+
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
   if (!connectEnabled) return res.status(409).json({ error: 'Automatic Easer payouts are off. Nothing was moved.' });
 
@@ -87,4 +118,23 @@ export function topupActionResponse(result) {
     };
   }
   return { code: 200, body: { success: true, status: r.status || null, message: r.message || 'The server gave no details. Live Ops shows the bank transfer.' } };
+}
+
+/**
+ * Pure: the HTTP answer to allow_bank_pulls or verify_bank_pulls, from the
+ * module's result. The sentence is always the server's own.
+ *   200  Stripe may pull, or Stripe sent small deposits, or is confirming;
+ *   202  Stripe did not answer (press again);
+ *   422  the typed deposits were not accepted (try again);
+ *   502  Stripe refused (the sentence names what it needs);
+ *   409  refused here, with the reason.
+ */
+export function bankPullsActionResponse(result) {
+  const r = result || {};
+  if (r.ok) return { code: 200, body: { success: true, status: r.status || null, message: r.message || 'The server gave no details. Live Ops shows the bank.' } };
+  const code = r.status === 'unanswered' ? 202
+    : ['invalid', 'mismatch'].includes(r.status) ? 422
+      : r.status === 'needs_owner' ? 502
+        : 409;
+  return { code, body: { success: false, status: r.status || null, error: r.error || 'Nothing was changed. The server gave no reason.' } };
 }

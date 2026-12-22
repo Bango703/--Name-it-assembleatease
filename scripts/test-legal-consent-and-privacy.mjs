@@ -190,7 +190,12 @@ assert.match(contractorAgreement, /active Texas coverage areas/);
 assert.doesNotMatch(contractorAgreement, /Launch services are performed only at customer addresses inside the active Austin/);
 assert.match(contractorAgreement, /effective on the date of electronic acceptance through the Easer application or a required account-update process/);
 assert.match(contractorAgreement, /By electronically accepting this Agreement through the Easer application or a required account-update process/);
-assert.match(contractorAgreement, /Last updated: October 18, 2026/);
+{
+  // The date shown is the version in force (api/_agreement-standing.js).
+  const [y, m, d] = CONTRACTOR_AGREEMENT_VERSION.split('-').map(Number);
+  assert.ok(contractorAgreement.includes(`Last updated: ${monthNames[m - 1]} ${d}, ${y}.`),
+    `the contractor agreement must show Last updated for ${CONTRACTOR_AGREEMENT_VERSION}`);
+}
 assert.match(contractorAgreement, /Services offered through the Platform do not include connecting, extending, or altering line-voltage electrical wiring, gas lines, plumbing, structural elements, or any work that requires a building permit\./);
 assert.doesNotMatch(contractorAgreement, /unless the booking expressly includes that work/);
 assert.match(contractorAgreement, /The Platform does not calculate or record separate Contractor Earnings for an incomplete booking/);

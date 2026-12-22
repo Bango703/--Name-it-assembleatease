@@ -34,7 +34,12 @@ function normalizedHeader(value, maxLength = 500) {
     .slice(0, maxLength) || null;
 }
 
-function consentHashSecret() {
+/**
+ * The key every consent record hashes an address with (HMAC), so a stored
+ * hash cannot be reversed by hashing every IPv4 address. null when no secret
+ * is set. Also read by api/_topup-bank-mandate.js (the owner's bank-pull OK).
+ */
+export function consentHashSecret() {
   return process.env.LEGAL_CONSENT_HASH_SECRET
     || process.env.GUEST_ACCESS_TOKEN_SECRET
     || process.env.OWNER_SESSION_SECRET

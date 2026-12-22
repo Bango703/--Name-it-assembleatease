@@ -110,6 +110,34 @@ assert.equal(chooseBestMatchId(candidates, {
   searchTruncated: true,
 }), null, 'a truncated Stripe search must never auto-select');
 
+// A tip is a platform PaymentIntent (api/booking/_tips.js tipIntentRequest):
+// metadata.type 'tip' and a snake_case booking_id. It is the Easers' money and
+// must never be offered or picked as an offline booking's payment, even when
+// its amount equals the balance (audit 2026-12-20).
+{
+  const tipIntent = intent({ id: 'pi_tip', amount: 3000, created: base + 100 });
+  tipIntent.metadata = { type: 'tip', booking_id: 'another-booking', ref: 'AAE-TIPTEST01', tip_id: 'tip-1' };
+  const tipForThisBooking = intent({ id: 'pi_tip_same', amount: 3000, created: base + 101 });
+  tipForThisBooking.metadata = { type: 'tip', booking_id: bookingId, ref: 'AAE-THIS', tip_id: 'tip-2' };
+  const feeIntent = intent({ id: 'pi_fee', amount: 3000, created: base + 102 });
+  feeIntent.metadata = { type: 'assembler_application_fee' };
+  const tapToPay = intent({ id: 'pi_tap', amount: 3000, created: base + 90 });
+  const matched = buildPaymentMatchCandidates({
+    intents: [tipIntent, tipForThisBooking, feeIntent, tapToPay],
+    linkedPaymentIntentIds: new Set(),
+    bookingId,
+    remainingBalanceCents: 3000,
+    totalCents: 3000,
+    liveMode: true,
+  });
+  assert.deepEqual(matched.map(c => c.paymentIntentId), ['pi_tap'],
+    'a tip or an Easer fee is never a candidate; a Tap to Pay charge (no type) still is');
+  assert.equal(chooseBestMatchId(matched, { remainingBalanceCents: 3000, totalCents: 3000 }), 'pi_tap');
+  const { isOtherPurposePaymentIntent } = await import('../api/owner/record-manual-payment.js');
+  assert.equal(isOtherPurposePaymentIntent(tipForThisBooking, bookingId), true, 'the recorder refuses a tip as a booking payment');
+  assert.equal(isOtherPurposePaymentIntent(tapToPay, bookingId), false);
+}
+
 const endpoint = await readFile(new URL('../api/owner/stripe-match-payment.js', import.meta.url), 'utf8');
 const recorder = await readFile(new URL('../api/owner/record-manual-payment.js', import.meta.url), 'utf8');
 const ownerUi = await readFile(new URL('../owner/index.html', import.meta.url), 'utf8');
