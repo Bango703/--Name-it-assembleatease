@@ -1,4 +1,5 @@
 import { easerPauseMessage } from '../_payout-pause.js';
+import { chicagoDateIso } from '../_source-of-truth.js';
 
 // Contractor Agreement 3.10 (version 2026-10-18): "The Company will show the
 // reason for a hold in the Easer dashboard." The holds 3.10 names (a customer
@@ -118,7 +119,25 @@ function holdMessage(code, row) {
   return HOLD_COPY[code]?.message || null;
 }
 
-export function toEaserEarningDto(row = {}) {
+// When a payout still processing should reach the Easer's bank. The booking
+// stores our estimate at transfer time (api/booking/payout.js
+// expectedPayoutArrival, bank holidays skipped) and Stripe's own arrival_date
+// replaces it once Stripe creates the bank payout (stripe-webhook payout.created).
+// Carried only while the payout is processing, and only while the day has not
+// passed in Central time: "Expect it by" a day that has gone by is no longer
+// true, and the status line already says the payout is processing.
+function expectedBankArrival(row, isTransferred, now) {
+  if (!isTransferred || !row.expectedBankArrivalAt) return null;
+  const at = new Date(row.expectedBankArrivalAt);
+  if (Number.isNaN(at.getTime())) return null;
+  const today = chicagoDateIso(now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date());
+  return at.toISOString().slice(0, 10) >= today ? row.expectedBankArrivalAt : null;
+}
+
+// `now` decides only whether an expected arrival day has passed. A caller that
+// maps rows passes its own options object (api/assembler/earnings.js), never
+// Array#map's index.
+export function toEaserEarningDto(row = {}, { now } = {}) {
   const rawPayoutStatus = String(row.payoutStatus || '').trim().toLowerCase();
   const holdCodes = Array.isArray(row.payoutHoldCodes) ? row.payoutHoldCodes.filter(Boolean) : [];
   const stripeBankPaid = rawPayoutStatus === 'transferred'
@@ -191,6 +210,9 @@ export function toEaserEarningDto(row = {}) {
     service: row.service || 'Service',
     earning_type: row.cancellationEarnings ? 'cancellation_earnings' : 'completed_job',
     earned_at: row.eventAt || row.completedAt || row.cancelledAt || row.date || null,
+    // The day a processing payout should reach the Easer's bank, or null.
+    // assembler/payouts.html shows it as "Expect it by <day>".
+    expected_bank_arrival_at: expectedBankArrival(row, isTransferred, now),
     // Earnings only. An approved reimbursement is paid with the job but is not
     // earnings, so it is reported beside the amount, never inside it.
     amount_cents: Math.max(0, Number(row.owed || row.payoutAmount || 0) - Math.max(0, Number(row.reimbursementCents || 0))),

@@ -1552,6 +1552,17 @@
         }
       }
     },
+    "Expect it by %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Espéralo a más tardar el %@"
+          }
+        }
+      }
+    },
     "Extra work" : {
       "extractionState" : "manual",
       "localizations" : {

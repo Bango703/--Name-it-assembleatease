@@ -760,12 +760,16 @@ struct PayoutsView: View {
 // MARK: - Earnings rows
 
 /// One earning, compact: job, amount, status and date. The server's longer
-/// explanation appears only when the payout needs attention.
+/// explanation appears only when the payout needs attention. A payout on its
+/// way to the bank shows the day to expect it, when the server sends one.
 struct EarningRow: View {
     let earning: Earning
 
     private var paid: Bool { earning.disposition == "paid" }
     private var needsAttention: Bool { earning.disposition == "on_hold" }
+    private var arrival: String? {
+        earning.disposition == "transferred" ? Format.day(earning.expectedBankArrivalAt) : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -781,6 +785,9 @@ struct EarningRow: View {
                 if let day = Format.day(earning.earnedAt) {
                     Text("· " + day).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            if let arrival {
+                Text("Expect it by \(arrival)").font(.footnote).foregroundStyle(.secondary)
             }
             if needsAttention && !earning.statusMessage.isEmpty {
                 Text(earning.statusMessage).font(.footnote).foregroundStyle(.secondary)
