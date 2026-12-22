@@ -79,11 +79,12 @@ const BOOKING_NEEDS = {
   evidenceHoldActive: EVIDENCE,
   loadEvidenceVerdicts: union(EVIDENCE, bookingCols('loadEvidenceVerdicts')),
   fundingStatusForOwner: union(HOLD_RULE, WAITING, bookingCols('fundingStatusForOwner')),
-  buildEaserPayAlerts: union(HOLD_RULE, WAITING, bookingCols('buildEaserPayAlerts')),
+  // The Live Ops builder (buildEaserPayAlerts is its alerts alone).
+  buildEaserPayLiveOps: union(HOLD_RULE, WAITING, bookingCols('buildEaserPayLiveOps')),
 };
 
 const F = ['row', 'r', 'latest', 'm', 'fundingRow', 'open', 'returned'];
-// buildEaserPayAlerts also names a floor decision `row` and an aggregate row
+// buildEaserPayLiveOps also names a floor decision `row` and an aggregate row
 // `r`; these fields are theirs, not easer_pay_funding columns.
 const NOT_FUNDING = new Set(['owed_booking_ids', 'ref']);
 const fundingCols = name => columnsRead(functionBody(src, name), F).filter(c => !NOT_FUNDING.has(c));
@@ -98,7 +99,7 @@ const FUNDING_NEEDS = {
   topupRetryState: RETRY_STATE,
   topupNextSentence: NEXT_SENTENCE,
   fundingStatusForOwner: union(OWNER_WORDS, fundingCols('fundingStatusForOwner')),
-  buildEaserPayAlerts: union(OWNER_WORDS, fundingCols('buildEaserPayAlerts')),
+  buildEaserPayLiveOps: union(OWNER_WORDS, fundingCols('buildEaserPayLiveOps')),
 };
 // Readers that hand their rows on: openFundingByBooking to the planner (retry
 // state and adoption), syncTopups to the resend, adoption and close, and
@@ -189,7 +190,7 @@ function walk(dir, acc = []) {
 }
 const outside = walk('api/').filter(rel => rel !== MOD).filter(rel => {
   const text = read(rel);
-  return /\b(fundingStatusForOwner|buildEaserPayAlerts|topupRetryState|topupNextSentence)\(/.test(text);
+  return /\b(fundingStatusForOwner|buildEaserPayLiveOps|buildEaserPayAlerts|topupRetryState|topupNextSentence)\(/.test(text);
 });
 assert.deepEqual(outside, [], 'no file outside the module feeds the rules rows of its own');
 console.log('PASS the rules are fed only from the module\'s own selects');

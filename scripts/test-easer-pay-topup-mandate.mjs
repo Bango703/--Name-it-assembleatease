@@ -1121,30 +1121,33 @@ await rule('BG1', 'the incident: covered by money on its way, no bank OK: report
   assert.equal(run.status, 'ok', run.summary);
   assert.equal(run.summary, null);
 
-  // Live Ops: no bank-pull alert; Luis's alert says what covers it and when.
+  // Live Ops: no bank-pull alert, and no alert at all: money on its way pays
+  // it, so it is listed under Waiting on the bank with what covers it and
+  // when, and the stale refusal is history (2026-12-21, COVERED-PAYOUT-NOT-AN-ALARM).
   const loaded = await pay.loadEaserPayAlerts(t.sb, { now: NOW, stripe: t.stripe });
   assert.equal(loaded.ok, true, loaded.error);
-  for (const a of loaded.alerts) said(a.message);
+  for (const a of [...loaded.alerts, ...loaded.waitingOnBank]) said(a.message);
   assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), [], 'no alert names a payout the bank does not hold');
-  const mine = loaded.alerts.filter(a => String(a.ref).split(', ').includes(luis.ref));
+  assert.deepEqual(loaded.alerts.filter(a => String(a.ref).split(', ').includes(luis.ref)), [], 'nothing waits on the owner');
+  const mine = loaded.waitingOnBank.filter(a => a.ref === luis.ref);
   assert.equal(mine.length, 1);
-  assert.equal(mine[0].message, `Stripe did not move $332.37 from your bank for AAE-JMVJPSQXFJ: Stripe did not have your OK to pull from your bank. ${COVERED_BY_ADD_FUNDS} Nothing else is asked. Luis is paid when the money on its way arrives.`);
+  assert.equal(mine[0].message, `Luis's $352.37 for AAE-JMVJPSQXFJ is approved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`);
   assert.equal(mine[0].action, 'review_timeline', 'no Allow bank pulls button on it');
-  assert.equal(mine[0].severity, 'low', 'a covered payout raises no urgency');
-  assert.doesNotMatch(mine[0].message, /Allow bank pulls|does not have your OK/);
+  assert.doesNotMatch(mine[0].message, /Allow bank pulls|does not have your OK|did not move/);
 
-  // The booking line says the same.
+  // The booking line says what covers it too.
   const line = await pay.loadBookingFundingLine(t.sb, t.stripe, luis.id);
   said(line.line);
-  assert.match(line.line, new RegExp(`Stripe did not move \\$332\\.37 from your bank: Stripe did not have your OK to pull from your bank\\. ${COVERED_BY_ADD_FUNDS.replace(/[$.]/g, m => `\\${m}`)} Nothing else is asked\\.$`));
-  assert.doesNotMatch(line.line, /Allow bank pulls/);
+  assert.match(line.line, new RegExp(`\\. ${COVERED_BY_ADD_FUNDS.replace(/[$.]/g, m => `\\${m}`)} Nothing else is asked\\.$`));
+  assert.doesNotMatch(line.line, /Allow bank pulls|did not move/);
 
-  // Try again now: covered, never "press Allow bank pulls".
+  // Try again now: covered is an answer, never "press Allow bank pulls" and
+  // never an error (TOPUP-RETRY-COVERED-ANSWER).
   const retried = await pay.retryTopup(t.sb, t.stripe, luis.id, 'owner', { now: NOW });
-  said(retried.error);
-  assert.equal(retried.ok, false);
+  said(retried.message, retried.error);
+  assert.deepEqual([retried.ok, retried.status], [true, 'covered']);
   assert.notEqual(retried.bankPulls, true);
-  assert.equal(retried.error, `Nothing was moved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`);
+  assert.equal(retried.message, `Nothing was moved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`);
 
   // The Resume preview.
   const preview = await pay.previewReleaseFunding(t.sb, t.stripe, luis, { now: NOW });
@@ -1166,9 +1169,9 @@ await rule('BG1', 'the incident: covered by money on its way, no bank OK: report
   const run2 = await runHeldPayFloor({ sb: t2.sb, stripe: t2.stripe, now: NOW });
   assert.equal(run2.status, 'ok', run2.summary);
   const loaded2 = await pay.loadEaserPayAlerts(t2.sb, { now: NOW, stripe: t2.stripe });
-  for (const a of loaded2.alerts) said(a.message);
-  assert.deepEqual(loaded2.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), []);
-  assert.deepEqual(loaded2.alerts.map(a => [a.type, a.action, a.message]), [['easer_payout_waiting_funds', 'review_timeline',
+  for (const a of [...loaded2.alerts, ...loaded2.waitingOnBank]) said(a.message);
+  assert.deepEqual(loaded2.alerts, [], 'never an alert that turns critical with age');
+  assert.deepEqual(loaded2.waitingOnBank.map(a => [a.type, a.action, a.message]), [['easer_payout_waiting_on_bank', 'review_timeline',
     `Luis's $352.37 for AAE-FRESH is approved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`]]);
   const line2 = await pay.loadBookingFundingLine(t2.sb, t2.stripe, fresh.id);
   said(line2.line);
@@ -1223,11 +1226,13 @@ await rule('BG3', 'Approve with no bank OK: covered says covered; short says wha
   assert.equal(t.calls.topups.length, 0);
   assert.equal(t.rows()[0].status, 'needs_owner_ok', 'nothing is written without the bank OK');
   const loaded = await pay.loadEaserPayAlerts(t.sb, { now: NOW, stripe: t.stripe });
-  for (const a of loaded.alerts) said(a.message);
+  for (const a of [...loaded.alerts, ...loaded.waitingOnBank]) said(a.message);
   assert.deepEqual(loaded.alerts.filter(a => a.type === 'easer_pay_bank_pulls'), []);
-  const own = loaded.alerts.find(a => a.ref === covered.ref);
-  assert.deepEqual([own.type, own.severity, own.action], ['easer_pay_topup_needs_ok', 'low', 'review_timeline']);
-  assert.equal(own.message, `Moving $332.37 from your bank to pay Luis for AAE-OKC is not needed now. ${COVERED_BY_ADD_FUNDS} Nothing else is asked.`);
+  // Money on its way pays it: no question for the owner, listed apart.
+  assert.equal(loaded.alerts.find(a => a.ref === covered.ref), undefined);
+  const own = loaded.waitingOnBank.find(a => a.ref === covered.ref);
+  assert.deepEqual([own.type, own.action], ['easer_payout_waiting_on_bank', 'review_timeline']);
+  assert.equal(own.message, `Luis's $352.37 for AAE-OKC is approved. ${COVERED_BY_ADD_FUNDS} Luis is paid when the money on its way arrives.`);
 
   const short = waiting({ ref: 'AAE-OKS', assembler_due: 45237 });
   const t2 = setup({ bookings: [short], funding: [okRowFor(short, 43237)], stripeTopups: [addFunds()] });

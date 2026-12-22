@@ -204,6 +204,10 @@
         <div id="ops-selfdiag" style="display:none"></div>
         <div id="ops-trust-signal" style="display:none"></div>
         <div id="ops-alerts-bar"></div>
+        <!-- Easer pay that money already on its way from the bank covers
+             (Live Ops payload "waitingOnBank"). Nothing is asked of the owner,
+             so it is not in Needs you now or its count. Hidden when empty. -->
+        <div id="ops-waiting-bank" style="display:none"></div>
 
 
         <!-- Main grid -->
@@ -9422,6 +9426,31 @@ window.intelQuick = intelQuick;
         ? cTable([{ t: 'Priority', w: '12%' }, { t: 'What happened', w: '68%' }, { t: 'Action', w: '20%', c: 'c-right' }], alertRows)
         : cEmpty('Nothing needs you right now.'))
       + '</div>';
+
+    // Waiting on the bank: Easer pay that money already on its way covers.
+    // The server decides which payouts these are (waitingOnBankNeed); nothing
+    // is asked of the owner, so they are not counted above and are never red.
+    // The count is this list's length.
+    var bankEl = document.getElementById('ops-waiting-bank');
+    var onBank = Array.isArray(d.waitingOnBank) ? d.waitingOnBank : [];
+    if (bankEl) {
+      if (!onBank.length) { bankEl.style.display = 'none'; bankEl.innerHTML = ''; }
+      else {
+        var bankRows = onBank.map(function(w) {
+          var wBookingId = /^[0-9a-f-]{36}$/i.test(String(w.bookingId || '')) ? w.bookingId : '';
+          return [
+            cPill('info', 'Covered'),
+            esc(w.message) + (w.ref ? '<span class="c-sub c-mono">' + esc(w.ref) + '</span>' : ''),
+            wBookingId ? '<button onclick="opsAction(\'review_timeline\',\'' + wBookingId + '\',\'\')" class="btn c-sm">Open booking</button>' : '',
+          ];
+        });
+        bankEl.innerHTML = '<div class="ops-panel"><div class="ops-panel-header"><div class="ops-panel-title">Waiting on the bank</div><small class="c-sub" style="margin:0">'
+          + onBank.length + (onBank.length === 1 ? ' payout' : ' payouts') + ' &middot; nothing needed from you</small></div>'
+          + cTable([{ t: 'Status', w: '12%' }, { t: 'What is happening', w: '68%' }, { t: '', w: '20%', c: 'c-right' }], bankRows)
+          + '</div>';
+        bankEl.style.display = '';
+      }
+    }
 
     // Number cards: the five numbers the owner reads first. Each is the length
     // of a list on this page and opens it (the action groups are the tabs of
