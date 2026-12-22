@@ -96,7 +96,6 @@ export const MOCKUPS = [
         { month: 'Dec', day: '25', title: 'Christmas Day: banks closed', detail: 'Payouts due Dec 25 to Dec 27 arrive Mon, Dec 28' },
         { month: 'Jan', day: '1', title: "New Year's Day: banks closed", detail: 'Payouts due Jan 1 to Jan 3 arrive Mon, Jan 4' },
       ]),
-      small('Your Payouts page shows the expected arrival date for every payout, including these.', { bottom: 8 }),
       h2('The week after Christmas'),
       p('Furniture, fitness equipment and TV mounting usually book more often from December 26 to January 3, as new gifts and deliveries arrive.'),
       bullets([
