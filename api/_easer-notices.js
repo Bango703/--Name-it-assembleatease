@@ -205,6 +205,7 @@ function buildHolidayBody(recipient) {
       bullets([
         'If you would like offers on those days, be Online in your dashboard.',
         'If you are taking time off, switch to Offline. You will not receive offers until you switch back to Online.',
+        'A job you accept is booked for the date and time on the offer. If that time does not work for you, you can decline the offer.',
       ]),
     ]),
     p(thanks),
