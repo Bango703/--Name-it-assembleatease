@@ -635,7 +635,7 @@ Day. Payouts due on those days arrive the next business day.
 
 (Lead with what continues. Owner, 2026-12-22: a payout-dates note must not read as discouraging.)
 
-Your Payouts page shows the expected arrival date for every payout.
+(Point to an arrival date on the Payouts page only once EASER-ARRIVAL-DATE ships: today the page never shows one.)
 
 **Action:** View your payouts → `payouts`
 
