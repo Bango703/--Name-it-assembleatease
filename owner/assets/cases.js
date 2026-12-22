@@ -302,6 +302,9 @@
     // The AI's summary and suggested update (owner/assets/ai-assist.js), filled in
     // after render. "Use this update" only fills the form below.
     var aiHtml = '<div id="cases-ai" class="cases-detail-section" hidden></div>';
+    // The quote agent's draft for this request (owner/assets/quote-agent.js),
+    // shown only when there is one. "Use this reply" only fills the form below.
+    var quoteAgentHtml = '<div id="cases-quote-agent" class="cases-detail-section" hidden></div>';
     var communicationHtml = recipientOptions
       ? '<div class="cases-detail-section">' +
           '<div class="cases-section-label">Send an update</div>' +
@@ -345,6 +348,7 @@
         '</div>' +
       '</div>' +
       aiHtml +
+      quoteAgentHtml +
       '<div class="cases-tabs" role="tablist">' +
         '<button type="button" class="cases-tab active" data-case-tab="overview">Overview</button>' +
         '<button type="button" class="cases-tab" data-case-tab="communication">Communication</button>' +
@@ -405,6 +409,23 @@
       '</div>';
 
     updateConfirmationVisibility();
+    if (window.OwnerQuoteAgent) {
+      var quoteCaseId = item.id;
+      window.OwnerQuoteAgent.mount(document.getElementById('cases-quote-agent'), {
+        leadKey: 'case:' + quoteCaseId,
+        context: 'case',
+        onUseReply: function(text) {
+          if (state.selectedId !== quoteCaseId) return;
+          var tab = detail.querySelector('[data-case-tab="communication"]');
+          if (tab) tab.click();
+          var recipient = document.getElementById('cases-contact-recipient');
+          var message = document.getElementById('cases-contact-message');
+          if (recipient && recipient.querySelector('option[value="customer"]')) recipient.value = 'customer';
+          if (message) { message.value = text; message.focus(); return; }
+          if (typeof window._ownerToast === 'function') window._ownerToast('This case has no customer email to send an update to. Add one, or reply by phone.', 'error');
+        },
+      });
+    }
     if (window.OwnerAiAssist) {
       var caseId = item.id;
       window.OwnerAiAssist.mount(document.getElementById('cases-ai'), {

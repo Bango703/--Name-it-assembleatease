@@ -1,8 +1,8 @@
 // A small in-memory stand-in for the Supabase query builder, for tests that
 // drive server modules without a database. Supports the chain the payout code
-// uses: select / insert / update with eq, neq, is, not(col,'is',null), in, gte,
-// lt, lte, or('col.eq.val,col.is.null,col.gte.val'), order, limit, single,
-// maybeSingle.
+// uses: select / insert / update / upsert(onConflict) with eq, neq, is,
+// not(col,'is',null), in, gte, lt, lte, like / ilike (% wildcards),
+// or('col.eq.val,col.is.null,col.gte.val'), order, limit, single, maybeSingle.
 // Records every write in `log`.
 //
 // Options:
@@ -12,6 +12,12 @@
 //   rpc:     { fnName: (args, db) => ({ data, error }) }
 let idSeq = 0;
 const newId = () => `00000000-0000-4000-8000-${String(++idSeq).padStart(12, '0')}`;
+
+function likeFilter(col, pattern, caseless) {
+  const source = String(pattern).split('%').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '.')).join('.*');
+  const re = new RegExp(`^${source}$`, caseless ? 'i' : '');
+  return r => r[col] != null && re.test(String(r[col]));
+}
 
 function matches(row, filters) {
   return filters.every(f => f(row));
@@ -50,6 +56,7 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
         return q;
       },
       insert(payload) { state.op = 'insert'; state.payload = payload; return q; },
+      upsert(payload, { onConflict = 'id' } = {}) { state.op = 'upsert'; state.payload = payload; state.onConflict = String(onConflict).split(',').map(c => c.trim()); return q; },
       update(patch) { state.op = 'update'; state.payload = patch; return q; },
       delete() { state.op = 'delete'; return q; },
       eq(col, val) { state.filters.push(r => r[col] === val); return q; },
@@ -61,6 +68,8 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
         return q;
       },
       in(col, vals) { state.filters.push(r => vals.includes(r[col])); return q; },
+      like(col, pattern) { state.filters.push(likeFilter(col, pattern, false)); return q; },
+      ilike(col, pattern) { state.filters.push(likeFilter(col, pattern, true)); return q; },
       // PostgREST's or filter, for the eq, is.null and gte terms the server
       // code uses (gte compares the way the gte filter above does).
       or(expr) {
@@ -143,6 +152,17 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
         for (const r of hit) Object.assign(r, state.payload);
         log.push({ table, op: 'update', patch: { ...state.payload }, ids: hit.map(r => r.id) });
         return state.returning ? shape(hit.map(r => ({ ...r }))) : { data: null, error: null };
+      }
+      if (state.op === 'upsert') {
+        const list = Array.isArray(state.payload) ? state.payload : [state.payload];
+        const out = [];
+        for (const item of list) {
+          const hit = rows.find(r => state.onConflict.every(c => r[c] === item[c]));
+          if (hit) { Object.assign(hit, item); out.push(hit); }
+          else { const row = { id: newId(), created_at: new Date().toISOString(), ...item }; rows.push(row); out.push(row); }
+        }
+        log.push({ table, op: 'upsert', rows: out.map(r => ({ ...r })) });
+        return state.returning ? shape(out.map(r => ({ ...r }))) : { data: null, error: null };
       }
       if (state.op === 'delete') {
         const keep = rows.filter(r => !matches(r, state.filters));

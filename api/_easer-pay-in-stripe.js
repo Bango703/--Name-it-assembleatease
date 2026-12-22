@@ -1474,7 +1474,8 @@ async function payoutQueue(sb, { ordered = [], last = [] } = {}) {
  * onItsWayCents, onItsWay, tagged, failed, error }: tagged maps a booking to a
  * top-up Stripe made for it that no row holds; onItsWay maps each top-up id
  * whose money is not in the balance yet (topupOnItsWay) to when Stripe says it
- * will be (ISO, or null when Stripe gave no date). failed is
+ * will be (ISO, or null when Stripe gave no date); onItsWayDue maps the same
+ * ids to when each is due ({ at, dated }, lateOnItsWay). failed is
  * 'stripe' when Stripe could not be read and 'other' when our own read or code
  * failed (logged; the owner is told neutrally).
  */
@@ -1493,6 +1494,13 @@ async function readTopupCoverage(sb, stripe, { nowMs, ordered = [], last = [], b
     // Each top-up whose money is not in the balance yet, and when Stripe says
     // it will be (its balance transaction, else its expected date).
     const onItsWay = topupsOnItsWay(listed.topups, { now: nowMs });
+    // When each is due (lateOnItsWay): Stripe's time, else its creation plus
+    // ON_ITS_WAY_UNDATED_DAYS for a top-up Stripe gave no time for.
+    const onItsWayDue = new Map([...onItsWay].map(([id, at]) => {
+      if (at) return [id, { at, dated: true }];
+      const created = Number(listed.topups.find(t => t.id === id)?.created);
+      return [id, Number.isFinite(created) && created > 0 ? { at: isoAt(created * 1000 + ON_ITS_WAY_UNDATED_DAYS * DAY_MS), dated: false } : null];
+    }));
     const live = liveStripeTopups(listed.topups);
     const recorded = await readRecordedTopupIds(sb, live.map(t => t.id));
     const tagged = new Map();
@@ -1504,7 +1512,7 @@ async function readTopupCoverage(sb, stripe, { nowMs, ordered = [], last = [], b
     const cover = topupCoverage(listed.topups, { availableCents, now: nowMs });
     const gap = topupCoverageGap(cover);
     if (gap) return { ok: false, failed: 'stripe', error: gap };
-    return { ok: true, needs: fifoTopupNeeds(fifo, cover), ...cover, onItsWay, tagged, failed: null, error: null };
+    return { ok: true, needs: fifoTopupNeeds(fifo, cover), ...cover, onItsWay, onItsWayDue, tagged, failed: null, error: null };
   } catch (err) {
     console.error('[easer-pay-in-stripe] bank-transfer coverage could not be worked out:', err?.message || err);
     return { ok: false, failed: 'other', error: err?.message || String(err) };
@@ -1558,7 +1566,7 @@ function coverageUncheckedSentence(coverage) {
  * or { covered: false } when the coverage could not be read (no time, no
  * button): "Stripe could not be checked" only when Stripe could not be read.
  */
-function coverageWords(coverage, b) {
+function coverageWords(coverage, b, { now } = {}) {
   if (!coverage || !b) return null;
   if (!coverage.ok) return { covered: false, sentence: coverageUncheckedSentence(coverage) };
   const tagged = coverage.tagged?.get(b.id);
@@ -1567,7 +1575,98 @@ function coverageWords(coverage, b) {
   }
   const need = coverage.needs?.get(b.id);
   if (!need || need.needCents >= SMALLEST_TOPUP_CENTS) return null;
+  // Money on its way that is late covers nothing the owner can count on
+  // (lateOnItsWay): said as late, never as covered. Read only where the
+  // caller gives the time (the Live Ops alert and the booking line).
+  const late = now != null && Number(need.fromOnItsWayCents) > 0 ? lateOnItsWay(coverage, { now }) : null;
+  if (late) {
+    const fromAvailable = Number(need.fromAvailableCents) || 0;
+    const has = fromAvailable > 0 ? `Stripe has ${money(fromAvailable)} of it. ` : '';
+    return { covered: false, late: true, need, sentence: `${has}${lateOnItsWayWords(need, late)}` };
+  }
   return { covered: true, need, sentence: `${coveredSentence(need, coverage.onItsWay?.values())} Nothing else is asked.` };
+}
+
+// How long money on its way from the bank may run past the time Stripe
+// expects it before it stops counting as covering a payout in Live Ops.
+export const ON_ITS_WAY_LATE_HOURS = 48;
+// A top-up Stripe gave no time for is due this long after it was created.
+export const ON_ITS_WAY_UNDATED_DAYS = 10;
+
+/**
+ * Pure: whether the money on its way that a coverage counts is late: a
+ * top-up Stripe still lists as coming ON_ITS_WAY_LATE_HOURS after it was due
+ * (coverage.onItsWayDue: Stripe's time, else its creation plus
+ * ON_ITS_WAY_UNDATED_DAYS; without that map, the times in coverage.onItsWay).
+ * A top-up with no time at all is not judged. Returns null when none is late,
+ * else { at, dated }: the earliest late due time (ISO), and whether Stripe
+ * gave it. The pool is shared (the planner's FIFO), so one late top-up makes
+ * every payout it covers late.
+ */
+export function lateOnItsWay(coverage, { now } = {}) {
+  const nowMs = toMs(now);
+  const due = coverage?.onItsWayDue instanceof Map
+    ? [...coverage.onItsWayDue.values()]
+    : [...(coverage?.onItsWay?.values?.() || [])].map(at => (at ? { at, dated: true } : null));
+  let late = null;
+  for (const d of due) {
+    const t = d?.at ? Date.parse(d.at) : NaN;
+    if (!Number.isFinite(t)) continue;
+    if (t + ON_ITS_WAY_LATE_HOURS * HOUR_MS < nowMs && (!late || t < Date.parse(late.at))) late = { at: d.at, dated: d.dated !== false };
+  }
+  return late;
+}
+
+/** The owner's sentence for late money on its way (lateOnItsWay), for one payout's need. */
+function lateOnItsWayWords(need, late) {
+  const amount = money(Number(need?.fromOnItsWayCents) || 0);
+  const short = Number(need?.needCents) || 0;
+  const day = ownerDate(late?.at);
+  const when = late?.dated !== false && day
+    ? `${amount} from your bank was expected ${day} and has not reached Stripe.`
+    : `${amount} on its way from your bank has no date from Stripe and has not reached Stripe after ${ON_ITS_WAY_UNDATED_DAYS} days.`;
+  return `${when}${short > 0 ? ` Stripe is short ${money(short)} more.` : ''} Check the top-up in your Stripe Dashboard.`;
+}
+
+/**
+ * Pure (Article 3): the one rule for a payout that waits only for money
+ * already on its way from the bank. Stripe's coverage (readTopupCoverage, the
+ * planner's own FIFO) leaves it short by nothing, part of it comes from money
+ * on its way, and nothing but money holds it (topupReach auto: owed, no other
+ * hold, the Easer's Stripe account ready). Returns the payout's need, or null:
+ * the coverage was not read or failed, the payout is still short, or the
+ * available balance alone pays it (the next :00 run sends it).
+ * Live Ops lists such a payout under Waiting on the bank, never in Needs you
+ * now: nothing is asked of the owner and it does not escalate with age. Once
+ * that money fails, is returned or no longer covers the payout, Stripe's list
+ * says so on the next read and the payout's own alert comes back; so it does
+ * once that money is late (lateOnItsWay: ON_ITS_WAY_LATE_HOURS past the time
+ * Stripe expected it, or past ON_ITS_WAY_UNDATED_DAYS when Stripe gave none).
+ */
+export function waitingOnBankNeed(coverage, b, evidence, { now } = {}) {
+  if (!coverage?.ok || !b) return null;
+  const need = coverage.needs?.get(b.id);
+  if (!need || Number(need.needCents) !== 0 || !(Number(need.fromOnItsWayCents) > 0)) return null;
+  // Late money (lateOnItsWay) is not an expected wait: the payout's own
+  // alert comes back, escalating by age.
+  if (lateOnItsWay(coverage, { now })) return null;
+  return topupReach(b, evidence).auto ? need : null;
+}
+
+/**
+ * The owner's line for a payout waitingOnBankNeed holds: who is paid, how
+ * much, which money covers it and when Stripe expects it, and when the Easer
+ * is paid. A bank transfer of its own that moved no money is history (the
+ * booking's timeline keeps it), never the lead.
+ */
+function waitingOnBankWords(b, need, coverage, evidence) {
+  const who = b?.assembler_name || 'The Easer';
+  const paid = easerPaidClause(b, topupReach(b, evidence), paidStage(need));
+  return [
+    `${who}'s ${money(easerPayoutDueCents(b))} for ${b.ref} is approved.`,
+    coveredSentence(need, coverage?.onItsWay?.values()),
+    paid,
+  ].filter(Boolean).join(' ');
 }
 
 const MIGRATION_142_MISSING = 'Migration 142 is not applied';
@@ -2406,7 +2505,9 @@ function refusedTopupWords(refused, { nowMs, cfg, weekCents, ref = null }) {
  * this booking is adopted and nothing new is asked. Otherwise it works out the
  * amount exactly as the hourly run would and makes a new row under a new key;
  * over a cap that row waits for Approve bank transfer. Like every top-up it
- * needs bank transfers on and the floor active.
+ * needs bank transfers on and the floor active. When Stripe's money already
+ * pays the payout nothing is asked, and that is an answer (ok, status
+ * 'covered', which money covers it), as Approve gives it.
  * Returns { ok, status, message } or { ok: false, status?, error, message? }.
  */
 export async function retryTopup(sb, stripe, bookingId, actor, { now, floorActive, balance, enabled, config, source } = {}) {
@@ -2493,11 +2594,14 @@ export async function retryTopup(sb, stripe, bookingId, actor, { now, floorActiv
   if (skipped.why === 'bank_pulls_needed' || skipped.why === 'bank_pulls_unchecked') {
     return { ok: false, status: 'skipped', bankPulls: true, error: bankPullsRefusal(plan.bankPulls?.source || { state: skipped.why === 'bank_pulls_unchecked' ? 'unchecked' : 'none' }) };
   }
-  const coveredClause = skipped.why === 'covered' ? easerPaidClause(booking, reach, paidStage(skipped.need)) : null;
+  // Stripe's money already pays it: an answer, not a refusal (as Approve says it).
+  if (skipped.why === 'covered') {
+    const clause = easerPaidClause(booking, reach, paidStage(skipped.need));
+    return { ok: true, status: 'covered', message: `Nothing was moved. ${coveredSentence(skipped.need, skipped.onItsWayAt)}${clause ? ` ${clause}` : ''}` };
+  }
   const SKIPPED = {
     raced: 'Another bank transfer for this payout was just requested. Nothing else was moved.',
     needs_migration_142: `Nothing was moved. Asking for the rest of a payout after a bank transfer arrived needs migration 142 (api/migrations/142_easer_pay_funding_in_flight_unique.sql).`,
-    covered: `Nothing was moved. ${coveredSentence(skipped.need, skipped.onItsWayAt)}${coveredClause ? ` ${coveredClause}` : ''}`,
     too_soon: `Nothing was moved. A bank transfer starts once a payout has waited ${cfg.afterHours} hours.`,
     open: 'A bank transfer for this payout is already open. Nothing else was moved.',
     not_retriable: NOTHING_TO_TRY_AGAIN,
@@ -2562,10 +2666,11 @@ async function waitingOutsidePlanner(sb, reached) {
  * its own button, as is one waiting for Approve bank transfer (inside the
  * hourly run's list or outside it: waitingOutsidePlanner).
  * source: the usable bank. Returns { ok, lines, created, needsOk, refused,
- * unanswered }: lines are the owner's sentences.
+ * unanswered, covered }: lines are the owner's sentences; covered counts the
+ * payouts Stripe's money already pays (nothing moved, never created).
  */
 async function fundAfterBankPulls(sb, stripe, { nowMs, cfg, source, actor }) {
-  const out = { ok: true, lines: [], created: 0, needsOk: 0, refused: 0, unanswered: 0 };
+  const out = { ok: true, lines: [], created: 0, needsOk: 0, refused: 0, unanswered: 0, covered: 0 };
   // The pass asked nothing: the hourly run asks next.
   const notAskedLine = at => `Waiting Easer pay could not be asked for just now; we ask at ${ownerRunTime(nextFloorRunAt(at))}.`;
   const floorActive = await heldPayFloorActive(sb);
@@ -2641,6 +2746,8 @@ async function fundAfterBankPulls(sb, stripe, { nowMs, cfg, source, actor }) {
       if (tried.status === 'refused') out.refused += 1;
       else if (tried.status === 'requested') out.unanswered += 1;
       else if (tried.status === 'needs_owner_ok') out.needsOk += 1;
+      // Stripe's money already pays it: nothing was moved, so nothing is counted as created.
+      else if (tried.status === 'covered' || tried.status === 'not_needed') out.covered += 1;
       else if (tried.ok) out.created += 1;
       const said = tried.message || tried.error;
       if (said && tried.status !== 'skipped') out.lines.push(said);
@@ -3239,8 +3346,10 @@ function needsOkWords(row, b, ctx = {}) {
       action: null,
     };
   }
-  const cover = coverageWords(ctx.coverage, b);
+  const cover = coverageWords(ctx.coverage, b, { now: ctx.now });
   if (cover?.covered) return { text: `${lead} is not needed now. ${cover.sentence}`, action: null, covered: true };
+  // The money on its way that pays it is late: not covered, so not low.
+  if (cover?.late) return { text: `${lead} is not needed now. ${cover.sentence}`, action: null };
   const unnamed = `A bank transfer to pay ${who}${forRef} needs your OK.`;
   // Not read: whether it still needs a pull is not known (the planner asks
   // nothing then), so the bank is not named as what holds it.
@@ -3302,14 +3411,23 @@ function retriableWords(row, b, ctx = {}) {
   const reach = topupReach(b, ctx.evidence);
   if (!reach.owner) return { text: reach.label ? `${what} ${heldSentence(reach.label)}` : what, action: null };
   const live = Boolean(ctx.topupEnabled && ctx.floorActive);
-  const cover = live ? coverageWords(ctx.coverage, b) : null;
+  const cover = live ? coverageWords(ctx.coverage, b, { now: ctx.now }) : null;
   // When the Easer is paid: one clause (easerPaidClause), from the coverage.
   const paid = (stage) => {
     const clause = ctx.tail ? easerPaidClause(b, reach, stage) : null;
     return clause ? ` ${clause}` : '';
   };
-  if (cover?.covered) return { text: `${what} ${cover.sentence}${paid(paidStage(cover.need))}`, action: null, covered: true };
-  // Not read: 'short' is the stage that holds whatever the money is.
+  // Covered: an alert (ctx.ref) names what happened and the money that pays
+  // it. The booking line leads with the money that pays it: a transfer that
+  // moved no money is history there (the booking's timeline keeps it), but a
+  // return the bank made (Stripe takes it back from the bank account) and a
+  // pull the bank failed (the account other pulls come from) are not.
+  if (cover?.covered) {
+    const lead = ctx.ref || ['reversed', 'failed'].includes(row.status) ? `${what} ` : '';
+    return { text: `${lead}${cover.sentence}${paid(paidStage(cover.need))}`, action: null, covered: true };
+  }
+  // Not read, or the money on its way is late: 'short' is the stage that
+  // holds whatever the money is.
   if (cover) return { text: `${what} ${cover.sentence}${paid('short')}`, action: null };
   // Nothing moves until Stripe may pull from the bank: no time, no Try again
   // now; the step that allows it. Stripe may not (bankPullsGate), or this
@@ -3661,9 +3779,15 @@ function stillOwed(b) {
 }
 
 /**
- * Pure: the Live Ops alerts about Easer pay kept in Stripe. Every alert names
- * its booking (ref, bookingId); an alert about several bookings carries them
- * in rows, and its amount is the sum of those rows. evidence: bookingId ->
+ * Pure: what Live Ops shows about Easer pay kept in Stripe, as
+ * { alerts, waitingOnBank }. alerts are Needs you now: every alert names its
+ * booking (ref, bookingId); an alert about several bookings carries them in
+ * rows, and its amount is the sum of those rows. waitingOnBank lists each
+ * payout that waits only for money already on its way from the bank
+ * (waitingOnBankNeed, while bank transfers are on and the floor is active):
+ * nothing is asked of the owner, so it is not an alert, has no severity and
+ * never escalates; it names who is paid, how much, which money covers it and
+ * when Stripe expects it. A return the bank made keeps its alert. evidence: bookingId ->
  * evidenceHoldActive verdict (none for a booking with a photo request holds).
  * coverage: readTopupCoverage, read only when an alert is about to promise a
  * bank transfer (a time, Try again now, or Approve). bankPulls:
@@ -3672,7 +3796,7 @@ function stillOwed(b) {
  * ONE alert (easer_pay_bank_pulls) with the fact and the one button that
  * allows it (bankPullsVerdict), in place of its own alert.
  */
-export function buildEaserPayAlerts({
+export function buildEaserPayLiveOps({
   now, bookings = [], funding = [], transferReasons = new Map(), availableCents = null,
   floorDecision = null, floorComputed = null, floorEnabled = false, floorMaxCents = 500000,
   topupEnabled = false, topupRetryHours = null, floorActive = false,
@@ -3681,6 +3805,7 @@ export function buildEaserPayAlerts({
 } = {}) {
   const nowMs = toMs(now);
   const alerts = [];
+  const waitingOnBank = [];
   const byId = new Map(bookings.map(b => [b.id, b]));
   const who = b => b?.assembler_name || 'The Easer';
   const ctx = {
@@ -3693,6 +3818,32 @@ export function buildEaserPayAlerts({
   // transfer; 'retry': the bank returned one, or the last failed, so only Try
   // again now asks). The folded alert names it, so no step is lost.
   const bankGate = bankPullsGate(ctx);
+  // Covered by money on its way (waitingOnBankNeed): listed, never an alert.
+  // Read only where the planner acts (bank transfers on, the floor active),
+  // as every covered sentence is: without the floor, Stripe's daily payout
+  // may send that money on to the bank before the payout is paid. A capped
+  // floor keeps back only up to its limit (held_pay_floor_capped names what
+  // can still go to the bank), so nothing is listed as covered then.
+  const coverageLive = Boolean(topupEnabled && floorActive && floorDecision?.status !== 'capped');
+  const listedWaitingOnBank = (b) => {
+    const need = coverageLive ? waitingOnBankNeed(coverage, b, evidence.get(b.id), { now: nowMs }) : null;
+    if (!need) return false;
+    waitingOnBank.push({
+      type: 'easer_payout_waiting_on_bank', ref: b.ref, bookingId: b.id, dueCents: easerPayoutDueCents(b),
+      message: waitingOnBankWords(b, need, coverage, evidence.get(b.id)),
+      action: 'review_timeline',
+    });
+    return true;
+  };
+  // The money on its way that would cover a payout is late (lateOnItsWay):
+  // the alert says so, in place of a promise.
+  const lateWords = (b) => {
+    if (!coverageLive || !coverage?.ok) return null;
+    const need = coverage.needs?.get(b.id);
+    if (!need || !(Number(need.fromOnItsWayCents) > 0)) return null;
+    const late = lateOnItsWay(coverage, { now: nowMs });
+    return late ? lateOnItsWayWords(need, late) : null;
+  };
   const heldForBank = [];
   const foldedIntoBank = new Set();
   const holdForBank = (b, verdict, nextButton = null) => {
@@ -3716,6 +3867,9 @@ export function buildEaserPayAlerts({
     const ref = b?.ref || '';
     if (row.status === 'needs_owner_ok' && stillOwed(b) && !isPayoutPaused(b)) {
       ownedByFundingAlert.add(row.booking_id);
+      // Money on its way pays it: no question for the owner (the :30 run
+      // closes the row as not needed).
+      if (listedWaitingOnBank(b)) continue;
       // One sentence for the alert and the booking line (needsOkWords); the
       // button only where approveTopup would move the money. Once Stripe's
       // money pays it, nothing needs the owner (the next run closes it).
@@ -3727,6 +3881,11 @@ export function buildEaserPayAlerts({
         action: said.action || 'review_timeline',
       });
     } else if (RETRIABLE_FUNDING_STATUSES.includes(row.status) && stillOwed(b) && !isPayoutPaused(b)) {
+      // Money on its way pays it: the transfer that moved no money is history,
+      // not something waiting on the owner. A return the bank made is not,
+      // nor a pull the bank failed: other money on its way comes from the
+      // same account, so the bank's reason stays in Needs you now.
+      if (!['reversed', 'failed'].includes(row.status) && listedWaitingOnBank(b)) { ownedByFundingAlert.add(row.booking_id); continue; }
       // The latest bank transfer moved no money (retriableWords: the same
       // sentence as the booking line, read with the planner's rules).
       const said = retriableWords(row, b, { ...ctx, ref, tail: true, evidence: evidence.get(b.id), history: historyOf(row.booking_id) });
@@ -3769,19 +3928,21 @@ export function buildEaserPayAlerts({
       // Money must be the only thing holding it; any other hold has its own alert.
       if (owedReason(b, { connectReady: null, evidence: evidence.get(b.id) }) !== 'waiting_funds') continue;
       if (ownedByFundingAlert.has(b.id) || foldedIntoBank.has(b.id)) continue;
+      // Money on its way pays it, whatever its own bank transfer says: an
+      // expected wait, not an alert, so it never escalates with age.
+      if (listedWaitingOnBank(b)) continue;
       const waitedMs = nowMs - new Date(b.connect_transfer_waiting_since).getTime();
       const open = latestFunding.get(b.id);
       const reach = topupReach(b, evidence.get(b.id));
+      const late = reach.auto ? lateWords(b) : null;
       let tail;
       let action = 'review_timeline';
-      // The covered sentence, when money on its way pays it (it names the balance).
-      let onItsWayCovers = null;
       if (open && open.status === 'requested' && !open.stripe_topup_id) {
         // Stripe has not answered: nothing says money is on its way.
         tail = unansweredRequestWords(open, b, { ...ctx, evidence: evidence.get(b.id) });
       } else if (open && ['requested', 'pending'].includes(open.status)) {
         const expected = ownerDate(open.expected_available_at);
-        tail = `${money(open.amount_cents)} is on its way from your bank${expected ? `, expected ${expected}` : ''}.`;
+        tail = late || `${money(open.amount_cents)} is on its way from your bank${expected ? `, expected ${expected}` : ''}.`;
       } else if (open && open.status === 'succeeded') {
         const arrived = arrivedWords(open, b, { ...ctx, evidence: evidence.get(b.id), history: historyOf(b.id) });
         // Folded: the bank's return keeps its own alert (only an alert that is
@@ -3801,15 +3962,12 @@ export function buildEaserPayAlerts({
         const unread = Boolean(coverage && !coverage.ok);
         // Short by a bank transfer Stripe may not pull yet.
         if (bankGate && need && need.needCents >= SMALLEST_TOPUP_CENTS && reach.auto && !unread) { holdForBank(b, bankGate); continue; }
-        // Covered by money on its way from the bank: what covers it, and when
-        // Stripe expects it, in place of the balance alone.
-        if (need && need.needCents === 0 && need.fromOnItsWayCents > 0) onItsWayCovers = coveredSentence(need, coverage?.onItsWay?.values());
         const behind = need && need.needCents > 0 && availableCents != null && Number(availableCents) >= due
           ? 'Older waiting payouts are paid from it first.' : null;
         const unchecked = unread && bankGate && need && need.needCents >= SMALLEST_TOPUP_CENTS ? coverageUncheckedSentence(coverage) : null;
-        tail = [onItsWayCovers, unchecked, behind, easerPaidClause(b, reach, need ? paidStage(need) : null)].filter(Boolean).join(' ');
+        tail = [late, unchecked, behind, easerPaidClause(b, reach, late ? 'short' : (need ? paidStage(need) : null))].filter(Boolean).join(' ');
       }
-      const has = availableCents != null && !onItsWayCovers ? ` Stripe has ${signedMoney(availableCents)}.` : '';
+      const has = availableCents != null ? ` Stripe has ${signedMoney(availableCents)}.` : '';
       alerts.push({
         type: 'easer_payout_waiting_funds',
         severity: Number.isFinite(waitedMs) && waitedMs > 72 * HOUR_MS ? 'critical' : 'high',
@@ -3927,11 +4085,18 @@ export function buildEaserPayAlerts({
         `${money(owedCents)} of Easer pay can go to your bank in Stripe's next deposit.`, rows));
     }
   }
-  return alerts;
+  return { alerts, waitingOnBank };
+}
+
+/** Pure: Needs you now alone (buildEaserPayLiveOps' alerts). */
+export function buildEaserPayAlerts(args = {}) {
+  return buildEaserPayLiveOps(args).alerts;
 }
 
 /**
- * Reads what buildEaserPayAlerts needs. Returns { ok, enabled, alerts, error }.
+ * Reads what buildEaserPayLiveOps needs. Returns { ok, enabled, alerts,
+ * waitingOnBank, error }: Needs you now, and the covered payouts Live Ops
+ * lists apart (nothing asked of the owner).
  * enabled is false when Stripe Connect is off (nothing is kept in Stripe). ok
  * is false when a read failed (for example migration 141 is missing); Live Ops
  * then keeps showing the raw financial failures it would otherwise replace.
@@ -3939,7 +4104,7 @@ export function buildEaserPayAlerts({
  */
 export async function loadEaserPayAlerts(sb, { now, stripe } = {}) {
   const nowMs = toMs(now);
-  if (!isStripeConnectEnabled()) return { ok: true, enabled: false, alerts: [], error: null };
+  if (!isStripeConnectEnabled()) return { ok: true, enabled: false, alerts: [], waitingOnBank: [], error: null };
   if (stripe === undefined) stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
   try {
     const [waitingRes, refusedRes, fundingRes, decisionRes, computedRes] = await Promise.all([
@@ -4023,8 +4188,9 @@ export async function loadEaserPayAlerts(sb, { now, stripe } = {}) {
       nowMs, bookings, funding, evidence, availableCents,
       live: topCfg.enabled && topupReads.floorActive,
       gated: Boolean(bankPullsGate({ topupEnabled: topCfg.enabled, floorActive: topupReads.floorActive, bankPulls: topupReads.bankPulls })),
+      waiting: true,
     });
-    const alerts = buildEaserPayAlerts({
+    const { alerts, waitingOnBank } = buildEaserPayLiveOps({
       now: nowMs,
       bookings: [...bookings.values()],
       funding,
@@ -4044,9 +4210,9 @@ export async function loadEaserPayAlerts(sb, { now, stripe } = {}) {
       coverage,
       bankPulls: topupReads.bankPulls,
     });
-    return { ok: true, enabled: true, alerts, error: null };
+    return { ok: true, enabled: true, alerts, waitingOnBank, error: null };
   } catch (err) {
-    return { ok: false, enabled: true, alerts: [], error: isSchemaMissingError(err.cause) ? 'Migration 141 is not applied' : (err?.message || String(err)) };
+    return { ok: false, enabled: true, alerts: [], waitingOnBank: [], error: isSchemaMissingError(err.cause) ? 'Migration 141 is not applied' : (err?.message || String(err)) };
   }
 }
 
@@ -4110,8 +4276,11 @@ export async function loadBookingFundingLine(sb, stripe, bookingId) {
  * gated: Stripe may not pull from the bank (bankPullsGate); every payout
  * waiting for Stripe funds is then read too, so the words say which ones a
  * bank pull would fund.
+ * waiting: Live Ops (loadEaserPayAlerts). A payout waiting only for Stripe
+ * funds is read too, whatever its bank transfers say: whether money on its
+ * way covers it decides whether it is an alert at all (waitingOnBankNeed).
  */
-async function coverageForPromises(sb, stripe, { nowMs, bookings, funding, evidence, availableCents, live, gated = false }) {
+async function coverageForPromises(sb, stripe, { nowMs, bookings, funding, evidence, availableCents, live, gated = false, waiting = false }) {
   if (!live) return null;
   const latest = new Map();
   for (const row of funding || []) {
@@ -4139,7 +4308,11 @@ async function coverageForPromises(sb, stripe, { nowMs, bookings, funding, evide
       ordered.push(b);
     }
   }
-  if (!ordered.length && !last.length) return null;
+  // Every such payout is in the planner's queue already (payoutQueue), so
+  // one only has to be waiting for the coverage to be read.
+  const anyWaiting = waiting && [...bookings.values()].some(b => stillOwed(b) && !isPayoutPaused(b)
+    && waitingForStripeFunds(b) && topupReach(b, evidence?.get(b.id)).auto);
+  if (!ordered.length && !last.length && !anyWaiting) return null;
   const balance = availableCents != null ? { availableCents } : null;
   return readTopupCoverage(sb, stripe, { nowMs, ordered, last, balance });
 }

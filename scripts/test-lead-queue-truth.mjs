@@ -277,6 +277,14 @@ const byKey = (queue, key) => queue.leads.find(l => l.key === key);
   assert.equal(byKey(queue, 'booking:b-quote').source, 'booking_quote');
   assert.equal(byKey(queue, 'market_request:m-started').source, 'started_quote');
   assert.equal(caseLeadSource(ownerAddress, { ownerAddress: ownerEmail() }), null, "the owner's own test through the form is not a lead");
+  // A price text from a number we have no record of (api/_quote-agent.js
+  // openPriceCaseForText, PR 2) is a phone request; nothing else with that shape is.
+  const priceText = phoneCase({ source_ref: 'sms:conv-1', created_by_name: 'Text intake', customer_name: '', description: 'Topic: Custom quote enquiry\nChannel: Text message\nSummary: How much to assemble a treadmill?' });
+  assert.equal(caseLeadSource(priceText, { ownerAddress: ownerEmail() }), 'phone');
+  assert.equal(caseLeadSource({ ...priceText, source_ref: 'sms:conv-1:t2' }, { ownerAddress: ownerEmail() }), 'phone', 'a second request in a finished conversation');
+  assert.equal(caseLeadSource({ ...priceText, created_by_name: 'Someone else' }, { ownerAddress: ownerEmail() }), null, 'only the text intake writes these');
+  assert.equal(caseLeadSource({ ...priceText, customer_phone: '' }, { ownerAddress: ownerEmail() }), null, 'no number, nobody to answer');
+  assert.equal(caseLeadSource({ ...priceText, description: 'Topic: Booking change\nSummary: x' }, { ownerAddress: ownerEmail() }), null, 'a price request only');
   console.log('PASS membership: booking, contact-form, phone and started quotes; tests and owner cases never');
 }
 
@@ -1641,7 +1649,8 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
       { id: 'q4', case_id: 'h4', level: 'block', score: 95 },
     ],
   });
-  assert.equal(byKey(heldQueue, 'case:h1').nextStep, 'Held for review. Mark it a real customer, or open it and close it.');
+  // A held contact-form request offers all three verdicts (Spam and Scam close its case).
+  assert.equal(byKey(heldQueue, 'case:h1').nextStep, 'Held for review. Mark it a real customer, spam or scam.');
   assert.equal(byKey(heldQueue, 'case:h2').nextStep, 'The sender is on your block list. Close it, or remove the block in Cases to release it.');
   assert.equal(byKey(heldQueue, 'case:h3').nextStep, 'You marked it scam. Close it.');
   assert.equal(byKey(heldQueue, 'case:h4').nextStep, 'Blocked. Open it and close it.');

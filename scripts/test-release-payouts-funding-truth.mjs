@@ -409,8 +409,11 @@ const stripeError = (code, statusCode = 400, type = 'StripeInvalidRequestError')
     'a missing 141 column falls back to the old select');
   assert.match(src, /code === '42703' \|\| code === 'PGRST204'/);
   assert.match(src, /connect_transfer_waiting_since: null, connect_transfer_last_error: null/, 'the success patch clears waiting');
-  assert.match(src, /status: \(failed\.length \|\| waited\.length \|\| skipped\.length\) \? 'partial' : 'ok'/, 'a run with waits, failures or skips logs partial');
-  assert.match(src, /errorText: summary/, 'with the refs');
+  // 2026-12-21 (COVERED-PAYOUT-NOT-AN-ALARM): a marked wait has its own Live
+  // Ops line, so it no longer makes the run partial; failures, skips and a
+  // wait whose mark was not written still do (scripts/test-covered-payout-not-alarm.mjs).
+  assert.match(src, /const \{ status, note \} = releaseRunLog\(run\);\s*await logCron\('release-payouts', \{\s*status,\s*records: released\.length,\s*errorText: note,/, 'the run status and its refs come from releaseRunLog');
+  assert.match(src, /status: \(failed\.length \|\| skipped\.length \|\| unmarked\.length\) \? 'partial' : 'ok'/, 'failures, skips and unmarked waits log partial');
   assert.ok(!/platform balance not yet available/.test(src), 'the false comment is gone');
   const preCheck = src.indexOf('!resumingAmbiguous && settlement.settled === true && run?.runBalance && run.runBalance.availableCents < dueCents');
   assert.ok(preCheck > 0 && preCheck < src.indexOf('transferAttempted = true;'), 'the funds pre-check runs before any transfer attempt');

@@ -506,6 +506,7 @@ Auto-dispatch flow (`api/booking/_dispatch-internal.js`):
 | `weekly-summary` | Monday 14:00 UTC | Owner weekly stats email |
 | `auto-blog` | Mondays 14:00 UTC | Blog engine (`api/_blog-engine.js`): writes the next calendar topic with catalog prices and opens a PR for the owner to merge; off unless `AUTO_BLOG_PUBLISH_ENABLED=true` |
 | `ai-assist` | Every 5 min | AI suggestions (`api/_ai-assist.js`): a draft reply for each booking message and text waiting for the owner, a summary for each open case; closes easy cases (test, duplicate, finished booking, answered, spam) when the records and the AI both clear them, never damage/money/safety/no-show/high; routine customer replies send on their own only when `AI_AUTO_REPLY_ENABLED=true` |
+| `quote-agent` | Every 5 min (minute 2) | Quote agent (`api/_quote-agent.js`): risk-checks new requests, then researches up to 2 waiting requests a run (`QUOTE_AGENT_MAX_LEADS_PER_RUN`) and saves a server-priced draft for the owner on the Leads board; sends nothing to customers or Easers; off unless `QUOTE_AGENT_ENABLED=true`, Pause on Live Ops stops it, spend capped by `QUOTE_AGENT_DAILY_BUDGET_CENTS` |
 
 All cron handlers verify `Authorization: Bearer {CRON_SECRET}` before executing.
 
