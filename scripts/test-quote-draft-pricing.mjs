@@ -17,8 +17,14 @@
 //      never dropped; bad hours, crew and quantities are refused.
 //   5. Caps: lines, quantity, hours, crew, the $25,000 total.
 //   6. The profit floor and the crew floor are computed and flagged, never
-//      silently passed.
+//      silently passed; the crew floor counts the labor's own crew and hours
+//      when the model states fewer.
 //   7. No rate, fee percent or tax rate is written in the pricer.
+//   8. A service name written with other spaces is priced under the
+//      catalog's name, never dropped; an unknown service is an error; the
+//      same item on two lines is one line (at most 99 in all), as /book
+//      merges it; every error has an owner form without instructions to the
+//      model.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -175,9 +181,60 @@ await check('caps: lines, hours, crew, minutes and the $25,000 total', () => {
   assert.equal(priceQuoteDraft({ zip: ZIP, catalogLines: [X16], onsiteMinutesHigh: 24 * 60 + 1, env: ENV }).ok, false);
   const huge = priceQuoteDraft({ zip: ZIP, labor: { hours: 24, crew: 4 }, env: { QUOTE_AGENT_LABOR_RATE_CENTS: '6500' } });
   assert.equal(huge.ok, true, 'a 96 person-hour job is under the cap');
-  const over = priceQuoteDraft({ zip: ZIP, catalogLines: Array.from({ length: 20 }, () => ({ ...X16, qty: 99 })), env: ENV });
+  const over = priceQuoteDraft({ zip: ZIP, catalogLines: [{ ...X16, qty: 99 }], env: ENV });
   assert.equal(over.ok, false);
   assert.match(over.errors.join(' '), /\$25,000/);
+  assert.match(over.ownerErrors.join(' '), /\$25,000/);
+});
+
+await check('a line is never dropped: spaces in a service name, an unknown service, the same item twice', () => {
+  const SOFA = { service: 'Furniture Assembly', item: 'Sofa (2\u20133 seat, standard)', qty: 1 };
+  const both = priceQuoteDraft({ zip: ZIP, catalogLines: [X16, SOFA], env: ENV });
+  assert.equal(both.ok, true, JSON.stringify(both.errors));
+  // The same cart with the service written with a no-break space, a doubled
+  // space or a trailing space: the same lines and the same total, never X16 alone.
+  for (const service of ['Furniture\u00a0Assembly', 'Furniture  Assembly', ' Furniture Assembly ']) {
+    const spaced = priceQuoteDraft({ zip: ZIP, catalogLines: [X16, { ...SOFA, service }], env: ENV });
+    assert.equal(spaced.ok, true, `${JSON.stringify(service)}: ${JSON.stringify(spaced.errors)}`);
+    assert.equal(spaced.lines.length, 2, JSON.stringify(service));
+    assert.equal(spaced.totalCents, both.totalCents, JSON.stringify(service));
+    assert.equal(spaced.lines[1].service, 'Furniture Assembly', 'stored under the catalog\'s name');
+  }
+  // With labor, a misspelled service is an error, never labor alone.
+  const laborOnly = priceQuoteDraft({ zip: ZIP, catalogLines: [{ ...X16, service: 'Fitness\u00a0Equipment' }], labor: { hours: 1, crew: 1 }, env: ENV });
+  assert.equal(laborOnly.ok, true);
+  assert.equal(laborOnly.lines.length, 1, 'the treadmill line is priced');
+  const unknown = priceQuoteDraft({ zip: ZIP, catalogLines: [{ ...X16, service: 'Fitness Gear' }], labor: { hours: 1, crew: 1 }, env: ENV });
+  assert.equal(unknown.ok, false, 'an unknown service is refused, never priced as labor alone');
+  assert.match(unknown.errors.join(' '), /Not in the catalog: the service "Fitness Gear"/);
+  assert.deepEqual(unknown.ownerErrors, ['"Fitness Gear" is not a service in the catalog.']);
+  // The same item on two lines: one line, quantities added, as /book merges it.
+  const CHAIR = { service: 'Furniture Assembly', item: 'Accent chair / armchair', qty: 1 };
+  const twice = priceQuoteDraft({ zip: ZIP, catalogLines: [CHAIR, { ...CHAIR, item: 'Accent  chair / armchair' }], env: ENV });
+  const once = priceQuoteDraft({ zip: ZIP, catalogLines: [{ ...CHAIR, qty: 2 }], env: ENV });
+  assert.equal(twice.ok, true);
+  assert.equal(twice.lines.length, 1);
+  assert.equal(twice.lines[0].qty, 2);
+  assert.equal(twice.totalCents, once.totalCents);
+  // More than 99 in all is refused, never priced above what checkout charges.
+  const tooMany = priceQuoteDraft({ zip: ZIP, catalogLines: [{ ...CHAIR, qty: 60 }, { ...CHAIR, qty: 60 }], env: ENV });
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.errors.join(' '), /at most 99 in all/);
+  // Every engine line comes back priced or refused (the coverage check).
+  const coverage = quoteCatalogPricing({ zip: ZIP, catalogLines: [X16, SOFA, CHAIR] });
+  assert.equal(coverage.lines.length + coverage.errors.length, 3);
+  // The owner's form of each error carries no instruction to the model.
+  const notInCatalog = priceQuoteDraft({ zip: ZIP, catalogLines: [{ ...X16, item: 'Retired treadmill' }], env: ENV });
+  assert.match(notInCatalog.errors.join(' '), /Use the exact name match_catalog returns/);
+  assert.equal(notInCatalog.ownerErrors.length, notInCatalog.errors.length);
+  for (const bad of [notInCatalog, unknown, tooMany,
+    priceQuoteDraft({ zip: ZIP, catalogLines: [{ service: 'Fitness Equipment', item: 'Multi-station gym', qty: 1 }], env: ENV }),
+    priceQuoteDraft({ zip: ZIP, catalogLines: [{ service: 'Office Assembly', item: 'Cable management / cord routing', qty: 1 }], env: ENV }),
+    priceQuoteDraft({ zip: ZIP, labor: { hours: 0.25, crew: 9 }, env: ENV })]) {
+    assert.equal(bad.ok, false);
+    assert.equal(bad.ownerErrors.length, bad.errors.length);
+    assert.doesNotMatch(bad.ownerErrors.join(' '), /match_catalog|Price it as labor|Add the main item|Use the exact|must be/i, bad.ownerErrors.join(' | '));
+  }
 });
 
 await check('the profit floor and the crew floor are computed and flagged', () => {
@@ -188,6 +245,17 @@ await check('the profit floor and the crew floor are computed and flagged', () =
   const long = priceQuoteDraft({ zip: ZIP, catalogLines: [X16], crewSize: 2, onsiteMinutesHigh: 300, env: ENV });
   assert.equal(long.meetsCrewFloor, false);
   assert.ok(long.flags.includes('under_priced_for_crew'));
+  // Labor for two people over four hours is two people on site for four
+  // hours, whatever crew_size and the time range say: stating fewer never
+  // raises the pay per person-hour.
+  const understated = priceQuoteDraft({ zip: ZIP, labor: { hours: 4, crew: 2 }, crewSize: 1, onsiteMinutesHigh: 30, env: ENV });
+  const stated = priceQuoteDraft({ zip: ZIP, labor: { hours: 4, crew: 2 }, crewSize: 2, onsiteMinutesHigh: 240, env: ENV });
+  assert.equal(understated.crewSize, 2);
+  assert.equal(understated.onsiteMinutesHigh, 240);
+  assert.equal(understated.perPersonHourCents, stated.perPersonHourCents);
+  assert.equal(priceColumns(understated).crew_size, 2);
+  // A longer stated time still counts.
+  assert.equal(priceQuoteDraft({ zip: ZIP, labor: { hours: 1, crew: 1 }, crewSize: 1, onsiteMinutesHigh: 180, env: ENV }).onsiteMinutesHigh, 180);
   const floor = priceQuoteDraft({ zip: ZIP, catalogLines: [X16], env: { QUOTE_MIN_CONTRIBUTION_CENTS: '999999' } });
   assert.equal(floor.meetsProfitFloor, false);
   assert.ok(floor.flags.includes('below_profit_floor'));

@@ -188,7 +188,7 @@ export function x16Decision(overrides = {}) {
     risk_notes: [],
     model_confidence: 'high',
     rationale: 'The catalog lists this exact model line.',
-    customer_message: 'Hi Sam, thanks for reaching out. Assembling your incline trainer is {total}, packaging breakdown included. Reply to this email and we will set a time.',
+    customer_message: 'Hi Sam, thanks for reaching out. Assembling your incline trainer is {total}, packaging breakdown included. Book it here: {book_link}',
     ...overrides,
   };
 }

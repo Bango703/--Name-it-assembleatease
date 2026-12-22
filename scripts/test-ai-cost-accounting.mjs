@@ -13,7 +13,10 @@
 //      stored as the private marker. Before migration 145 recording turns
 //      itself off and the model call still goes ahead.
 //   3. meteredClient: one run per piece of work; a failed call closes the run.
-//   4. Limits: the per-run cap stops issuing turns (AI_BUDGET, counted try);
+//   4. Limits: the per-run cap stops issuing turns (AI_BUDGET, final: the
+//      same research would cost the same again, so it is never retried on its
+//      own); every research request carries top-level automatic caching, so
+//      later turns re-read the history from the cache;
 //      the day's budget (America/Chicago) stops the model for the day with one
 //      owner email keyed by the day, and a run that crosses it gives its try
 //      back; unknown spend counts as used up; at most 5 web searches per lead.
@@ -194,7 +197,7 @@ await check('the caps: $1.50 a run, $5.00 a day, 5 searches a lead; the day is A
   assert.doesNotMatch(a.html, /\b(error|stack|undefined|null)\b/i);
 });
 
-await check('the per-run cap stops issuing turns; the try is counted', async () => {
+await check('the per-run cap stops issuing turns; the draft is final, never retried on its own', async () => {
   const sb = agentDb();
   const client = scriptedClient(x16Script());
   const s = await runQuoteAgent(sb, { env: { ...ENABLED_ENV, QUOTE_AGENT_RUN_CAP_CENTS: '1' }, client, now: NOW, clock: () => NOW, notify: async () => ({ ok: true }), loadQueue: queueOf(contactFormLead()) });
@@ -204,9 +207,30 @@ await check('the per-run cap stops issuing turns; the try is counted', async () 
   assert.deepEqual([run.status, run.error_code, run.cost_microusd], ['budget_stopped', 'AI_BUDGET', 18000]);
   const row = sb.db.ai_quote_proposals[0];
   assert.deepEqual([row.status, row.error_code, row.attempts], ['failed', 'AI_BUDGET', 1]);
-  assert.equal(Date.parse(row.next_attempt_at), NOW + RETRY_DELAYS_MIN[0] * MIN);
+  assert.equal(row.next_attempt_at, null, 'a draft over its cap is final: the same research would cost the same again');
   assert.equal(row.error_text, failureText('AI_BUDGET'));
   assert.equal(s.budgetStopped, null, 'one draft over its cap does not stop the day');
+  // A later sweep does not try it again.
+  const later = await runQuoteAgent(sb, { env: { ...ENABLED_ENV, QUOTE_AGENT_RUN_CAP_CENTS: '1' }, client, now: NOW + 60 * MIN, clock: () => NOW + 60 * MIN, notify: async () => ({ ok: true }), loadQueue: queueOf(contactFormLead()) });
+  assert.equal(client.calls.length, 1);
+  assert.ok(later.skipped.some((k) => k.reason === 'The agent could not prepare this.'));
+});
+
+await check('caching: every research request carries top-level automatic caching beside the system breakpoint', async () => {
+  const sb = agentDb();
+  const client = scriptedClient(x16Script());
+  await runQuoteAgent(sb, { env: ENABLED_ENV, client, now: NOW, clock: () => NOW, notify: async () => ({ ok: true }), loadQueue: queueOf(contactFormLead()) });
+  assert.equal(client.calls.length, 3);
+  for (const { params } of client.calls) {
+    assert.deepEqual(params.cache_control, { type: 'ephemeral' }, 'top-level automatic caching');
+    assert.deepEqual(params.system[0].cache_control, { type: 'ephemeral' }, 'the system breakpoint');
+    // At most four breakpoints in one request (the API's limit).
+    const marks = JSON.stringify(params).match(/"cache_control"/g) || [];
+    assert.ok(marks.length <= 4, `${marks.length} breakpoints`);
+  }
+  // The tool list is the same on every turn (a change would invalidate the cache and the thinking blocks).
+  const tools = client.calls.map((c) => JSON.stringify(c.params.tools));
+  assert.ok(tools.every((x) => x === tools[0]));
 });
 
 await check('the day\'s budget: no model call once used, one email keyed by the day; a crossing run gives its try back', async () => {

@@ -37,7 +37,9 @@ export function createQuoteAgentCron({
     }
     const started = Date.now();
     try {
-      const summary = await run(getSb(), { env, loadQueue, ...(notify ? { notify } : {}) });
+      // The sweep's clock starts with the function, so its request deadline
+      // (SWEEP_REQUEST_END_MS) counts the time already spent here.
+      const summary = await run(getSb(), { env, loadQueue, now: started, ...(notify ? { notify } : {}) });
       if (summary.aiOutage) await tell(summary.aiOutage);
       if (!summary.enabled || summary.paused) {
         // Off by switch: logged as disabled. Missing migration 145 while the

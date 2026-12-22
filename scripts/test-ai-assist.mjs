@@ -503,7 +503,8 @@ console.log('PASS intake wording: our disclaimer is skipped, the caller’s word
   const owned = async (db, env = ENABLED_ENV) => [...await quoteAgentOwnedCaseIds(db, [caseRow()], { env, now: NOW, ownerAddress })];
   assert.deepEqual(await owned(agentDb()), [CASE_ID], 'a quote request waiting for its first draft');
   assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('drafted')] } })), [CASE_ID], 'a draft waiting for the owner');
-  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('failed')] } })), [CASE_ID], 'a draft that will be retried');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [{ ...proposal('failed'), next_attempt_at: new Date(NOW + 600000).toISOString() }] } })), [CASE_ID], 'a draft that will be retried');
+  assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [{ ...proposal('failed'), attempts: 3, next_attempt_at: null }] } })), [], 'a final failed draft is AI assist\'s again');
   assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('sent')] } })), [], 'once sent it is AI assist\'s again');
   assert.deepEqual(await owned(agentDb({ tables: { ai_quote_proposals: [proposal('dismissed')] } })), [], 'once dismissed it is AI assist\'s again');
   assert.deepEqual(await owned(agentDb(), { ANTHROPIC_API_KEY: 'k' }), [], 'agent off: AI assist works as before');

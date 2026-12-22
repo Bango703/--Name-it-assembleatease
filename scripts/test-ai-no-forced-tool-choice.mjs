@@ -20,12 +20,21 @@
 //   8. A server-side fallback: the model that answered is recorded, and the
 //      blocks before a mid-output fallback boundary are echoed as the API
 //      requires; a code-execution container is reused.
+//   9. The notice is the end: a model that ignores it and keeps researching
+//      is stopped (AI_TIMEOUT when time is short, AI_NO_DECISION otherwise),
+//      for AI assist too. An answer in prose gets one reminder, never two
+//      (each would open another round of web searches); a run that has used
+//      its searches is told not to search again; the tool list never changes.
+//  10. Request options sized to the time left: none left is AI_TIMEOUT
+//      before any request; a request that hits its own timeout is AI_TIMEOUT,
+//      never an AI service error.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Anthropic from '@anthropic-ai/sdk';
 import {
-  researchAndDecide, lastTurnNotice, echoContent, webToolEvidence, MAX_TURNS, MAX_PAUSE_RESUMES, FALLBACK_BETA,
+  researchAndDecide, lastTurnNotice, decisionNudge, echoContent, webToolEvidence, MAX_TURNS, MAX_PAUSE_RESUMES, FALLBACK_BETA,
 } from '../api/_ai-agent.js';
 import { response, toolUse, serverSearch, serverFetch, serverError, scriptedClient } from './lib/quote-agent-fixtures.mjs';
 
@@ -129,6 +138,70 @@ await check('refusal, max_tokens and no decision each have their own code', asyn
   assert.deepEqual(asked.at(-2), { role: 'user', content: 'Submit your decision with submit_test.' }, 'prose is answered by asking for the decision');
   assert.equal(asked.at(-1).role, 'system', 'the last-turn notice follows that user message');
   await assert.rejects(base(null), (e) => e.code === 'AI_NOT_CONFIGURED');
+});
+
+await check('the notice is the end: research after it stops the run, for AI assist too', async () => {
+  // AI assist passes no outOfTime: the model ignores the notice and opens a booking instead.
+  let left = true;
+  const ignores = scriptedClient([response({ stop_reason: 'tool_use', content: [toolUse('look')] })]);
+  const flipped = base(ignores, { timeLeft: () => { const was = left; left = false; return was; } });
+  await assert.rejects(flipped, (e) => e.code === 'AI_TIMEOUT');
+  assert.equal(ignores.calls.length, 2, 'one turn after the notice, never more');
+  assert.deepEqual(ignores.calls[1].params.messages.at(-1), { role: 'system', content: lastTurnNotice('submit_test') });
+  // On the turn cap with time to spare: no decision.
+  const capped = scriptedClient([response({ stop_reason: 'tool_use', content: [toolUse('look')] })]);
+  await assert.rejects(base(capped, { maxTurns: 4 }), (e) => e.code === 'AI_NO_DECISION');
+  assert.equal(capped.calls.length, 4);
+  // The notice still allows the decision on that turn.
+  const decides = scriptedClient([response({ stop_reason: 'tool_use', content: [toolUse('look')] }), decide()]);
+  assert.equal((await base(decides, { maxTurns: 2 })).decision.ok, true);
+  // A pause on the last turn resumes it; a finished turn without the decision still ends the run.
+  const paused = response({ stop_reason: 'pause_turn', content: serverSearch('q', [{ url: 'https://p.example.com' }]) });
+  const pauseThenLook = scriptedClient([response({ stop_reason: 'tool_use', content: [toolUse('look')] }), paused, response({ stop_reason: 'tool_use', content: [toolUse('look')] })]);
+  let turnsSeen = 0;
+  await assert.rejects(base(pauseThenLook, { timeLeft: () => (turnsSeen += 1) < 2 }), (e) => e.code === 'AI_TIMEOUT');
+  assert.equal(pauseThenLook.calls.length, 3, 'the paused last turn is resumed once, then the run ends');
+  assert.equal(pauseThenLook.calls[2].params.messages.filter((m) => m.role === 'system').length, 1, 'the notice is sent once');
+});
+
+await check('one reminder after prose; searches spent means "Do not search again"; the tool list never changes', async () => {
+  const prose = response({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Here is my answer.' }] });
+  const twice = scriptedClient([prose, prose, decide()]);
+  await assert.rejects(base(twice), (e) => e.code === 'AI_NO_DECISION');
+  assert.equal(twice.calls.length, 2, 'a second answer in prose is not answered with a second reminder');
+  assert.deepEqual(twice.calls[1].params.messages.at(-1), { role: 'user', content: decisionNudge('submit_test') });
+  // Five searches allowed and five used: the reminder and the notice say not to search.
+  const fiveSearches = response({ stop_reason: 'end_turn', content: [...['a', 'b', 'c', 'd', 'e'].flatMap((q) => serverSearch(q, [{ url: `https://${q}.example.com` }])), { type: 'text', text: 'Done looking.' }] });
+  const spent = scriptedClient([fiveSearches, decide()]);
+  const result = await base(spent, { searchAllowance: 5, serverTools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 5 }] });
+  assert.equal(result.decision.ok, true);
+  assert.deepEqual(spent.calls[1].params.messages.at(-1), { role: 'user', content: 'Submit your decision with submit_test. Do not search again.' });
+  assert.equal(lastTurnNotice('submit_test', { searchesSpent: true }), 'Last turn: call submit_test now with what you have found. Do not search again. Say what you could not confirm in the decision itself.');
+  assert.equal(JSON.stringify(spent.calls[0].params.tools), JSON.stringify(spent.calls[1].params.tools), 'the same tools on every turn');
+  // Over the allowance: the run is flagged for the owner.
+  const flags = [];
+  const meter = { record: async () => {}, finish: async () => {}, flag: (f) => flags.push(f), costMicrousd: 0 };
+  const six = response({ stop_reason: 'tool_use', content: [...['a', 'b', 'c', 'd', 'e', 'f'].flatMap((q) => serverSearch(q, [{ url: `https://${q}.example.com` }])), toolUse('look')] });
+  await base(scriptedClient([six, decide()]), { searchAllowance: 5, run: meter });
+  assert.deepEqual(flags, [{ code: 'web_search_over_allowance', detail: '6 of 5' }]);
+});
+
+await check('request options sized to the time left; a request that hits its timeout is AI_TIMEOUT', async () => {
+  const none = scriptedClient([decide()]);
+  await assert.rejects(base(none, { requestOptions: () => null }), (e) => e.code === 'AI_TIMEOUT');
+  assert.equal(none.calls.length, 0, 'no request without time for one');
+  const sized = scriptedClient([response({ stop_reason: 'tool_use', content: [toolUse('look')] }), decide()]);
+  let left = 200_000;
+  await base(sized, { requestOptions: () => ({ timeout: Math.min(150_000, (left -= 60_000)), maxRetries: 0 }) });
+  assert.deepEqual(sized.calls.map((c) => c.options), [{ timeout: 140_000, maxRetries: 0 }, { timeout: 80_000, maxRetries: 0 }]);
+  // AI assist's fixed options pass through unchanged.
+  const fixed = scriptedClient([decide()]);
+  await base(fixed, { requestOptions: { timeout: 90_000, maxRetries: 1 } });
+  assert.deepEqual(fixed.calls[0].options, { timeout: 90_000, maxRetries: 1 });
+  const timedOut = scriptedClient([new Anthropic.APIConnectionTimeoutError()]);
+  await assert.rejects(base(timedOut), (e) => e.code === 'AI_TIMEOUT');
+  const unreachable = scriptedClient([new Anthropic.APIConnectionError({ message: 'down' })]);
+  await assert.rejects(base(unreachable), (e) => e.code !== 'AI_TIMEOUT');
 });
 
 await check('web tool errors are recorded; fetched pages and their text are kept', () => {

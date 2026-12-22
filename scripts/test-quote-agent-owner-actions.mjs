@@ -19,18 +19,27 @@
 //   8. The card's words: which "use" button a draft gets and why not, the price
 //      checks, the risk panel, the retry line and the last run, all in plain
 //      words with no raw error code.
+//   9. Re-run never races a run that holds a fresh claim (409 AGENT_WORKING,
+//      and the card hides the button); it replaces a failed draft too, so a
+//      request is never counted twice on the panel, and the sweep closes a
+//      failed draft whose request left the queue. A final failed draft hands
+//      the case back to AI assist.
+//  10. "Use this price" is refused when a quote is already out, when the
+//      request no longer waits for a price, and for labor priced for a crew
+//      (the quote window records no crew); a draft that no longer prices says
+//      why once, in the owner's words.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   loadLeadProposals, dismissProposal, rerunLead, setAgentPaused, runQuoteAgent, PROPOSALS_TABLE,
-  proposalUseVerdict, priceChecks, riskOwnerView, retryLine, lastRunSummary,
+  proposalUseVerdict, priceChecks, riskOwnerView, retryLine, lastRunSummary, agentStatus, quoteAgentOwnedCaseIds,
 } from '../api/_quote-agent.js';
 import {
   normalizeAgentAction, validateAgentAction, agentAction, AGENT_ACTIONS,
   normalizeLeadAction, validateLeadAction, markLeadVerdict, LEAD_ACTIONS, LEAD_VERDICT_EVENT,
 } from '../api/owner/quote-agent.js';
 import { computeLeadQueue } from '../api/_lead-queue.js';
-import { agentDb, scriptedClient, x16Script, contactFormLead, queueOf, ENABLED_ENV, NOW, CASE_ID, RISK_ID, X16 } from './lib/quote-agent-fixtures.mjs';
+import { agentDb, scriptedClient, x16Script, contactFormLead, caseRow, queueOf, ENABLED_ENV, NOW, CASE_ID, RISK_ID, X16 } from './lib/quote-agent-fixtures.mjs';
 
 let passed = 0;
 async function check(name, fn) { await fn(); passed += 1; console.log(`PASS  ${name}`); }
@@ -62,7 +71,7 @@ await check('the card: every draft, the server\'s price now, the message with th
   assert.equal(head.now.total, '$329.08');
   assert.equal(head.now.easerDueCents, 21280);
   assert.equal(head.priceChanged, false);
-  assert.match(head.message, /assembling your incline trainer is \$329\.08\. Book it here: https:\/\/www\.assembleatease\.com\/book\?/);
+  assert.match(head.message, /^Assembling your incline trainer is \$329\.08\. Book it here: https:\/\/www\.assembleatease\.com\/book\?/, 'filled in, with no greeting of its own (the email adds one)');
   assert.equal(head.messageTemplate, drafted().customer_message, 'the stored template keeps its placeholders');
   assert.equal(r.proposals[1].now, null, 'only the newest open draft is re-priced');
   assert.equal(r.agent.enabled, true);
@@ -146,6 +155,87 @@ await check('re-run: only a waiting request the agent drafts; the open draft is 
   assert.equal(s.drafted, 1, JSON.stringify(s));
   assert.equal(sb.db[PROPOSALS_TABLE].find((p) => p.id === fresh.id).status, 'drafted');
   assert.equal(sb.db[PROPOSALS_TABLE].filter((p) => ['pending', 'drafted'].includes(p.status)).length, 1, 'one open draft per request');
+});
+
+await check('re-run never races a run at work; a failed draft is replaced and leaves the panel', async () => {
+  const lead = contactFormLead();
+  // A run claimed it four minutes ago and is still researching: Re-run is refused and hidden.
+  const claimed = drafted({ status: 'pending', outcome: null, total_cents: null, next_attempt_at: null, updated_at: iso(NOW - 4 * MIN), created_at: iso(NOW - 4 * MIN) });
+  const busy = agentDb({ tables: { ai_quote_proposals: [claimed] } });
+  const refused = await rerunLead(busy, { leadKey: LEAD_KEY }, { env: ENABLED_ENV, now: NOW, loadQueue: queueOf(lead) });
+  assert.deepEqual([refused.status, refused.code, refused.error], [409, 'AGENT_WORKING', 'The agent is working on it. Refresh in a few minutes.']);
+  assert.deepEqual(busy.db.ai_quote_proposals.map((p) => p.status), ['pending'], 'the run at work keeps its claim');
+  const card = await loadLeadProposals(busy, LEAD_KEY, { env: ENABLED_ENV, now: NOW });
+  assert.deepEqual(card.proposals[0].rerun, { ok: false, reason: 'The agent is working on it.' }, 'the card hides Re-run');
+  // A claim past the dead-claim window, or a draft queued for the next run, may be replaced.
+  for (const row of [
+    { ...claimed, updated_at: iso(NOW - 11 * MIN) },
+    { ...claimed, next_attempt_at: iso(NOW + 5 * MIN), updated_at: iso(NOW - MIN) },
+  ]) {
+    const sb = agentDb({ tables: { ai_quote_proposals: [row] } });
+    assert.equal((await rerunLead(sb, { leadKey: LEAD_KEY }, { env: ENABLED_ENV, now: NOW, loadQueue: queueOf(lead) })).ok, true);
+    assert.deepEqual(sb.db.ai_quote_proposals.map((p) => p.status), ['superseded', 'pending']);
+  }
+
+  // A final failed draft: Re-run replaces it, the next sweep drafts, and the
+  // panel counts the request once, as the draft that is ready.
+  const failed = drafted({ status: 'failed', outcome: null, total_cents: null, error_code: 'AI_NO_DECISION', error_text: 'The agent did not reach a decision.', attempts: 3, next_attempt_at: null });
+  const sb = agentDb({ tables: { ai_quote_proposals: [failed] } });
+  assert.equal((await quoteAgentOwnedCaseIds(sb, [caseRow({ created_at: iso(NOW - 3 * 3600 * 1000) })], { env: ENABLED_ENV, now: NOW, ownerAddress: 'owner@example.com' })).has(CASE_ID), false, 'a final failed draft hands the case back to AI assist');
+  const retrying = agentDb({ tables: { ai_quote_proposals: [{ ...failed, attempts: 1, next_attempt_at: iso(NOW + 10 * MIN) }] } });
+  assert.equal((await quoteAgentOwnedCaseIds(retrying, [caseRow()], { env: ENABLED_ENV, now: NOW, ownerAddress: 'owner@example.com' })).has(CASE_ID), true, 'a failed draft that will try again stays the agent\'s');
+  assert.equal((await rerunLead(sb, { leadKey: LEAD_KEY }, { env: ENABLED_ENV, now: NOW, loadQueue: queueOf(lead) })).ok, true);
+  assert.equal(sb.db.ai_quote_proposals[0].status, 'superseded', 'the failed draft is replaced');
+  const s = await runQuoteAgent(sb, { env: ENABLED_ENV, client: scriptedClient(x16Script()), now: NOW + MIN, clock: () => NOW + MIN, notify: async () => ({ ok: true }), loadQueue: queueOf(lead) });
+  assert.equal(s.drafted, 1, JSON.stringify(s));
+  const panel = await agentStatus(sb, { env: ENABLED_ENV, now: NOW + 2 * MIN });
+  assert.deepEqual(panel.drafts.groups.map((g) => [g.status, g.rows.length]), [['drafted', 1]], 'no failed group after the re-run');
+
+  // Two open rows for one request (a failure and a newer draft): counted once, as the newest.
+  const both = agentDb({ tables: { ai_quote_proposals: [failed, drafted({ id: '66666666-6666-4666-8666-666666666666', updated_at: iso(NOW - MIN) })] } });
+  const twice = await agentStatus(both, { env: ENABLED_ENV, now: NOW });
+  assert.deepEqual(twice.drafts.groups.map((g) => [g.status, g.rows.length]), [['drafted', 1]]);
+  assert.equal(twice.drafts.rows.length, 1);
+
+  // A failed draft whose request left the queue is closed by the sweep's reconcile step.
+  const left = agentDb({ tables: { ai_quote_proposals: [failed] } });
+  const swept = await runQuoteAgent(left, { env: ENABLED_ENV, client: scriptedClient([]), now: NOW, clock: () => NOW, notify: async () => ({ ok: true }), loadQueue: queueOf() });
+  assert.equal(swept.superseded, 1);
+  assert.equal(left.db.ai_quote_proposals[0].status, 'superseded');
+  assert.equal((await agentStatus(left, { env: ENABLED_ENV, now: NOW })).drafts.rows.length, 0, 'it leaves the panel');
+});
+
+await check('"Use this price": refused when a quote is already out, when the request no longer waits, and for a labor crew', async () => {
+  const BOOKING_ID = '33333333-3333-4333-8333-333333333333';
+  const booking = (over = {}) => ({
+    id: BOOKING_ID, ref: 'AAE-QATEST0001', status: 'pending', payment_status: 'not_required', payment_method_type: 'card', quote_amount_cents: null,
+    service: 'Fitness Equipment', details: 'Treadmill', address: null, customer_name: 'Sam Rivera', customer_email: 'sam.rivera@example.com', customer_phone: '(512) 555-0142',
+    service_city: 'Austin', service_zip: '78701', date: '2026-12-28', time: '10:00 AM', created_at: iso(NOW - 3 * 3600 * 1000), ...over,
+  });
+  const bookingDraft = (over = {}) => drafted({ source_kind: 'booking', case_id: null, booking_id: BOOKING_ID, customer_message: 'Assembling your incline trainer is {total}.', ...over });
+  const use = async (bookingOver = {}, draftOver = {}) => {
+    const sb = agentDb({ tables: { bookings: [booking(bookingOver)], ai_quote_proposals: [bookingDraft(draftOver)] } });
+    const r = await loadLeadProposals(sb, `booking:${BOOKING_ID}`, { env: ENABLED_ENV, now: NOW });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return r.proposals[0];
+  };
+  const waiting = await use();
+  assert.deepEqual([waiting.use.kind, waiting.use.ok, waiting.use.totalCents], ['price', true, 32908], 'a request waiting for a price may use it');
+  assert.equal(waiting.now.crewSize, 2, 'the card carries the crew to the quote window');
+  const out = await use({ payment_status: 'quote_pending_approval', quote_amount_cents: 35000 });
+  assert.deepEqual([out.use.ok, out.use.reason], [false, 'A quote for $350.00 is already out. Set a new amount yourself to resend it.']);
+  const confirmed = await use({ status: 'confirmed', payment_status: 'authorized' });
+  assert.deepEqual([confirmed.use.ok, confirmed.use.reason], [false, 'This request no longer waits for a price.']);
+  // Labor for two people: the quote window records no crew, so it would go out as a one-person job.
+  const crew = await use({}, { catalog_lines: [], labor: { hours: 3, crew: 2 }, crew_size: 2, total_cents: null });
+  assert.deepEqual([crew.use.ok, crew.use.reason], [false, 'This draft prices labor for a crew of 2. Ask Easers for a price, or set the price yourself.']);
+  const solo = await use({}, { catalog_lines: [], labor: { hours: 3, crew: 1 }, crew_size: 1, total_cents: null });
+  assert.equal(solo.use.ok, true, 'labor for one person may use the price');
+  // A draft that no longer prices says why once, on the button, in the owner's words.
+  const retired = await use({}, { catalog_lines: [{ ...X16, item: 'Retired treadmill model' }] });
+  assert.equal(retired.use.reason, 'It no longer prices: Fitness Equipment: Retired treadmill model is not in the catalog. Re-run it, or price it yourself.');
+  assert.equal(retired.previewProblem, null, 'said once: the button carries it');
+  assert.doesNotMatch(JSON.stringify(retired), /match_catalog|Use the exact name/);
 });
 
 await check('pause and resume: the instant switch; a paused agent drafts nothing', async () => {

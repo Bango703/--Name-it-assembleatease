@@ -8,8 +8,15 @@
 //      first name only: no email, phone, street or family name.
 //   2. Every web search the model sends is checked in code against the
 //      sender's details; a search carrying them stops the run (AI_PRIVACY,
-//      final: no automatic retry), is stored in ai_runs as a marker and never
-//      as typed, flags the run, and tells the owner once.
+//      final: no automatic retry), is stored in ai_runs with those details
+//      replaced ([name], [street]...) and never as typed, flags the run, and
+//      tells the owner once, quoting the cleaned search so a wrong stop can
+//      be seen.
+//   5. A street address is a house number, a street name and a street word,
+//      or the request's own address as the booking or the case gives it;
+//      product words are not ("3 way switch", "2 way talk", "16 ct", "55 inch
+//      TV"). Texas forms (Cove, Cv, Circle, Cir, Pkwy, Loop, Bend) are caught
+//      in a search and taken out of what the model reads.
 //   3. lead_history matches only the same email or the same phone (an
 //      underscore in a database pattern matches any letter), skips test
 //      bookings, and returns no contact detail.
@@ -18,7 +25,8 @@
 import assert from 'node:assert/strict';
 import {
   modelRequestText, triageText, requestTextFor, personalDetails, searchQueryPrivacy, scrubForModel, firstNameOf,
-  privacyStopEmail, runQuoteAgent, PRIVATE_QUERY_TEXT,
+  privacyStopEmail, runQuoteAgent, PRIVATE_QUERY_TEXT, redactSearch, knownStreetsFrom, streetsOfSource, streetAddressesIn,
+  loadLeadSource,
 } from '../api/_quote-agent.js';
 import { runQuoteResearchTool } from '../api/_ai-research.js';
 import { createFakeSupabase } from './lib/fake-supabase.mjs';
@@ -93,7 +101,7 @@ await check('end to end: a private search stops the run, is never stored, and th
   assert.equal(client.calls.length, 1, 'no turn after the search');
   assertNoPersonal(JSON.stringify(client.calls[0].params.messages), 'the request sent to the model');
   const run = sb.db.ai_runs[0];
-  assert.deepEqual(run.search_queries, [PRIVATE_QUERY_TEXT]);
+  assert.deepEqual(run.search_queries, ['[name] [name] NordicTrack X16'], 'stored with the name taken out, never as typed');
   assert.ok(run.privacy_flags.some((f) => f.code === 'personal_data_in_search' && f.detail === 'name'));
   assert.equal(run.error_code, 'AI_PRIVACY');
   assertNoPersonal(JSON.stringify(run), 'the ai_runs row');
@@ -105,6 +113,8 @@ await check('end to end: a private search stops the run, is never stored, and th
   assert.match(mails[0].subject, /^Quote agent stopped: a web search included personal details \(AAE-CS-TEST-0001\)$/);
   assertNoPersonal(mails[0].html, 'the owner email');
   assert.match(mails[0].html, /Sam R\./);
+  assert.match(mails[0].html, /customer's name\./);
+  assert.match(mails[0].html, /The search, with those details taken out: "\[name\] \[name\] NordicTrack X16"\./);
   assert.ok(sb.caseEvents.some((e) => /Quote agent: no draft\. A web search included the customer's personal details/.test(e.p_note || '')));
   for (const e of sb.caseEvents) assertNoPersonal(e.p_note, 'the case note');
   // The next sweep does not retry it.
@@ -114,7 +124,57 @@ await check('end to end: a private search stops the run, is never stored, and th
   assert.equal(mails.length, 1);
   // The email itself, for a request with only a first name.
   const plain = privacyStopEmail({ lead: { ref: 'AAE-CS-X', contact: { name: 'Sam' } }, kinds: ['phone', 'street'], runKey: 'r1' });
-  assert.match(plain.html, /customer's phone, street\./);
+  assert.match(plain.html, /customer's phone number, street address\./);
+  assert.doesNotMatch(plain.html, /The search, with/, 'no search line when there is none to show');
+});
+
+await check('a street is an address; a product word is not; the request\'s own street is known', async () => {
+  const streets = knownStreetsFrom({ texts: [caseRow().description] });
+  assert.deepEqual(streets, [{ number: '1200', word: 'Example' }]);
+  const personal = personalDetails(CONTACT, 'Two 3 way switches and a NordicTrack X16.', { streets });
+  const kinds = (q) => searchQueryPrivacy(q, personal).kinds;
+  // Product searches a smart-home or fitness job needs.
+  for (const q of [
+    'Lutron Caseta 3 way switch installation', 'Kasa smart switch 3 way wiring time', 'Ring video doorbell 2 way talk install',
+    'Command strips 16 ct weight', '1 way mirror install', '2 way radio', 'Samsung 65 inch TV wall mount', 'IKEA Hemnes 8 drawer dresser',
+    'NordicTrack X16 boxed weight 445 lb', '10 Mile Run treadmill program', 'Peloton Tread 2 Plus Run', 'Nest Learning Thermostat 3rd Gen C wire',
+  ]) assert.deepEqual(kinds(q), [], q);
+  // Addresses, Texas forms included.
+  for (const q of [
+    '1200 Example Street Austin', '1200 example st', '1200 Example', 'I live at 4500 Oak Circle, unit 12',
+    'Address 1200 Barton Springs Pkwy Austin', 'Gate code at 8701 Bluffstone Cv', '500 W 2nd St', '3100 Red River Rd',
+    '42 Maple Drive', '9 Hidden Bend', '77 N Lamar Blvd Apt 4', '18 Pecan Cir', '2200 Oak Hollow Loop', '610 Cedar Cove',
+  ]) assert.deepEqual(kinds(q), ['street'], q);
+  // A flagged search is stored cleaned; one that cannot be cleaned is stored as the marker.
+  assert.equal(redactSearch('NordicTrack X16 assembly 1200 Example Street', personal), 'NordicTrack X16 assembly [street]');
+  assert.equal(redactSearch('Rivera 512-555-0142 treadmill', personal), '[name] [phone] treadmill');
+  assert.equal(redactSearch('NordicTrack X16 boxed weight', personal), 'NordicTrack X16 boxed weight', 'a clean search is kept as sent');
+  assert.equal(redactSearch('5 1 2 5 5 5 0 1 4 2 treadmill', personal), PRIVATE_QUERY_TEXT);
+  assert.deepEqual(streetAddressesIn('a 3 way switch, 16 ct strips and a 55 inch TV'), []);
+});
+
+await check('what the model reads: no street in any form, product words kept', async () => {
+  const personal = personalDetails(CONTACT, '', { streets: [{ number: '8701', word: 'Bluffstone' }] });
+  const scrubbed = scrubForModel([
+    'I live at 4500 Oak Circle, unit 12.',
+    'Address 1200 Barton Springs Pkwy Austin.',
+    'Gate code at 8701 Bluffstone Cv. Gate code 4421#.',
+    'Also 42 Maple Loop and 18 Pecan Cir.',
+    'Two 3 way switches, 16 ct strips and a 55 inch TV.',
+    'The door code is 1234. Find me @samr_123. Rivera family.',
+    'Our place is 8701 Bluffstone, the blue house.',
+  ].join('\n'), personal);
+  for (const re of [/4500/, /Oak Circle/, /1200 Barton/, /Pkwy/, /8701/, /Bluffstone/, /42 Maple/, /Pecan Cir/, /4421/, /1234/, /@samr_123/, /Rivera/]) {
+    assert.doesNotMatch(scrubbed, re, `${re} reached the model:\n${scrubbed}`);
+  }
+  for (const keep of ['3 way switches', '16 ct strips', '55 inch TV', 'the blue house']) assert.ok(scrubbed.includes(keep), `${keep} was lost:\n${scrubbed}`);
+  // A booking quote: its own address column is known, so the notes cannot leak it in any spelling.
+  const sb = createFakeSupabase({ tables: { bookings: [{ id: 'b-9', ref: 'AAE-B9', service: 'Smart Home', details: 'Install at 610 cedar cove please, two 3 way switches.', address: '610 Cedar Cove, Austin, TX 78704', customer_name: 'Sam Rivera', customer_email: CONTACT.email, customer_phone: CONTACT.phone, service_city: 'Austin', service_zip: '78704', date: '2026-12-28', time: '10:00 AM', created_at: new Date(NOW).toISOString() }] } });
+  const source = await loadLeadSource(sb, { bookingId: 'b-9' }, { loadItems: async () => new Map() });
+  assert.deepEqual(streetsOfSource(source), [{ number: '610', word: 'Cedar' }]);
+  const text = requestTextFor(contactFormLead({ bookingId: 'b-9', caseId: null, source: 'booking_quote' }), source);
+  assert.doesNotMatch(text, /610|cedar/i, text);
+  assert.match(text, /3 way switches/);
 });
 
 await check('lead_history: only the same email or phone, no test bookings, no contact details back', async () => {

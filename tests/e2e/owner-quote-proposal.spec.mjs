@@ -78,7 +78,7 @@ const drafted = (over = {}) => ({
 });
 const caseDraft = (over = {}) => drafted({
   id: CASE_PROPOSAL_ID, source_kind: 'case', booking_id: null, case_id: CASE_ID, run_id: null,
-  customer_message: 'Hi Sam, thanks for reaching out. Assembling your incline trainer is {total}, packaging breakdown included. Reply to this email and we will set a time.',
+  customer_message: 'Hi Sam, thanks for reaching out. Assembling your incline trainer is {total}, packaging breakdown included. Book it here: {book_link}',
   ...over,
 });
 
@@ -214,7 +214,7 @@ test('the draft window shows the server\'s total, its lines, Easer pay and the s
   const { gets } = await openLiveOps(page, sb);
   const card = cardFor(page, 'AAE-QAE2E00001');
   // The board shows the stored draft and opens it; it prices nothing.
-  await expect(card.locator('[data-lead-proposal="drafted"]')).toContainText('Draft $300.00');
+  await expect(card.locator('[data-lead-proposal="drafted"]')).toContainText('Drafted at $300.00');
   await card.getByRole('button', { name: 'Review draft' }).click();
 
   const modal = drawer(page);
@@ -268,6 +268,8 @@ test('Use this price fills the quote window with the server\'s total and lines, 
   await expect(strip).toHaveAttribute('data-qa-prefill', PROPOSAL_ID);
   await expect(strip).toContainText(X16.item);
   await expect(strip.locator('[data-qa-prefill-total]')).toHaveText('$329.08');
+  // The quote window records no crew: the strip says how many people the job needs.
+  await expect(strip.locator('[data-qa-prefill-crew]')).toContainText('The job needs 2 people on site.');
   await expect(page.locator('#qm-scope')).not.toContainText('Pre-filled below');
   await expect(page.locator('#qm-breakdown')).toHaveText('Customer sees $304.00 + $25.08 tax = $329.08, the server\'s price for the draft');
   // The draft card sits in the window too.
@@ -357,6 +359,9 @@ test('the Agent panel shows today\'s spend against the cap, and Pause and Resume
   // Every number opens its rows.
   await panel.getByRole('button', { name: 'Details' }).click();
   await expect(panel.locator('[data-qa-last-run]')).toContainText('Ran: 1 handled.');
+  // The caps as the code applies them: per draft, checked after each call.
+  await expect(panel).toContainText('Each draft stops once it has spent about $1.50.');
+  await expect(panel).toContainText('Drafting stops for the day once about $5.00 is spent (Central time).');
   await expect(panel.locator('[data-qa-runs-today] tbody tr')).toHaveCount(1);
   await expect(panel.locator('[data-qa-runs-today]')).toContainText('$0.42');
   await expect(panel.locator('[data-qa-draft-group="drafted"]')).toContainText('Draft ready: 1');

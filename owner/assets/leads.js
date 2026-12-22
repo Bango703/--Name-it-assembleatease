@@ -155,15 +155,15 @@
   }
 
   // The agent's draft for the request, in the server's words (api/_lead-queue.js
-  // proposalView). The total is the one stored with the draft; the draft window
-  // shows today's server price beside it.
+  // proposalView). The total is the one stored with the draft, labelled as the
+  // drafting-time price; the draft window shows today's server price.
   function hasDraft(p) {
     return Boolean(p && (p.status === 'drafted' || p.status === 'failed' || p.stalled));
   }
   function proposalBlock(p) {
     if (!hasDraft(p)) return '';
     if (p.status === 'drafted') {
-      var label = p.totalCents != null ? 'Draft ' + money(p.totalCents) : 'Draft: ' + (p.outcomeLabel || 'ready');
+      var label = p.totalCents != null ? 'Drafted at ' + money(p.totalCents) : 'Draft: ' + (p.outcomeLabel || 'ready');
       return '<div class="lead-proposal" data-lead-proposal="drafted">' + pill('brand', label) + (p.confidence ? '<span class="lead-risk-note">Confidence ' + esc(p.confidence) + '</span>' : '') + '</div>';
     }
     if (p.status === 'failed') {

@@ -22,13 +22,24 @@
 //   8. Every value the agent writes into a CHECKed column of migration 145
 //      is one the CHECK allows (values written through a variable are out of
 //      check-status-constraint-drift's sight, so they are tied here).
+//   9. A priced job with the crew or the time on site unknown is never high
+//      confidence and never clear to send on its own; code's intent stands
+//      (the model fills only "unknown").
+//  10. The owner's card reads a fixed plain line for every failure: never
+//      the database's or the AI service's own text, never an instruction
+//      written for the model.
+//  11. Time: every model request of a sweep ends by SWEEP_REQUEST_END_MS
+//      (its timeout is sized to the time left, no SDK retries), which leaves
+//      the wrap-up inside the cron's maxDuration, even when every request
+//      runs to its timeout.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
 import {
   verifyEvidence, confidenceFor, verifyProposal, escalatedLevel, draftEligibility, runQuoteAgent, autosendBlockersFor,
   RETRY_DELAYS_MIN, GIVE_BACK_DELAY_MIN, MAX_ATTEMPTS, DEAD_CLAIM_MINUTES, MAX_QUESTIONS, quoteAgentFlags, failureText,
-  householdHoldsAutomation, agentStatus,
+  householdHoldsAutomation, agentStatus, refinedIntent, proposalReadyEmail, SWEEP_REQUEST_END_MS, SWEEP_WRAP_UP_MS, MIN_REQUEST_MS,
+  QUOTE_TURN_TIMEOUT_MS, TRIAGE_TIMEOUT_MS, requestOptionsFor,
 } from '../api/_quote-agent.js';
 import { priceQuoteDraft } from '../api/booking/_quote-draft.js';
 import { quotePriceInput } from '../api/_ai-research.js';
@@ -37,7 +48,7 @@ import { AI_RUN_AGENTS, AiRun, runStatusForError } from '../api/_ai-cost.js';
 import { RISK_LEVELS, INTAKE_INTENTS } from '../api/_intake-risk.js';
 import {
   agentDb, scriptedClient, x16Script, x16Decision, contactFormLead, queueOf, response, toolUse, serverSearch, serverFetch,
-  ENABLED_ENV, NOW, CASE_ID, X16,
+  ENABLED_ENV, NOW, CASE_ID, X16, RISK_ID, caseRow,
 } from './lib/quote-agent-fixtures.mjs';
 
 let passed = 0;
@@ -111,6 +122,19 @@ await check('confidence is the lower of code\'s and the model\'s, with every rea
   const bad = await verifyProposal({ decision: x16Decision({ catalog_lines: [{ ...X16, item: 'Made-up trainer' }] }), retrieved: retrieved(), lead, price: priceX16 });
   assert.equal(bad.priced.ok, false);
   assert.equal(bad.confidence, 'low');
+  // The crew or the time on site unknown: never high, never clear to send.
+  const unknownCrew = await verifyProposal({ decision: x16Decision({ market_anchors: anchors, crew_size: 0, onsite_minutes_low: 0, onsite_minutes_high: 0 }), retrieved: retrieved(), lead, price: priceX16 });
+  assert.equal(unknownCrew.priced.meetsCrewFloor, null);
+  assert.equal(unknownCrew.confidence, 'medium');
+  assert.ok(unknownCrew.confidenceReasons.includes('Crew or time on site unknown.'));
+  const autosendOn = { ...quoteAgentFlags(ENABLED_ENV), autosendEnabled: true, autosendMaxCents: 100000 };
+  const riskOk = { ...lead, risk: { id: 'r', level: 'normal' } };
+  assert.deepEqual(autosendBlockersFor({ outcome: 'priced', priced: clean.priced, confidence: 'high', lead: riskOk, flags: autosendOn }), [], 'the clean X16 draft clears every gate');
+  assert.deepEqual(autosendBlockersFor({ outcome: 'priced', priced: unknownCrew.priced, confidence: 'high', lead: riskOk, flags: autosendOn }), ['The crew or time on site is unknown.']);
+  assert.deepEqual(autosendBlockersFor({ outcome: 'priced', priced: { ...clean.priced, meetsCrewFloor: false }, confidence: 'high', lead: riskOk, flags: autosendOn }), ['It is under-priced for the crew.']);
+  // A pricing failure names the problem for the owner, not the fix for the model.
+  assert.ok(bad.confidenceReasons.some((r) => /It could not be priced: Fitness Equipment: Made-up trainer is not in the catalog\./.test(r)), bad.confidenceReasons.join(' | '));
+  assert.ok(!bad.confidenceReasons.some((r) => /match_catalog/.test(r)));
   // The lowest wins, whatever order the caps come in.
   assert.equal(confidenceFor({ decision: { outcome: 'priced', model_confidence: 'high' }, evidence: { dropped: {} }, priced: { ok: false, errors: ['x'] }, lead }).confidence, 'low');
 });
@@ -125,6 +149,105 @@ await check('the model\'s risk view: one step up at most, never down, never bloc
   assert.equal(escalatedLevel('normal', 'block'), 'normal', 'block is not a model view');
   assert.equal(escalatedLevel('block', 'normal'), 'block');
   assert.equal(escalatedLevel('normal', 'hold', { ownerVerdict: 'legit' }), 'normal', 'the owner released it');
+});
+
+await check('code\'s intent stands: the model fills only an unknown one', () => {
+  assert.equal(refinedIntent('quote', 'support'), 'quote', 'a quote stays a quote: its guards stay on');
+  assert.equal(refinedIntent('quote', 'pitch'), 'quote');
+  assert.equal(refinedIntent('pitch', 'quote'), 'pitch');
+  assert.equal(refinedIntent('unknown', 'quote'), 'quote');
+  assert.equal(refinedIntent(null, 'support'), 'support');
+  assert.equal(refinedIntent('unknown', 'nonsense'), 'unknown');
+  assert.equal(refinedIntent('support', 'unknown'), 'support');
+});
+
+await check('the owner reads a fixed line for every failure, never the service\'s or the database\'s text', () => {
+  const raw = {
+    SAVE_FAILED: 'The draft could not be saved: new row for relation "ai_quote_proposals" violates check constraint "ai_quote_proposals_outcome_check"',
+    AI_API_ERROR: 'The AI service returned an error (400): messages.3: tool_use ids were found without tool_result blocks',
+    SOURCE_MISSING: 'The request could not be read.',
+    AI_BAD_OUTPUT: 'Unexpected token } in JSON at position 4',
+    AI_FACTS_MISSING: 'ENOENT: no such file',
+    AI_AGENT_ERROR: 'TypeError: cannot read properties of undefined',
+    SOMETHING_NEW: 'relation "x" does not exist',
+  };
+  for (const [code, message] of Object.entries(raw)) {
+    const text = failureText(code, message);
+    assert.doesNotMatch(text, /relation|constraint|tool_use|JSON|ENOENT|TypeError|\(\d{3}\)|messages\.3/, `${code}: ${text}`);
+    assert.ok(text.length > 10, code);
+  }
+  assert.equal(failureText('SAVE_FAILED', raw.SAVE_FAILED), 'The draft could not be saved.');
+  assert.equal(failureText('SOMETHING_NEW', raw.SOMETHING_NEW), 'The agent stopped on an unexpected error.');
+  // PRICE_INVALID carries the pricer's owner form, never the model's.
+  assert.equal(failureText('PRICE_INVALID', 'The draft could not be priced: Not in the catalog: X. Use the exact name match_catalog returns.'), 'The draft could not be priced. Re-run it, or price it yourself.');
+  assert.equal(failureText('PRICE_INVALID', 'x', { ownerMessage: 'The draft could not be priced: X is not in the catalog.' }), 'The draft could not be priced: X is not in the catalog. Re-run it, or price it yourself.');
+});
+
+await check('time: every request of a sweep ends inside the cron\'s maxDuration, even when each runs to its timeout', async () => {
+  const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+  const maxDuration = vercel.functions?.['api/cron/quote-agent.js']?.maxDuration;
+  assert.equal(maxDuration, 300);
+  assert.ok(SWEEP_REQUEST_END_MS + SWEEP_WRAP_UP_MS <= maxDuration * 1000, 'the last request ends with time left to save and log');
+  assert.equal(requestOptionsFor(MIN_REQUEST_MS - 1, QUOTE_TURN_TIMEOUT_MS), null, 'no request with too little time left');
+  assert.deepEqual(requestOptionsFor(400_000, QUOTE_TURN_TIMEOUT_MS), { timeout: QUOTE_TURN_TIMEOUT_MS, maxRetries: 0 });
+  assert.deepEqual(requestOptionsFor(40_000, QUOTE_TURN_TIMEOUT_MS), { timeout: 40_000, maxRetries: 0 });
+  // A sweep where every request runs to its full timeout and then answers:
+  // the triage with a view, research with one more client tool call, turn
+  // after turn, so the loop keeps going until the clock stops it. The
+  // database takes a second per call.
+  let t = NOW;
+  const calls = [];
+  let n = 0;
+  const slow = {
+    beta: {
+      messages: {
+        async create(params, options) {
+          const triage = Boolean(params.output_config?.format);
+          calls.push({ start: t - NOW, options, triage });
+          t += options?.timeout ?? 600_000;
+          n += 1;
+          if (triage) return response({ content: [{ type: 'text', text: JSON.stringify({ intent: 'quote', risk_view: 'normal', reasons: [], summary: 'A quote.' }) }] });
+          return response({ stop_reason: 'tool_use', content: [toolUse('lead_history', {}, `toolu_slow_${n}`)] });
+        },
+      },
+    },
+  };
+  // Two requests: the first is triaged and drafted, the second waits for its AI check (a triage request).
+  const CASE2 = '44444444-4444-4444-8444-444444444444';
+  const RISK2 = '66666666-6666-4666-8666-666666666666';
+  const leads = [contactFormLead(), contactFormLead({ key: `case:${CASE2}`, caseId: CASE2, ref: 'AAE-CS-TEST-0002', risk: { id: RISK2, level: 'normal', intent: 'quote', signalDetails: [] } })];
+  const sb = agentDb({
+    tables: {
+      operations_cases: [caseRow(), caseRow({ id: CASE2, case_ref: 'AAE-CS-TEST-0002' })],
+      intake_risk_assessments: [
+        { id: RISK_ID, case_id: CASE_ID, booking_id: null, intent: 'quote', level: 'normal', signals: [], owner_verdict: null, model_view: { intent: 'quote', risk_view: 'normal' }, superseded_at: null },
+        { id: RISK2, case_id: CASE2, booking_id: null, intent: 'quote', level: 'normal', signals: [], owner_verdict: null, model_view: null, superseded_at: null },
+      ],
+    },
+  });
+  const summary = await runQuoteAgent(sb, { env: { ...ENABLED_ENV, QUOTE_AGENT_MAX_LEADS_PER_RUN: '2' }, client: slow, now: NOW, clock: () => (t += 1_000), notify: async () => {}, loadQueue: queueOf(...leads) });
+  assert.ok(calls.some((c) => c.triage), 'a triage request ran');
+  assert.ok(calls.some((c) => !c.triage), 'a research request ran');
+  for (const c of calls) {
+    assert.equal(c.options?.maxRetries, 0, 'the SDK never retries inside a sweep');
+    assert.ok(c.options.timeout <= (c.triage ? TRIAGE_TIMEOUT_MS : QUOTE_TURN_TIMEOUT_MS));
+    assert.ok(c.start + c.options.timeout <= SWEEP_REQUEST_END_MS, `a request started at ${c.start} ms with ${c.options.timeout} ms ends after ${SWEEP_REQUEST_END_MS} ms`);
+  }
+  assert.ok(calls.filter((c) => !c.triage).length >= 2, 'research went on turn after turn until the clock stopped it');
+  // Out of time: AI_TIMEOUT, retried by the sweep's own ladder, and every run closed.
+  const row = sb.db.ai_quote_proposals.find((r) => r.case_id === CASE_ID);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.error_code, 'AI_TIMEOUT');
+  assert.equal(row.error_text, failureText('AI_TIMEOUT'));
+  assert.ok(row.next_attempt_at, 'tried again by the sweep');
+  assert.ok(sb.db.ai_runs.length >= 2 && sb.db.ai_runs.every((r) => r.status !== 'running'), 'every run is closed');
+
+  // A request that hits its own timeout is AI_TIMEOUT too, never an AI service error.
+  const timedOut = scriptedClient([new Anthropic.APIConnectionTimeoutError()]);
+  const sb2 = agentDb();
+  await runQuoteAgent(sb2, { env: ENABLED_ENV, client: timedOut, now: NOW, clock: () => NOW, notify: async () => {}, loadQueue: queueOf(contactFormLead()) });
+  assert.equal(sb2.db.ai_quote_proposals[0].error_code, 'AI_TIMEOUT');
+  assert.deepEqual(timedOut.calls[0].options, { timeout: QUOTE_TURN_TIMEOUT_MS, maxRetries: 0 });
 });
 
 await check('held, blocked, likely-booked and started requests are skipped with a reason', () => {
@@ -166,6 +289,10 @@ await check('one sweep: the X16 draft at the server price, one owner email, noth
   assert.equal(mails[0].meta.notificationKey, `quote-proposal-ready:${row.id}`);
   assert.match(mails[0].subject, /^Quote ready: Treadmill for Sam R\., \$329\.08$/);
   assert.match(mails[0].html, /Nothing has been sent\./);
+  // The email names the buttons that exist: Review draft, then the case to send the reply.
+  assert.match(mails[0].html, /Open Live Ops, then Leads, and press Review draft\. Open the case to send the reply\./);
+  assert.doesNotMatch(mails[0].html, /to send, edit or dismiss it/);
+  assert.match(proposalReadyEmail({ proposal: row, lead: { ...contactFormLead(), source: 'booking_quote', bookingId: 'b-1', caseId: null } }).html, /press Review draft\. Use this price fills the quote window, and you send it from there\./);
   // Every request was a model call with tools; none forced a tool.
   assert.ok(client.calls.every((c) => c.params.tool_choice === undefined));
   assert.ok(client.calls.every((c) => c.params.model === 'claude-opus-5-5' && c.params.output_config.effort === 'high' && c.params.thinking.type === 'adaptive'));
@@ -194,7 +321,8 @@ await check('retries: 10 min, then 30 min, then final; the card says so in plain
   assert.equal(row.status, 'failed');
   assert.equal(row.attempts, 1);
   assert.equal(Date.parse(row.next_attempt_at), NOW + 10 * MIN);
-  assert.match(row.error_text, /could not be priced: Not in the catalog/);
+  assert.equal(row.error_text, 'The draft could not be priced: Fitness Equipment: Made-up trainer is not in the catalog. Re-run it, or price it yourself.');
+  assert.doesNotMatch(row.error_text, /match_catalog|Use the exact/, 'no instruction written for the model');
   s = await at(5);
   assert.equal(client.calls.length, 1, 'not before its time');
   assert.ok(s.skipped.some((k) => /Next try after/.test(k.reason)));

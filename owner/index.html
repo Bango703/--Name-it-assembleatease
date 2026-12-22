@@ -4899,6 +4899,7 @@ window.intelQuick = intelQuick;
   // lines and the amount is the server's total. Sending still goes through the
   // owner's amount below and api/owner/quote-approve.js, unchanged.
   var quoteAgentPrefill = null;
+  var QUOTE_REISSUE_NOTE = 'Sending replaces the quote the customer already has, at a new amount, with a fresh approval link and expiry. The previous link stops working.';
   function applyAgentQuotePrefill(prefill) {
     if (!prefill || !(Number(prefill.totalCents) > 0)) return;
     quoteAgentPrefill = prefill;
@@ -4906,7 +4907,11 @@ window.intelQuick = intelQuick;
     if (scopeBox && window.OwnerQuoteAgent) scopeBox.innerHTML = window.OwnerQuoteAgent.prefillScopeHtml(prefill);
     // Display conversion of the server's cents for the input box, no arithmetic.
     document.getElementById('qm-amount').value = (Number(prefill.totalCents) / 100).toFixed(2);
-    document.getElementById('qm-note').textContent = 'Filled in from the agent\'s draft at today\'s price. Check the date and time, then send.';
+    // A re-issue keeps its warning: the prefill note is added to it, never put in its place.
+    var prefillBookingId = document.getElementById('qm-id').value;
+    var prefillBooking = allBookings.find(function(item){ return item.id === prefillBookingId; });
+    var reissue = Number(prefillBooking && prefillBooking.quote_amount_cents || 0) > 0;
+    document.getElementById('qm-note').textContent = (reissue ? QUOTE_REISSUE_NOTE + ' ' : '') + 'Filled in from the agent\'s draft at today\'s price. Check the date and time, then send.';
     updateQuoteBreakdown();
   }
   window.applyAgentQuotePrefill = applyAgentQuotePrefill;
@@ -4942,7 +4947,7 @@ window.intelQuick = intelQuick;
     document.getElementById('qm-error').style.display = 'none';
     document.getElementById('qm-title').textContent = reissuing ? 'Reprice & Resend Quote' : 'Set & Send Quote';
     document.getElementById('qm-note').textContent = reissuing
-      ? 'Sending replaces the quote the customer already has, at a new amount, with a fresh approval link and expiry. The previous link stops working.'
+      ? QUOTE_REISSUE_NOTE
       : 'Enter the total quote, including tax. The customer must review the itemized amount, accept the cancellation terms, and authorize their card before the booking is confirmed.';
     document.getElementById('qm-submit').textContent = reissuing ? 'Resend for Customer Approval' : 'Send for Customer Approval';
     if (prefill) applyAgentQuotePrefill(prefill);

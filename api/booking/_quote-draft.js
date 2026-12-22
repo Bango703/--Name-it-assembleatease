@@ -22,7 +22,7 @@
 // No rate, fee percent or tax rate is written here.
 
 import { createHash } from 'crypto';
-import { calculateBookingPricing, getBookingCatalog } from '../_pricing.js';
+import { calculateBookingPricing, catalogKey, getBookingCatalog } from '../_pricing.js';
 import { applyPromotionToPricing } from '../_promotions.js';
 import { customerQuoteForEarnings, quoteMinContributionCents } from './_quote-offers.js';
 import { SALES_TAX_RATE, computeBookingSplit, estimateStripeFeeCents, getPlatformFeePct, isTexasZip } from '../_source-of-truth.js';
@@ -75,42 +75,90 @@ function normalizeLines(lines) {
 }
 
 /**
+ * Errors come in two forms: what the model reads in a tool result (how to fix
+ * its call) and what the owner reads on the card (what is wrong, plainly).
+ * The two lists are kept in step: errors[i] and ownerErrors[i] are one error.
+ */
+function errorList() {
+  const model = [];
+  const owner = [];
+  return {
+    model,
+    owner,
+    add(modelText, ownerText = modelText) {
+      if (model.includes(modelText)) return;
+      model.push(modelText);
+      owner.push(ownerText);
+    },
+  };
+}
+
+/**
  * The checkout engine's pricing of the catalog part alone, for one ZIP.
- * Returns { pricing, lines, errors }. Every name must be a catalog item of that
- * service, exactly as the catalog writes it (a hyphen for an en dash aside); an
- * unknown name, a custom-quote item or a bad quantity is an error, never
- * dropped. Exported so the caller resolves the promo against these numbers.
+ * Returns { pricing, lines, errors, ownerErrors }. Every name must be a
+ * catalog item of that service, exactly as the catalog writes it (compared
+ * with the checkout engine's own key: a hyphen for an en dash, or a doubled
+ * space, aside); an unknown name, a custom-quote item or a bad quantity is an
+ * error, never dropped. The same item on two lines is one line with the
+ * quantities added, as /book merges it, and at most 99 in all. Exported so
+ * the caller resolves the promo against these numbers.
  */
 export function quoteCatalogPricing({ zip, catalogLines = [] } = {}) {
-  const errors = [];
+  const errors = errorList();
   const lines = normalizeLines(catalogLines);
-  if (lines.length > QUOTE_DRAFT_LIMITS.maxLines) errors.push(`At most ${QUOTE_DRAFT_LIMITS.maxLines} catalog lines.`);
-  const services = [];
-  const itemsByService = {};
+  if (lines.length > QUOTE_DRAFT_LIMITS.maxLines) errors.add(`At most ${QUOTE_DRAFT_LIMITS.maxLines} catalog lines.`, `It has more than ${QUOTE_DRAFT_LIMITS.maxLines} catalog lines.`);
+  // The catalog's own service names, by the key calculateBookingPricing reads
+  // them with: a line is priced under the catalog's spelling, never dropped
+  // because its spelling differs in spaces or dashes.
+  const serviceByKey = new Map(Object.keys(getBookingCatalog().subcategories || {}).map((name) => [catalogKey(name), name]));
+  const groups = new Map();
   for (const line of lines) {
-    if (!line.service || !line.item) { errors.push('A catalog line needs a service and an item name.'); continue; }
+    if (!line.service || !line.item) { errors.add('A catalog line needs a service and an item name.', 'A catalog line has no service or item.'); continue; }
     if (!Number.isInteger(line.qty) || line.qty < 1 || line.qty > QUOTE_DRAFT_LIMITS.maxQty) {
-      errors.push(`${line.item}: the quantity must be a whole number from 1 to ${QUOTE_DRAFT_LIMITS.maxQty}.`);
+      errors.add(`${line.item}: the quantity must be a whole number from 1 to ${QUOTE_DRAFT_LIMITS.maxQty}.`, `${line.item}: the quantity is not a whole number from 1 to ${QUOTE_DRAFT_LIMITS.maxQty}.`);
       continue;
     }
-    if (!itemsByService[line.service]) { itemsByService[line.service] = []; services.push(line.service); }
-    itemsByService[line.service].push({ name: line.item, qty: line.qty });
+    const service = serviceByKey.get(catalogKey(line.service));
+    if (!service) {
+      errors.add(`Not in the catalog: the service "${line.service}". Use the exact name match_catalog returns.`, `"${line.service}" is not a service in the catalog.`);
+      continue;
+    }
+    const key = `${service}\u0000${catalogKey(line.item)}`;
+    const group = groups.get(key);
+    if (group) group.qty += line.qty;
+    else groups.set(key, { service, item: line.item, qty: line.qty });
   }
-  if (!services.length) return { pricing: null, lines: [], errors };
-  const pricing = calculateBookingPricing({ services, itemsByService, zip });
-  for (const invalid of pricing.invalidItems || []) errors.push(`Not in the catalog: ${invalid}. Use the exact name match_catalog returns.`);
+  const itemsByService = {};
+  for (const group of groups.values()) {
+    if (group.qty > QUOTE_DRAFT_LIMITS.maxQty) {
+      errors.add(`${group.item}: at most ${QUOTE_DRAFT_LIMITS.maxQty} in all. Put each item on one line.`, `${group.item}: more than ${QUOTE_DRAFT_LIMITS.maxQty} in all.`);
+      continue;
+    }
+    (itemsByService[group.service] ||= []).push({ name: group.item, qty: group.qty });
+  }
+  const priceable = Object.values(itemsByService).reduce((n, list) => n + list.length, 0);
+  if (!priceable) return { pricing: null, lines: [], errors: errors.model, ownerErrors: errors.owner };
+  const pricing = calculateBookingPricing({ services: Object.keys(itemsByService), itemsByService, zip });
+  for (const invalid of pricing.invalidItems || []) {
+    errors.add(`Not in the catalog: ${invalid}. Use the exact name match_catalog returns.`, `${invalid} is not in the catalog.`);
+  }
   const priced = [];
-  for (const service of services) {
+  let returned = (pricing.invalidItems || []).length;
+  for (const service of Object.keys(itemsByService)) {
     for (const item of pricing.normalizedItems?.[service] || []) {
+      returned += 1;
       if (item.customQuote) {
-        errors.push(`${item.name} has no fixed price. Price it as labor instead.`);
+        errors.add(`${item.name} has no fixed price. Price it as labor instead.`, `${item.name} has no fixed price in the catalog.`);
         continue;
       }
       priced.push({ service, item: item.name, qty: item.qty, unitPriceCents: item.unitPriceCents, lineTotalCents: item.lineTotal, addOn: item.addon === true });
     }
   }
-  if (!errors.length && pricing.isAddonOnly) errors.push('Add-on items are booked with a main item. Add the main item.');
-  return { pricing, lines: priced, errors };
+  // Every line sent to the engine comes back priced or refused; one that did
+  // neither would be a line silently missing from the price.
+  if (returned !== priceable) errors.add('A catalog line could not be priced. Check every service and item name.', 'A catalog line could not be priced.');
+  if (!errors.model.length && pricing.isAddonOnly) errors.add('Add-on items are booked with a main item. Add the main item.', 'It has only add-on items, which are booked with a main item.');
+  return { pricing, lines: priced, errors: errors.model, ownerErrors: errors.owner };
 }
 
 /**
@@ -146,7 +194,9 @@ export function quotePricingZip(zip) {
 }
 
 /**
- * Price one draft. Never throws for bad input: returns { ok: false, errors }.
+ * Price one draft. Never throws for bad input: returns
+ * { ok: false, errors, ownerErrors } (errors for the model, ownerErrors for
+ * the owner's card, one for one).
  *
  *   zip                the service ZIP; without a Texas ZIP the statewide
  *                      sample ZIP prices it and zipAssumed is true (the fee is
@@ -154,8 +204,10 @@ export function quotePricingZip(zip) {
  *   catalogLines       [{ service, item, qty }], exact catalog names;
  *   labor              { hours, crew } or null: hours each person works on
  *                      site (0.5-24 in half hours), crew 1-4;
- *   crewSize           people on site (1-4), for the crew floor;
+ *   crewSize           people on site (1-4), for the crew floor; never fewer
+ *                      than the labor crew (the labor pays that many people);
  *   onsiteMinutesHigh  the high end of the time on site, for the crew floor;
+ *                      never shorter than the labor hours;
  *   promo              resolveBookingPromotion's result for the catalog part,
  *                      or null; applied to the catalog part only;
  *   marketAnchors      verified comparable prices [{ lowCents, highCents }].
@@ -171,23 +223,23 @@ export function priceQuoteDraft({
   env = process.env,
   now = Date.now(),
 } = {}) {
-  const errors = [];
+  const errors = errorList();
   const { zipText, zipAssumed, pricingZip } = quotePricingZip(zip);
 
   const catalog = quoteCatalogPricing({ zip: pricingZip, catalogLines });
-  errors.push(...catalog.errors);
+  catalog.errors.forEach((text, i) => errors.add(text, catalog.ownerErrors[i]));
 
   let laborPart = null;
   if (labor && (labor.hours != null || labor.crew != null)) {
     const hours = Number(labor.hours);
     const crew = Number(labor.crew);
     if (!isHalfStep(hours) || hours < QUOTE_DRAFT_LIMITS.minHours || hours > QUOTE_DRAFT_LIMITS.maxHours) {
-      errors.push(`Labor hours must be ${QUOTE_DRAFT_LIMITS.minHours} to ${QUOTE_DRAFT_LIMITS.maxHours} in half hours.`);
+      errors.add(`Labor hours must be ${QUOTE_DRAFT_LIMITS.minHours} to ${QUOTE_DRAFT_LIMITS.maxHours} in half hours.`, `The labor hours are not ${QUOTE_DRAFT_LIMITS.minHours} to ${QUOTE_DRAFT_LIMITS.maxHours} in half hours.`);
     }
     if (!Number.isInteger(crew) || crew < QUOTE_DRAFT_LIMITS.minCrew || crew > QUOTE_DRAFT_LIMITS.maxCrew) {
-      errors.push(`Labor crew must be ${QUOTE_DRAFT_LIMITS.minCrew} to ${QUOTE_DRAFT_LIMITS.maxCrew} people.`);
+      errors.add(`Labor crew must be ${QUOTE_DRAFT_LIMITS.minCrew} to ${QUOTE_DRAFT_LIMITS.maxCrew} people.`, `The labor crew is not ${QUOTE_DRAFT_LIMITS.minCrew} to ${QUOTE_DRAFT_LIMITS.maxCrew} people.`);
     }
-    if (!errors.length) {
+    if (!errors.model.length) {
       const rateCents = laborRateCents(env);
       const earningsCents = Math.round(hours * crew * rateCents);
       const quote = customerQuoteForEarnings(earningsCents, { feePct: getPlatformFeePct(false), env });
@@ -196,19 +248,23 @@ export function priceQuoteDraft({
   }
 
   const hasCatalog = catalog.lines.length > 0;
-  if (!hasCatalog && !laborPart && !errors.length) errors.push('Nothing to price: add a catalog line or labor.');
+  if (!hasCatalog && !laborPart && !errors.model.length) errors.add('Nothing to price: add a catalog line or labor.', 'It has no catalog item and no labor.');
 
-  const crew = crewSize == null ? (laborPart?.crew ?? null) : Number(crewSize);
-  if (crew != null && (!Number.isInteger(crew) || crew < QUOTE_DRAFT_LIMITS.minCrew || crew > QUOTE_DRAFT_LIMITS.maxCrew)) {
-    errors.push(`People on site must be ${QUOTE_DRAFT_LIMITS.minCrew} to ${QUOTE_DRAFT_LIMITS.maxCrew}.`);
+  const statedCrew = crewSize == null ? null : Number(crewSize);
+  if (statedCrew != null && (!Number.isInteger(statedCrew) || statedCrew < QUOTE_DRAFT_LIMITS.minCrew || statedCrew > QUOTE_DRAFT_LIMITS.maxCrew)) {
+    errors.add(`People on site must be ${QUOTE_DRAFT_LIMITS.minCrew} to ${QUOTE_DRAFT_LIMITS.maxCrew}.`, `The people on site are not ${QUOTE_DRAFT_LIMITS.minCrew} to ${QUOTE_DRAFT_LIMITS.maxCrew}.`);
   }
-  const highMinutes = onsiteMinutesHigh == null
-    ? (laborPart ? Math.round(laborPart.hours * 60) : null)
-    : Number(onsiteMinutesHigh);
-  if (highMinutes != null && (!Number.isInteger(highMinutes) || highMinutes <= 0 || highMinutes > QUOTE_DRAFT_LIMITS.maxOnsiteMinutes)) {
-    errors.push('The time on site must be a whole number of minutes, at most 24 hours.');
+  const statedMinutes = onsiteMinutesHigh == null ? null : Number(onsiteMinutesHigh);
+  if (statedMinutes != null && (!Number.isInteger(statedMinutes) || statedMinutes <= 0 || statedMinutes > QUOTE_DRAFT_LIMITS.maxOnsiteMinutes)) {
+    errors.add('The time on site must be a whole number of minutes, at most 24 hours.', 'The time on site is not a whole number of minutes up to 24 hours.');
   }
-  if (errors.length) return { ok: false, errors: [...new Set(errors)] };
+  if (errors.model.length) return { ok: false, errors: errors.model, ownerErrors: errors.owner };
+  // The crew floor is checked against the larger of what the model said and
+  // what the labor pays for: labor for two people is two people on site, and
+  // labor hours are time on site, whatever crew_size or the time range say.
+  const crew = statedCrew == null && !laborPart ? null : Math.max(statedCrew || 0, laborPart?.crew || 0);
+  const laborMinutes = laborPart ? Math.round(laborPart.hours * 60) : null;
+  const highMinutes = statedMinutes == null && laborMinutes == null ? null : Math.max(statedMinutes || 0, laborMinutes || 0);
 
   // Catalog part: the checkout engine, then the promo exactly as checkout applies it.
   let catalogPart = null;
@@ -235,8 +291,8 @@ export function priceQuoteDraft({
   // rate on the whole subtotal, rounded once (as checkout rounds once).
   const taxCents = !laborPart && catalogPart ? catalogPart.taxCents : Math.round(subtotalCents * SALES_TAX_RATE);
   const totalCents = subtotalCents + taxCents;
-  if (totalCents < QUOTE_DRAFT_LIMITS.minTotalCents) return { ok: false, errors: ['The total is under $1.00.'] };
-  if (totalCents > QUOTE_DRAFT_LIMITS.maxTotalCents) return { ok: false, errors: ['The total is over the $25,000 limit for one quote.'] };
+  if (totalCents < QUOTE_DRAFT_LIMITS.minTotalCents) return { ok: false, errors: ['The total is under $1.00.'], ownerErrors: ['The total is under $1.00.'] };
+  if (totalCents > QUOTE_DRAFT_LIMITS.maxTotalCents) return { ok: false, errors: ['The total is over the $25,000 limit for one quote.'], ownerErrors: ['The total is over the $25,000 limit for one quote.'] };
 
   const split = computeBookingSplit(totalCents, false, { taxCents });
   const estCardFeeCents = estimateStripeFeeCents(totalCents);

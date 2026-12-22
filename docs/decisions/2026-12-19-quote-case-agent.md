@@ -607,7 +607,7 @@ These are added to `api/_ai-agent.js`. They also fix the latent bug for case-clo
 ### Errors, retries and timeouts (Article 13)
 - **Error codes:** reuse the `aiServiceError` codes, plus `AI_REFUSED`, `AI_NO_DECISION`, `AI_BUDGET`, `AI_TIMEOUT` and `AI_PRIVACY`.
 - **Retries:** after 10 min, 30 min, then 2 h; at most 3 attempts. After that the card says "The agent could not prepare this; price it yourself". The alarm ladder runs regardless.
-- **Timeouts:** 150 s per request; 240 s per run (cron `maxDuration` 300).
+- **Timeouts:** 150 s per request; 240 s per run (cron `maxDuration` 300). *As built (PR 2 review, 2026-12-22):* every request is sized to the time left before 265 s (`SWEEP_REQUEST_END_MS`, `requestOptionsFor`), at most 150 s for research and 60 s for triage, with no SDK retries (a timed-out request is `AI_TIMEOUT`, retried by the sweep's own ladder); a draft or a triage starts only with 150 s left; 30 s stays for saving, closing the run and `cron_log`. Research requests also send top-level automatic caching (`cache_control: { type: 'ephemeral' }`) beside the system breakpoint, so each turn re-reads the history from the cache; a draft that reaches its per-run cap is final (`AI_BUDGET`), since the same research would cost the same again.
 - **Claims:** a run that dies leaves a pending proposal row, which is retried after 10 min (the existing claim pattern).
 
 ### Cost

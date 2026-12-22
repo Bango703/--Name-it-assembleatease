@@ -259,9 +259,9 @@
     var busy = m.busy;
     var out = [];
     if (isOpen) out.push(useButton(p, m, busy));
-    out.push(busy === 'rerun'
-      ? '<button type="button" class="btn c-sm" disabled aria-busy="true">Re-running...</button>'
-      : '<button type="button" class="btn c-sm" data-qa-rerun' + (busy ? ' disabled' : '') + '>Re-run</button>');
+    // The server says when a re-run would race a run already working on it.
+    if (busy === 'rerun') out.push('<button type="button" class="btn c-sm" disabled aria-busy="true">Re-running...</button>');
+    else if (!p.rerun || p.rerun.ok !== false) out.push('<button type="button" class="btn c-sm" data-qa-rerun' + (busy ? ' disabled' : '') + '>Re-run</button>');
     if (isOpen && ['drafted', 'failed', 'pending'].indexOf(p.status) !== -1 && !m.dismissOpen) {
       out.push('<button type="button" class="btn c-sm" data-qa-dismiss-open="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>Dismiss</button>');
     }
@@ -478,6 +478,7 @@
       total: now.total,
       lines: now.lines || [],
       labor: now.labor,
+      crewSize: now.crewSize == null ? null : now.crewSize,
       serviceCallFeeCents: now.serviceCallFeeCents,
       multiServiceDiscountCents: now.multiServiceDiscountCents,
       promoCode: now.promoCode,
@@ -694,8 +695,8 @@
         + section('Last run', d.lastRun ? '<p class="qa-text" data-qa-last-run>' + esc(d.lastRun.atLabel + '. ' + d.lastRun.summary) + '</p>' : '<p class="qa-muted">The agent has not run yet.</p>')
         + section('Open drafts', draftGroups(d.drafts))
         + section('Limits', list([
-          'Each run spends at most ' + (d.caps && d.caps.runCap) + '.',
-          'Each day spends at most ' + (d.caps && d.caps.dailyCap) + ' (Central time).',
+          'Each draft stops once it has spent about ' + (d.caps && d.caps.runCap) + '.',
+          'Drafting stops for the day once about ' + (d.caps && d.caps.dailyCap) + ' is spent (Central time).',
           'At most ' + (d.caps && d.caps.searchesPerLead) + ' web searches per request.',
           'Automatic sending is off. Every draft waits for you.',
         ]))
@@ -781,6 +782,7 @@
       return '<div class="qa-pf-row"><span>' + esc(l.qty) + ' &times; ' + esc(l.item) + '</span><span>' + money(l.lineTotalCents) + '</span></div>';
     });
     if (prefill.labor) rows.push('<div class="qa-pf-row"><span>Labor: ' + esc(prefill.labor.hours) + ' h, crew of ' + esc(prefill.labor.crew) + '</span><span>' + money(prefill.labor.subtotalCents) + '</span></div>');
+    if (Number(prefill.crewSize) > 1) rows.push('<div class="qa-pf-row" data-qa-prefill-crew><span>The job needs ' + esc(prefill.crewSize) + ' people on site. Staff the crew in Easer Assignment after the customer approves.</span><span></span></div>');
     if (prefill.serviceCallFeeCents) rows.push('<div class="qa-pf-row"><span>Service-call fee</span><span>' + money(prefill.serviceCallFeeCents) + '</span></div>');
     if (prefill.multiServiceDiscountCents) rows.push('<div class="qa-pf-row"><span>Multi-service discount</span><span>-' + money(prefill.multiServiceDiscountCents) + '</span></div>');
     if (prefill.promoDiscountCents) rows.push('<div class="qa-pf-row"><span>First-booking discount' + (prefill.promoCode ? ' (' + esc(prefill.promoCode) + ')' : '') + '</span><span>-' + money(prefill.promoDiscountCents) + '</span></div>');
