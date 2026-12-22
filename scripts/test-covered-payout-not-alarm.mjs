@@ -29,6 +29,14 @@
 //      wait whose mark was not written log partial
 //   C7 Try again now on a covered payout is an answer (200, success)
 //   C8 the wiring: Live Ops ships the list apart, the page counts only alerts
+//   C9 money on its way that is late (48 hours past Stripe's date, or 10 days
+//      after an undated top-up was made) covers nothing: the alert is back,
+//      says it is late, and escalates by age (review 2026-12-22)
+//   C10 our own pull the bank failed stays in Needs you now with the bank's
+//      reason, even while other money on its way covers the payout
+//   C11 a covered alert still names what happened and how much
+//   C12 a capped floor lists nothing as covered (the excess can go to the bank)
+//   C13 Allow bank pulls never counts a covered payout as a transfer created
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createFakeSupabase, financialLockRpc } from './lib/fake-supabase.mjs';
@@ -258,7 +266,7 @@ await rule('C5', 'covered never escalates with age; uncovered still turns critic
   const mod = read('api/_easer-pay-in-stripe.js');
   const body = mod.slice(mod.indexOf('export function buildEaserPayLiveOps('), mod.indexOf('export function buildEaserPayAlerts('));
   assert.ok(body.length > 1000, 'the builder was found');
-  assert.match(body, /waitingOnBankNeed\(coverage, b, evidence\.get\(b\.id\)\)/);
+  assert.match(body, /waitingOnBankNeed\(coverage, b, evidence\.get\(b\.id\), \{ now: nowMs \}\)/);
   assert.doesNotMatch(body, /needCents === 0/, 'no second copy of the covered rule in the builder');
 });
 
@@ -341,6 +349,130 @@ await rule('C8', 'the wiring: Live Ops ships the list apart and the page counts 
   assert.doesNotMatch(block, /\.filter\(/, 'the browser never filters the server\'s list');
   assert.doesNotMatch(block, /cPill\('bad'|cPill\('warn'|btn-teal/, 'never red, never a call to act');
   assert.match(page, /<div id="ops-waiting-bank" style="display:none"><\/div>/);
+});
+
+// ── C9 ──────────────────────────────────────────────────────────────────────
+await rule('C9', 'money on its way that is late covers nothing: the alert is back, names it late, and escalates', async () => {
+  const LATE_AT = NOW - 10 * 24 * H;
+  const lateDay = ownerDay(LATE_AT);
+  const LATE = new RegExp(`\\$332\\.37 from your bank was expected ${lateDay} and has not reached Stripe\\. Check the top-up in your Stripe Dashboard\\.`);
+  // No bank transfer of its own, waiting 400 hours: critical again.
+  const stuck = waiting({ ref: 'AAE-STUCK', connect_transfer_waiting_since: iso(NOW - 400 * H) });
+  const out = await live(setup({ bookings: [stuck], bank: ALLOWED, topups: [addFunds({ expected_availability_date: sec(LATE_AT) })] }));
+  assert.deepEqual(out.waitingOnBank, [], 'late money is not an expected wait');
+  const mine = naming(out.alerts, 'AAE-STUCK');
+  assert.deepEqual(mine.map(a => [a.type, a.severity]), [['easer_payout_waiting_funds', 'critical']]);
+  assert.match(mine[0].message, LATE);
+  assert.doesNotMatch(mine[0].message, /covers|paid when the money on its way arrives/, 'never promised as covering');
+  // The production case: the refused row stays in Needs you now, with the money late.
+  for (const bank of [NO_OK, ALLOWED]) {
+    const b = luis();
+    const t = setup({ bookings: [b], funding: [refusedRow(b)], bank, topups: [addFunds({ expected_availability_date: sec(LATE_AT) })] });
+    const v = await live(t);
+    assert.deepEqual(v.waitingOnBank, [], `bank ${bank[0].status}`);
+    const a = naming(v.alerts, b.ref);
+    assert.equal(a.length, 1, `bank ${bank[0].status}`);
+    assert.equal(a[0].severity, 'critical');
+    assert.match(a[0].message, LATE);
+    assert.doesNotMatch(a[0].message, /Nothing else is asked/);
+    const line = await pay.loadBookingFundingLine(t.sb, t.stripe, b.id);
+    assert.match(line.line, LATE, 'the booking line says it is late too');
+  }
+  // Waiting for the owner's OK: no longer low.
+  const ok = waiting({ ref: 'AAE-OKLATE' });
+  const okRow = refusedRow(ok, { status: 'needs_owner_ok', failure_code: null, failure_message: null, resolved_at: null });
+  const okOut = await live(setup({ bookings: [ok], funding: [okRow], bank: ALLOWED, topups: [addFunds({ expected_availability_date: sec(LATE_AT) })] }));
+  assert.deepEqual(okOut.waitingOnBank, []);
+  assert.deepEqual(naming(okOut.alerts, 'AAE-OKLATE').map(a => [a.type, a.severity]), [['easer_pay_topup_needs_ok', 'high']]);
+  assert.match(naming(okOut.alerts, 'AAE-OKLATE')[0].message, LATE);
+  // Within 48 hours of Stripe's date: still an expected wait.
+  const recent = await live(setup({ bookings: [waiting({ ref: 'AAE-RECENT' })], bank: ALLOWED, topups: [addFunds({ expected_availability_date: sec(NOW - 24 * H) })] }));
+  assert.deepEqual([recent.alerts, recent.waitingOnBank.map(w => w.ref)], [[], ['AAE-RECENT']]);
+  // A top-up Stripe gave no date for: due 10 days after it was made.
+  const undatedOld = await live(setup({ bookings: [waiting({ ref: 'AAE-UNDATED' })], bank: ALLOWED, topups: [addFunds({ expected_availability_date: null, created: sec(NOW - 13 * 24 * H) })] }));
+  assert.deepEqual(undatedOld.waitingOnBank, []);
+  assert.match(naming(undatedOld.alerts, 'AAE-UNDATED')[0].message, /\$332\.37 on its way from your bank has no date from Stripe and has not reached Stripe after 10 days\./);
+  const undatedNew = await live(setup({ bookings: [waiting({ ref: 'AAE-UNDATEDNEW' })], bank: ALLOWED, topups: [addFunds({ expected_availability_date: null })] }));
+  assert.deepEqual([undatedNew.alerts, undatedNew.waitingOnBank.map(w => w.ref)], [[], ['AAE-UNDATEDNEW']]);
+  // The pure rule and builder: 47 hours past Stripe's date is covered, 49 is not.
+  const need = { dueCents: 35237, needCents: 0, fromAvailableCents: 2000, fromOnItsWayCents: 33237 };
+  const b = waiting({ ref: 'AAE-EDGE', connect_transfer_waiting_since: iso(NOW - 400 * H) });
+  const coverage = { ok: true, failed: null, tagged: new Map(), onItsWay: new Map([['tu_addfunds', iso(EXPECTED_AT)]]), needs: new Map([[b.id, need]]) };
+  const at = hours => pay.buildEaserPayLiveOps({ now: EXPECTED_AT + hours * H, bookings: [b], availableCents: 2000, topupEnabled: true, floorActive: true, coverage });
+  assert.deepEqual([at(47).alerts.length, at(47).waitingOnBank.length], [0, 1]);
+  assert.deepEqual([at(49).waitingOnBank.length, at(49).alerts.map(a => a.severity)], [0, ['critical']]);
+  assert.equal(pay.waitingOnBankNeed(coverage, b, undefined, { now: EXPECTED_AT + 49 * H }), null);
+  assert.deepEqual(pay.lateOnItsWay(coverage, { now: EXPECTED_AT + 49 * H }), { at: iso(EXPECTED_AT), dated: true });
+  assert.equal(pay.lateOnItsWay(coverage, { now: EXPECTED_AT + 47 * H }), null);
+  assert.equal(pay.ON_ITS_WAY_LATE_HOURS, 48);
+});
+
+// ── C10 ─────────────────────────────────────────────────────────────────────
+await rule('C10', 'our own pull the bank failed stays in Needs you now with the bank\'s reason, even while other money covers the payout', async () => {
+  const b = luis();
+  const failedRow = refusedRow(b, { status: 'failed', stripe_topup_id: 'tu_fail', failure_code: 'insufficient_funds', failure_message: 'Insufficient funds in bank' });
+  const tuFail = { id: 'tu_fail', object: 'topup', status: 'failed', amount: 33237, currency: 'usd', metadata: { bookingId: b.id, seq: '1' }, created: sec(NOW - 30 * H), expected_availability_date: sec(NOW + 24 * H), failure_code: 'insufficient_funds' };
+  const t = setup({ bookings: [b], funding: [failedRow], bank: ALLOWED, topups: [addFunds(), tuFail] });
+  const out = await live(t);
+  assert.deepEqual(out.waitingOnBank, [], 'a bank failure is not listed as a quiet wait');
+  const mine = naming(out.alerts, b.ref);
+  assert.deepEqual(mine.map(a => a.type), ['easer_pay_topup_failed']);
+  assert.match(mine[0].message, /^Stripe did not move \$332\.37 from your bank for AAE-JMVJPSQXFJ: /);
+  assert.match(mine[0].message, /insufficient funds/i, 'the bank\'s reason is named');
+  const line = await pay.loadBookingFundingLine(t.sb, t.stripe, b.id);
+  assert.match(line.line, /Stripe did not move \$332\.37 from your bank: .*insufficient funds/i, 'the booking line keeps it too');
+  // A refusal (no money ever asked of the bank) covered the same way stays a quiet wait.
+  const refused = await live(setup({ bookings: [b], funding: [refusedRow(b)], bank: ALLOWED }));
+  assert.deepEqual([refused.alerts, refused.waitingOnBank.map(w => w.ref)], [[], [b.ref]]);
+});
+
+// ── C11 ─────────────────────────────────────────────────────────────────────
+await rule('C11', 'a covered alert still names what happened and how much', async () => {
+  const b = luis();
+  const cases = [
+    ['failed', { failure_code: 'insufficient_funds', failure_message: 'Insufficient funds in bank' }, /^Stripe did not move \$332\.37 from your bank for AAE-JMVJPSQXFJ: .*\. Stripe already has enough to pay this\. Nothing else is asked\. Luis Munoz is paid at the start of the next hour\.$/],
+    ['canceled', { failure_code: null, failure_message: null }, /^The \$332\.37 transfer from your bank for AAE-JMVJPSQXFJ was canceled\. Stripe already has enough to pay this\. Nothing else is asked\. Luis Munoz is paid at the start of the next hour\.$/],
+  ];
+  for (const [status, over, want] of cases) {
+    const row = refusedRow(b, { status, stripe_topup_id: `tu_${status}`, ...over });
+    const out = await live(setup({ bookings: [b], funding: [row], topups: [], available: 40000, bank: ALLOWED }));
+    assert.deepEqual(out.waitingOnBank, [], status);
+    const mine = naming(out.alerts, b.ref);
+    assert.deepEqual(mine.map(a => [a.type, a.severity]), [[`easer_pay_topup_${status}`, 'low']], status);
+    assert.match(mine[0].message, want, status);
+  }
+});
+
+// ── C12 ─────────────────────────────────────────────────────────────────────
+await rule('C12', 'a capped floor lists nothing as covered: the payout keeps its alert', async () => {
+  const b = waiting({ ref: 'AAE-CAP', connect_transfer_waiting_since: iso(NOW - 400 * H) });
+  const need = { dueCents: 35237, needCents: 0, fromAvailableCents: 2000, fromOnItsWayCents: 33237 };
+  const coverage = { ok: true, failed: null, tagged: new Map(), onItsWay: new Map([['tu_addfunds', iso(EXPECTED_AT)]]), needs: new Map([[b.id, need]]) };
+  const view = status => pay.buildEaserPayLiveOps({
+    now: NOW, bookings: [b], availableCents: 2000, topupEnabled: true, floorActive: true, floorEnabled: true, floorMaxCents: 30000,
+    floorDecision: { id: 'fl', status, floor_cents: 30000, owed_cents: 35237, owed_booking_ids: [b.id] }, coverage,
+  });
+  const capped = view('capped');
+  assert.deepEqual(capped.waitingOnBank, [], 'money arriving above the cap can go to the bank');
+  assert.deepEqual(naming(capped.alerts, 'AAE-CAP').map(a => a.type).sort(), ['easer_payout_waiting_funds', 'held_pay_floor_capped']);
+  assert.equal(capped.alerts.find(a => a.type === 'easer_payout_waiting_funds').severity, 'critical');
+  for (const status of ['applied', 'unchanged']) assert.deepEqual(view(status).waitingOnBank.map(w => w.ref), ['AAE-CAP'], status);
+  // Loaded: the latest floor decision is read the same way.
+  const t = setup({ bookings: [b], bank: ALLOWED, tables: { platform_held_pay_floor: [{ ...floorOn()[0], status: 'capped', owed_booking_ids: [b.id] }] } });
+  const loaded = await live(t);
+  assert.deepEqual(loaded.waitingOnBank, []);
+  assert.ok(naming(loaded.alerts, 'AAE-CAP').some(a => a.type === 'easer_payout_waiting_funds'));
+});
+
+// ── C13 ─────────────────────────────────────────────────────────────────────
+await rule('C13', 'Allow bank pulls never counts a covered payout as a bank transfer created', async () => {
+  const mod = read('api/_easer-pay-in-stripe.js');
+  const fn = mod.slice(mod.indexOf('async function fundAfterBankPulls('), mod.indexOf('export async function allowBankPulls('));
+  assert.ok(fn.length > 500, 'fundAfterBankPulls was found');
+  assert.match(fn, /covered: 0 \};/, 'a covered count of its own');
+  const coveredAt = fn.indexOf("else if (tried.status === 'covered' || tried.status === 'not_needed') out.covered += 1;");
+  const createdAt = fn.indexOf('else if (tried.ok) out.created += 1;');
+  assert.ok(coveredAt > 0 && createdAt > coveredAt, 'covered is counted before an ok answer can count as created');
 });
 
 const failed = results.filter(r => !r.ok).map(r => r.id);

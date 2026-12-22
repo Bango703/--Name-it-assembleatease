@@ -753,7 +753,7 @@ const LUIS = {
   assert.equal(fundingStatusForOwner(di, okRow, { ...ctx, coverage: covers }), `${head} Moving $1500.00 from your bank to pay Di is not needed now. ${COVERS}`);
   // A top-up Stripe made for this booking that no row holds.
   const tagged = { ...covers, tagged: new Map([['w5', { id: 'tu_t', amount: 33237 }]]) };
-  assert.match(buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: { ...tagged, needs: new Map() } })[0].message, /^Stripe already has a \$332\.37 bank transfer for this booking\. It is recorded before anything new is asked\./);
+  assert.match(buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: { ...tagged, needs: new Map() } })[0].message, /^Stripe did not move \$332\.37 from your bank for AAE-W5: Top-ups are not enabled for this account\. Stripe already has a \$332\.37 bank transfer for this booking\. It is recorded before anything new is asked\./);
   // Stripe's list could not be read: no time is promised.
   const unread = { ok: false, failed: 'stripe', error: 'connection reset' };
   const uncheckedAlert = buildEaserPayAlerts({ now: AFTER, bookings: [ed], funding: [refusedEd], ...LIVE, coverage: unread })[0];

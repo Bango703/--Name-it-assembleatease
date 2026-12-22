@@ -458,7 +458,8 @@ await rule('H8', 'the owner is told which money covers a payout, and only an est
   // alert (2026-12-21); every other state: the booking's own alert.
   const view = (need) => pay.buildEaserPayLiveOps({ ...LIVE, coverage: { ok: true, failed: null, tagged: new Map(), needs: new Map([[ed.id, need]]) } });
   const said = (need) => { const v = view(need); return (v.alerts[0] || v.waitingOnBank[0]).message; };
-  assert.match(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 35237, fromOnItsWayCents: 0 }), /^Stripe already has enough to pay this\. Nothing else is asked\. Ed is paid at the start of the next hour\.$/);
+  // An alert names what happened, then the money that pays it (2026-12-22).
+  assert.match(said({ dueCents: 35237, needCents: 0, fromAvailableCents: 35237, fromOnItsWayCents: 0 }), /^Stripe did not move \$332\.37 from your bank for AAE-ED: Top-ups are not enabled for this account\. Stripe already has enough to pay this\. Nothing else is asked\. Ed is paid at the start of the next hour\.$/);
   for (const onItsWay of [{ dueCents: 35237, needCents: 0, fromAvailableCents: 0, fromOnItsWayCents: 35237 }, { dueCents: 35237, needCents: 0, fromAvailableCents: 2000, fromOnItsWayCents: 33237 }]) {
     assert.deepEqual([view(onItsWay).alerts.length, view(onItsWay).waitingOnBank.length], [0, 1], 'money on its way: listed, not an alert');
   }
