@@ -8749,10 +8749,10 @@ window.intelQuick = intelQuick;
   }
   window.loadSiteChatInbox = loadSiteChatInbox;
 
-  function toast(msg, type) {
+  function toast(msg, type, ms) {
     $toast.textContent = msg;
     $toast.className = 'toast ' + (type || 'success') + ' show';
-    setTimeout(function() { $toast.classList.remove('show'); }, 3500);
+    setTimeout(function() { $toast.classList.remove('show'); }, ms || 3500);
   }
 
   // ─── Assembler assignment ───
@@ -13905,7 +13905,7 @@ window.intelQuick = intelQuick;
   };
 
   window.resendEaserOnboarding = async function(assemblerId, button) {
-    if (!confirm('Send a new secure onboarding link to this pending Easer? The previous link will stop working.')) return;
+    if (!confirm('Email the onboarding link to this applicant?')) return;
     var originalText = button ? button.textContent : 'Resend Secure Onboarding Link';
     if (button) { button.disabled = true; button.textContent = 'Sending...'; }
     try {
@@ -13914,11 +13914,13 @@ window.intelQuick = intelQuick;
         headers: headers(),
         body: JSON.stringify({ assemblerId: assemblerId }),
       });
-      var data = await response.json();
+      // A body that is not JSON (a gateway page) is never shown as a parser error.
+      var data = await response.json().catch(function() { return {}; });
       if (!response.ok || data.error) throw new Error(data.error || 'The onboarding link could not be sent.');
-      toast(data.message || 'Secure onboarding link sent', 'success');
+      // The server's sentence: what was sent, from when their emails have the same link, and until when it works.
+      toast(data.message || 'The onboarding link was emailed.', 'success', 9000);
     } catch (error) {
-      toast(error.message || 'The onboarding link could not be sent', 'error');
+      toast(error.message || 'The onboarding link could not be sent.', 'error', 9000);
     } finally {
       if (button && document.body.contains(button)) { button.disabled = false; button.textContent = originalText; }
     }

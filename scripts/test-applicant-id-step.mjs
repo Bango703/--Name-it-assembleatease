@@ -19,14 +19,21 @@
 //      reminder history is read by person, a few at a time; two presses at once
 //      share one Stripe session; a held ID is worded by why it is held; every
 //      Stripe failure code has words, and one a retry cannot change is final.
+//   7. The owner's resend keeps the link (owner, 2026-12-22: "when i resend
+//      onboarding link. its always expired"): every email sent since the link
+//      was made works again, links last 7 days, the owner is told from when and
+//      until when (never "every earlier email"), a failed email says why and
+//      keeps the moved expiry, and only a first link or an expired link the
+//      applicant opened may ever replace one.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import {
   IDENTITY_BUTTON_LABEL,
   IDENTITY_NOT_ASKED_CODES,
   IDENTITY_RETRY_FALLBACK,
   IDENTITY_WORDED_CODES,
   identityHoldOwnerWords,
+  identityLinkExpiry,
   identityLinkExpiryLine,
   identityNeedsLine,
   identityRetryReason,
@@ -34,8 +41,12 @@ import {
 import {
   buildIdentityResumeUrl,
   createIdentityVerificationSession,
+  ensureIdentityResumeToken,
   IDENTITY_FINAL_CODE,
   IDENTITY_IN_REVIEW_CODE,
+  IDENTITY_RESUME_TOKEN_DEFAULT_TTL_HOURS,
+  IDENTITY_RESUME_TOKEN_TTL_MS,
+  issueIdentityResumeToken,
   refreshIdentityResumeToken,
 } from '../api/_assembler-onboarding.js';
 import {
@@ -50,7 +61,13 @@ import {
 import { sendIdentityReminder } from '../api/cron/identity-followup.js';
 import { buildApplicantEmail, buildOwnerEmail } from '../api/assembler/apply.js';
 import { buildApplicantVerifiedEmail, buildAssemblerFailEmail, buildAssemblerFinalEmail, identityHoldPageCopy } from '../api/_identity-outcome.js';
-import { buildEmail as buildResendEmail } from '../api/owner/resend-easer-onboarding.js';
+import {
+  buildEmail as buildResendEmail,
+  createResendHandler,
+  deliveryFailureWords,
+  resendFailureMessage,
+  resendSuccessMessage,
+} from '../api/owner/resend-easer-onboarding.js';
 import { buildNewLinkEmail, createVerificationLinkHandler, VERIFICATION_LINK_MESSAGES as M } from '../api/assembler/verification-link.js';
 import { CONTRACTOR_AGREEMENT_VERSION } from '../api/_agreement-standing.js';
 
@@ -99,6 +116,20 @@ function fakeSupabase(tables = {}) {
       in(col, vals) { state.filters.push({ desc: `${col} in`, test: row => vals.includes(row[col]) }); return builder; },
       is(col, val) { state.filters.push({ desc: `${col} is ${val}`, test: row => (row[col] ?? null) === val }); return builder; },
       not(col, op, val) { state.filters.push({ desc: `${col} not ${op} ${val}`, test: row => (row[col] ?? null) !== val }); return builder; },
+      // PostgREST's or=(col.op.value,...): the forms this code uses.
+      or(expr) {
+        const tests = String(expr).split(',').map((part) => {
+          const [col, op, ...rest] = part.split('.');
+          const val = rest.join('.');
+          if (op === 'is' && val === 'null') return row => (row[col] ?? null) === null;
+          if (op === 'lte') return row => row[col] != null && cmp(row[col], val) <= 0;
+          if (op === 'lt') return row => row[col] != null && cmp(row[col], val) < 0;
+          if (op === 'gt') return row => row[col] != null && cmp(row[col], val) > 0;
+          throw new Error(`fakeSupabase.or: ${part}`);
+        });
+        state.filters.push({ desc: `or(${expr})`, test: row => tests.some(test => test(row)) });
+        return builder;
+      },
       order() { return builder; },
       limit(n) { state.limit = n; return builder; },
       maybeSingle() { const result = run(); const rows = [].concat(result.data || []); return Promise.resolve({ data: rows[0] || null, error: null }); },
@@ -789,6 +820,430 @@ await check('iPhone app: the two refusals reach Spanish users in Spanish, and th
   }
   assert.ok(views.includes(`String(localized: "${identityNeedsLine()}")`), 'the ID step says the same needs line as the emails');
   assert.doesNotMatch(store + views, /verify your identity with Stripe|selfie check with Stripe/);
+});
+
+// ── 7. The owner's resend keeps the link (owner, 2026-12-22) ───────────────
+// Production: the resend replaced the link, so the application email, every
+// reminder and every earlier resend died, and an applicant who missed one
+// email and opened another days later found it expired (72-hour links).
+const DAY = 24 * HOUR;
+const RESEND_ID = 'c0ffee00-0000-4000-8000-000000000001';
+const resendApplicant = (over = {}) => applicant({ id: RESEND_ID, application_fee_paid: true, ...over });
+
+function resendHarness({ profiles = [resendApplicant()], delivery = { ok: true, logged: true }, owner = true, limited = false } = {}) {
+  const sb = fakeSupabase({ profiles, operational_events: [] });
+  const emails = [];
+  const activity = [];
+  const handler = createResendHandler({
+    getSupabase: () => sb,
+    verifyOwner: () => owner,
+    rateLimitKey: async () => !limited,
+    logActivity: async (_sb, entry) => { activity.push(entry); return { ok: true }; },
+    sendEmail: async (message) => {
+      emails.push(message);
+      if (delivery instanceof Error) throw delivery;
+      return typeof delivery === 'function' ? delivery(message, sb) : delivery;
+    },
+  });
+  const resend = async (body = { assemblerId: RESEND_ID }) => { const res = fakeRes(); await handler({ method: 'POST', headers: {}, query: {}, body }, res); return res; };
+  // The ID page on the same database: what an earlier email's button opens.
+  const page = createVerificationLinkHandler({
+    getSupabase: () => sb,
+    getUser: async () => ({ data: { user: null }, error: new Error('no session') }),
+    sendEmail: async (message) => { emails.push(message); return { ok: true }; },
+    checkLimit: async () => ({ ok: true }),
+    limitOrRespond: async () => true,
+    createIdentityVerificationSession: async () => ({ verificationUrl: 'https://verify.example.test/start' }),
+    stripe: () => null,
+  });
+  const open = async (token) => { const res = fakeRes(); await page({ method: 'GET', headers: {}, query: { token } }, res); return res; };
+  return { sb, emails, activity, resend, open, row: () => sb.db.profiles[0] };
+}
+
+function assertNear(iso, expectedMs, label) {
+  assert.ok(Math.abs(Date.parse(iso) - expectedMs) < 60_000, `${label}: ${iso}`);
+}
+
+await check('link lifetime: 7 days by default; the setting can only shorten it, held between 1 hour and 7 days', async () => {
+  assert.equal(IDENTITY_RESUME_TOKEN_DEFAULT_TTL_HOURS, 168);
+  const ttlWith = async (value) => {
+    const saved = process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS;
+    if (value === undefined) delete process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS; else process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS = value;
+    try {
+      // A fresh copy of the module, read with this setting.
+      return (await import(`../api/_assembler-onboarding.js?ttl=${encodeURIComponent(String(value))}`)).IDENTITY_RESUME_TOKEN_TTL_MS;
+    } finally {
+      if (saved === undefined) delete process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS; else process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS = saved;
+    }
+  };
+  assert.equal(await ttlWith(undefined), 7 * DAY, 'no setting: 7 days');
+  assert.equal(await ttlWith('24'), DAY, 'the setting can shorten it');
+  assert.equal(await ttlWith('1000'), 7 * DAY, 'never past 7 days');
+  assert.equal(await ttlWith('0'), HOUR, 'never under an hour');
+  assert.equal(await ttlWith('not a number'), 7 * DAY, 'an unreadable setting is the default');
+  if (!process.env.IDENTITY_RESUME_TOKEN_TTL_HOURS) assert.equal(IDENTITY_RESUME_TOKEN_TTL_MS, 7 * DAY);
+});
+
+/** "Emails sent to this applicant since <created_at in Central> have the same link." */
+const sinceLine = (createdAt) => {
+  const since = identityLinkExpiry(createdAt);
+  return `Emails sent to this applicant since ${since.day} at ${since.time} Central have the same link.`;
+};
+const untilLine = (expiresAt) => identityLinkExpiryLine(expiresAt, { subject: 'The link' });
+
+await check('owner resend: the link the applicant already has is emailed, works 7 days, and an email sent since it was made still opens', async () => {
+  const h = resendHarness();
+  const res = await h.resend();
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(h.row().identity_resume_token, TOKEN_A, 'the link value is kept');
+  assert.equal(h.row().identity_resume_token_created_at, '2026-12-01T12:00:00Z', 'nothing new was issued');
+  assertNear(h.row().identity_resume_token_expires_at, Date.now() + 7 * DAY, 'the expiry is 7 days from now');
+  assert.equal(h.emails.length, 1);
+  assert.equal(h.emails[0].to, 'pat@example.test');
+  assert.equal(h.emails[0].subject, 'Your link to verify your ID');
+  assert.ok(h.emails[0].html.includes(URL_A), 'the same link as the application email and every reminder');
+  assert.ok(visibleText(h.emails[0].html).includes(identityLinkExpiryLine(h.row().identity_resume_token_expires_at)), 'the email states the new expiry');
+  assert.equal(res.body.sameLink, true);
+  assert.equal(res.body.linkExpiresAt, h.row().identity_resume_token_expires_at);
+  assert.equal(res.body.message, `The onboarding link was emailed. ${sinceLine('2026-12-01T12:00:00Z')} ${untilLine(h.row().identity_resume_token_expires_at)}`);
+  assert.match(res.body.message, /since Tuesday, Dec 1 at 6:00 AM Central have the same link\./, 'from when, read from the link, in Central time');
+  assert.match(res.body.message, /The link works until \w+day, \w{3} \d{1,2} at \d{1,2}:\d{2} [AP]M Central\.$/, 'the owner is told until when, in Central time');
+  const opened = await h.open(TOKEN_A);
+  assert.equal(opened.statusCode, 200, "the application email's button still opens the ID page");
+  assert.equal(h.activity.at(-1).eventType, 'easer_onboarding_link_reissued');
+  assert.ok(h.activity.at(-1).description.endsWith(res.body.message), 'the activity log says what the owner was told');
+});
+
+await check('owner resend: a link replaced after the application (Brian F., Dec 22) is never called "every earlier email"', async () => {
+  // The pre-#568 reminder replaced each waiting applicant's link at 15:17 UTC
+  // on Dec 22 and sent nothing; the application email and earlier resends
+  // carry values that no longer open. The answer names only what is true.
+  const replacedAt = '2026-12-22T15:17:00Z';
+  const h = resendHarness({ profiles: [resendApplicant({ identity_resume_token_created_at: replacedAt })] });
+  const res = await h.resend();
+  assert.equal(res.statusCode, 200);
+  assert.equal(h.row().identity_resume_token, TOKEN_A);
+  assert.equal(res.body.message, `The onboarding link was emailed. Emails sent to this applicant since Tuesday, Dec 22 at 9:17 AM Central have the same link. ${untilLine(h.row().identity_resume_token_expires_at)}`);
+  assert.doesNotMatch(res.body.message, /earlier emails|keep working|work again|again/i, 'no claim the server did not read');
+});
+
+await check('owner resend: an expired link comes back with the same value and a fresh 7-day expiry', async () => {
+  const h = resendHarness({ profiles: [resendApplicant({ identity_resume_token_expires_at: new Date(Date.now() - 30 * HOUR).toISOString() })] });
+  const res = await h.resend();
+  assert.equal(res.statusCode, 200);
+  assert.equal(h.row().identity_resume_token, TOKEN_A);
+  assertNear(h.row().identity_resume_token_expires_at, Date.now() + 7 * DAY, 'revived for 7 days');
+  assert.equal(res.body.message, `The onboarding link was emailed. ${sinceLine('2026-12-01T12:00:00Z')} ${untilLine(h.row().identity_resume_token_expires_at)}`);
+  const opened = await h.open(TOKEN_A);
+  assert.equal(opened.statusCode, 200, 'an email sent since the link was made opens the ID page, not "expired"');
+  assert.equal(h.emails.length, 1, 'no "your link expired" email follows');
+});
+
+await check('owner resend: an applicant with no link gets a first one, and nothing is said about earlier emails', async () => {
+  const h = resendHarness({ profiles: [resendApplicant({ identity_resume_token: null, identity_resume_token_created_at: null, identity_resume_token_expires_at: null })] });
+  const res = await h.resend();
+  assert.equal(res.statusCode, 200);
+  const token = h.row().identity_resume_token;
+  assert.match(token, /^[0-9a-f]{96}$/);
+  assertNear(h.row().identity_resume_token_expires_at, Date.now() + 7 * DAY, 'a first link works 7 days');
+  assert.ok(h.emails[0].html.includes(buildIdentityResumeUrl(token)));
+  assert.equal(res.body.sameLink, false);
+  assert.equal(res.body.message, `The onboarding link was emailed. ${untilLine(h.row().identity_resume_token_expires_at)}`);
+  assert.doesNotMatch(res.body.message, /Emails sent|earlier/i, 'no claim about emails that had no working link');
+  // A legacy link with no recorded start: kept, and no "since" is invented.
+  const legacy = resendHarness({ profiles: [resendApplicant({ identity_resume_token_created_at: null })] });
+  const legacyRes = await legacy.resend();
+  assert.equal(legacy.row().identity_resume_token, TOKEN_A);
+  assert.equal(legacyRes.body.message, `The onboarding link was emailed. ${untilLine(legacy.row().identity_resume_token_expires_at)}`);
+});
+
+await check('owner resend: a failed email is a 502 that says why; the link value never changes and the moved expiry stays', async () => {
+  for (const [label, delivery, words, retry] of [
+    ['provider refused', { ok: false, error: 'Email provider rejected the send (HTTP 422).', retryScheduled: false }, 'The email service refused it.', false],
+    ['retry scheduled', { ok: false, error: 'Email provider rejected the send (HTTP 503).', retryScheduled: true }, 'The email service did not confirm it. It will be tried again automatically in a few minutes.', true],
+    ['timed out', { ok: false, error: 'The operation was aborted due to timeout', retryScheduled: true }, 'The email service did not confirm it. It will be tried again automatically in a few minutes.', true],
+    ['blocked', { ok: true, suppressed: true, reason: 'blocked' }, 'This address is on your block list.', false],
+    ['not set up', { ok: false, error: 'Email provider is not configured.' }, 'Email sending is not set up.', false],
+    ['threw', new Error('network'), 'The reason is unknown.', false],
+  ]) {
+    const h = resendHarness({ delivery });
+    const res = await h.resend();
+    assert.equal(res.statusCode, 502, label);
+    const expires = h.row().identity_resume_token_expires_at;
+    assert.equal(res.body.error, `The onboarding email was not delivered. ${words} ${sinceLine('2026-12-01T12:00:00Z')} ${untilLine(expires)}`, label);
+    assert.equal(res.body.retryScheduled, retry, `${label}: the owner is told whether it will be tried again`);
+    assert.equal(h.row().identity_resume_token, TOKEN_A, `${label}: the link value is unchanged`);
+    assertNear(expires, Date.now() + 7 * DAY, `${label}: the moved expiry stays, so a retry the email service scheduled still matches`);
+    assert.equal(h.sb.calls.filter(c => c.table === 'profiles' && c.op === 'update').length, 1, `${label}: one write, the refresh; nothing is put back`);
+    assert.doesNotMatch(res.body.error, /HTTP|provider|aborted|network/i, `${label}: no raw service text reaches the owner`);
+    assert.equal(h.activity.at(-1).eventType, 'easer_onboarding_link_delivery_failed', `${label}: the failure is in the owner's activity`);
+    assert.ok(h.activity.at(-1).description.endsWith(res.body.error), `${label}: the activity says what the owner was told`);
+  }
+  // An expired link the owner tried to revive stays revived: the reminder
+  // already in that inbox opens instead of starting the expired-link path.
+  const expired = resendHarness({ profiles: [resendApplicant({ identity_resume_token_expires_at: new Date(Date.now() - 30 * HOUR).toISOString() })], delivery: { ok: false, error: 'Email provider rejected the send (HTTP 500).', retryScheduled: true } });
+  assert.equal((await expired.resend()).statusCode, 502);
+  assert.equal((await expired.open(TOKEN_A)).statusCode, 200, 'an email already in the inbox opens');
+  assert.equal(expired.emails.length, 1, 'and no "expired" email follows');
+
+  const none = resendHarness({ profiles: [resendApplicant({ identity_resume_token: null, identity_resume_token_created_at: null, identity_resume_token_expires_at: null })], delivery: { ok: false, error: 'Email provider rejected the send (HTTP 422).' } });
+  const noneRes = await none.resend();
+  assert.equal(noneRes.statusCode, 502);
+  assert.equal(noneRes.body.error, 'The onboarding email was not delivered. The email service refused it.', 'nothing is claimed about a link nobody has');
+
+  assert.equal(deliveryFailureWords({ ok: true, suppressed: true, reason: 'already_sent' }), 'The same email was already sent.');
+  assert.equal(deliveryFailureWords({ ok: false, skipped: 'recipient_changed', error: 'Easer status changed; stale notification cancelled.' }), "The applicant's account changed while it was sending. Press Resend again.");
+  assert.equal(deliveryFailureWords(undefined), 'The reason is unknown.');
+  assert.equal(resendFailureMessage({ delivery: { reason: 'blocked', ok: true, suppressed: true }, sameLink: false, createdAt: null, expiresAt: EXPIRES }), 'The onboarding email was not delivered. This address is on your block list.');
+});
+
+await check('owner resend: every refusal is unchanged, and none touches the link or sends anything', async () => {
+  for (const [label, over, code, words] of [
+    ['approved', { status: 'active', application_status: 'approved' }, 409, /^This application is already approved\. Onboarding links go only to open applications\.$/],
+    ['rejected', { status: 'rejected', application_status: 'rejected' }, 409, /^This application was rejected\. Onboarding links go only to open applications\.$/],
+    ['closure', { account_closure_status: 'requested' }, 409, /^This Easer has an account-closure request\. Resolve it before onboarding\.$/],
+    ['fee', { application_fee_paid: false }, 409, /^Application fee truth requires owner reconciliation before onboarding can continue\.$/],
+    ['complete', { identity_verified: true, id_verification_status: 'verified' }, 409, /^Identity and the current agreement are already complete\./],
+    ['no email', { email: '' }, 409, /^The pending Easer has no valid delivery email\.$/],
+    ['not an Easer', { role: 'customer' }, 404, /^Easer not found\.$/],
+  ]) {
+    const prior = resendApplicant(over);
+    const h = resendHarness({ profiles: [prior] });
+    const res = await h.resend();
+    assert.equal(res.statusCode, code, label);
+    assert.match(res.body.error, words, label);
+    assert.equal(h.emails.length, 0, `${label}: nothing sent`);
+    assert.deepEqual(h.row(), prior, `${label}: the profile is untouched`);
+  }
+  assert.equal((await resendHarness({ owner: false }).resend()).statusCode, 401);
+  assert.equal((await resendHarness().resend({ assemblerId: 'p1' })).statusCode, 400);
+  assert.equal((await resendHarness({ limited: true }).resend()).statusCode, 429);
+});
+
+await check('owner resend: an applicant who must sign the updated agreement gets the same link in the agreement\'s words', async () => {
+  const h = resendHarness({ profiles: [resendApplicant({ identity_verified: true, id_verification_status: 'verified', contractor_agreement_version: '2026-01-01' })] });
+  const res = await h.resend();
+  assert.equal(res.statusCode, 200);
+  assert.equal(h.row().identity_resume_token, TOKEN_A);
+  assert.equal(h.emails[0].subject, 'Sign the updated contractor agreement');
+  assert.match(visibleText(h.emails[0].html), /here is your link to sign the updated contractor agreement\./);
+});
+
+await check('owner resend: the email, the owner\'s confirm and the toast state only what the server read', () => {
+  for (const html of [buildResendEmail({ firstName: 'Pat', onboardingUrl: URL_A, expiresAt: EXPIRES }), buildResendEmail({ firstName: 'Pat', onboardingUrl: URL_A, expiresAt: EXPIRES, agreementOnly: true })]) {
+    assert.doesNotMatch(visibleText(html), /new link|no longer work|earlier email|stop working/i);
+  }
+  assert.equal(resendSuccessMessage({ sameLink: true, createdAt: '2026-12-22T15:17:00Z', expiresAt: EXPIRES }), 'The onboarding link was emailed. Emails sent to this applicant since Tuesday, Dec 22 at 9:17 AM Central have the same link. The link works until Thursday, Dec 24 at 5:17 AM Central.');
+  assert.equal(resendSuccessMessage({ sameLink: false, createdAt: '2026-12-22T15:17:00Z', expiresAt: EXPIRES }), 'The onboarding link was emailed. The link works until Thursday, Dec 24 at 5:17 AM Central.');
+  const owner = read('owner/index.html');
+  const fn = owner.slice(owner.indexOf('window.resendEaserOnboarding = async function'), owner.indexOf('window.asmAction = async function'));
+  const confirmText = (fn.match(/confirm\('([^']*)'\)/) || [])[1];
+  assert.equal(confirmText, 'Email the onboarding link to this applicant?', 'the confirm asks; the facts come from the server after the send');
+  assert.doesNotMatch(confirmText, /\d|day|hour|earlier|keep working|stop working|previous link/i, 'no lifetime or claim the browser cannot know');
+  assert.match(fn, /toast\(data\.message \|\| /, "the toast is the server's sentence");
+  assert.match(fn, /response\.json\(\)\.catch\(/, 'a body that is not JSON is never shown as a parser error');
+  // One name for one link across email and app (seat 15): the notice names neither "setup" nor "verification".
+  assert.match(read('api/assembler/notifications.js'), /easer_onboarding_link_reissued: notice\('Link emailed', 'Your link to finish your application was emailed to you\.'/);
+});
+
+await check('ensure: a link is kept or made first, never replaced, whatever object it is handed', async () => {
+  const past = new Date(Date.now() - 30 * HOUR).toISOString();
+  // An expired link handed in comes back with the same value.
+  const expired = fakeSupabase({ profiles: [applicant({ identity_resume_token_expires_at: past })] });
+  assert.equal(await ensureIdentityResumeToken(expired, expired.db.profiles[0]), TOKEN_A);
+  assert.equal(expired.db.profiles[0].identity_resume_token, TOKEN_A);
+  assertNear(expired.db.profiles[0].identity_resume_token_expires_at, Date.now() + 7 * DAY, 'its expiry moved');
+  // A stale object with no token (add-easer's { id } shape) never overwrites a stored link.
+  const stored = fakeSupabase({ profiles: [applicant()] });
+  assert.equal(await ensureIdentityResumeToken(stored, { id: 'p1' }), TOKEN_A, 'the stored working link is used');
+  assert.equal(stored.db.profiles[0].identity_resume_token, TOKEN_A);
+  const storedExpired = fakeSupabase({ profiles: [applicant({ identity_resume_token_expires_at: past })] });
+  await assert.rejects(ensureIdentityResumeToken(storedExpired, { id: 'p1' }), /already used or expired/);
+  assert.equal(storedExpired.db.profiles[0].identity_resume_token, TOKEN_A, 'an expired stored link is not replaced either');
+  // No link at all: a first one.
+  const fresh = fakeSupabase({ profiles: [applicant({ identity_resume_token: null, identity_resume_token_created_at: null, identity_resume_token_expires_at: null })] });
+  const first = await ensureIdentityResumeToken(fresh, { id: 'p1' });
+  assert.match(first, /^[0-9a-f]{96}$/);
+  assert.equal(fresh.db.profiles[0].identity_resume_token, first);
+});
+
+await check('expired-link reissue: a link made to work again between the read and the write is never replaced', async () => {
+  const past = new Date(Date.now() - HOUR).toISOString();
+  const revived = fakeSupabase({ profiles: [applicant()] });
+  await assert.rejects(issueIdentityResumeToken(revived, 'p1', { expectedToken: TOKEN_A, allowExpiredExpected: true }), /already used or expired/);
+  assert.equal(revived.db.profiles[0].identity_resume_token, TOKEN_A, 'a working link is not replaced');
+  const still = fakeSupabase({ profiles: [applicant({ identity_resume_token_expires_at: past })] });
+  assert.notEqual((await issueIdentityResumeToken(still, 'p1', { expectedToken: TOKEN_A, allowExpiredExpected: true })).token, TOKEN_A, 'a still-expired link is replaced');
+  const legacy = fakeSupabase({ profiles: [applicant({ identity_resume_token_expires_at: null })] });
+  assert.notEqual((await issueIdentityResumeToken(legacy, 'p1', { expectedToken: TOKEN_A, allowExpiredExpected: true })).token, TOKEN_A, 'a link with no expiry is replaced');
+
+  // The page read the link expired; the owner's Resend moved its expiry before
+  // the page's write. The page opens on the same link and emails nothing.
+  const h = harness({ profiles: [applicant()] });
+  const realFrom = h.sb.from;
+  let stale = true;
+  h.sb.from = (table) => {
+    const builder = realFrom(table);
+    if (table !== 'profiles') return builder;
+    const single = builder.maybeSingle;
+    builder.maybeSingle = async () => {
+      const result = await single();
+      if (!stale || !result.data) return result;
+      stale = false;
+      return { data: { ...result.data, identity_resume_token_expires_at: past }, error: null };
+    };
+    return builder;
+  };
+  const res = await h.call({ method: 'GET', query: { token: TOKEN_A } });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(h.sb.db.profiles[0].identity_resume_token, TOKEN_A, "the link the owner just emailed still works");
+  assert.equal(h.emails.length, 0, 'no "your link expired" email');
+});
+
+// The api/ tree with comments removed, so a mention in a comment is not a call.
+function apiSources() {
+  return readdirSync(new URL('../api/', import.meta.url), { recursive: true })
+    .map(rel => String(rel).replace(/\\/g, '/'))
+    .filter(rel => rel.endsWith('.js'))
+    .map(rel => ({ rel: `api/${rel}`, src: read(`api/${rel}`).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '') }));
+}
+
+/** Quoted strings emptied, so a column named in a select or a filter is not a write. */
+const codeOnly = (src) => src.replace(/'(?:[^'\\\n]|\\.)*'/g, "''").replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+
+/** The text between a call's parentheses. */
+function callArgs(src, index) {
+  const open = src.indexOf('(', index);
+  let depth = 0;
+  for (let i = open; i < src.length; i += 1) {
+    if (src[i] === '(') depth += 1;
+    else if (src[i] === ')' && --depth === 0) return src.slice(open + 1, i);
+  }
+  return src.slice(open + 1);
+}
+
+/** An object pattern being destructured (`const { a, b } = row`): a read, not a write. */
+function isDestructuring(code, index) {
+  let depth = 0;
+  for (let i = index + 1; i < code.length; i += 1) {
+    if (code[i] === '{') depth += 1;
+    else if (code[i] === '}') {
+      if (depth === 0) return /^\s*=(?![=>])/.test(code.slice(i + 1, i + 8));
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/** The body of a top-level function. */
+function functionBody(src, name) {
+  const start = src.search(new RegExp(`(?:export )?(?:async )?function ${name}\\(`));
+  const end = src.indexOf('\n}\n', start);
+  assert.ok(start >= 0 && end > start, `${name} is where it was`);
+  return { start, end, text: src.slice(start, end) };
+}
+
+/** verification-link.js: the block that replaces an expired link the applicant opened, by email (in the source or its codeOnly form). */
+function expiredLinkBlock(src) {
+  const resolve = src.indexOf('async function resolveAssemblerProfile(');
+  const start = src.indexOf('if (!isIdentityResumeTokenValid(profile)) {', resolve);
+  const tail = src.slice(start).search(/return \{ profile, authMode: '(?:token)?', resumeToken \};\n\}/);
+  const end = tail < 0 ? -1 : start + tail;
+  assert.ok(resolve > 0 && start > resolve && end > start, 'verification-link.js: the expired-link block is where it was');
+  return { start, end, text: src.slice(start, end) };
+}
+
+await check('guard: only a first link and an expired link the applicant opened may replace an applicant\'s link', () => {
+  const sources = apiSources();
+  assert.ok(sources.length > 50 && sources.some(s => s.rel === 'api/owner/resend-easer-onboarding.js'), 'read the whole api/ tree');
+  const offenders = [];
+  const CALL = /\b(issueIdentityResumeToken|rotateIdentityResumeToken)\s*\(/g;
+  for (const { rel, src } of sources) {
+    if (rel === 'api/_assembler-onboarding.js') continue;
+    const mentions = [...src.matchAll(/\b(issueIdentityResumeToken|rotateIdentityResumeToken)\b/g)];
+    if (!mentions.length) continue;
+    const calls = [...src.matchAll(CALL)];
+    if (rel === 'api/assembler/apply.js') {
+      // The first link, made when the application is finalized.
+      const body = functionBody(src, 'ensureFinalizationIdentityToken');
+      assert.ok(calls.length > 0, 'apply.js: the first link is made in ensureFinalizationIdentityToken');
+      for (const call of calls) if (call.index < body.start || call.index > body.end) offenders.push(`${rel}: ${call[1]} outside the first link`);
+      continue;
+    }
+    if (rel === 'api/assembler/verification-link.js') {
+      const block = expiredLinkBlock(src);
+      assert.match(block.text, /issueIdentityResumeToken\(sb, profile\.id, \{ expectedToken: resumeToken, allowExpiredExpected: true \}\)/, 'it replaces only the expired link that was opened');
+      assert.match(block.text, /sendNewLinkEmail\(deps, profile, \{ url: buildIdentityResumeUrl\(issued\.token\), expiresAt: issued\.expiresAt, expired: true \}\)/, 'and emails the replacement to the address on file');
+      assert.equal(calls.length, 1, 'verification-link.js: one replacement, for an expired link');
+      for (const call of calls) if (call.index < block.start || call.index > block.end) offenders.push(`${rel}: ${call[1]} outside the expired-link reissue`);
+      continue;
+    }
+    offenders.push(`${rel}: ${[...new Set(mentions.map(m => m[1]))].join(', ')}`);
+  }
+  assert.deepEqual(offenders, [], `these replace an applicant's link: ${offenders.join('; ')}`);
+
+  // Inside the module: issue is called only by rotate (its wrapper) and by
+  // refresh for a first link; ensure only keeps or refreshes, so it can never
+  // replace a link whatever object it is handed; replacing an expired link
+  // requires it to be expired still when written.
+  const onboarding = sources.find(s => s.rel === 'api/_assembler-onboarding.js').src;
+  const rotateBody = functionBody(onboarding, 'rotateIdentityResumeToken');
+  const refreshBody = functionBody(onboarding, 'refreshIdentityResumeToken');
+  for (const call of onboarding.matchAll(CALL)) {
+    if (/function\s+$/.test(onboarding.slice(Math.max(0, call.index - 16), call.index))) continue;
+    const inRotate = call.index > rotateBody.start && call.index < rotateBody.end && call[1] === 'issueIdentityResumeToken';
+    const inRefresh = call.index > refreshBody.start && call.index < refreshBody.end && callArgs(onboarding, call.index) === 'sb, profileId, { expectNoToken: true }';
+    assert.ok(inRotate || inRefresh, `_assembler-onboarding.js: ${call[1]}(${callArgs(onboarding, call.index)})`);
+  }
+  assert.ok(!/rotateIdentityResumeToken\s*\(/.test(onboarding.replace(/function rotateIdentityResumeToken\(/, '')), 'nothing in the module calls rotate');
+  const ensureBody = functionBody(onboarding, 'ensureIdentityResumeToken').text;
+  assert.match(ensureBody, /refreshIdentityResumeToken\(sb, profile\)/);
+  assert.doesNotMatch(ensureBody, /issueIdentityResumeToken|rotateIdentityResumeToken/);
+  assert.match(functionBody(onboarding, 'issueIdentityResumeToken').text, /allowExpiredExpected[\s\S]*identity_resume_token_expires_at\.is\.null,identity_resume_token_expires_at\.lte\./, 'an expired link is replaced only while still expired');
+
+  // No rotate flag anywhere; the agreement's replace option has no caller.
+  for (const { rel, src } of sources) {
+    assert.doesNotMatch(src, /\brotate\s*:\s*true\b/, `${rel}: rotate: true`);
+    for (const call of src.matchAll(/\bensureIdentityResumeToken\s*\(/g)) {
+      assert.doesNotMatch(callArgs(src, call.index), /rotate/, `${rel}: ensureIdentityResumeToken(${callArgs(src, call.index)})`);
+    }
+    if (rel !== 'api/_assembler-onboarding.js') assert.doesNotMatch(src, /\brotateResumeToken\b/, `${rel}: an agreement signature that replaces the link`);
+  }
+
+  // Nothing else writes a link value onto the profile: no object key, no
+  // property assignment, no shorthand, no bracket write (null clears a used link).
+  const WRITE = /(?<![\w.$])identity_resume_token\s*:(?!\s*null\b)|\.identity_resume_token\s*=(?![=>])|[{,]\s*identity_resume_token\s*(?=[,}])/g;
+  const writes = [];
+  for (const { rel, src } of sources) {
+    if (rel === 'api/_assembler-onboarding.js') continue;
+    for (const m of src.matchAll(/\[\s*['"`]identity_resume_token['"`]\s*\]\s*=(?![=>])/g)) writes.push(`${rel}: ${m[0]}`);
+    const code = codeOnly(src);
+    for (const m of code.matchAll(WRITE)) {
+      if (!m[0].startsWith('.') && isDestructuring(code, m.index)) continue;
+      const line = code.slice(code.lastIndexOf('\n', m.index) + 1, code.indexOf('\n', m.index)).trim();
+      if (rel === 'api/assembler/verification-link.js') {
+        const block = expiredLinkBlock(code);
+        // The expired link put back when its replacement email did not go.
+        if (m.index > block.start && m.index < block.end && line === 'identity_resume_token: resumeToken,') continue;
+        // Not a write: the stored link handed to refresh, which keeps it.
+        if (/refreshIdentityResumeToken\(sb, \{ \.\.\.profile, identity_resume_token: resumeToken \}\)/.test(line)) continue;
+      }
+      writes.push(`${rel}: ${line}`);
+    }
+  }
+  assert.deepEqual(writes, [], `these write a link value: ${writes.join('; ')}`);
+  // The widened check itself catches the forms that slipped past the first one.
+  for (const sample of ['updates.identity_resume_token = token;', 'sb.from(x).update({ identity_resume_token })', "row['identity_resume_token'] = t;"]) {
+    const code = codeOnly(sample);
+    const caught = [...code.matchAll(WRITE)].some(m => m[0].startsWith('.') || !isDestructuring(code, m.index)) || /\[\s*['"`]identity_resume_token['"`]\s*\]\s*=(?![=>])/.test(sample);
+    assert.ok(caught, `caught: ${sample}`);
+  }
+  assert.ok(![...codeOnly('const { identity_resume_token, ...safe } = profile;').matchAll(WRITE)].some(m => !isDestructuring(codeOnly('const { identity_resume_token, ...safe } = profile;'), m.index)), 'a destructured read is not a write');
+
+  const resend = sources.find(s => s.rel === 'api/owner/resend-easer-onboarding.js').src;
+  assert.match(resend, /link = await refreshIdentityResumeToken\(sb, profile\);/, "the owner's resend keeps the link");
+  assert.doesNotMatch(resend, /issueIdentityResumeToken|rotateIdentityResumeToken|ensureIdentityResumeToken/);
+  assert.doesNotMatch(resend, /\.update\(/, 'the resend writes nothing itself: no expiry put back after a failed email');
 });
 
 console.log(`applicant ID step: ${passed} checks passed`);
