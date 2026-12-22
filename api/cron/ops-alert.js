@@ -61,7 +61,9 @@ export function classifyOpsIssue(b, { now = Date.now(), todayStr = chicagoTodayI
     if (isQuoteAwaitingPrice(b)) {
       issue = null;
     } else if (!quoteSlotStillOpen(b, new Date(now))) {
-      issue = { sev: 'HIGH', label: `Quote not approved yet and the requested time (${asked}) has passed — resend it with a new date` };
+      // Not open: started, or today and inside the same-day lead time
+      // (api/booking/_booking-slots.js), the words quote-approve.js uses.
+      issue = { sev: 'HIGH', label: `Quote not approved yet and the requested time (${asked}) has passed or is too soon to staff — resend it with a new date` };
     }
   } else if (b.return_visit_required && effectiveDate && effectiveDate <= todayStr) {
     issue = {

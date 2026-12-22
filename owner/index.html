@@ -5015,7 +5015,11 @@ window.intelQuick = intelQuick;
     var timeSelect = document.getElementById('qm-time');
     timeSelect.value = askedTime;
     if (timeSelect.value !== askedTime) timeSelect.selectedIndex = -1;
-    document.getElementById('qm-asked').textContent = 'Customer asked for ' + (quoteBooking && quoteBooking.date ? formatDate(quoteBooking.date) : 'no date') + (askedTime ? ', ' + askedTime : '') + '. Change it if that time has passed or you agreed a new one.';
+    // The send refuses what quoteSlotStillOpen refuses: a window that has
+    // started, or one today inside the same-day lead time (api/booking/_booking-slots.js).
+    var leadMinutes = Math.max(0, Number(((window.AAE_BOOKING_SOURCE || {}).sameDay || {}).minLeadMinutes || 0));
+    var leadWords = leadMinutes % 60 === 0 ? (leadMinutes / 60) + ' hour' + (leadMinutes === 60 ? '' : 's') : leadMinutes + ' minutes';
+    document.getElementById('qm-asked').textContent = 'Customer asked for ' + (quoteBooking && quoteBooking.date ? formatDate(quoteBooking.date) : 'no date') + (askedTime ? ', ' + askedTime : '') + '. Change it if that time has passed, ' + (leadMinutes ? 'starts in less than ' + leadWords + ', ' : '') + 'or you agreed a new one.';
     document.getElementById('qm-error').style.display = 'none';
     document.getElementById('qm-title').textContent = reissuing ? 'Reprice & Resend Quote' : 'Set & Send Quote';
     document.getElementById('qm-note').textContent = reissuing

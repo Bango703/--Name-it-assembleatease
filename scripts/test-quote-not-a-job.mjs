@@ -74,10 +74,14 @@ const quoteSent = { ...tyler, payment_status: 'quote_pending_approval', quote_am
   assert.equal(later.severity, 'HIGH');
   assert.equal(later.stage, 'waiting');
   assert.equal(later.label, 'Quote request waiting for your price — customer asked for 2026-10-28 2:00 PM – 4:00 PM. Reply due by 6:00 PM today');
-  assert.equal(classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T17:00:00Z') }), null,
+  assert.equal(classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T15:30:00Z') }), null,
     'a sent quote whose time is still open is the customer\'s move');
+  // Noon for 2 PM today: inside the same-day lead time, fee or no fee, so the
+  // customer can no longer approve it (api/booking/_booking-slots.js).
+  const tooSoon = classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T17:00:00Z') });
+  assert.match(tooSoon.label, /requested time .* has passed or is too soon to staff — resend it with a new date/);
   const passed = classifyOpsIssue(quoteSent, { now: Date.parse('2026-10-28T19:30:00Z') });
-  assert.match(passed.label, /requested time .* has passed — resend it with a new date/);
+  assert.match(passed.label, /requested time .* has passed or is too soon to staff — resend it with a new date/);
   // Fixed-price bookings keep their alerts, each saying what is actually missing.
   // An unpaid checkout is the customer's move (owner, 2026-12-03: "the system
   // dont even understand that the customer hasnt paid").
@@ -101,14 +105,16 @@ const quoteSent = { ...tyler, payment_status: 'quote_pending_approval', quote_am
 {
   assert.equal(normalizeQuoteSlot('2:00 PM - 4:00 PM'), '2:00 PM – 4:00 PM');
   assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T13:00:00Z')), true, '8 AM: the 2 PM window is 6h away');
-  // The same rule a customer meets booking: the same-day lead time applies only
-  // while same-day service is on.
+  // The same rule a customer meets booking: the same-day lead time applies
+  // whether or not the same-day fee is on (AAE-CVWDAVDADY, 2026-12-22).
   const sameDay = process.env.SAME_DAY_ENABLED;
   delete process.env.SAME_DAY_ENABLED;
-  assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T18:00:00Z')), true, '1 PM: the 2 PM window has not started');
+  assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T15:30:00Z')), true, '10:30 AM: the 2 PM window is 3.5h away');
+  assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T18:00:00Z')), false, '1 PM with the fee off: inside the lead time');
   assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T19:05:00Z')), false, '2:05 PM: the window has started');
   process.env.SAME_DAY_ENABLED = 'true';
-  assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T18:00:00Z')), false, '1 PM with same-day on: inside the lead time');
+  assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T15:30:00Z')), true, '10:30 AM with the fee on: the same answer');
+  assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-28T18:00:00Z')), false, '1 PM with the fee on: inside the lead time');
   if (sameDay === undefined) delete process.env.SAME_DAY_ENABLED; else process.env.SAME_DAY_ENABLED = sameDay;
   assert.equal(quoteSlotStillOpen(quoteSent, new Date('2026-10-29T15:00:00Z')), false, 'the next day it has passed');
   assert.equal(quoteSlotStillOpen({ ...quoteSent, date: '2026-10-31' }, new Date('2026-10-29T15:00:00Z')), true);

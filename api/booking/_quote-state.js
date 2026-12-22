@@ -49,7 +49,8 @@ export function normalizeQuoteSlot(time) {
 /**
  * Can this quote still be approved for its date and time? The same rule a
  * customer meets booking that slot now (api/booking/_booking-slots.js): the
- * window has not started and a same-day window keeps its lead time. A request
+ * window has not started and a window today keeps the same-day lead time, with
+ * the same-day fee on or off. A request
  * for "today 2-4 PM" that is approved tomorrow would otherwise confirm a past
  * appointment and send it straight to Easers.
  */

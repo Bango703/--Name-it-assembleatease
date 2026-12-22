@@ -208,6 +208,9 @@ async function prepareQuote(req, res) {
     nextDate = window.requestedIso;
     nextTime = slot;
   }
+  // Held to the same-day lead time like a booking, even when the owner set the
+  // time: an approved quote goes straight to dispatch. The owner's override for
+  // a time inside it is a booking made in create-booking.
   if (!quoteSlotStillOpen({ date: nextDate, time: nextTime })) {
     return res.status(409).json({
       error: 'The appointment time on this quote has passed or is too soon to staff. Choose a new date and time before sending it.',
@@ -412,7 +415,9 @@ async function renderQuoteApproval(req, res) {
     return res.status(410).send(buildSimplePage('This quote has expired.', 'Contact AssembleAtEase and we will issue a fresh quote for your review.'));
   }
   if (booking.payment_status === 'quote_pending_approval' && !quoteSlotStillOpen(booking)) {
-    return res.status(409).send(buildSimplePage('The time on this quote has passed.', `The appointment you asked for (${esc(formatAppointmentDate(booking.date))}, ${esc(booking.time || '')}) is no longer available. We will send you an updated quote with a new time. Nothing has been booked or held on your card.`));
+    // Not open: the window has started, or it is today and inside the same-day
+    // lead time (api/booking/_booking-slots.js). "Passed" would be untrue for the second.
+    return res.status(409).send(buildSimplePage('The time on this quote is no longer available.', `You asked for ${esc(formatAppointmentDate(booking.date))}, ${esc(booking.time || '')}. We will send you an updated quote with a new time. Nothing has been booked or held on your card.`));
   }
 
   const publishableKey = process.env.STRIPE_PUBLISHABLE_KEY || '';
@@ -463,7 +468,7 @@ async function authorizeCustomerApprovedQuote(req, res) {
   // re-checked: the card hold already went through moments ago.
   if (action === 'authorize' && !booking.stripe_payment_intent_id && !quoteSlotStillOpen(booking)) {
     return res.status(409).json({
-      error: 'The appointment time on this quote has passed. We will send you an updated quote with a new time. Nothing has been held on your card.',
+      error: 'The appointment time on this quote is no longer available. We will send you an updated quote with a new time. Nothing has been held on your card.',
       code: 'QUOTE_DATE_PASSED',
     });
   }

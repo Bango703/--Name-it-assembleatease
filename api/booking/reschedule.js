@@ -8,6 +8,7 @@ import { randomToken, sha256 } from '../_payment-security.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { appointmentTimestampMs, parseIsoCalendarDate } from './_appt-date.js';
+import { meetsSameDayLeadTime, sameDayLeadTimeMessage } from './_booking-slots.js';
 import { BOOKING_WINDOW_DAYS, addIsoDays, bookingWindow, klarnaDateEligible, klarnaWindowLastDate, needsScheduledAuthorization, validateBookingWindowDate } from './_booking-window.js';
 import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from './_payment-method.js';
 import { evaluateAuthorizationWindow, klarnaCaptureDeadlineMs } from './_authorization-window.js';
@@ -301,6 +302,15 @@ export default async function handler(req, res) {
       error: `This booking has already been rescheduled ${MAX_RESCHEDULES} times. Please call (979) 232-5139 for further changes.`,
       code: 'RESCHEDULE_LIMIT_REACHED',
     });
+  }
+  // A customer moving to a window today meets the same lead time as a new
+  // booking (api/booking/_booking-slots.js; AAE-CVWDAVDADY, 2026-12-22), and
+  // track.js sends the page and the app the windows that pass it. Two moves are
+  // exempt on purpose: the owner's (a deliberate time, usually agreed with the
+  // Easer) and accepting the assigned Easer's own proposed time (they chose it
+  // and keep the job). Neither can pick a window that has started.
+  if (!byOwner && !acceptedProposal && !meetsSameDayLeadTime(date, newApptMs, Date.now())) {
+    return res.status(400).json({ error: sameDayLeadTimeMessage(), code: 'SAME_DAY_LEAD_TIME' });
   }
 
   const oldDate = booking.date;

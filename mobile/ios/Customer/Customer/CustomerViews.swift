@@ -921,6 +921,9 @@ struct RescheduleSheet: View {
         return f
     }()
 
+    /// The windows the chosen day offers, from the server (today inside the lead time left out).
+    private var windows: [String] { detail.rescheduleWindows(on: Self.iso.string(from: day)) }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -929,7 +932,10 @@ struct RescheduleSheet: View {
                         .datePickerStyle(.graphical)
                 }
                 Section("Time") {
-                    ForEach(detail.slots, id: \.self) { option in
+                    if windows.isEmpty {
+                        Text("No windows left on this day. Pick another day.").foregroundStyle(.secondary)
+                    }
+                    ForEach(windows, id: \.self) { option in
                         Button {
                             slot = option
                         } label: {
@@ -947,6 +953,9 @@ struct RescheduleSheet: View {
             }
             .navigationTitle("Change the time")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: day) { _, _ in
+                if let chosen = slot, !windows.contains(chosen) { slot = nil }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

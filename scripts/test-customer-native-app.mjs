@@ -135,7 +135,8 @@ const app = Object.values(customer).join('\n');
     const used = new Set([...views.matchAll(new RegExp(`\\b${variable}\\??\\.([a-zA-Z]+)`, 'g'))].map(m => m[1]));
     assert.ok(used.size > 0, `${variable} is read somewhere`);
     for (const member of used) {
-      assert.ok(new RegExp(`(let|var) ${member}\\b`).test(body), `${type} has ${member} (used as ${variable}.${member})`);
+      // A method counts too (detail.rescheduleWindows(on:), 2026-12-22).
+      assert.ok(new RegExp(`(let|var|func) ${member}\\b`).test(body), `${type} has ${member} (used as ${variable}.${member})`);
     }
   }
 }
