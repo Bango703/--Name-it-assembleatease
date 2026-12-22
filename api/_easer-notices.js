@@ -200,7 +200,8 @@ function buildHolidayBody(recipient) {
     greeting(recipient.firstName),
     p(`${f.bankPayouts ? 'We send payouts as usual through the holidays. ' : ''}Banks are closed on ${longDay(HOLIDAY_2026_CLOSURES[0].date)} and ${longDay(HOLIDAY_2026_CLOSURES[1].date)}. Payouts due on those days arrive the following Monday.`),
     scheduleRows(holidayScheduleRows()),
-    f.bankPayouts ? small('Your Payouts page shows the date to expect each payout sent to your bank.', { bottom: 8 }) : '',
+    // No line about a date on the Payouts page: the earnings answer it reads never carries
+    // expected_bank_arrival_at, so "Expect it by" never shows (backlog EASER-ARRIVAL-DATE).
     ...(!offers ? [] : [
       h2('The week after Christmas'),
       p('Furniture and fitness equipment assembly are often in higher demand in the days after Christmas, as gifts and deliveries arrive.'),
