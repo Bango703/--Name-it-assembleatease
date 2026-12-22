@@ -75,6 +75,8 @@ for (const k of ['HELD_PAY_FLOOR_ENABLED', 'EASER_PAY_AUTO_TOPUP_ENABLED', 'EASE
 process.env.EASER_PAY_AUTO_TOPUP_ENABLED = 'true';
 process.env.HELD_PAY_FLOOR_ENABLED = 'true';
 process.env.STRIPE_CONNECT_ENABLED = 'true';
+// The fixtures replay Dec 19 (Luis owed $352.37 with a $20 cushion: $372.37 kept), so pin that cushion.
+process.env.HELD_PAY_FLOOR_BASE_CENTS = '2000';
 // Production always has one of the consent keys (STRIPE_SECRET_KEY at least).
 const CONSENT_SECRET = 'test-consent-secret';
 process.env.LEGAL_CONSENT_HASH_SECRET = CONSENT_SECRET;

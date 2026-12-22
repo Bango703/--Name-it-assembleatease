@@ -88,6 +88,11 @@ export default async function handler(req, res) {
   if (!slot.ok) return res.status(400).json({ error: 'Choose a date and one of the time windows.' });
   if (!validateBookingWindowDate(date).ok) return res.status(400).json({ error: `Choose a date within the next ${BOOKING_WINDOW_DAYS} days.` });
   const startMs = appointmentTimestampMs(date, slot.normalizedTime);
+  // Only "not started" here, not the same-day lead time of a new booking
+  // (api/booking/_booking-slots.js): that lead time is for finding an Easer and
+  // getting there, and the Easer proposing is the one coming at the time they
+  // chose. The customer accepts through reschedule.js, which keeps the
+  // proposal exempt and refuses a window that has started.
   if (startMs == null || startMs <= Date.now()) return res.status(400).json({ error: 'Choose a time that has not passed.' });
   if (date === booking.date && slot.normalizedTime === String(booking.time || '').trim().replace(/\s*[-–—]\s*/g, ' - ')) {
     return res.status(400).json({ error: 'That is the time already booked.' });

@@ -32,6 +32,8 @@ window.AAE_BOOKING_SOURCE = {
   // SAME_DAY_ENABLED value, so the preview can never drift from what the server
   // charges. This hardcoded value is only a SAFE (disabled) fallback until that
   // fetch resolves — there is no longer a second flag to keep in sync by hand.
+  // minLeadMinutes applies to today's windows whether or not the fee is on; the
+  // fallback must equal SAME_DAY_MIN_LEAD_MINUTES (scripts/test-same-day-lead-time.mjs).
   sameDay: {
     enabled: false,
     feeCents: 6900,

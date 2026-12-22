@@ -45,7 +45,7 @@ Keep owed Easer pay inside Stripe instead of switching the platform to manual pa
 | Flag | Default | Meaning |
 |---|---|---|
 | `HELD_PAY_FLOOR_ENABLED` | false | Off: compute and record only (`computed_only`). The one Stripe write while off is restoring a floor this module wrote. |
-| `HELD_PAY_FLOOR_BASE_CENTS` | 2000 | Today's $20 minimum balance. |
+| `HELD_PAY_FLOOR_BASE_CENTS` | 50000 | The cushion Stripe keeps on top of owed Easer pay: $500 (owner, 2026-12-22: "lets up stripe balance to be 500 anything over that gets deposit"; was $20). Filled only by customer payments; a top-up never covers it. |
 | `HELD_PAY_FLOOR_LOOKAHEAD_HOURS` | 26 | Pay settling within this window is counted. |
 | `HELD_PAY_FLOOR_MAX_CENTS` | 500000 | Never written above; `held_pay_floor_capped` alert. |
 | `EASER_PAY_AUTO_TOPUP_ENABLED` | false | Off: no top-up is ever created; Approve bank transfer and Try again now are refused and their buttons are not shown. On: top-ups are made only while the floor is on and its latest decision is `applied`, `unchanged` or `capped` (`heldPayFloorActive`), automatically or on the owner's OK. |
