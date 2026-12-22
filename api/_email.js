@@ -522,6 +522,9 @@ export function htmlToText(html) {
   return String(html || '')
     .replace(/<head[\s\S]*?<\/head>/gi, '')
     .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '')
+    // Outlook-only markup (the VML copy of a button, the ghost table) repeats
+    // what every other client shows; left in, the button label appears twice.
+    .replace(/<!--\[if mso\]>[\s\S]*?<!\[endif\]-->/gi, '')
     // The hidden inbox preview line is not part of the letter; left in, it
     // repeats the first sentence at the top of the text copy.
     .replace(/<div\b[^>]*display:none[^>]*>[\s\S]*?<\/div>/gi, '')
