@@ -745,7 +745,6 @@
         body = '<div style="font-size:0.8rem;color:var(--pro-text);margin-bottom:0.45rem">You’re at the highest tier.</div>'
           + '<div style="font-size:0.75rem;color:var(--pro-muted);line-height:1.6;margin-bottom:0.45rem">'
           + _e(metricText('Rating', t.rating, '')) + ' · '
-          + _e(metricText('Acceptance', t.acceptanceRate, '%')) + ' · '
           + _e(metricText('Completion', t.completionRate, '%')) + '</div>'
           + '<div style="font-size:0.78rem;color:var(--pro-muted);line-height:1.5">Maintain strong performance and reliable service to keep your status.</div>';
       } else {
@@ -757,7 +756,6 @@
           + '<div style="font-size:0.75rem;color:var(--pro-muted);line-height:1.7">'
           + '<div>' + (n.jobsHave >= n.jobsNeed ? '✓' : '•') + ' Jobs: ' + n.jobsHave + ' / ' + n.jobsNeed + '</div>'
           + '<div>' + (n.ratingMet ? '✓' : '•') + ' ' + (n.ratingText ? _e(n.ratingText) : 'Rating: ' + (t.rating == null ? '—' : Number(t.rating).toFixed(1)) + ' / ' + Number(n.ratingNeed).toFixed(1) + ' required') + '</div>'
-          + '<div>' + (n.acceptanceMet ? '✓' : '•') + ' Acceptance: ' + (t.acceptanceRate == null ? '—' : Math.round(Number(t.acceptanceRate)) + '%') + ' / ' + n.acceptanceNeed + '% required</div>'
           + '<div>' + (n.completionMet ? '✓' : '•') + ' Completion: ' + (t.completionRate == null ? 'No scored misses' : Math.round(Number(t.completionRate)) + '%') + ' / ' + n.completionNeed + '% required</div>'
           + '</div>'
           + '<div style="margin-top:0.7rem;font-size:0.72rem;color:var(--pro-muted)">Unlocks: ' + (n.perks || []).map(function(x){ return _e(x); }).join(' · ') + '</div>';

@@ -11,19 +11,21 @@ import { meetsTierRating } from '../_reviews-truth.js';
  * The Easer tier program ("The Pro Path") + reliability floor. Full engine:
  *   1. Reset active_jobs_today (dispatch overload penalty).
  *   2. Recalculate acceptance_rate (30-day accepted / decided, every job offered
- *      to the Easer: dispatch offers and owner assignments alike).
+ *      to the Easer: dispatch offers and owner assignments alike). Stored as
+ *      information only: no tier, dispatch score, alert or Easer email reads it.
  *   3. Count owner-confirmed no-shows → completion_rate (the reliability
  *      metric). The automatic "possible no-show" email never counts.
  *   4. Promote / hold / demote each active Easer against the tier gates, with a
  *      30-day grace window before any demotion, and fire the transition email.
  *   5. Reliability enforcement — owner-in-the-loop: ALERT the owner on repeat
- *      no-shows or a chronic decliner, and COACH the Easer before it costs a
- *      tier. Never silently auto-suspends at launch stage (owner decides).
+ *      confirmed no-shows (accepted jobs). Never silently auto-suspends at
+ *      launch stage (owner decides).
  *
- * Tier gates (ALL must hold; acceptance_rate null = not enough data = fails,
- * completion_rate null = no failures yet = passes):
- *   professional: 10+ jobs · 4.5★ · 80% acceptance · 90% completion · identity
- *   elite:        30+ jobs · 4.8★ · 85% acceptance · 95% completion · identity
+ * Tier gates (ALL must hold; completion_rate null = no failures yet = passes):
+ *   professional: 10+ jobs · 4.5★ · 90% completion · identity
+ *   elite:        30+ jobs · 4.8★ · 95% completion · identity
+ * Declining or not answering an offer never affects a tier (owner, 2026-12-23;
+ * docs/decisions/2026-12-23-decline-neutral-dispatch.md).
  * Promotion jumps up to the deserved tier; demotion steps down ONE tier at a
  * time after the grace window. See business-artifacts/easer-tier-program.md.
  */
@@ -37,31 +39,25 @@ const JOBS_URL = SITE + '/assembler/my-assignments';
 
 function tierIndex(t) { const i = TIER_ORDER.indexOf(t); return i === -1 ? 0 : i; }
 
-// The tier an Easer currently qualifies for. acceptance_rate null (fewer than 3
-// scored offers) fails the reliability bar, so a brand-new Easer stays Starter.
+// The tier an Easer currently qualifies for: completed jobs, rating and
+// completion rate on accepted jobs. Acceptance rate is not a gate (owner,
+// 2026-12-23): declining an offer never costs a tier.
 // The rating bar counts once an Easer has TIER_MIN_REVIEWS counted reviews
 // (meetsTierRating, api/_reviews-truth.js); before that it neither blocks nor
 // earns a tier. Before 2026-12-20 an Easer with no reviews failed 4.5 forever.
 export function deservedTier(p) {
   if (!p.identity_verified) return 'starter';
   const jobs = Number(p.completed_jobs || 0);
-  const acc = p.acceptance_rate == null ? -1 : Number(p.acceptance_rate);
   // Reliability floor — you can't hold the top tier if you strand customers, no
-  // matter your volume. null completion = no accepted-job failures yet = passes
-  // (unlike acceptance, where no data means we can't yet vouch for them).
+  // matter your volume. null completion = no accepted-job failures yet = passes.
   const comp = p.completion_rate == null ? 100 : Number(p.completion_rate);
-  if (jobs >= 30 && meetsTierRating(p, 4.8) && acc >= 85 && comp >= 95) return 'elite';
-  if (jobs >= 10 && meetsTierRating(p, 4.5) && acc >= 80 && comp >= 90) return 'professional';
+  if (jobs >= 30 && meetsTierRating(p, 4.8) && comp >= 95) return 'elite';
+  if (jobs >= 10 && meetsTierRating(p, 4.5) && comp >= 90) return 'professional';
   return 'starter';
 }
 
 // ── Reliability enforcement thresholds (owner-in-the-loop) ────────────────────
 const NO_SHOW_ALERT_AT   = 2;    // repeat confirmed no-shows → alert owner to review
-const ACCEPT_FLOOR       = 50;   // acceptance below this → chronic decliner, alert owner
-const COACH_BAND_LOW     = 50;   // coach the Easer when acceptance is in [50,70)
-const COACH_BAND_HIGH    = 70;
-const OWNER_REALERT_DAYS = 14;   // don't re-nag the owner about the same decliner
-const COACH_COOLDOWN_DAYS = 30;  // don't re-coach the same Easer too often
 
 const TIER_BENEFITS = {
   professional: [
@@ -73,7 +69,7 @@ const TIER_BENEFITS = {
   elite: [
     'Top priority — you see the best jobs first',
     'First dibs on same-day (rush) jobs',
-    'A prominent <strong>Elite Pro ⭐</strong> badge customers can see',
+    'A prominent <strong>Elite Pro</strong> badge customers can see',
     'Priority support + a quarterly call with the AssembleAtEase team',
     'Eligible to be featured as Elite Pro of the month',
   ],
@@ -123,8 +119,8 @@ function tierEmail(kind, name, tier) {
           <div style="font-size:20px;font-weight:800;margin-top:6px">Let's keep you at ${label}, ${first}.</div>
         </div>
         <div style="padding:24px">
-          <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 10px">Your rating or acceptance rate has dipped below the ${label} bar. No change yet — you have <strong>${GRACE_DAYS} days</strong> to bring it back up and keep your status.</p>
-          <p style="font-size:14px;line-height:1.6;color:#334155;margin:0">Focus on: accepting the offers you can make, arriving on time, and finishing each job clean. That's what keeps your rating and acceptance where they belong.</p>
+          <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 10px">Your rating or completion rate has dipped below the ${label} bar. No change yet — you have <strong>${GRACE_DAYS} days</strong> to bring it back up and keep your status.</p>
+          <p style="font-size:14px;line-height:1.6;color:#334155;margin:0">Focus on: arriving on time and finishing each job clean.</p>
           ${cta}
         </div>`),
     };
@@ -141,7 +137,7 @@ function tierEmail(kind, name, tier) {
       <div style="padding:24px">
         <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 10px">Your status moved after the ${GRACE_DAYS}-day window. This isn't the end of the road — here's exactly how to earn <strong>${esc(nextUp)}</strong> back:</p>
         ${benefitList(TIER_ORDER[Math.min(TIER_ORDER.length - 1, tierIndex(tier) + 1)]) }
-        <p style="font-size:14px;line-height:1.6;color:#334155;margin:12px 0 0">Keep your rating and acceptance above the bar and you'll move right back up.</p>
+        <p style="font-size:14px;line-height:1.6;color:#334155;margin:12px 0 0">Keep your rating and completion rate above the bar and you'll move right back up.</p>
         ${cta}
       </div>`),
   };
@@ -164,24 +160,18 @@ async function sendTierEmail(p, kind, tier, eventAt) {
   }
 }
 
-// Owner-in-the-loop reliability alert — the system flags, the owner decides.
-// Never auto-suspends at launch stage (wrongly pausing one good pro is worse
-// than a manual review with a tiny roster).
+// Owner-in-the-loop reliability alert on repeat confirmed no-shows (accepted
+// jobs only) — the system flags, the owner decides. Never auto-suspends at
+// launch stage (wrongly pausing one good pro is worse than a manual review
+// with a tiny roster). Declining offers never triggers an alert (owner,
+// 2026-12-23).
 async function sendOwnerReliabilityAlert(p, opts) {
   const name = esc(p.full_name || 'An Easer');
   const dash = `<p style="margin:20px 0 4px"><a href="${SITE}/owner/" style="display:inline-block;background:#00BFFF;color:#fff;font-weight:800;text-decoration:none;padding:11px 24px;border-radius:8px">Open Dashboard</a></p>`;
-  let eyebrow, headline, detail, action;
-  if (opts.kind === 'no_show') {
-    eyebrow = 'Reliability review — repeat no-shows';
-    headline = `${name} has ${opts.noShows} confirmed no-shows`;
-    detail = `You confirmed ${opts.noShows} no-shows for this Easer. Their completion rate is now <strong>${opts.completionRate == null ? '—' : opts.completionRate + '%'}</strong>.`;
-    action = 'Call the Easer. If it keeps happening, suspend them from their profile in the dashboard. To clear one that was not their fault, open their profile and press Excuse under Reliability.';
-  } else {
-    eyebrow = 'Reliability review — chronic decliner';
-    headline = `${name} is declining most offers (${opts.acceptance}% acceptance)`;
-    detail = `This pro accepts fewer than half the jobs offered. They stay "active" and clog dispatch without doing work.`;
-    action = 'Reach out to see if they still want jobs. If not, suspend them so dispatch stops routing to them.';
-  }
+  const eyebrow = 'Reliability review — repeat no-shows';
+  const headline = `${name} has ${opts.noShows} confirmed no-shows`;
+  const detail = `You confirmed ${opts.noShows} no-shows for this Easer. Their completion rate is now <strong>${opts.completionRate == null ? '—' : opts.completionRate + '%'}</strong>.`;
+  const action = 'Call the Easer. If it keeps happening, suspend them from their profile in the dashboard. To clear one that was not their fault, open their profile and press Excuse under Reliability.';
   try {
     return await sendEmail({
       to: ownerEmail(),
@@ -197,39 +187,11 @@ async function sendOwnerReliabilityAlert(p, opts) {
           ${dash}
         </div>`),
       replyTo: ownerEmail(),
-      meta: { notificationType: `easer_reliability_${opts.kind}`, recipientType: 'owner', recipientUserId: p.id, notificationKey: `reliability:${p.id}:${opts.kind === 'no_show' ? 'confirmed_no_show:' + opts.noShows : opts.kind + ':' + (p.acceptance_alert_at || 'initial')}` },
+      meta: { notificationType: 'easer_reliability_no_show', recipientType: 'owner', recipientUserId: p.id, notificationKey: `reliability:${p.id}:confirmed_no_show:${opts.noShows}` },
     });
   } catch (e) {
     console.error(`[tier-check] owner reliability alert failed for ${p.id}:`, e.message || e);
     return { ok: false, error: e.message || 'reliability_email_failed' };
-  }
-}
-
-// Coach the Easer BEFORE low acceptance costs them a tier — retention + fairness.
-async function sendCoachingEmail(p, acceptance) {
-  if (!p.email) return { ok: false, error: 'recipient_email_missing' };
-  const first = esc(String(p.full_name || 'there').split(' ')[0] || 'there');
-  try {
-    return await sendEmail({
-      to: p.email,
-      subject: 'Keep getting the best AssembleAtEase jobs',
-      html: shell(`
-        <div style="padding:22px 24px;border-bottom:3px solid #f59e0b">
-          <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:#b45309">A quick tip</div>
-          <div style="font-size:20px;font-weight:800;margin-top:6px">Your acceptance rate is at ${acceptance}%, ${first}.</div>
-        </div>
-        <div style="padding:24px">
-          <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 10px">Acceptance rate is one of the things that decides who gets the best jobs first — and it counts toward moving up to <strong>Professional</strong> and <strong>Elite Pro</strong>. Yours has dipped a bit.</p>
-          <p style="font-size:14px;line-height:1.6;color:#334155;margin:0">You don't have to take every job — just accept the ones you can genuinely make, and try not to let offers expire without a tap. That's all it takes to bring it back up.</p>
-          <p style="margin:22px 0 4px"><a href="${JOBS_URL}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">See your jobs</a></p>
-          ${EMAIL_SIGN_OFF_SLOT}
-        </div>`),
-      replyTo: ownerEmail(),
-      meta: { notificationType: 'easer_coaching', recipientType: 'easer', recipientUserId: p.id, notificationKey: `coaching:${p.id}:${p.coaching_email_at || 'initial'}`, routine: true },
-    });
-  } catch (e) {
-    console.error(`[tier-check] coaching email failed for ${p.id}:`, e.message || e);
-    return { ok: false, error: e.message || 'coaching_email_failed' };
   }
 }
 
@@ -273,7 +235,8 @@ export default async function handler(req, res) {
   // Every job offered to an Easer counts, dispatched or owner-assigned
   // (api/_easer-acceptance.js). Every Easer is written, not only those with a
   // decision this window: a rate left from an older window is cleared to null
-  // instead of standing forever.
+  // instead of standing forever. Information only (owner, 2026-12-23): nothing
+  // in tiers, dispatch, alerts or Easer emails reads it.
   try {
     const { tallies, error: statsErr } = await loadAcceptanceTallies(sb, acceptanceWindowStart(nowMs));
     const { data: easerIds, error: idsErr } = statsErr ? { data: null, error: null }
@@ -305,11 +268,11 @@ export default async function handler(req, res) {
   }
 
   // ── Tier engine: promote / hold / demote each active Easer ────────────────
-  const results = { promoted: 0, graceStarted: 0, demoted: 0, graceCleared: 0, ownerAlerts: 0, coachingEmails: 0,
+  const results = { promoted: 0, graceStarted: 0, demoted: 0, graceCleared: 0, ownerAlerts: 0,
     notificationsSent: 0, notificationsAlreadySent: 0, notificationsQueued: 0, notificationsFailed: 0, notificationMarkerFailures: 0, notifications: [] };
   const { data: easers, error: loadErr } = await sb
     .from('profiles')
-    .select('id, full_name, email, tier, completed_jobs, rating, review_count, acceptance_rate, identity_verified, tier_grace_started_at, no_show_count, completion_rate, reliability_alert_count, acceptance_alert_at, coaching_email_at')
+    .select('id, full_name, email, tier, completed_jobs, rating, review_count, identity_verified, tier_grace_started_at, no_show_count, completion_rate, reliability_alert_count')
     .eq('role', 'assembler')
     .eq('status', 'active');
 
@@ -370,8 +333,9 @@ export default async function handler(req, res) {
     }
 
     // ── Reliability enforcement (owner-in-the-loop; never silent auto-suspend) ──
+    // Confirmed no-shows on accepted jobs only. Declines and unanswered offers
+    // send nothing to the owner or the Easer from here.
     try {
-      const acc = p.acceptance_rate == null ? null : Number(p.acceptance_rate);
       // A count that went down (a no-show excused, or old automatic flags no
       // longer counted) lowers the marker, so the next real one still alerts.
       if (noShowsKnown && noShows < Number(p.reliability_alert_count || 0)
@@ -380,26 +344,9 @@ export default async function handler(req, res) {
       }
       if (noShowsKnown && noShows >= NO_SHOW_ALERT_AT && noShows > Number(p.reliability_alert_count || 0)) {
         // Repeat no-shows — worst outcome for the brand. Alert once per new no-show.
-        const outcome = await sendOwnerReliabilityAlert(p, { kind: 'no_show', noShows, completionRate });
+        const outcome = await sendOwnerReliabilityAlert(p, { noShows, completionRate });
         if (recordNotification(results, p, 'no_show', outcome)
           && await saveNotificationMarker(sb, p, 'reliability_alert_count', noShows, results)) results.ownerAlerts++;
-      } else if (acc != null && acc < ACCEPT_FLOOR) {
-        // Chronic decliner — alert owner, but not more than every OWNER_REALERT_DAYS.
-        const last = p.acceptance_alert_at ? new Date(p.acceptance_alert_at).getTime() : 0;
-        if (nowMs - last >= OWNER_REALERT_DAYS * 86400000) {
-          const outcome = await sendOwnerReliabilityAlert(p, { kind: 'chronic_decline', acceptance: acc });
-          if (recordNotification(results, p, 'chronic_decline', outcome)
-            && await saveNotificationMarker(sb, p, 'acceptance_alert_at', outcome.sentAt || nowIso, results)) results.ownerAlerts++;
-        }
-      }
-      // Coach the Easer while acceptance is slipping but before it hits the floor.
-      if (acc != null && acc >= COACH_BAND_LOW && acc < COACH_BAND_HIGH) {
-        const lastCoach = p.coaching_email_at ? new Date(p.coaching_email_at).getTime() : 0;
-        if (nowMs - lastCoach >= COACH_COOLDOWN_DAYS * 86400000) {
-          const outcome = await sendCoachingEmail(p, acc);
-          if (recordNotification(results, p, 'coaching', outcome)
-            && await saveNotificationMarker(sb, p, 'coaching_email_at', outcome.sentAt || nowIso, results)) results.coachingEmails++;
-        }
       }
     } catch (relErr) {
       console.error('[tier-check] reliability enforcement error for', p.id, relErr.message || relErr);

@@ -42,7 +42,10 @@ assert.match(profile, /reviewList\.slice\(0, 2\)\.map/);
 assert.match(profile, /You’re at the highest tier/);
 assert.match(profile, /Maintain strong performance and reliable service/);
 assert.match(profile, /t\.rating == null \? '—'/);
-assert.match(profile, /Acceptance: '[\s\S]*t\.acceptanceRate == null \? '—'/);
+// Acceptance rate is not a tier gate (owner, 2026-12-23), so the Pro Path
+// neither shows it nor asks for a percentage of it.
+assert.doesNotMatch(profile, /acceptanceRate|acceptanceNeed|Acceptance:/);
+assert.doesNotMatch(tierStatus, /acceptance_rate|acceptanceNeed|acceptanceMet|acceptanceRate/);
 assert.match(profile, /Completion: '[\s\S]*t\.completionRate == null \? 'No scored misses'/);
 assert.doesNotMatch(profile, /You’re at the top — Elite Pro/);
 assert.match(profile, /id="profile-support"/);
