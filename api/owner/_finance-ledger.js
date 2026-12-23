@@ -380,11 +380,17 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       charged,
       refund,
       netCharged: financial.netChargedCents,
+      // The card charge after refunds plus any gift card applied: the amount
+      // sales tax and the Easer's split are figured on (migration 127).
+      netCollected: financial.netChargedCents + financial.giftCardAppliedCents,
       paidOut,
       payoutAmount,
       owed,
       // Part of payoutAmount/owed that repays an approved cost, not earnings.
       reimbursementCents,
+      // Part of payoutAmount/owed that is the owner's bonus (migration 085).
+      // A cancellation pays no bonus (easerPayoutDueCents).
+      easerBonusCents: isCancellationEarning ? 0 : Math.max(0, Number(b.easer_bonus_cents || 0)),
       paidOutAt: b.paid_out_at || ledger?.recorded_at || null,
       stripeTransferStatus: b.stripe_transfer_status || null,
       stripeTransferCreatedAt: b.stripe_transfer_created_at || null,
