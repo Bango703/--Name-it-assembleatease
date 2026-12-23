@@ -17,7 +17,7 @@ Checked 2026-12-23 against the Federal Register text: FR Doc 2026-23777, 91 FR 7
 
 ## What stays
 - The same booking is never offered again to an Easer who declined it, let it expire or already had it (`DISPATCH_HISTORY_EXCLUSION_STATUSES`). Other jobs are unaffected.
-- Ranking on tier, distance, rating, completed jobs, fairness (time since the last job) and jobs already that day.
+- Ranking on tier (with a lower score for a Starter Easer on a job over $200), membership (inactive while Easer membership is off), distance, rating, completed jobs, fairness (time since the last job) and jobs already that day.
 - Reliability strikes, which come only from accepted jobs: late and same-day cancellations, owner-confirmed no-shows, late arrivals, workmanship and damage. Each active strike costs `dispatchPenaltyPerStrike` points; 3 pause new jobs. No decline or unanswered offer is a strike (`STRIKE_EVENT_TYPES` in `api/_easer-reliability.js`). 795.115(b)(3) treats consequences for cancelling accepted work as quality control.
 - The owner alert on 2 or more confirmed no-shows.
 - Going offline after offers for 3 different jobs in a row expire with no answer (`setOfflineIfUnanswered`, `api/cron/expire-offers.js`). It is availability, not a penalty: no score, tier or strike effect; a decline resets the count; the Easer goes online again with one tap.
