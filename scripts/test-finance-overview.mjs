@@ -57,7 +57,7 @@ assert.deepEqual(
 for (const key of ['2026-06', '2026-08', '2026-09', '2026-10', '2026-12']) {
   assert.deepEqual(
     filled.find(m => m.month === key),
-    { month: key, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, platformGross: 0, completedJobs: 0 },
+    { month: key, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, reimbursedJobCosts: 0, platformGross: 0, completedJobs: 0 },
     `${key} had no payment, so it is a month at zero`,
   );
 }
@@ -75,7 +75,8 @@ assert.deepEqual(buildMonthlySeries([], { throughMonth: '2026-12' }), [], 'no pa
 assert.deepEqual(buildMonthlySeries([{ netCharged: 500 }], { throughMonth: '2026-12' }).map(m => m.month), [null], 'undated rows alone invent no month');
 assert.deepEqual(buildMonthlySeries(gapRows, { throughMonth: 'December' }).at(-1).month, '2026-11', 'a malformed end month is ignored');
 
-// Breakdown: four parts that add up to customer payments.
+// Breakdown: four parts that add up to customer payments (a fifth, reimbursed
+// job costs, only when there are any: scripts/test-finance-chart-truth.mjs).
 const breakdown = buildRevenueBreakdown(totals);
 assert.equal(breakdown.totalCents, totals.customerRevenue);
 assert.equal(sum(breakdown.parts, p => p.cents), totals.customerRevenue);

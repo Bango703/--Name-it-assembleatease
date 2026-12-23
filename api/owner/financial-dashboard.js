@@ -1,7 +1,7 @@
 import { getSupabase } from '../_supabase.js';
 import { loadContractorTaxYear } from './_contractor-tax.js';
 import { verifyOwner } from '../_email.js';
-import { MIN_PRETAX_BOOKING_BY_ZONE } from '../_source-of-truth.js';
+import { MIN_PRETAX_BOOKING_BY_ZONE, SALES_TAX_RATE, estimateStripeFeeCents, getPlatformFeePct } from '../_source-of-truth.js';
 import { chicagoTodayIso } from '../booking/_appt-date.js';
 import { loadLedgerFirstFinanceRows } from './_finance-ledger.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
@@ -80,20 +80,24 @@ export default async function handler(req, res) {
   for (const row of rows) {
     if ((Number(row.refund || 0) > 0 || row.isRefunded) && row.bookingId) issueBookingIds.add(row.bookingId);
   }
-  const customerRevenue = sum(financeRows, row => row.netCharged);
-  const completedCustomerRevenue = sum(rows, row => row.netCharged);
-  const cancellationCustomerRevenue = sum(cancellationRows, row => row.netCharged);
-  const cancellationEaserEarnings = sum(cancellationRows, row => payoutForProfit(row));
-  const salesTaxCollected = sum(financeRows, row => row.taxCollected); // pass-through liability — never profit
-  const processingFees = sum(financeRows, row => row.stripeFee); // actual Stripe fee when captured (migration 011), else canonical estimate
-  const processingFeesAllActual = financeRows.length > 0
-    && financeRows.every(row => row.stripeFeeIsActual === true);
-  const easerPayouts = sum(financeRows, row => payoutForProfit(row));
-  const platformGrossProfit = customerRevenue - salesTaxCollected - processingFees - easerPayouts;
-  const completedPlatformGrossProfit = sum(rows, row => Number(row.netCharged || 0)
-    - Number(row.taxCollected || 0)
-    - Number(row.stripeFee || 0)
-    - payoutForProfit(row));
+  // One summary of the period's money (summarizeFinanceMoney): the KPIs, the
+  // breakdown, the platform-fee bridge and the margin all read it.
+  const money = summarizeFinanceMoney(financeRows);
+  const {
+    customerRevenue,
+    salesTaxCollected, // pass-through liability — never profit
+    salesBeforeTax,
+    processingFees, // actual Stripe fee when captured (migration 011), else canonical estimate
+    processingFeesAllActual,
+    easerPayouts, // Easer earnings: never a reimbursed job cost
+    easerBonuses,
+    reimbursedJobCosts,
+    platformGrossProfit,
+  } = money;
+  const completedCustomerRevenue = sum(rows, collectedCents);
+  const cancellationCustomerRevenue = sum(cancellationRows, collectedCents);
+  const cancellationEaserEarnings = sum(cancellationRows, row => easerCostParts(row).earnings);
+  const completedPlatformGrossProfit = sum(rows, rowPlatformGross);
   const reworkRefundReserve = Math.round(completedCustomerRevenue * DEFAULT_ASSUMPTIONS.reserveRate);
   const operatingExpenses = expenseSummary.paidInPeriodCents;
   // Tips are the Easers' money, never revenue and never taxed. The Stripe fee
@@ -129,8 +133,13 @@ export default async function handler(req, res) {
 
   const grossProfitPerJob = completedJobs ? Math.round(completedPlatformGrossProfit / completedJobs) : 0;
   const averageJobValue = completedJobs ? Math.round(completedCustomerRevenue / completedJobs) : 0;
-  const grossMarginPct = customerRevenue > 0 ? platformGrossProfit / customerRevenue : 0;
-  const netProfitPct = customerRevenue > 0 ? estimatedNetOperatingProfit / customerRevenue : 0;
+  // Margins are on sales before tax: sales tax is owed to the state, so a
+  // tax-inclusive base understates every margin by the tax rate.
+  const grossMarginPct = salesBeforeTax > 0 ? platformGrossProfit / salesBeforeTax : 0;
+  const netProfitPct = salesBeforeTax > 0 ? estimatedNetOperatingProfit / salesBeforeTax : 0;
+  const marginTarget = grossMarginTarget();
+  const grossMarginVerdictValue = grossMarginVerdict(grossMarginPct, salesBeforeTax, marginTarget);
+  const platformGrossBridge = buildPlatformGrossBridge(money);
   const revenuePerActiveEaser = activeEasers > 0 ? Math.round(customerRevenue / activeEasers) : 0;
   const repeatCustomerStats = getRepeatCustomerStats(rows);
   const refundReworkRate = completedJobs > 0 ? issueBookingIds.size / completedJobs : 0;
@@ -144,7 +153,7 @@ export default async function handler(req, res) {
   const bundledJobs = rows.filter(row => !!row.bundleSlug).length;
   const bundleAttachRate = completedJobs > 0 ? bundledJobs / completedJobs : 0;
   const bundleAverageOrderValue = bundledJobs > 0
-    ? Math.round(sum(rows.filter(row => !!row.bundleSlug), row => row.netCharged) / bundledJobs)
+    ? Math.round(sum(rows.filter(row => !!row.bundleSlug), collectedCents) / bundledJobs)
     : 0;
   const serviceProfitability = buildServiceProfitability(rows, itemMetrics);
   // Owner console (2026-11-13): the chart, the revenue breakdown and the Easer
@@ -155,7 +164,10 @@ export default async function handler(req, res) {
   const monthly = buildMonthlySeries(financeRows, {
     throughMonth: chicagoTodayIso(range.to ? new Date(range.to) : new Date()).slice(0, 7),
   });
-  const breakdown = buildRevenueBreakdown({ customerRevenue, salesTaxCollected, processingFees, easerPayouts, platformGrossProfit });
+  const breakdown = buildRevenueBreakdown({
+    customerRevenue, salesTaxCollected, processingFees, easerPayouts, reimbursedJobCosts, platformGrossProfit,
+    processingFeesEstimated: money.processingFeesEstimated,
+  });
   const easerEarnings = buildEaserEarnings(financeRows);
   const expansionRows = period === 'all' ? financeRows : await loadExpansionRows(sb);
   const expansionReadiness = await buildExpansionReadiness(sb, expansionRows, activeEasers, expenseSummary.paidAllTimeCents);
@@ -169,8 +181,11 @@ export default async function handler(req, res) {
     .slice(0, ledgerLimit)
     .map(row => {
       const processingFee = Number(row.stripeFee || 0); // actual fee (migration 011) or canonical estimate — same source as the aggregate
-      const easerPayout = payoutForProfit(row);
-      const netCustomerRevenue = Number(row.netCharged || 0);
+      // Everything paid to the Easer for the row, reimbursed job costs included;
+      // reimbursedJobCosts says how much of it was a reimbursed cost.
+      const easerParts = easerCostParts(row);
+      const easerPayout = easerParts.total;
+      const netCustomerRevenue = collectedCents(row);
       const salesTax = Number(row.taxCollected || 0); // pass-through liability — excluded from profit
       return {
         bookingId: row.bookingId,
@@ -192,6 +207,7 @@ export default async function handler(req, res) {
         salesTax,
         processingFee,
         easerPayout,
+        reimbursedJobCosts: easerParts.reimbursed,
         bundleSlug: row.bundleSlug || null,
         assemblecashRedeemedCents: Number(row.assemblecashRedeemedCents || 0),
         platformGrossProfit: netCustomerRevenue - salesTax - processingFee - easerPayout,
@@ -232,6 +248,8 @@ export default async function handler(req, res) {
       estimatedNetOperatingProfit: expenseSummary.available ? 'estimated_reserve_plus_owner_entered_paid_expenses' : 'incomplete_expenses_unavailable',
       tipProcessingFees: tips.available ? 'actual_stripe_fee_on_tips_we_charged' : 'unavailable',
       tips: 'paid_to_easers_not_revenue',
+      grossMarginPct: 'platform_gross_over_sales_before_tax',
+      reimbursedJobCosts: 'owner_approved_job_costs_paid_to_easers_not_earnings',
     },
     summary: {
       completedJobs,
@@ -244,9 +262,15 @@ export default async function handler(req, res) {
       refundedJobs,
       customerRevenue,
       salesTaxCollected,
+      salesBeforeTax,
       processingFees,
       easerPayouts,
+      easerBonuses,
+      reimbursedJobCosts,
+      platformCommission: platformGrossBridge.commissionCents,
+      platformFee: platformGrossBridge.platformFeeCents,
       ownerEaserEarnings: laborCosting.ownerEaserEarnings,
+      ownerEaserJobs: laborCosting.ownerEaserJobs,
       externalEaserEarnings: laborCosting.externalEaserEarnings,
       ownerEaserClassificationAvailable,
       uncostedCompletedJobs: laborCosting.uncostedCompletedJobs,
@@ -295,6 +319,7 @@ export default async function handler(req, res) {
       platformGrossProfit,
       grossMarginPct,
       ownerEaserEarnings: laborCosting.ownerEaserEarnings,
+      ownerEaserJobs: laborCosting.ownerEaserJobs,
       externalEaserEarnings: laborCosting.externalEaserEarnings,
       ownerEaserClassificationAvailable,
       uncostedCompletedJobs: laborCosting.uncostedCompletedJobs,
@@ -326,6 +351,8 @@ export default async function handler(req, res) {
     monthly,
     breakdown,
     easerEarnings,
+    platformGrossBridge,
+    grossMarginTarget: { ...marginTarget, verdict: grossMarginVerdictValue },
     contractorTax,
     clawbacks,
     tips,
@@ -651,30 +678,33 @@ export function summarizeLaborCosting(rows = [], ownerEaserIds = new Set(), {
   const ownerIds = ownerEaserIds instanceof Set ? ownerEaserIds : new Set(ownerEaserIds || []);
   const earningRows = rows || [];
   const completedRows = earningRows.filter(row => row.status === 'completed');
-  const totalEaserEarnings = sum(earningRows, row => payoutForProfit(row));
-  const ownerEaserEarnings = ownerClassificationAvailable
-    ? sum(earningRows.filter(row => ownerIds.has(row.assemblerId)), row => payoutForProfit(row))
+  // Labor is Easer earnings; a reimbursed job cost repays a purchase and is
+  // never labor (computeBookingFinancialSummary).
+  const earnings = row => easerCostParts(row).earnings;
+  const totalEaserEarnings = sum(earningRows, earnings);
+  const ownerRows = earningRows.filter(row => ownerIds.has(row.assemblerId));
+  const ownerEaserEarnings = ownerClassificationAvailable ? sum(ownerRows, earnings) : null;
+  const ownerEaserJobs = ownerClassificationAvailable
+    ? ownerRows.filter(row => row.status === 'completed').length
     : null;
   const externalEaserEarnings = ownerClassificationAvailable
     ? Math.max(0, totalEaserEarnings - Number(ownerEaserEarnings || 0))
     : null;
-  const costedRows = completedRows.filter(row => payoutForProfit(row) > 0);
-  const uncostedRows = completedRows.filter(row => payoutForProfit(row) <= 0);
-  const rowPlatformGross = row => Number(row.netCharged || 0)
-    - Number(row.taxCollected || 0)
-    - Number(row.stripeFee || 0)
-    - payoutForProfit(row);
-  const costedCustomerRevenue = sum(costedRows, row => row.netCharged);
+  const costedRows = completedRows.filter(row => earnings(row) > 0);
+  const uncostedRows = completedRows.filter(row => earnings(row) <= 0);
+  const costedCustomerRevenue = sum(costedRows, collectedCents);
+  const costedSalesBeforeTax = costedCustomerRevenue - sum(costedRows, row => row.taxCollected);
   const costedPlatformGrossProfit = sum(costedRows, rowPlatformGross);
 
   return {
     ownerEaserEarnings,
+    ownerEaserJobs,
     externalEaserEarnings,
     costedCompletedJobs: costedRows.length,
     costedCustomerRevenue,
     costedPlatformGrossProfit,
     costedGrossProfitPerJob: costedRows.length ? Math.round(costedPlatformGrossProfit / costedRows.length) : 0,
-    costedGrossMarginPct: costedCustomerRevenue > 0 ? costedPlatformGrossProfit / costedCustomerRevenue : 0,
+    costedGrossMarginPct: costedSalesBeforeTax > 0 ? costedPlatformGrossProfit / costedSalesBeforeTax : 0,
     uncostedCompletedJobs: uncostedRows.length,
     uncostedPlatformGross: sum(uncostedRows, rowPlatformGross),
     uncostedRefs: uncostedRows.map(row => row.ref).filter(Boolean),
@@ -698,12 +728,9 @@ async function buildExpansionReadiness(sb, rows, activeEasers, paidExpenseCents 
   const bookingIds = completedRows.map(row => row.bookingId).filter(Boolean);
   const damageClaimBookingIds = await loadIssueBookingIds(sb, bookingIds);
   const refundedJobs = completedRows.filter(row => Number(row.refund || 0) > 0 || row.isRefunded).length;
-  const customerRevenue = sum(financeRows, row => row.netCharged);
-  const completedCustomerRevenue = sum(completedRows, row => row.netCharged);
-  const salesTaxCollected = sum(financeRows, row => row.taxCollected); // pass-through liability — never profit
-  const processingFees = sum(financeRows, row => row.stripeFee); // actual Stripe fee when captured (migration 011), else canonical estimate
-  const easerPayouts = sum(financeRows, row => payoutForProfit(row));
-  const platformGrossProfit = customerRevenue - salesTaxCollected - processingFees - easerPayouts;
+  const completedCustomerRevenue = sum(completedRows, collectedCents);
+  // The same money summary as the period figures, over all time.
+  const { platformGrossProfit } = summarizeFinanceMoney(financeRows);
   const reworkRefundReserve = Math.round(completedCustomerRevenue * DEFAULT_ASSUMPTIONS.reserveRate);
   const estimatedOperatingProfit = platformGrossProfit - reworkRefundReserve - Number(paidExpenseCents || 0);
   const refundRate = completedJobs > 0 ? refundedJobs / completedJobs : 0;
@@ -936,7 +963,7 @@ export function buildCustomerTotals(financeRows) {
     if (!key) continue;
     const entry = byCustomer.get(key) || { key, completedJobs: 0, paidCents: 0 };
     if (row.status === 'completed') entry.completedJobs += 1;
-    entry.paidCents += Math.max(0, Number(row.netCharged || 0));
+    entry.paidCents += Math.max(0, collectedCents(row));
     byCustomer.set(key, entry);
   }
   return Array.from(byCustomer.values());
@@ -984,7 +1011,7 @@ function buildServiceProfitability(rows, itemMetrics = {}) {
     const services = splitServiceNames(row.service);
     const count = services.length || 1;
     const chargedShare = Math.round(Number(row.charged || 0) / count);
-    const revenueShare = Math.round(Number(row.netCharged || 0) / count);
+    const revenueShare = Math.round(collectedCents(row) / count);
     const processingShare = Math.round(Number(row.stripeFee || 0) / count);
     const payoutShare = Math.round(payoutForProfit(row) / count);
     const refundShare = Math.round(Number(row.refund || 0) / count);
@@ -1079,7 +1106,7 @@ function addBookingItemServiceAllocations(byService, row, bookingItems) {
   for (const group of groups) {
     const ratio = totalLineRevenue > 0 ? group.lineTotal / totalLineRevenue : fallbackShare;
     const chargedShare = Math.round(Number(row.charged || 0) * ratio);
-    const revenueShare = Math.round(Number(row.netCharged || 0) * ratio);
+    const revenueShare = Math.round(collectedCents(row) * ratio);
     const processingShare = Math.round(Number(row.stripeFee || 0) * ratio);
     const payoutShare = Math.round(payoutForProfit(row) * ratio);
     const refundShare = Math.round(Number(row.refund || 0) * ratio);
@@ -1165,7 +1192,7 @@ function financeRowMonth(row) {
   return at.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }).slice(0, 7);
 }
 
-const emptyFinanceMonth = month => ({ month, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, platformGross: 0, completedJobs: 0 });
+const emptyFinanceMonth = month => ({ month, customerRevenue: 0, salesTax: 0, processingFees: 0, easerEarnings: 0, reimbursedJobCosts: 0, platformGross: 0, completedJobs: 0 });
 
 /** Every 'YYYY-MM' from first to last, both included. */
 function monthKeysBetween(first, last) {
@@ -1199,15 +1226,16 @@ export function buildMonthlySeries(financeRows = [], { throughMonth = null } = {
   for (const row of financeRows) {
     const key = financeRowMonth(row) || 'undated';
     const m = months.get(key) || emptyFinanceMonth(key === 'undated' ? null : key);
-    const revenue = Number(row.netCharged || 0);
+    const revenue = collectedCents(row);
     const tax = Number(row.taxCollected || 0);
     const fee = Number(row.stripeFee || 0);
-    const easer = payoutForProfit(row);
+    const easer = easerCostParts(row);
     m.customerRevenue += revenue;
     m.salesTax += tax;
     m.processingFees += fee;
-    m.easerEarnings += easer;
-    m.platformGross += revenue - tax - fee - easer;
+    m.easerEarnings += easer.earnings;
+    m.reimbursedJobCosts += easer.reimbursed;
+    m.platformGross += revenue - tax - fee - easer.total;
     if (row.status === 'completed') m.completedJobs += 1;
     months.set(key, m);
   }
@@ -1222,35 +1250,239 @@ export function buildMonthlySeries(financeRows = [], { throughMonth = null } = {
   return [...months.values()].sort((a, b) => (a.month === null) - (b.month === null) || String(a.month).localeCompare(String(b.month)));
 }
 
-/** Where customer payments went: the four parts add up to customer payments. */
-export function buildRevenueBreakdown({ customerRevenue = 0, salesTaxCollected = 0, processingFees = 0, easerPayouts = 0, platformGrossProfit = 0 } = {}) {
+/**
+ * Where customer payments went. The parts add up to customer payments:
+ * Easer earnings, reimbursed job costs (only when there are any), platform
+ * gross, sales tax and processing fees. shareTenths is each share in tenths of
+ * a percent, rounded by largest remainder so the shown shares add up to 100.0%.
+ */
+export function buildRevenueBreakdown({
+  customerRevenue = 0,
+  salesTaxCollected = 0,
+  processingFees = 0,
+  easerPayouts = 0,
+  reimbursedJobCosts = 0,
+  platformGrossProfit = 0,
+  processingFeesEstimated = false,
+} = {}) {
   const total = Number(customerRevenue || 0);
   const parts = [
     ['easerEarnings', 'Easer earnings', easerPayouts],
-    ['platformGross', 'Platform gross', platformGrossProfit],
+    ...(Number(reimbursedJobCosts || 0) > 0 ? [['reimbursedJobCosts', 'Reimbursed job costs', reimbursedJobCosts]] : []),
+    ['platformGross', 'Platform gross (after fees)', platformGrossProfit],
     ['salesTax', 'Sales tax', salesTaxCollected],
-    ['processingFees', 'Processing fees', processingFees],
-  ];
+    ['processingFees', processingFeesEstimated ? 'Processing fees (incl. estimate)' : 'Processing fees', processingFees],
+  ].map(([key, label, cents]) => ({ key, label, cents: Number(cents || 0), share: total > 0 ? Number(cents || 0) / total : 0 }));
+  const tenths = shareTenthsByLargestRemainder(parts.map(part => part.cents), total);
   return {
     totalCents: total,
-    parts: parts.map(([key, label, cents]) => ({ key, label, cents: Number(cents || 0), share: total > 0 ? Number(cents || 0) / total : 0 })),
+    parts: parts.map((part, i) => ({ ...part, shareTenths: tenths[i] })),
   };
+}
+
+/**
+ * Each value's share of total in tenths of a percent (0-1000). When every
+ * value is zero or more and they add up to total, the rounded shares add up to
+ * exactly 1000: each is rounded down and the leftover tenths go to the largest
+ * remainders. Otherwise (a negative part) each is rounded on its own.
+ */
+export function shareTenthsByLargestRemainder(values = [], total = 0) {
+  const t = Number(total || 0);
+  if (!(t > 0)) return values.map(() => 0);
+  const cents = values.map(v => Number(v || 0));
+  const exact = cents.map(v => (v * 1000) / t);
+  const sumsToTotal = cents.reduce((a, v) => a + v, 0) === t;
+  if (!sumsToTotal || cents.some(v => v < 0)) return exact.map(v => Math.round(v));
+  const floors = exact.map(v => Math.floor(v));
+  let left = 1000 - floors.reduce((a, v) => a + v, 0);
+  const order = exact
+    .map((v, i) => ({ i, remainder: v - floors[i] }))
+    .sort((a, b) => b.remainder - a.remainder || a.i - b.i);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    floors[i] += 1;
+    left -= 1;
+  }
+  return floors;
 }
 
 /** Easer earnings in the period, per Easer: earned, paid, still owed. */
 export function buildEaserEarnings(financeRows = []) {
   const easers = new Map();
   for (const row of financeRows) {
-    const earned = payoutForProfit(row);
+    const parts = easerCostParts(row);
+    const earned = parts.earnings;
     if (!earned && !row.assemblerId) continue;
     const key = row.assemblerId || 'unassigned';
-    const e = easers.get(key) || { easerId: row.assemblerId || null, name: row.assemblerName || 'No Easer recorded', jobs: 0, earnedCents: 0, paidCents: 0, owedCents: 0 };
+    const e = easers.get(key) || { easerId: row.assemblerId || null, name: row.assemblerName || 'No Easer recorded', jobs: 0, earnedCents: 0, paidCents: 0, owedCents: 0, reimbursedCents: 0, reimbursedOwedCents: 0 };
     if (row.status === 'completed') e.jobs += 1;
     e.earnedCents += earned;
-    if (row.paidOut) e.paidCents += earned; else e.owedCents += earned;
+    // Reimbursed job costs are paid with the job but are not earnings, so they
+    // stay out of earned/paid/owed and are reported beside them.
+    e.reimbursedCents += parts.reimbursed;
+    if (row.paidOut) e.paidCents += earned; else { e.owedCents += earned; e.reimbursedOwedCents += parts.reimbursed; }
     easers.set(key, e);
   }
   return [...easers.values()].sort((a, b) => b.earnedCents - a.earnedCents || String(a.name).localeCompare(String(b.name)));
+}
+
+/**
+ * The period's money from the finance rows, in cents. The one place the
+ * dashboard adds up customer payments, tax, fees and what the Easers are paid.
+ *
+ *   customer payments - sales tax = sales before tax
+ *   sales before tax - Easers' split = commission
+ *   commission - Easer bonuses - reimbursed job costs = platform fee
+ *   platform fee - processing fees = platform gross
+ *
+ * "Platform fee" means what it means on the booking panel and in Partners
+ * (computeBookingFinancialSummary().platformFeeCents in api/_source-of-truth.js):
+ * what the platform kept before processing, after bonuses and reimbursed job
+ * costs. Commission is the same figure before those two.
+ *
+ * Easer earnings are the split plus bonuses. A reimbursed job cost is paid to
+ * the Easer but is never earnings (computeBookingFinancialSummary); it is
+ * subtracted from platform gross once.
+ */
+export function summarizeFinanceMoney(financeRows = []) {
+  const rows = financeRows || [];
+  const customerRevenue = sum(rows, collectedCents);
+  const salesTaxCollected = sum(rows, row => row.taxCollected);
+  const processingFees = sum(rows, row => row.stripeFee);
+  // Estimated only when a row's fee is an estimate: a period with no rows has
+  // no fees, and nothing in it is estimated.
+  const processingFeesEstimated = rows.some(row => row.stripeFeeIsActual !== true);
+  let easerPayouts = 0;
+  let easerBonuses = 0;
+  let reimbursedJobCosts = 0;
+  for (const row of rows) {
+    const parts = easerCostParts(row);
+    easerPayouts += parts.earnings;
+    easerBonuses += parts.bonus;
+    reimbursedJobCosts += parts.reimbursed;
+  }
+  const salesBeforeTax = customerRevenue - salesTaxCollected;
+  const easerSplit = easerPayouts - easerBonuses;
+  const commission = salesBeforeTax - easerSplit;
+  return {
+    customerRevenue,
+    salesTaxCollected,
+    salesBeforeTax,
+    processingFees,
+    processingFeesAllActual: !processingFeesEstimated,
+    processingFeesEstimated,
+    easerPayouts,
+    easerBonuses,
+    easerSplit,
+    reimbursedJobCosts,
+    commission,
+    platformFee: commission - easerBonuses - reimbursedJobCosts,
+    platformGrossProfit: customerRevenue - salesTaxCollected - processingFees - easerPayouts - reimbursedJobCosts,
+    // Row by row, from what each row paid its Easer in total (payoutForProfit)
+    // rather than from the parts above: the bridge checks itself against it.
+    platformGrossFromRows: sum(rows, rowPlatformGross),
+  };
+}
+
+/**
+ * Commission to platform gross, in cents: commission (sales before tax less
+ * the Easers' split) less Easer bonuses and reimbursed job costs is the
+ * platform fee; the platform fee less processing fees is platform gross.
+ * `ties` is true when those lines reach the row-by-row platform gross to the
+ * cent; the page shows the lines only then.
+ */
+export function buildPlatformGrossBridge(money = {}) {
+  const salesBeforeTaxCents = Number(money.salesBeforeTax || 0);
+  const commissionCents = Number(money.commission || 0);
+  const easerBonusCents = Number(money.easerBonuses || 0);
+  const reimbursedJobCostsCents = Number(money.reimbursedJobCosts || 0);
+  const platformFeeCents = Number(money.platformFee || 0);
+  const processingFeesCents = Number(money.processingFees || 0);
+  const platformGrossCents = Number(money.platformGrossProfit || 0);
+  const rowsGrossCents = money.platformGrossFromRows == null ? platformGrossCents : Number(money.platformGrossFromRows);
+  const share = cents => (salesBeforeTaxCents > 0 ? cents / salesBeforeTaxCents : 0);
+  return {
+    salesBeforeTaxCents,
+    easerSplitCents: Number(money.easerSplit || 0),
+    commissionCents,
+    commissionShareOfSales: share(commissionCents),
+    easerBonusCents,
+    reimbursedJobCostsCents,
+    platformFeeCents,
+    platformFeeShareOfSales: share(platformFeeCents),
+    processingFeesCents,
+    processingFeesEstimated: money.processingFeesEstimated === true
+      || (money.processingFeesEstimated == null && money.processingFeesAllActual === false),
+    platformGrossCents,
+    ties: commissionCents - easerBonusCents - reimbursedJobCostsCents === platformFeeCents
+      && platformFeeCents - processingFeesCents === platformGrossCents
+      && platformGrossCents === rowsGrossCents,
+  };
+}
+
+// Gross margin is judged on sales before tax. The platform keeps
+// getPlatformFeePct() of sales before tax, and card processing (charged on the
+// tax-inclusive amount) comes out of it, so the fee less the card rate is the
+// most an ordinary job keeps. The target is one point under that, rounded
+// down to a whole percent, which leaves room for the fixed per-charge fee and
+// small bonuses or goodwill: an ordinary month reaches it. It assumes the
+// standard catalog fee; a custom quote priced at a lower fee
+// (PLATFORM_FEE_PCT_RANGE) keeps less by design.
+const GROSS_MARGIN_TARGET_ALLOWANCE = 0.01;
+
+// The card rate, read off the canonical estimator (estimateStripeFeeCents in
+// api/_source-of-truth.js) so there is one rate: the fee on 2N less the fee on
+// N is N times the rate, the fixed part cancelling out.
+function estimatorCardRate() {
+  const n = 1_000_000;
+  return (estimateStripeFeeCents(2 * n) - estimateStripeFeeCents(n)) / n;
+}
+
+export function grossMarginTarget({ feePct = getPlatformFeePct(false) } = {}) {
+  const platformFeePct = Number(feePct) / 100;
+  const cardShare = estimatorCardRate() * (1 + SALES_TAX_RATE);
+  const ceilingPct = platformFeePct - cardShare;
+  const targetPct = Math.max(0, Math.floor((ceilingPct - GROSS_MARGIN_TARGET_ALLOWANCE) * 100 + 1e-9) / 100);
+  return {
+    basis: 'sales_before_tax',
+    platformFeePct,
+    ceilingPct: Math.round(ceilingPct * 10000) / 10000,
+    targetPct,
+  };
+}
+
+/** 'on_target' | 'below_target' | 'loss' | 'no_sales'. */
+export function grossMarginVerdict(marginPct, salesBeforeTaxCents, target = grossMarginTarget()) {
+  if (!(Number(salesBeforeTaxCents) > 0)) return 'no_sales';
+  const margin = Number(marginPct || 0);
+  if (margin < 0) return 'loss';
+  return margin >= target.targetPct ? 'on_target' : 'below_target';
+}
+
+/** Customer payments on a row: the card charge after refunds plus any gift card. */
+function collectedCents(row) {
+  return Number((row.netCollected ?? row.netCharged) || 0);
+}
+
+/**
+ * What a row pays its Easer, in parts. total is payoutForProfit (the paid
+ * amount, else what is owed); the reimbursed job cost comes out first, the
+ * rest is earnings, of which the bonus is the owner-added part and the rest
+ * is the Easer's split. The parts always add up to total.
+ */
+function easerCostParts(row) {
+  const total = payoutForProfit(row);
+  const reimbursed = Math.min(total, Math.max(0, Number(row.reimbursementCents || 0)));
+  const earnings = total - reimbursed;
+  const bonus = Math.min(earnings, Math.max(0, Number(row.easerBonusCents || 0)));
+  return { total, reimbursed, earnings, bonus, split: earnings - bonus };
+}
+
+function rowPlatformGross(row) {
+  return collectedCents(row)
+    - Number(row.taxCollected || 0)
+    - Number(row.stripeFee || 0)
+    - payoutForProfit(row);
 }
 
 function payoutForProfit(row) {
