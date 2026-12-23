@@ -1060,4 +1060,105 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   console.log('PASS the customer tracking reply and booking list carry no coordinate, only the estimate sentence; track.html shows it as text and never jumps on refresh');
 }
 
+// ── J. The customer's lock-screen estimate (EN_ROUTE_ETA_TRACKER_ENABLED) ────
+{
+  const { TRACKER_MIN_GAP_MS, TRACKER_REFRESH_MS, TRACKER_MIN_CHANGE_MINUTES, TRACKER_STALE_SECONDS, etaTrackerEnabled, arrivalTrackerDue } =
+    await import('../api/_en-route-location.js');
+  const { refreshArrivalTracker, liveActivityState } = await import('../api/_customer-push.js');
+  const crypto = await import('node:crypto');
+
+  // Both switches, exactly 'true'.
+  assert.equal(etaTrackerEnabled({ EN_ROUTE_SHARING_ENABLED: 'true', EN_ROUTE_ETA_TRACKER_ENABLED: 'true' }), true);
+  for (const env of [{}, ON, { EN_ROUTE_ETA_TRACKER_ENABLED: 'true' }, { ...ON, EN_ROUTE_ETA_TRACKER_ENABLED: 'TRUE' }]) {
+    assert.equal(etaTrackerEnabled(env), false, JSON.stringify(env));
+  }
+
+  // The cadence: never without minutes, at most once a minute, after 3 minutes always, sooner on a change of 2.
+  assert.deepEqual([TRACKER_MIN_GAP_MS, TRACKER_REFRESH_MS, TRACKER_MIN_CHANGE_MINUTES, TRACKER_STALE_SECONDS], [60000, 180000, 2, EN_ROUTE_STALE_MS / 1000]);
+  const pushed = (agoMs, minutes) => ({ tracker_pushed_at: iso(T0 - agoMs), tracker_minutes: minutes });
+  assert.equal(arrivalTrackerDue({}, null, T0), false, 'no minutes, no push');
+  assert.equal(arrivalTrackerDue({}, 0, T0), false);
+  assert.equal(arrivalTrackerDue({}, 12, T0), true, 'the first estimate goes out');
+  assert.equal(arrivalTrackerDue(pushed(59000, 30), 12, T0), false, 'never twice inside a minute, whatever changed');
+  assert.equal(arrivalTrackerDue(pushed(61000, 12), 11, T0), false, 'a one-minute change waits');
+  assert.equal(arrivalTrackerDue(pushed(61000, 12), 10, T0), true, 'a two-minute change goes sooner');
+  assert.equal(arrivalTrackerDue(pushed(180000, 12), 12, T0), true, 'renewed every 3 minutes');
+  assert.equal(arrivalTrackerDue(pushed(179000, 12), 12, T0), false);
+
+  // Status pushes clear the line; only the tracker push carries the sentence, and only on the way.
+  assert.equal(liveActivityState({ status: 'en_route' }).arrivalEstimate, null);
+  assert.equal(liveActivityState({ status: 'en_route' }, { arrivalMinutes: 13 }).arrivalEstimate, arrivalEstimateText(13));
+  assert.equal(liveActivityState({ status: 'arrived' }, { arrivalMinutes: 13 }).arrivalEstimate, null);
+
+  // The point endpoint calls it only with the tracker switch on, after a stored point.
+  clock = T0 + 60000;
+  const calls = [];
+  const spy = async (...args) => { calls.push(args); return { sent: 0 }; };
+  const pointWith = async (sb, token, env) => {
+    const res = mockRes();
+    await handleEnRouteLocation({ method: 'POST', headers: { 'x-aae-trip-token': token }, body: point({ fixAgeSeconds: 0, etaSeconds: 720 }) }, res, {
+      supabase: sb, env, now, checkLimit: allow, requireAssignedWorkEaser, geocodeAddress: noGeocode, refreshArrivalTracker: spy,
+    });
+    return res;
+  };
+  const quiet = world();
+  const { body: { token: q } } = await call(quiet, { action: 'start', bookingId: BOOKING, client: 'ios' });
+  assert.equal((await pointWith(quiet, q, ON)).body.stored, true);
+  assert.equal(calls.length, 0, 'tracker switch off: no tracker work at all');
+  clock += 30000;
+  const TRACKER_ON = { ...ON, EN_ROUTE_ETA_TRACKER_ENABLED: 'true' };
+  assert.equal((await pointWith(quiet, q, TRACKER_ON)).body.stored, true);
+  assert.equal(calls.length, 1, 'tracker switch on: once per stored point');
+  assert.equal(calls[0][1], BOOKING);
+  assert.deepEqual(calls[0][2], { nowMs: clock, env: TRACKER_ON });
+
+  // The push itself: quiet, no alert, a stale time, the app's sentence, and recorded on the share.
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const account = { project_id: 'aae-proj', client_email: 'push@aae-proj.iam.gserviceaccount.com', private_key: privateKey };
+  const env = { ...TRACKER_ON, FIREBASE_SERVICE_ACCOUNT: Buffer.from(JSON.stringify(account)).toString('base64') };
+  const sent = [];
+  const fetchImpl = async (url, opts) => {
+    if (String(url).includes('oauth2')) return { ok: true, status: 200, json: async () => ({ access_token: 'tok', expires_in: 3600 }) };
+    sent.push(JSON.parse(opts.body));
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  clock = T0 + 120000;
+  const live = world({
+    rows: [{
+      booking_id: BOOKING, easer_id: EASER, en_route_at: iso(T0), started_at: iso(T0), token_hash: 'h', client: 'ios',
+      lat: NORTH.lat, lng: NORTH.lng, accuracy_m: 12, recorded_at: iso(clock - 5000), eta_seconds: 725, eta_source: 'device_route',
+      point_count: 3, tracker_minutes: null, tracker_pushed_at: null, ended_at: null, end_reason: null, updated_at: iso(clock),
+    }],
+  });
+  live.db.customer_live_activities = [{ id: 'la1', booking_id: BOOKING, fcm_token: 'fcm-1', activity_token: 'act-1', ended_at: null }];
+  const first = await refreshArrivalTracker(live, BOOKING, { nowMs: clock, env, fetchImpl });
+  assert.deepEqual(first, { sent: 1, due: true });
+  assert.equal(sent.length, 1);
+  const message = sent[0].message;
+  const aps = message.apns.payload.aps;
+  assert.equal(message.apns.headers['apns-priority'], '5', 'a quiet update');
+  assert.equal(aps.alert, undefined, 'no alert on the lock screen for a moving estimate');
+  assert.equal(aps.event, 'update');
+  assert.equal(aps['stale-date'], Math.floor(clock / 1000) + TRACKER_STALE_SECONDS, 'the line drops off once nobody renews it');
+  assert.equal(aps['content-state'].arrivalEstimate, arrivalEstimateText(arrivalMinutes(enRouteLocationVerdict(live.db.bookings[0], shareRows(live.db)[0], clock))));
+  assert.equal(aps['content-state'].arrivalEstimate, 'About 10 minutes away.', 'the same sentence as the app and the booking page');
+  assert.doesNotMatch(JSON.stringify(sent[0]), /lat|lng|accuracy|30\.30|97\.74/, 'never a coordinate');
+  assert.equal(shareRows(live.db)[0].tracker_minutes, 12);
+  assert.equal(shareRows(live.db)[0].tracker_pushed_at, iso(clock));
+
+  // Inside the minute nothing goes; the switch off sends nothing; a failure never throws.
+  clock += 30000;
+  assert.deepEqual(await refreshArrivalTracker(live, BOOKING, { nowMs: clock, env, fetchImpl }), { sent: 0, due: false });
+  assert.deepEqual(await refreshArrivalTracker(live, BOOKING, { nowMs: clock + TRACKER_REFRESH_MS, env: { ...env, EN_ROUTE_ETA_TRACKER_ENABLED: '' }, fetchImpl }), { sent: 0, due: false });
+  assert.equal(sent.length, 1);
+  const broken = { from() { throw new Error('boom'); } };
+  assert.deepEqual(await refreshArrivalTracker(broken, BOOKING, { nowMs: clock, env, fetchImpl }), { sent: 0, due: false });
+  // Migration 148 missing: nothing sent, nothing thrown.
+  const missing = world({ failOn: { [EN_ROUTE_TABLE]: { select: { code: '42P01', message: 'relation does not exist' } } } });
+  missing.db.customer_live_activities = [{ id: 'la2', booking_id: BOOKING, fcm_token: 'fcm-2', activity_token: 'act-2', ended_at: null }];
+  assert.deepEqual(await refreshArrivalTracker(missing, BOOKING, { nowMs: clock, env, fetchImpl }), { sent: 0, due: false });
+  assert.equal(sent.length, 1);
+  console.log('PASS lock-screen estimate: off unless both switches are on, at most once a minute, quiet, stale after 5 minutes, the app\'s own sentence, never a coordinate');
+}
+
 console.log('\nEn-route location tests passed.');

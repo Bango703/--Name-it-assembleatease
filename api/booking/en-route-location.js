@@ -4,12 +4,14 @@ import { checkLimit } from '../_ratelimit.js';
 import { geocodeAddress } from '../_geocode.js';
 import { logActivity } from './_activity.js';
 import { recordOperationalEvents } from '../_observability.js';
+import { refreshArrivalTracker } from '../_customer-push.js';
 import {
   EN_ROUTE_TABLE,
   EN_ROUTE_SHARE_MAX_MS,
   EN_ROUTE_CLIENT_RULES,
   EN_ROUTE_CLIENTS,
   enRouteSharingEnabled,
+  etaTrackerEnabled,
   isMissingEnRouteSchema,
   enRouteConsentChoice,
   hashTripToken,
@@ -74,7 +76,7 @@ export async function handleEnRouteLocation(req, res, deps = {}) {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const action = body.action;
 
-  if (action === 'point') return handlePoint(req, res, { sb, env, limit, now, body });
+  if (action === 'point') return handlePoint(req, res, { sb, env, limit, now, body, deps });
   if (action === 'start') return handleStart(req, res, { sb, env, limit, now, body, requireEaser, deps });
   if (action === 'stop') return handleStop(req, res, { sb, now, body, requireEaser });
   return res.status(400).json({ ok: false, error: 'action must be start, point or stop' });
@@ -217,7 +219,7 @@ async function shareForToken(sb, token) {
   return { share: data || null, missing: false, error: null };
 }
 
-async function handlePoint(req, res, { sb, env, limit, now, body }) {
+async function handlePoint(req, res, { sb, env, limit, now, body, deps }) {
   const token = tripToken(req);
   if (!token) return res.status(401).json({ ok: false, sharing: false, reason: 'no_token' });
 
@@ -273,7 +275,14 @@ async function handlePoint(req, res, { sb, env, limit, now, body }) {
     }));
     return res.status(503).json({ ok: false, sharing: true, reason: 'try_again' });
   }
-  if (outcome === 'stored') return res.status(200).json({ ok: true, sharing: true, stored: true, reason: null, endsAt });
+  if (outcome === 'stored') {
+    // The customer's lock-screen estimate: off unless EN_ROUTE_ETA_TRACKER_ENABLED
+    // is 'true'. Never throws, so a push problem never fails the point.
+    if (etaTrackerEnabled(env)) {
+      await (deps.refreshArrivalTracker || refreshArrivalTracker)(sb, share.booking_id, { nowMs, env });
+    }
+    return res.status(200).json({ ok: true, sharing: true, stored: true, reason: null, endsAt });
+  }
   if (outcome === 'older_than_saved') return res.status(200).json({ ok: true, sharing: true, stored: false, reason: outcome, endsAt });
   if (outcome === 'not_on_the_way' || outcome === 'time_limit') {
     const { data: booking } = await sb.from('bookings')

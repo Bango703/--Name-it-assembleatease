@@ -19,7 +19,7 @@ struct CustomerLiveActivityBundle: WidgetBundle {
 struct BookingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: BookingActivityAttributes.self) { context in
-            LockScreenTracker(state: context.state, service: context.attributes.service)
+            LockScreenTracker(state: context.state, service: context.attributes.service, isStale: context.isStale)
                 .padding(16)
                 .activitySystemActionForegroundColor(skyDark)
         } dynamicIsland: { context in
@@ -36,7 +36,12 @@ struct BookingLiveActivity: Widget {
                     Text(context.state.status).font(.subheadline.weight(.semibold)).lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    StepBar(step: context.state.step, count: context.state.stepCount)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let estimate = arrivalEstimate(context.state, isStale: context.isStale) {
+                            Text(estimate).font(.caption.weight(.semibold)).lineLimit(1)
+                        }
+                        StepBar(step: context.state.step, count: context.state.stepCount)
+                    }
                 }
             } compactLeading: {
                 Image(systemName: "wrench.and.screwdriver.fill").foregroundStyle(sky)
@@ -51,6 +56,13 @@ struct BookingLiveActivity: Widget {
     }
 }
 
+/// The arrival estimate, only while its push is current: past its stale time
+/// the line is gone, never left showing minutes that are no longer true.
+private func arrivalEstimate(_ state: BookingActivityAttributes.ContentState, isStale: Bool) -> String? {
+    guard !isStale, let text = state.arrivalEstimate, !text.isEmpty else { return nil }
+    return text
+}
+
 private func windowStart(_ window: String) -> String {
     window.components(separatedBy: CharacterSet(charactersIn: "-–—")).first?.trimmingCharacters(in: .whitespaces) ?? window
 }
@@ -58,6 +70,7 @@ private func windowStart(_ window: String) -> String {
 private struct LockScreenTracker: View {
     let state: BookingActivityAttributes.ContentState
     let service: String
+    let isStale: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -69,6 +82,9 @@ private struct LockScreenTracker: View {
                 }
             }
             Text(state.status).font(.headline).lineLimit(2)
+            if let estimate = arrivalEstimate(state, isStale: isStale) {
+                Text(estimate).font(.subheadline.weight(.semibold)).foregroundStyle(skyDark).lineLimit(1)
+            }
             Text(service).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             StepBar(step: state.step, count: state.stepCount)
         }

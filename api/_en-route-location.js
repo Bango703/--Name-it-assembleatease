@@ -314,6 +314,44 @@ export async function loadArrivalEstimates(sb, bookings = [], { nowMs = Date.now
   return estimates;
 }
 
+// ── The customer's lock-screen tracker (EN_ROUTE_ETA_TRACKER_ENABLED) ───────
+// Optional, off by default. The tracker shows the same sentence as the app and
+// the booking page (arrivalEstimateText), pushed quietly with a stale time, so
+// a line nobody renewed drops off the lock screen instead of going out of date.
+
+/** At most one tracker push a minute per booking. */
+export const TRACKER_MIN_GAP_MS = 60 * 1000;
+/** A push older than this is renewed even when the minutes held. */
+export const TRACKER_REFRESH_MS = 3 * 60 * 1000;
+/** A change this large, in minutes, moves the tracker sooner. */
+export const TRACKER_MIN_CHANGE_MINUTES = 2;
+/** The lock screen hides the line once this long passes with no newer push. */
+export const TRACKER_STALE_SECONDS = EN_ROUTE_STALE_MS / 1000;
+/** The share fields the tracker reads: the verdict's, plus the last push. */
+export const TRACKER_SHARE_FIELDS = `${SHARE_ROW_FIELDS}, tracker_minutes, tracker_pushed_at`;
+
+/** On only when both switches are exactly 'true'. */
+export function etaTrackerEnabled(env = process.env) {
+  return enRouteSharingEnabled(env) && env?.EN_ROUTE_ETA_TRACKER_ENABLED === 'true';
+}
+
+/**
+ * Whether the tracker moves now: there are minutes to show, at least a minute
+ * has passed since the last push, and either 3 minutes have passed or the
+ * minutes changed by 2 or more.
+ */
+export function arrivalTrackerDue(share, minutes, nowMs = Date.now()) {
+  const value = Number(minutes);
+  if (minutes == null || !Number.isFinite(value) || value <= 0) return false;
+  const pushedMs = Date.parse(share?.tracker_pushed_at || '');
+  if (!Number.isFinite(pushedMs)) return true;
+  const sincePush = nowMs - pushedMs;
+  if (sincePush < TRACKER_MIN_GAP_MS) return false;
+  if (sincePush >= TRACKER_REFRESH_MS) return true;
+  const before = share?.tracker_minutes == null ? NaN : Number(share.tracker_minutes);
+  return !Number.isFinite(before) || Math.abs(value - before) >= TRACKER_MIN_CHANGE_MINUTES;
+}
+
 // ── The owner's words ───────────────────────────────────────────────────────
 
 export const EN_ROUTE_NOT_SHARED_LABEL = 'Location not shared';

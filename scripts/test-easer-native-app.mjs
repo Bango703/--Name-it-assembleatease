@@ -439,6 +439,126 @@ const assignApi = read('api/booking/assign.js');
 assert.match(assignApi, /title: 'New job',\s*body:\s*\(booking\.service \|\| 'Service'\) \+ ' · ' \+ formatAppointmentDateShort\(booking\.date\)/, 'the push shows a readable date');
 assert.doesNotMatch(assignApi, /\(booking\.date \|\| ''\)/, 'no raw stored date in a push');
 
+// ── 8s. Location on the way (owner, 2026-12-22) ──────────────────────────────
+// Optional, chosen by the Easer, from the Start travel tap until check-in, when-in-use
+// only. The server owns every rule (api/_en-route-location.js); the phone holds one
+// fix, posts it with the share's own token, and stops sooner, never later.
+{
+  const { EN_ROUTE_CLIENT_RULES } = await import('../api/_en-route-location.js');
+  const enRoute = swift['EaserEnRoute.swift'];
+  assert.ok(enRoute, 'EaserEnRoute.swift is part of the app');
+  const pbx = read('mobile/ios/App/App.xcodeproj/project.pbxproj');
+  assert.match(pbx, /7A1F0C5E0000000000000002 \/\* EaserEnRoute\.swift in Sources \*\/ = \{isa = PBXBuildFile; fileRef = 7A1F0C5E0000000000000001/);
+  assert.match(pbx, /files = \([\s\S]*?7A1F0C5E0000000000000002 \/\* EaserEnRoute\.swift in Sources \*\/,[\s\S]*?\);/, 'compiled into the app');
+
+  // When-in-use only; the location background mode is what lets the session made at the tap keep running.
+  const modes = (plist.match(/<key>UIBackgroundModes<\/key>\s*<array>([\s\S]*?)<\/array>/) || [])[1] || '';
+  assert.deepEqual([...modes.matchAll(/<string>([^<]+)<\/string>/g)].map(m => m[1]).sort(), ['location', 'remote-notification']);
+  assert.doesNotMatch(plist, /NSLocationAlways/, 'never asks for Always');
+  const purpose = (plist.match(/<key>NSLocationWhenInUseUsageDescription<\/key>\s*<string>([^<]+)<\/string>/) || [])[1] || '';
+  for (const words of [/on the way/, /check in/, /arrival estimate/, /without it/]) assert.match(purpose, words, `the prompt says ${words}`);
+  assert.doesNotMatch(purpose, /track|monitor/i);
+  assert.ok(JSON.parse(read('mobile/ios/Localization/es.json')).infoPlist[purpose], 'the prompt has its Spanish');
+  assert.doesNotMatch(all, /requestAlwaysAuthorization|allowsBackgroundLocationUpdates|SignificantLocationChanges|CLMonitor\b|CLVisit|startMonitoringVisits|startUpdatingLocation/,
+    'no Always permission, no always-on updates, no geofences or visits');
+
+  // A function's body, from its signature to its closing brace at the same indent.
+  const body = (src, signature) => {
+    const at = src.indexOf(signature);
+    assert.ok(at >= 0, `found: ${signature}`);
+    const indent = src.slice(src.lastIndexOf('\n', at) + 1, at).match(/^\s*/)[0];
+    const end = src.indexOf(`\n${indent}}`, at);
+    return src.slice(at, end + indent.length + 2);
+  };
+  // The background session is made only at a tap (arm, begin) or when iOS relaunches a running share.
+  const sessions = [...enRoute.matchAll(/CLBackgroundActivitySession\(\)/g)].map(m => {
+    const before = enRoute.slice(0, m.index);
+    return [...before.matchAll(/func (\w+)\(/g)].pop()[1];
+  });
+  assert.deepEqual([...new Set(sessions)].sort(), ['arm', 'begin', 'resumeAfterRelaunch']);
+  assert.equal((all.match(/CLBackgroundActivitySession\(\)/g) || []).length, sessions.length, 'and nowhere else in the app');
+  assert.match(body(enRoute, 'private func arm(_ jobID: String)'), /applicationState == \.active/, 'arm makes the session only while the app is on screen');
+  assert.match(body(enRoute, 'func begin('), /if activity == nil \{[\s\S]*?applicationState == \.active/, 'a share that opens in the background without a session starts nothing');
+  for (const signature of ['private func arm(_ jobID: String)', 'func prepare(', 'func begin(', 'func resumeAfterRelaunch()']) {
+    assert.match(body(enRoute, signature), /#if SCREENSHOT_FIXTURES/, `${signature} does nothing in the screenshot build`);
+  }
+  assert.match(enRoute, /CLLocationUpdate\.liveUpdates\(\.automotiveNavigation\)/);
+  assert.match(body(enRoute, 'func end('), /activity\?\.invalidate\(\)[\s\S]*EnRouteVault\.clear\(\)/, 'stopping ends the session and forgets the share');
+
+  // One fix, in memory; the saved share holds no position of the Easer's.
+  assert.match(enRoute, /private var latest: CLLocation\?/);
+  assert.doesNotMatch(enRoute, /\[CLLocation\]|\[CLLocationCoordinate2D\]|Array<CLLocation|UserDefaults|FileManager/, 'no list of points and nothing written but the Keychain item');
+  const record = body(enRoute, 'struct Record: Codable');
+  assert.deepEqual([...record.matchAll(/let (\w+):/g)].map(m => m[1]), ['bookingID', 'token', 'endsAt', 'rules', 'destinationLat', 'destinationLng'],
+    'the saved share is the job and its token, never a position of the Easer');
+  assert.match(enRoute, /kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly/);
+  assert.match(body(enRoute, 'func resumeAfterRelaunch()'), /case \.found\(let record\) = EnRouteVault\.load\(\)/, 'before the first unlock the Keychain reads as unreadable and nothing is touched');
+
+  // The server's rules, never the phone's: no rule value is written in the code.
+  const code = enRoute.replace(/\/\/[^\n]*/g, '').replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+  const ruleValues = new Set(Object.values(EN_ROUTE_CLIENT_RULES).flatMap(v => [v, v * 60]));
+  const literals = [...code.matchAll(/(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])/g)].map(m => Number(m[1]));
+  assert.deepEqual(literals.filter(n => ruleValues.has(n)), [], 'no interval, distance, accuracy or time limit of its own');
+  const fields = [...body(enRoute, 'struct EnRouteRules').matchAll(/let (\w+): Double/g)].map(m => m[1]);
+  assert.deepEqual(fields.sort(), Object.keys(EN_ROUTE_CLIENT_RULES).sort(), 'every rule the server sends, under its own name');
+  assert.match(enRoute, /rules\.usable/, 'a reply without the rules starts nothing');
+
+  // Points: the share's token through its own request, never the sign-in.
+  const endpoint = read('api/booking/en-route-location.js');
+  assert.match(endpoint, /const TRIP_TOKEN_HEADER = 'x-aae-trip-token'/);
+  assert.match(enRoute, /forHTTPHeaderField: "X-AAE-Trip-Token"/);
+  assert.match(enRoute, /Site\.base\.absoluteString \+ "\/api\/booking\/en-route-location"/);
+  assert.doesNotMatch(enRoute, /EaserAPI|APIClient|\.call\(|"Authorization"/, 'a background post can neither refresh nor end the sign-in');
+  for (const key of ['action', 'lat', 'lng', 'accuracy', 'fixAgeSeconds', 'etaSeconds', 'client']) assert.ok(enRoute.includes(`"${key}"`), `point sends ${key}`);
+  const parse = read('api/_en-route-location.js');
+  for (const key of ['lat', 'lng', 'accuracy', 'fixAgeSeconds', 'etaSeconds']) assert.match(parse, new RegExp(`body\\??\\.${key}\\b`), `the server reads ${key}`);
+  for (const key of ['sharing', 'stored', 'endsAt', 'reason', 'token', 'rules', 'destination']) {
+    assert.ok(enRoute.includes(`"${key}"`), `the app reads ${key}`);
+    assert.match(endpoint, new RegExp(`\\b${key}\\b[,:]`), `the server sends ${key}`);
+  }
+  assert.match(enRoute, /case 401, 403, 404, 410:/, 'a share the server ended stops on the phone');
+  assert.match(enRoute, /guard \(reply\?\["stored"\] as\? Bool\) == true else \{ return \}[\s\S]{0,200}state = \.sharing\(id\)/, '"Sharing" only after the server stored a point (Article 16)');
+  assert.equal((enRoute.match(/state = \.sharing\(/g) || []).length, 1);
+  assert.match(enRoute, /MKDirections\(request: request\)\.calculateETA\(\)/);
+  assert.match(enRoute, /transportType = \.automobile/);
+
+  // The preference and its endpoint.
+  const prefs = read('api/assembler/en-route-sharing.js');
+  for (const key of ['available', 'choice', 'maxMinutes']) {
+    assert.ok(swift['EaserModels.swift'].includes(`"${key}"`), `the app reads ${key}`);
+    assert.match(prefs, new RegExp(`\\b${key}[,:]`), `the setting endpoint sends ${key}`);
+  }
+  assert.match(store, /"\/api\/assembler\/en-route-sharing", body: \["enabled": on, "client": "ios"\]/);
+  assert.match(prefs, /req\.body\?\.enabled/);
+  for (const reason of ['time_limit', 'off', 'unavailable', 'not_consented']) assert.ok(endpoint.includes(`'${reason}'`), `the server can answer ${reason}`);
+
+  // Starts only from a tap: Start travel, the sheet or Account, and the row's own button.
+  assert.match(body(store, 'func startTravel('),
+    /let choice = enRouteChoice\(for: job\)\s*if choice == \.on \{ enRoute\.arm\(for: job\) \}\s*let moved = await perform[\s\S]*?"stage": "en_route"[\s\S]*?guard moved else \{\s*enRoute\.disarm\(job\.id\)[\s\S]*?if choice == \.on \{ await startEnRouteShare\(job\) \}/,
+    'the session is made at the tap; the share opens only once the server saved On the way');
+  const starts = [...all.matchAll(/(?<!func )startEnRouteShare\(/g)].map(m => [...all.slice(0, m.index).matchAll(/(?:func|struct) (\w+)/g)].pop()[1]);
+  assert.deepEqual(starts.sort(), ['EnRouteSharingRow', 'setEnRouteSharing', 'startTravel'], 'no refresh, relaunch or notification starts a share');
+  assert.equal((all.match(/enRoute\.begin\(/g) || []).length, 1, 'the share opens in one place');
+  assert.match(body(store, 'func arrived('), /let moved = await perform[\s\S]*?\n\s*if moved \{ enRoute\.end\(\.arrived\) \}/, 'check-in ends it once the server has the arrival');
+  assert.match(store, /func signOut\(\) async \{\s*\/\/[^\n]*\n\s*await enRoute\.stopAndClear\(\.signedOut\)\s*await unregisterPush\(\)/, 'sign-out ends the share while still signed in');
+  assert.match(body(store, 'private func endSession('), /enRoute\.end\(\.signedOut, tellServer: true\)/, 'an expired session ends it too');
+  assert.equal((store.match(/enRoute\.reconcile\(with: value\.bookings\)/g) || []).length, 2, 'every fresh job list checks the share');
+  assert.doesNotMatch(body(store, 'private func restoreSnapshot()'), /enRoute/, 'never the saved list from the last launch');
+  assert.match(body(swift['AppDelegate.swift'], 'func application(_ application: UIApplication, didFinishLaunchingWithOptions'), /EnRouteSharer\.shared\.resumeAfterRelaunch\(\)\s*return true/);
+  assert.match(body(enRoute, 'func reconcile('), /Self\.pastOnTheWay\.contains/);
+  assert.doesNotMatch(enRoute, /pastOnTheWay: Set<String> = \[[^\]]*"confirmed"/, 'a list still reading confirmed never ends a share (assets/js/en-route-share.js)');
+
+  // On screen: one consent sheet, one Account switch read from the server, one Stop button.
+  once(/EnRouteSharingSheet\(job: job\)/g, 'the consent sheet');
+  once(/Label\("Share location on the way"/g, 'the Account setting');
+  assert.match(swift['EaserViews.swift'], /Toggle\(isOn: Binding\(\s*get: \{ preference\.choice == \.on \},\s*set: \{ on in Task \{ await store\.setEnRouteSharing\(on\) \} \}/, 'the switch shows the saved choice, never the tap');
+  assert.match(swift['EaserViews.swift'], /if let preference = store\.enRouteSharing, preference\.available \{/, 'nothing new shows while the server has it off');
+  once(/accessibilityLabel\("Stop sharing your location"\)/g, 'Stop sharing');
+  assert.match(swift['EaserViews.swift'], /if enRoute\.state == \.sharing\(job\.id\) \{\s*Label\("Sharing your location"/, 'the Today card shows a running share');
+  assert.match(swift['EaserViews.swift'], /if await store\.startTravel\(job\) \{ askingLocation = true \}/, 'asked once, after Start travel, while undecided');
+  assert.match(swift['EaserViews.swift'], /if phase == \.active \{ store\.enRoute\.recheckPermission\(\) \}/);
+}
+
 // ── 8. The website is untouched by the app build ─────────────────────────────
 assert.equal(JSON.parse(read('mobile/capacitor.config.json')).server.url, 'https://www.assembleatease.com/app', 'Android keeps its existing shell; iOS no longer reads this');
 

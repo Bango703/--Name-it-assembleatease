@@ -1354,6 +1354,17 @@
         }
       }
     },
+    "Don't share" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No compartir"
+          }
+        }
+      }
+    },
     "Done" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1948,6 +1959,17 @@
         }
       }
     },
+    "It is never used for ratings, job offers or pay." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nunca se usa para calificaciones, ofertas de trabajo ni pagos."
+          }
+        }
+      }
+    },
     "Job" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2190,6 +2212,17 @@
         }
       }
     },
+    "Location is off for this app." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La ubicación está desactivada para esta app."
+          }
+        }
+      }
+    },
     "Location shared after you accept" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2197,6 +2230,61 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La ubicación se comparte cuando aceptas"
+          }
+        }
+      }
+    },
+    "Location sharing did not start. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo empezar a compartir tu ubicación. Inténtalo de nuevo."
+          }
+        }
+      }
+    },
+    "Location sharing is off." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartir ubicación está desactivado."
+          }
+        }
+      }
+    },
+    "Location sharing is on." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartir ubicación está activado."
+          }
+        }
+      }
+    },
+    "Location sharing stopped after %lld hours." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se dejó de compartir tu ubicación después de %lld horas."
+          }
+        }
+      }
+    },
+    "Location sharing stopped." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se dejó de compartir tu ubicación."
           }
         }
       }
@@ -3125,6 +3213,17 @@
         }
       }
     },
+    "Precise Location is off for this app." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La ubicación exacta está desactivada para esta app."
+          }
+        }
+      }
+    },
     "Preferred method" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3961,6 +4060,28 @@
         }
       }
     },
+    "Share location" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartir ubicación"
+          }
+        }
+      }
+    },
+    "Share location on the way" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartir ubicación en camino"
+          }
+        }
+      }
+    },
     "Share your link" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3968,6 +4089,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compartir tu enlace"
+          }
+        }
+      }
+    },
+    "Share your location on the way?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Compartir tu ubicación en camino?"
+          }
+        }
+      }
+    },
+    "Shared on the way to a job. Stops when you check in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se comparte en camino a un trabajo. Se detiene cuando registras tu llegada."
+          }
+        }
+      }
+    },
+    "Sharing stops when you check in, when you tap Stop sharing, or %lld hours after you start travel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se deja de compartir cuando registras tu llegada, cuando tocas Dejar de compartir o %lld horas después de iniciar el viaje."
+          }
+        }
+      }
+    },
+    "Sharing your location" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartiendo tu ubicación"
           }
         }
       }
@@ -4159,6 +4324,17 @@
         }
       }
     },
+    "Starting location sharing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empezando a compartir tu ubicación"
+          }
+        }
+      }
+    },
     "State" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4188,6 +4364,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Por hacer"
+          }
+        }
+      }
+    },
+    "Stop sharing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar de compartir"
+          }
+        }
+      }
+    },
+    "Stop sharing your location" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar de compartir tu ubicación"
+          }
+        }
+      }
+    },
+    "Stops when you check in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se detiene cuando registras tu llegada."
           }
         }
       }
@@ -5057,6 +5266,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Revisamos tu cuenta y te escribimos cuando quedes aprobado."
+          }
+        }
+      }
+    },
+    "We see where you are on a map, and the customer sees about how many minutes away you are." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vemos dónde estás en un mapa, y el cliente ve a cuántos minutos estás, aproximadamente."
           }
         }
       }
