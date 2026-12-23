@@ -1161,4 +1161,37 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   console.log('PASS lock-screen estimate: off unless both switches are on, at most once a minute, quiet, stale after 5 minutes, the app\'s own sentence, never a coordinate');
 }
 
+// ── K. What we tell Apple and Google is what the code does ──────────────────
+// docs/app-review/2026-12-22-en-route-location.md holds the App Review notes,
+// the purpose string and the Play texts the owner pastes into the stores. Each
+// number and quote there is read back from its one owner, so a change to the
+// rules, the plist, the Spanish or the Android disclosure fails here until the
+// notes say the same thing.
+{
+  const { EASER_STAGE_EARLY_WINDOW_MINUTES } = await import('../api/booking/_appointment-gates.js');
+  const notes = await readText('docs/app-review/2026-12-22-en-route-location.md');
+  const hours = EN_ROUTE_SHARE_MAX_MS / 3600000;
+  assert.ok(Number.isInteger(hours), 'the cap is a whole number of hours, as the notes say it');
+  assert.ok(notes.includes(`At most one position every ${EN_ROUTE_CLIENT_RULES.minIntervalSeconds} seconds is sent`), 'the App Review notes state the server\'s posting interval');
+  assert.ok(notes.includes(`the job is cancelled or reassigned, ${hours} hours pass, or they tap Stop sharing`), 'the App Review notes state the server\'s time limit');
+  assert.ok(notes.includes(`until they tap Arrived or Stop sharing, the job is cancelled or reassigned, or ${hours} hours pass.`), 'the Play declaration states the server\'s time limit');
+  assert.ok(notes.includes('never requests Always'), 'the notes say the app never asks for Always');
+  assert.ok(notes.includes(`Start travel opens ${EASER_STAGE_EARLY_WINDOW_MINUTES.en_route} minutes before the appointment, and I've arrived opens ${EASER_STAGE_EARLY_WINDOW_MINUTES.arrived} minutes before`), 'the reviewer job set-up states the stage windows the server enforces');
+
+  const plist = await readText('mobile/ios/App/App/Info.plist');
+  const purpose = (plist.match(/<key>NSLocationWhenInUseUsageDescription<\/key>\s*<string>([^<]+)<\/string>/) || [])[1];
+  assert.ok(purpose, 'the plist still carries the purpose string');
+  assert.ok(notes.includes(`- EN: "${purpose}"`), 'the notes quote the purpose string exactly as the plist has it');
+  const es = JSON.parse(await readText('mobile/ios/Localization/es.json'));
+  const purposeEs = es.infoPlist?.[purpose];
+  assert.ok(purposeEs, 'the purpose string has its Spanish');
+  assert.ok(notes.includes(`- ES: "${purposeEs}"`), 'the notes quote the Spanish purpose string exactly as es.json has it');
+
+  const share = await readText('assets/js/en-route-share.js');
+  const disclosure = (share.match(/sheetAndroid: '([^']+)'/) || [])[1];
+  assert.ok(disclosure, 'the Android disclosure is still one literal in en-route-share.js');
+  assert.ok(notes.includes(`> ${disclosure}`), 'the notes quote the Play prominent disclosure exactly as the app shows it');
+  console.log('PASS the App Review and Play texts state the server\'s interval and time limit, the stage windows, the plist purpose string in both languages and the Android disclosure');
+}
+
 console.log('\nEn-route location tests passed.');
