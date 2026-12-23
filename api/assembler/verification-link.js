@@ -22,7 +22,7 @@ import {
 import { contractorAgreementStanding } from '../_agreement-standing.js';
 import { loadIdentityProviderRefs, readIdentityCheck } from '../_identity-followup.js';
 import { IDENTITY_AGE_SENTENCE, identityButtonHtml, identityLinkExpiryLine, identityNeedsLine, identityRetryReason } from '../_identity-copy.js';
-import { buildApplicantVerifiedEmail, identityHoldPageCopy, readStripeHoldReason } from '../_identity-outcome.js';
+import { buildApplicantVerifiedEmail, identityHoldPageCopy, loadIdentityHold, readStripeHoldReason } from '../_identity-outcome.js';
 
 /**
  * GET/POST /api/assembler/verification-link: the applicant's ID step.
@@ -361,9 +361,12 @@ async function handleVerificationLink(req, res, deps) {
       identityStage = check.stage;
       if (identityStage === 'check_failed' || identityStage === 'under_age') retryReason = identityRetryReason(check.session?.last_error?.code);
       // A passed check held for the owner: the page says what the hold email
-      // asked for (the reason read again from Stripe; only the words leave here).
+      // asked for (the reason read again from Stripe against the current name,
+      // with the hold's record; only the words leave here). A name corrected
+      // since says the check is being finished (the daily re-check records it).
       if (identityStage === 'held_for_review' && check.session) {
-        hold = identityHoldPageCopy(await readStripeHoldReason(stripe, check.session.id, profile.full_name));
+        const recordedHold = await loadIdentityHold(sb, profile.id);
+        hold = identityHoldPageCopy(await readStripeHoldReason(stripe, check.session.id, profile.full_name, { recordedHold }));
       }
       // A check a new one cannot change: the page says why, with no button.
       if (identityStage === 'under_age') hold = { title: 'About your ID check', copy: retryReason };

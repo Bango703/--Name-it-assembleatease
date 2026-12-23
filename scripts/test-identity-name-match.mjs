@@ -58,11 +58,12 @@ assert.equal(identityAgeYears({ year: 2008, month: 11, day: 23 }, now), 17, 'one
 assert.equal(identityAgeYears(null, now), null, 'no birth date read');
 
 // ── The whole check, with the reasons the owner sees ───────────────────────
-assert.deepEqual(identityDocumentCheck('Travis Gibson', { firstName: 'TRAVIS', lastName: 'GIBSON', dob: { year: 1990, month: 1, day: 1 } }, now), { ok: true, documentName: 'TRAVIS GIBSON' });
+assert.deepEqual(identityDocumentCheck('Travis Gibson', { firstName: 'TRAVIS', lastName: 'GIBSON', dob: { year: 1990, month: 1, day: 1 } }, now), { ok: true, documentName: 'TRAVIS GIBSON', ageChecked: true });
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'TRAVIS', lastName: 'GIBSON' }, now).reason, 'name_mismatch');
 assert.equal(identityDocumentCheck('Pat Doe', {}, now).reason, 'name_unreadable');
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'PAT', lastName: 'DOE', dob: { year: 2010, month: 5, day: 5 } }, now).reason, 'under_minimum_age');
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'PAT', lastName: 'DOE' }, now).ok, true, 'a missing birth date does not block on its own');
+assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'PAT', lastName: 'DOE' }, now).ageChecked, false, 'and the pass says the age rule saw no date of birth');
 
 // ── Persona's ID data reaches the same check ───────────────────────────────
 assert.deepEqual(personaDocumentOutputs({ included: [
@@ -75,13 +76,15 @@ assert.deepEqual(personaDocumentOutputs({}), { firstName: '', lastName: '', dob:
 const session = { status: 'verified' };
 assert.equal(identityFollowupStage({ stripe_identity_session_id: 'vs_1', id_verification_status: 'failed' }, session), 'held_for_review');
 assert.equal(identityFollowupStage({ stripe_identity_session_id: 'vs_1', id_verification_status: 'pending' }, session), 'verified_unrecorded');
-assert.match(read('api/cron/identity-followup.js'), /stage === 'held_for_review'\) \{ result\.skipped\.push/, 'the daily follow-up leaves a held ID to the owner');
+// The daily follow-up re-checks a held ID by the webhook's rule (api/_identity-recheck.js), never reminds it.
+assert.match(read('api/cron/identity-followup.js'), /if \(stage === 'held_for_review'\) \{[\s\S]{0,200}await recheck\(sb, \{ profile, stripe, restrictedStripe, via: 'daily_recheck' \}\);[\s\S]{0,700}continue;\s*\}/, 'the daily follow-up re-checks a held ID and never reminds it');
 
 // ── Wiring: nothing marks a provider-passed ID verified without the check ──
 const stripeHook = read('api/assembler/stripe-webhook.js');
-assert.match(stripeHook, /retrieve\(session\.id, \{ expand: \['verified_outputs'\] \}\)/, 'Stripe reads what it saw on the ID');
+assert.match(stripeHook, /evaluateStripeIdentity\(stripe, session\.id, profile\.full_name, \{ restrictedStripe: identityRestrictedStripe\(\) \}\)/, 'Stripe reads what it saw on the ID, through the one shared read');
 assert.match(read('api/webhook/persona.js'), /identityDocumentCheck\(profile\.full_name, personaDocumentOutputs\(/);
 const outcome = read('api/_identity-outcome.js');
+assert.match(outcome, /retrieve\(sessionId, \{ expand: \['verified_outputs'\] \}\)/, 'the shared read asks Stripe what it saw on the ID');
 assert.match(outcome, /export async function recordIdentityHeldForReview[\s\S]{0,400}identity_verified: false,[\s\S]{0,80}id_verification_status: 'failed'/, 'a held ID stays unverified');
 assert.doesNotMatch(outcome.slice(outcome.indexOf('export async function recordIdentityHeldForReview'), outcome.indexOf('export async function recordIdentityRetry')), /buildIdentityResumeUrl|ensureIdentityResumeToken/, 'no retry link: the same ID gives the same answer');
 

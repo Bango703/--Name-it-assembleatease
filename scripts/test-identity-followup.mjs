@@ -103,11 +103,13 @@ check('the owner verdict: words, reminders, next run, link and the next action, 
   assert.equal(review.nextReminderAt, null);
   // A held check is worded by why it is held; an ID under 18 is never offered Mark ID Verified.
   const heldName = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'name_mismatch', nowMs: now });
-  assert.match(heldName.ownerAction, /correct the account name to the legal name on the ID and use Mark ID Verified/);
+  assert.match(heldName.ownerAction, /press Use the name on the ID: the account name becomes the legal name on the ID and the check runs again/);
+  assert.equal(heldName.canUseIdName, true, 'the owner is offered the button the words name');
   assert.match(heldName.sentence, /The name on the ID does not match the account name\./);
   const heldAge = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'under_minimum_age', nowMs: now });
   assert.equal(heldAge.ownerAction, 'Reject the application.');
-  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name/i);
+  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name|Use the name on the ID/i);
+  assert.equal(heldAge.canUseIdName, false, 'an ID under 18 is never offered the name button');
   const heldUnread = identityFollowupVerdict({ profile, stage: 'held_for_review', nowMs: now });
   assert.equal(heldUnread.holdReason, null);
   assert.doesNotMatch(`${heldUnread.sentence} ${heldUnread.ownerAction}`, /Mark ID Verified|name/i, 'an unread reason is never guessed');
