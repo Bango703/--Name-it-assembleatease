@@ -7,6 +7,11 @@
 //   - health lines open the tab that holds their rows.
 // No request leaves this machine: /api/* is answered here.
 import { test, expect } from '@playwright/test';
+import {
+  buildEaserEarnings, buildMonthlySeries, buildPlatformGrossBridge, buildRevenueBreakdown,
+  grossMarginTarget, grossMarginVerdict, summarizeFinanceMoney, summarizeLaborCosting,
+} from '../../api/owner/financial-dashboard.js';
+import { financeChartFixtureRows } from '../../scripts/lib/finance-chart-fixtures.mjs';
 
 const SHOTS = process.env.HYBRID_SHOTS || '';
 const FINANCE = {
@@ -76,7 +81,7 @@ test('the overview shows the server totals, the chart, the breakdown and the tab
   await expect(page.locator('#fin-total-platform-gross')).toHaveText('$827.28');
   await expect(page.locator('#an-gross')).toHaveText('$3,473.16');
   await expect(page.locator('#an-easer-payouts')).toHaveText('$2,279.57');
-  await expect(page.locator('#fin-kpi-margin')).toHaveText('23.8% margin');
+  await expect(page.locator('#fin-kpi-margin')).toHaveText('After fees \u00b7 23.8% of sales before tax');
   await expect(page.locator('#fin-kpi-easer-share')).toHaveText('65.6% of payments');
   // One group of bars per month and a platform-gross point per month.
   await expect(page.locator('#fin-chart .fin-bar-a')).toHaveCount(3);
@@ -109,7 +114,8 @@ test('the chart shows every month through the current one, months at zero includ
   ];
   await openFinancials(page, { ...FINANCE, monthly });
   const labels = page.locator('#fin-chart svg text.fin-axis[text-anchor="middle"]');
-  await expect(labels).toHaveText(['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  const withYear = ["May '26", "Jun '26", "Jul '26", "Aug '26", "Sep '26", "Oct '26", "Nov '26", "Dec '26"];
+  await expect(labels).toHaveText(withYear);
   // A month at zero keeps its place: a point on the line and a slot on the axis.
   await expect(page.locator('#fin-chart .fin-dot')).toHaveCount(8);
   await expect(page.locator('#fin-chart .fin-bar-a')).toHaveCount(8);
@@ -123,9 +129,10 @@ test('the chart shows every month through the current one, months at zero includ
   }
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials-months.png`, fullPage: true });
   await page.click('[data-fin-chart="jobs"]');
-  await expect(labels).toHaveText(['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
-  // Jobs are whole numbers: with two as the busiest month the axis read 0, 1, 1, 2, 2.
-  await expect(page.locator('#fin-chart svg text.fin-axis[text-anchor="end"]')).toHaveText(['0', '1', '2', '3', '4']);
+  await expect(labels).toHaveText(withYear);
+  // Jobs are whole numbers on a whole step: with two as the busiest month the
+  // axis once read 0, 1, 1, 2, 2; it reads 0, 1, 2.
+  await expect(page.locator('#fin-chart svg text.fin-axis[text-anchor="end"]')).toHaveText(['0', '1', '2']);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials-months-jobs.png`, fullPage: true });
 });
 
@@ -134,7 +141,8 @@ test('past twelve months the chart draws the newest twelve and says so', async (
   const monthly = keys.map((month, i) => (i % 5 === 1 ? { month, ...ZERO_MONTH } : paidMonth(month, 20000 + i * 9000, 1 + (i % 3))));
   await openFinancials(page, { ...FINANCE, monthly });
   const labels = page.locator('#fin-chart svg text.fin-axis[text-anchor="middle"]');
-  await expect(labels).toHaveText(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  // Past eight months the year sits on the first month and on each January.
+  await expect(labels).toHaveText(["Jan '26", 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
   await expect(page.locator('#fin-chart .fin-card-note')).toHaveText('Showing the newest 12 of 14 months.');
   // Twelve months still fit: the two bars of a month never overlap the next month's.
   const bars = await page.locator('#fin-chart .fin-bar-a').all();
@@ -146,6 +154,112 @@ test('past twelve months the chart draws the newest twelve and says so', async (
     lastRight = b.x + b.width;
   }
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/console-financials-twelve.png`, fullPage: true });
+});
+
+// FIN-CHART-TRUTH (2026-12-23). The 13 real jobs of 2026, rebuilt from rows
+// by the server's own builders (scripts/lib/finance-chart-fixtures.mjs): the
+// page shows a reimbursed job cost apart from Easer earnings, marks estimated
+// fees, puts the axis on round steps, dates the months with a year, and shows
+// the platform fee tied to platform gross.
+const FIN_SHOT = process.env.FIN_CHART_SHOT || '';
+function truthFinance() {
+  const rows = financeChartFixtureRows();
+  const money = summarizeFinanceMoney(rows);
+  const labor = summarizeLaborCosting(rows, new Set(['owner']));
+  const grossMarginPct = money.platformGrossProfit / money.salesBeforeTax;
+  const target = grossMarginTarget();
+  const labour = {
+    ownerEaserEarnings: labor.ownerEaserEarnings, ownerEaserJobs: labor.ownerEaserJobs,
+    externalEaserEarnings: labor.externalEaserEarnings, ownerEaserClassificationAvailable: true,
+  };
+  const reserve = Math.round(money.customerRevenue * 0.05);
+  return {
+    ...FINANCE,
+    labels: { processingFees: 'actual_and_estimated' },
+    summary: {
+      ...money, ...labour, grossMarginPct, completedJobs: 13, averageJobValue: Math.round(money.customerRevenue / 13),
+      grossProfitPerJob: Math.round(money.platformGrossProfit / 13), reworkRefundReserve: reserve, operatingExpenses: 0,
+      tipProcessingFees: 0, estimatedNetOperatingProfit: money.platformGrossProfit - reserve,
+    },
+    executiveOverview: {
+      ...FINANCE.executiveOverview, ...labour, platformGrossProfit: money.platformGrossProfit, totalCustomerRevenue: money.customerRevenue,
+      grossMarginPct, completedJobs: 13, platformGrossProfitPerCompletedJob: Math.round(money.platformGrossProfit / 13),
+      estimatedNetOperatingProfit: money.platformGrossProfit - reserve,
+    },
+    monthly: buildMonthlySeries(rows, { throughMonth: '2026-12' }),
+    breakdown: buildRevenueBreakdown({ ...money, processingFeesEstimated: !money.processingFeesAllActual }),
+    easerEarnings: buildEaserEarnings(rows),
+    platformGrossBridge: buildPlatformGrossBridge(money),
+    grossMarginTarget: { ...target, verdict: grossMarginVerdict(grossMarginPct, money.salesBeforeTax, target) },
+    tips: { available: true, count: 1, customerPaidCents: 1000, paidToEasersCents: 1000, platformFeeCents: 0 },
+  };
+}
+
+test('the charts say what each figure is: reimbursed costs apart, estimates marked, round axis, months with a year', async ({ page }) => {
+  await openFinancials(page, truthFinance());
+  // Easer earnings exclude the $30.00 reimbursed job cost; platform gross is unchanged.
+  await expect(page.locator('#an-easer-payouts')).toHaveText('$3,396.72');
+  await expect(page.locator('#fin-total-platform-gross')).toHaveText('$1,131.06');
+  await expect(page.locator('#an-gross')).toHaveText('$5,096.37');
+  await expect(page.locator('#fin-kpi-margin')).toHaveText('After fees \u00b7 24.0% of sales before tax');
+  await expect(page.locator('#fin-kpi-revenue-sub')).toHaveText('Incl. tax, after refunds');
+  await expect(page.locator('#fin-kpi-fee-share')).toHaveText('2.9% of payments (incl. estimate)');
+  // The donut: five parts, reimbursed job costs among them, shares that add up.
+  const parts = page.locator('#fin-breakdown .fin-parts li');
+  await expect(parts).toHaveCount(5);
+  await expect(parts.nth(0)).toContainText('Easer earnings$3,396.7266.7%');
+  await expect(parts.nth(1)).toContainText('Reimbursed job costs$30.000.6%');
+  await expect(parts.nth(2)).toContainText('Platform gross (after fees)$1,131.0622.2%');
+  await expect(parts.nth(4)).toContainText('Processing fees (incl. estimate)$150.182.9%');
+  const shares = await page.locator('#fin-breakdown .fin-parts em').allTextContents();
+  expect(shares.reduce((t, v) => t + Math.round(parseFloat(v) * 10), 0)).toBe(1000);
+  await expect(page.locator('#fin-breakdown .fin-donut-total')).toHaveText('$5,096');
+  // The notes under the donut: the fee tied to platform gross, the owner's own pay, tips.
+  const notes = page.locator('#fin-breakdown-notes .fin-card-note');
+  await expect(notes).toHaveText([
+    'Platform fee $1,408.74 (29.9% of sales before tax) - Easer bonuses $97.50 - reimbursed job costs $30.00 - processing fees $150.18 = platform gross $1,131.06.',
+    'Your own Easer pay: $582.17 on 5 of 13 jobs.',
+    'Excludes $10.00 in tips passed to Easers.',
+  ]);
+  // The margin tile: on sales before tax, judged by the server against 25%.
+  await expect(page.locator('#an-gross-margin')).toHaveText('24.0%');
+  await expect(page.locator('#an-gross-margin')).toHaveClass(/fin-tone-warn/);
+  await expect(page.locator('#an-gross-margin-sub')).toHaveText('of sales before tax \u00b7 target 25%');
+  // A round axis and a year on the months.
+  await expect(page.locator('#fin-chart svg text.fin-axis[text-anchor="end"]')).toHaveText(['$0', '$500', '$1,000', '$1,500', '$2,000']);
+  const labels = page.locator('#fin-chart svg text.fin-axis[text-anchor="middle"]');
+  await expect(labels).toHaveText(["May '26", "Jun '26", "Jul '26", "Aug '26", "Sep '26", "Oct '26", "Nov '26", "Dec '26"]);
+  await expect(page.locator('#fin-chart .fin-legend')).toHaveText(/Customer payments \(incl\. tax\)Easer earningsPlatform gross \(after fees\)/);
+  // Each point names its month and value; October's Easer earnings exclude the reimbursement.
+  await expect(page.locator('#fin-chart .fin-dot title').nth(5)).toHaveText('October 2026: platform gross (after fees) $372.81');
+  await expect(page.locator('#fin-chart .fin-bar-b title').nth(5)).toContainText('Easer earnings $1,052.10, reimbursed job costs $30.00');
+  // One color per series: Easer earnings are the same sky blue in both cards.
+  const colors = await page.evaluate(() => {
+    const css = el => getComputedStyle(el);
+    const seg = [...document.querySelectorAll('#fin-breakdown .fin-donut-seg')][0];
+    return {
+      easerBar: css(document.querySelector('#fin-chart .fin-bar-b')).fill,
+      paymentsBar: css(document.querySelector('#fin-chart .fin-bar-a')).fill,
+      easerSegment: css(seg).stroke,
+    };
+  });
+  expect(colors.easerBar).toBe('rgb(0, 191, 255)');
+  expect(colors.easerSegment).toBe(colors.easerBar);
+  expect(colors.paymentsBar).not.toBe(colors.easerBar);
+  // The Easer table: Phil's earnings leave out the $30.00 he was repaid.
+  await expect(page.locator('#fin-easers tbody tr', { hasText: 'Phil Hawkins' })).toContainText('$1,039.15');
+  await expect(page.locator('#fin-easers-reimbursed')).toHaveText('Reimbursed job costs, paid to Easers and not in these columns: Phil Hawkins $30.00.');
+  if (FIN_SHOT) await page.screenshot({ path: FIN_SHOT, fullPage: true });
+  // The income statement on More: the platform fee, the bonus and the reimbursement.
+  await page.click('.fin-tabbar [data-fin-tab="more"]');
+  const statement = page.locator('#fin-formula .c-st-col').first();
+  await expect(statement).toContainText("Easers' split-$3,299.22");
+  await expect(statement).toContainText('Platform fee (29.9% of sales before tax)$1,408.74');
+  await expect(statement).toContainText('Easer bonuses-$97.50');
+  await expect(statement).toContainText('Reimbursed job costs-$30.00');
+  await expect(statement).toContainText('Processing fees (incl. estimate)-$150.18');
+  await expect(statement.locator('.c-st-total')).toHaveText('Platform gross (after fees)$1,131.06');
+  if (FIN_SHOT) await page.screenshot({ path: FIN_SHOT.replace(/\.png$/, '-more.png'), fullPage: true });
 });
 
 test('each section tab shows its own sections, with one period control', async ({ page }) => {
