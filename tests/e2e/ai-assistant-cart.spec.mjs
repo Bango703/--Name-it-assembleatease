@@ -57,6 +57,26 @@ test('an assistant\'s cart link opens the booking page with the same cart and th
   expect(errors).toEqual([]);
 });
 
+// A cart with a custom-quote item is a quote request on /book, which shows no
+// total for it (book.html isQuoteRequestCart). The estimate says the same.
+test('a cart with a custom-quote item opens as a quote request, and the estimate promises no total', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const QUOTE_ITEM = 'Pergola / gazebo kit assembly — custom quote';
+  const estimate = callTool('estimate_price', { items: [CART[2], { service: 'Outdoor & Playsets', item: QUOTE_ITEM, quantity: 1 }] }, { source: 'claude' }).structuredContent;
+  expect(estimate.notes).toContain('Checkout sends this cart as a quote request and shows no total. The price is sent after review.');
+  expect(estimate.notes.join(' ')).not.toMatch(/same total is shown at checkout/i);
+  await openBookingLink(page, estimate.bookingUrl);
+  const selected = await page.evaluate(() => BOOK.selectedItems);
+  expect(selected['Mounting & Hanging']).toEqual([expect.objectContaining({ name: 'TV 41"–55" (standard wall)', qty: 1, price: 119 })]);
+  expect(selected['Outdoor & Playsets']).toEqual([expect.objectContaining({ name: QUOTE_ITEM, customQuote: true })]);
+  expect(await page.evaluate(() => isQuoteRequestCart())).toBe(true);
+  const lines = await page.locator('#order-lines').evaluate((el) => el.textContent.replace(/\s+/g, ' '));
+  expect(lines).toContain('Custom quote');
+  expect(lines).not.toMatch(/\$\s?\d/);
+  expect(errors).toEqual([]);
+});
+
 test('names the catalog does not have are skipped, quantities are bounded, repeats add up', async ({ page }) => {
   const link = new URL('https://www.assembleatease.com/book');
   link.searchParams.append('add', 'Furniture Assembly|Bed frame — queen|500');
