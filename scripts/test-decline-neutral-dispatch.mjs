@@ -301,17 +301,37 @@ await check('copy: tier emails to Easers never mention acceptance or declining',
   }
 });
 
+// Every .js file under a folder, as repo-relative paths (migrations hold SQL
+// and stored agreement versions, not copy).
+function jsFilesUnder(rel) {
+  return readdirSync(new URL(rel, root), { withFileTypes: true }).flatMap(entry => {
+    if (entry.isDirectory()) return entry.name === 'migrations' || entry.name === 'node_modules' ? [] : jsFilesUnder(`${rel}${entry.name}/`);
+    return entry.name.endsWith('.js') ? [`${rel}${entry.name}`] : [];
+  });
+}
+// Code that names acceptance only as the owner's information, never as copy:
+// owner-only endpoints, the acceptance tally, the owner's work-activity view,
+// and the tier job (its Easer copy is tierEmail, rendered and checked above).
+const OWNER_INFORMATION_ONLY = new Set(['api/_easer-acceptance.js', 'api/_easer-work-activity.js', 'api/cron/tier-check.js']);
+
 await check('copy: no Easer-facing page, app string or email states an acceptance requirement or a decline penalty', async () => {
   // The contractor agreement is excluded: it changes only in a new version
-  // (backlog AGREEMENT-TIER-CRITERIA).
+  // (backlog AGREEMENT-TIER-CRITERIA). Every server module is scanned, so a
+  // new Easer email or text is covered without being listed here.
   const files = [
     ...readdirSync(new URL('assembler/', root)).filter(n => n.endsWith('.html') && n !== 'contractor-agreement.html').map(n => `assembler/${n}`),
-    ...readdirSync(new URL('api/assembler/', root)).filter(n => n.endsWith('.js')).map(n => `api/assembler/${n}`),
     ...readdirSync(root).filter(n => /^(become-an-easer|easer-jobs-.*)\.html$/.test(n)),
-    'api/cron/expire-offers.js', 'api/booking/decline-dispatch.js', 'api/booking/_dispatch-internal.js',
+    ...jsFilesUnder('api/').filter(f => !f.startsWith('api/owner/') && !OWNER_INFORMATION_ONLY.has(f)),
+    ...jsFilesUnder('assets/js/'),
     'mobile/ios/App/App/Localizable.xcstrings', 'mobile/ios/Localization/es.json', 'docs/engagement/easer-topic-library.md',
+    'mobile/android/app/src/main/res/values/strings.xml', 'mobile/www/index.html', 'mobile/www/offline.html',
     ...readdirSync(new URL('mobile/ios/App/App/', root)).filter(n => n.endsWith('.swift')).map(n => `mobile/ios/App/App/${n}`),
+    ...readdirSync(new URL('mobile/ios/Shared/', root)).filter(n => n.endsWith('.swift')).map(n => `mobile/ios/Shared/${n}`),
   ];
+  for (const required of ['api/booking/assign.js', 'api/booking/accept-dispatch.js', 'api/_sms.js', 'api/_easer-inactivity.js',
+    'api/cron/easer-announcements.js', 'api/cron/expire-offers.js', 'api/booking/decline-dispatch.js', 'api/booking/_dispatch-internal.js']) {
+    assert.ok(files.includes(required), `sanity: ${required} is scanned`);
+  }
   const found = [];
   for (const file of files) {
     const text = withoutComments(read(file));

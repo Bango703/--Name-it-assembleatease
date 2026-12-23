@@ -589,9 +589,11 @@ export function proximityScore(distanceMiles) {
 }
 
 /**
- * One eligible Easer's place in line for an offer. Inputs: tier, distance,
- * rating, completed jobs, time since their last job, jobs already that day,
- * and reliability strikes, which come only from accepted jobs (a late or
+ * One eligible Easer's place in line for an offer. Inputs: tier (with a lower
+ * score for a Starter Easer on a job over $200), membership (inactive while
+ * Easer membership is off), distance, rating, completed jobs, time since
+ * their last job, jobs already that day, and reliability strikes, which come
+ * only from accepted jobs (a late or
  * same-day cancellation, a confirmed no-show or problem). Declining or not
  * answering an offer is not an input (owner, 2026-12-23; see
  * docs/decisions/2026-12-23-decline-neutral-dispatch.md). The one thing a
