@@ -1721,6 +1721,7 @@
     .mobile-step-summary span { color: var(--muted); }
     .mobile-step-summary .mss-left { min-width: 0; }
     .mobile-step-summary .mss-total { color: var(--ink); font-size: 0.95rem; font-weight: 800; white-space: nowrap; }
+    .mobile-step-summary .mss-quote { font-size: 0.82rem; text-align: right; }
     .quote-helper { margin-top: 0.75rem; padding: 0.8rem 0.95rem; border: 1px solid var(--bk-line); border-radius: var(--radius-md); background: var(--bk-page); color: var(--ink-soft); font-size: 0.82rem; line-height: 1.55; }
     .quote-helper strong { color: var(--ink); }
     .booking-stage-divider { display: flex; align-items: center; gap: 0.65rem; margin: 1.05rem 0 1.15rem; padding: 0.65rem; border: 1px solid var(--bk-line); border-radius: 16px; background: var(--bk-page); }
@@ -2937,6 +2938,7 @@
     .book-page .job-plan-title { font-size: 1.08rem; font-weight: 700; }
     .book-page .job-plan-price { font-size: 1.25rem; }
     .book-page .job-plan-price span { font-size: 0.82rem; color: var(--ink-soft); }
+    .book-page .job-plan-price.is-quote { flex-shrink: 1; max-width: 13rem; font-size: 1rem; line-height: 1.3; text-wrap: balance; }
     .book-page .job-plan-meta-item { background: transparent; border: none; border-radius: 0; padding: 0; }
     .book-page .job-plan-meta-item strong { font-size: 0.98rem; }
     .book-page .urgency-hint { color: var(--ink); font-size: 0.95rem; border: none; background: transparent; padding: 0 0 0 0.15rem; }
@@ -4662,6 +4664,7 @@ function renderStep5OrderTotal() {
   BOOK._promoCode = promoApplied ? (promoState.promo.appliedCode || BOOK.promoCode) : BOOK.promoCode;
   BOOK._promoDiscountAmount = promoDiscountCents / 100;
   BOOK._grandTotalCents = itemsBlock.hasCustom && localPricing.itemSubtotalCents === 0 ? 0 : Math.max(0, Number(pricing.totalCents || 0));
+  var quotePending = isQuoteRequestCart(snapshot, BOOK._grandTotalCents);
 
   var existing = document.getElementById('s5-order-total-row');
   if (existing) existing.remove();
@@ -4681,7 +4684,7 @@ function renderStep5OrderTotal() {
   var sameDayLineHtml = pricing.sameDayFeeCents > 0
     ? '<div class="booking-money-row"><span>Same-day service<br><small style="color:var(--muted);font-weight:400">Priority scheduling &mdash; you booked for today</small></span><span>' + dollars(pricing.sameDayFeeCents / 100) + '</span></div>'
     : '';
-  var taxLineHtml = pricing.totalCents > 0
+  var taxLineHtml = pricing.totalCents > 0 && !quotePending
     ? '<div class="booking-money-row"><span>Subtotal</span><span>' + dollars(pricing.itemSubtotalCents / 100) + '</span></div>'
       + discountLineHtml
       + promoLineHtml
@@ -4690,27 +4693,33 @@ function renderStep5OrderTotal() {
       + sameDayLineHtml
       + '<div class="booking-money-row"><span>Sales tax (' + (window.AAE_RATES ? window.AAE_RATES.salesTaxPctLabel() : '8.25') + '%)</span><span>' + dollars(pricing.taxCents / 100) + '</span></div>'
     : '';
-  var totalDisplay = itemsBlock.hasCustom && localPricing.itemSubtotalCents === 0
+  var totalDisplay = quotePending
+    ? QUOTE_PRICE_PENDING
+    : itemsBlock.hasCustom && localPricing.itemSubtotalCents === 0
     ? 'Custom quote'
     : dollars((pricing.totalCents || 0) / 100) + (itemsBlock.hasCustom ? '+ (some items need a quote)' : '');
   // Gift card: paid after tax, previewed by the server (giftCardRefresh).
   var giftBox = document.getElementById('s5-gc-box');
   var giftUsable = !!BOOK._giftCardsAccepting && !BOOK._isQuoteFlow && !BOOK.isEmergingMarket && !(itemsBlock.hasCustom && localPricing.itemSubtotalCents === 0);
   if (giftBox) giftBox.hidden = !giftUsable;
+  // AssembleCash is never applied to a quote request (api/booking.js
+  // pricedBooking), so its box and its "applied at checkout" line stay hidden.
+  var acBox = document.getElementById('s5-ac-box');
+  if (acBox) acBox.hidden = quotePending;
   if (BOOK.giftCardCode && giftUsable && BOOK._giftCardFor !== BOOK._grandTotalCents && !BOOK._giftCardLoading) setTimeout(window.giftCardRefresh, 0);
   var giftCardCents = giftUsable && BOOK._giftCard && BOOK._giftCardFor === BOOK._grandTotalCents ? Math.min(Number(BOOK._giftCard.appliedCents || 0), Number(pricing.totalCents || 0)) : 0;
   if (giftCardCents > 0 && taxLineHtml) {
     taxLineHtml += '<div class="booking-money-row" style="color:var(--teal);font-weight:700"><span>Gift card ending ' + esc(BOOK._giftCard.last4) + '</span><span>&minus;' + dollars(giftCardCents / 100) + '</span></div>';
     totalDisplay = dollars(((pricing.totalCents || 0) - giftCardCents) / 100) + (itemsBlock.hasCustom ? '+ (some items need a quote)' : '');
   }
-  var totalNote = BOOK.isEmergingMarket ? 'No payment collected' : (giftCardCents > 0 ? 'Gift card applied' : (assemblecashAppliedCents > 0 ? 'Rewards applied' : (promoApplied ? 'Offer applied' : 'Secure checkout')));
+  var totalNote = quotePending ? '' : BOOK.isEmergingMarket ? 'No payment collected' : (giftCardCents > 0 ? 'Gift card applied' : (assemblecashAppliedCents > 0 ? 'Rewards applied' : (promoApplied ? 'Offer applied' : 'Secure checkout')));
 
   summaryEl.insertAdjacentHTML('beforeend',
     '<div class="summary-row" id="s5-order-total-row" style="border-top:2px solid var(--border);margin-top:0.25rem;padding-top:1rem">'
       + '<span class="summary-row-icon"><svg viewBox="0 0 24 24" width="18" height="18" style="fill:var(--teal)"><path d="M11.8 10.9c-2.27-.59-3-1.2-3-2.15 0-1.09 1.01-1.85 2.7-1.85 1.78 0 2.44.85 2.5 2.1h2.21c-.07-1.72-1.12-3.3-3.21-3.81V3h-3v2.16c-1.94.42-3.5 1.68-3.5 3.61 0 2.31 1.91 3.46 4.7 4.13 2.5.6 3 1.48 3 2.41 0 .69-.49 1.79-2.7 1.79-2.06 0-2.87-.92-2.98-2.1h-2.2c.12 2.19 1.76 3.42 3.68 3.83V21h3v-2.15c1.95-.37 3.5-1.5 3.5-3.55 0-2.84-2.43-3.81-4.7-4.4z"/></svg></span>'
       + '<div style="flex:1">'
       + '<div class="summary-row-label" style="font-weight:600;color:var(--ink)">Order total</div>'
-      + (itemsBlock.html ? '<div style="margin-top:0.4rem">' + itemsBlock.html + '</div>' : '')
+      + (itemsBlock.html && !quotePending ? '<div style="margin-top:0.4rem">' + itemsBlock.html + '</div>' : '')
       + (taxLineHtml ? '<div style="margin-top:0.4rem;padding-top:0.4rem;border-top:1px dashed var(--border)">' + taxLineHtml + '</div>' : '')
       + '<div class="booking-total-line">'
       + '<span style="font-size:1.1rem;font-weight:700;color:var(--ink)">' + totalDisplay + '</span>'
@@ -4778,6 +4787,26 @@ function getPricingSnapshot(zip) {
     taxAmount: taxAmount,
     grandTotal: grandTotal
   };
+}
+
+// A quote request shows no dollar total or subtotal on this page (2026-12-22):
+// the price comes from review, and every real quote priced above the total
+// shown here was declined. Every summary, sticky bar and checkout panel asks
+// this one test. Its terms are the ones goToStep5Payment uses to choose the
+// quote flow (isQuoteFlow): the quote box, a custom-quote item, or no priced
+// total; totalCents is step 5's total when it has one. Emerging markets keep
+// their own "Service request" display. A cart with nothing chosen (no
+// service, or no item with the quote box clear) is no request of any kind:
+// step 1 never lets it past (goToStep2Account), so this keeps the test equal
+// to the step-5 decision for every cart that reaches it.
+var QUOTE_PRICE_PENDING = 'Price sent after review';
+
+function isQuoteRequestCart(snapshot, totalCents) {
+  if (BOOK.isEmergingMarket) return false;
+  if (!BOOK.selectedServices.length || (!BOOK.wantsQuote && getJobPlanItemCount() === 0)) return false;
+  var s = snapshot || getPricingSnapshot(BOOK.zip || '');
+  var cents = totalCents == null ? centsFromDollars(s.grandTotal) : Math.max(0, Number(totalCents) || 0);
+  return !!BOOK.wantsQuote || !!s.hasCustom || cents === 0;
 }
 
 function getOnlineBookingPolicyMessage() {
@@ -5235,6 +5264,7 @@ function showSvcScreen() {
 }
 
 function updateSvcRows() {
+  var quotePending = isQuoteRequestCart();
   document.querySelectorAll('.svc-row').forEach(function(row) {
     var svc = row.dataset.service;
     var itemCount = getSelectedItemCountForService(svc);
@@ -5249,7 +5279,7 @@ function updateSvcRows() {
         if (unit > 0) svcSubtotal += unit * qty;
       });
       badge.textContent = itemCount > 0
-        ? ('Selected - ' + (itemCount === 1 ? '1 item' : itemCount + ' items') + (svcSubtotal > 0 ? ' - $' + svcSubtotal.toFixed(0) : ''))
+        ? ('Selected - ' + (itemCount === 1 ? '1 item' : itemCount + ' items') + (svcSubtotal > 0 && !quotePending ? ' - $' + svcSubtotal.toFixed(0) : ''))
         : '';
     }
   });
@@ -5355,6 +5385,10 @@ function renderBundleWelcome() {
   var subtotal = getBundleIncludedSubtotal(bundle);
   var reward = Math.round(subtotal * 5) / 100;
   var leadService = getBundleLeadService(bundle);
+  var quoteMetricsHtml = isQuoteRequestCart()
+    ? '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Quote request</span><strong>' + esc(QUOTE_PRICE_PENDING) + '</strong></div>'
+      + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>5% back</strong><span>Of the total you pay, after the job</span></div>'
+    : '';
 
   if (serviceBanner) {
     serviceBanner.innerHTML =
@@ -5367,8 +5401,8 @@ function renderBundleWelcome() {
       + '</div>'
       + '<div class="bundle-welcome-metrics">'
         + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Included items</span><strong>' + itemCount + '</strong><span>Across ' + serviceCount + ' service' + (serviceCount === 1 ? '' : 's') + '</span></div>'
-        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Starts at</span><strong>' + moneyDisplay(subtotal) + '</strong><span>Before service fee and tax</span></div>'
-        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>5% of the total you pay, after the job</span></div>'
+        + (quoteMetricsHtml || ('<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Starts at</span><strong>' + moneyDisplay(subtotal) + '</strong><span>Before service fee and tax</span></div>'
+        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>5% of the total you pay, after the job</span></div>'))
       + '</div>'
       + (included ? '<div class="bundle-welcome-includes"><span>Included</span>' + included + '</div>' : '')
       + '<div class="bundle-welcome-actions">'
@@ -5389,8 +5423,8 @@ function renderBundleWelcome() {
       + '</div>'
       + '<div class="bundle-welcome-metrics">'
         + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">This room</span><strong>' + itemCount + ' core item' + (itemCount === 1 ? '' : 's') + '</strong><span>Ready to review and edit</span></div>'
-        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Starts at</span><strong>' + moneyDisplay(subtotal) + '</strong><span>Based on the loaded bundle items</span></div>'
-        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>5% of the total you pay, after the job</span></div>'
+        + (quoteMetricsHtml || ('<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Starts at</span><strong>' + moneyDisplay(subtotal) + '</strong><span>Based on the loaded bundle items</span></div>'
+        + '<div class="bundle-welcome-metric"><span class="bundle-welcome-metric-label">Estimated reward</span><strong>' + moneyDisplay(reward) + '</strong><span>5% of the total you pay, after the job</span></div>'))
       + '</div>';
     itemBanner.classList.add('show');
   }
@@ -5776,7 +5810,9 @@ function updateMobileStepSummary() {
   // step already says.
   var snapshot = getPricingSnapshot('');
   var subtotalHtml = snapshot.itemSubtotal > 0
-    ? '<strong class="mss-total" data-testid="running-subtotal">' + esc(dollars(snapshot.itemSubtotal)) + '</strong>'
+    ? (isQuoteRequestCart(snapshot)
+      ? '<strong class="mss-total mss-quote" data-testid="running-subtotal">' + esc(QUOTE_PRICE_PENDING) + '</strong>'
+      : '<strong class="mss-total" data-testid="running-subtotal">' + esc(dollars(snapshot.itemSubtotal)) + '</strong>')
     : '';
   summary.innerHTML = '<span class="mss-left"><strong>' + esc(getDisplayServiceName(BOOK.currentSvc)) + '</strong> '
     + '<span>' + (currentCount > 0 ? (currentCount + ' item' + (currentCount === 1 ? '' : 's') + ' selected') : 'Choose your first item')
@@ -6570,11 +6606,14 @@ function renderJobPlanCards() {
   var appointment = BOOK.date
     ? new Date(BOOK.date + 'T12:00:00').toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' }) + (BOOK.time ? ' at ' + BOOK.time : '')
     : 'Choose an appointment';
+  var quotePriceHtml = isQuoteRequestCart(snapshot)
+    ? '<div class="job-plan-price is-quote">' + esc(QUOTE_PRICE_PENDING) + '</div>'
+    : '';
 
   if (preview) {
     preview.innerHTML = '<div class="job-plan-head">'
       + '<div><div class="job-plan-kicker">Your job plan</div><div class="job-plan-title">Selected work is ready to schedule</div></div>'
-      + '<div class="job-plan-price">' + esc(schedulePrice) + '<span>' + (snapshot.hasCustom ? 'Priced items only' : 'Items subtotal') + '</span></div>'
+      + (quotePriceHtml || ('<div class="job-plan-price">' + esc(schedulePrice) + '<span>' + (snapshot.hasCustom ? 'Priced items only' : 'Items subtotal') + '</span></div>'))
       + '</div>'
       + '<div class="job-plan-meta">'
       + '<div class="job-plan-meta-item"><span>Services</span><strong>' + esc(serviceNames) + '</strong></div>'
@@ -6587,7 +6626,7 @@ function renderJobPlanCards() {
   if (ready) {
     ready.innerHTML = '<div class="job-plan-head">'
       + '<div><div class="job-plan-kicker">Plan summary</div><div class="job-plan-title">' + esc(serviceNames) + '</div></div>'
-      + '<div class="job-plan-price">' + esc(finalPrice) + '<span>' + (BOOK.isEmergingMarket ? 'No payment collected' : (snapshot.hasCustom ? 'Estimated priced total' : 'Estimated total')) + '</span></div>'
+      + (quotePriceHtml || ('<div class="job-plan-price">' + esc(finalPrice) + '<span>' + (BOOK.isEmergingMarket ? 'No payment collected' : (snapshot.hasCustom ? 'Estimated priced total' : 'Estimated total')) + '</span></div>'))
       + '</div>'
       + '<div class="job-plan-meta">'
       + '<div class="job-plan-meta-item"><span>Appointment</span><strong>' + esc(appointment) + '</strong></div>'
@@ -6632,6 +6671,7 @@ function updateOrderSummary() {
   if (summaryCard) summaryCard.style.display = '';
 
   var html = '';
+  var quotePending = isQuoteRequestCart();
 
   servicesWithItems.forEach(function(svc) {
 
@@ -6645,7 +6685,7 @@ function updateOrderSummary() {
       + '</div></div>';
 
     items.forEach(function(item) {
-      html += '<div class="order-line"><span class="order-line-name">' + esc(getSelectedItemLabel(item)) + '</span><span class="order-line-right"><span class="order-line-price">' + esc(fmtLinePrice(item)) + '</span><button type="button" class="order-line-remove" data-summary-action="remove-item" data-summary-service="' + escAttr(svc) + '" data-summary-item="' + escAttr(item.name) + '">Remove</button></span></div>';
+      html += '<div class="order-line"><span class="order-line-name">' + esc(getSelectedItemLabel(item)) + '</span><span class="order-line-right">' + (quotePending && !item.customQuote ? '' : '<span class="order-line-price">' + esc(fmtLinePrice(item)) + '</span>') + '<button type="button" class="order-line-remove" data-summary-action="remove-item" data-summary-service="' + escAttr(svc) + '" data-summary-item="' + escAttr(item.name) + '">Remove</button></span></div>';
     });
 
     html += '</div>';
@@ -7005,17 +7045,14 @@ function goToStep4Contact() {
   trackBookingFunnelOnce('schedule_completed', { days_ahead: Math.max(0, Math.round((new Date(BOOK.date + 'T12:00:00Z') - new Date(getChicagoTodayIso() + 'T12:00:00Z')) / 86400000)) });
   trackBookingFunnelOnce('contact_started');
 
-  // Update step-4 CTA label so quote flow never says "Continue to payment"
-  var allCustom = Object.keys(BOOK.selectedItems).length > 0 &&
-    Object.keys(BOOK.selectedItems).every(function(svc) {
-      var items = BOOK.selectedItems[svc] || [];
-      return items.length > 0 && items.every(function(i) { return i.customQuote; });
-    });
+  // Update step-4 CTA label so quote flow never says "Continue to payment".
+  // isQuoteRequestCart holds the step-5 quote decision's terms, so a mixed
+  // cart (priced plus custom-quote item) is a quote request here too.
   var s4Btn = document.getElementById('s4-next-btn');
   if (s4Btn) {
     if (BOOK.isEmergingMarket) {
       s4Btn.innerHTML = 'Review service request <span>&#8594;</span>';
-    } else if (BOOK.wantsQuote || allCustom) {
+    } else if (isQuoteRequestCart()) {
       s4Btn.innerHTML = 'Review quote request <span>&#8594;</span>';
     } else {
       s4Btn.innerHTML = 'Continue to payment <span>&#8594;</span>';
