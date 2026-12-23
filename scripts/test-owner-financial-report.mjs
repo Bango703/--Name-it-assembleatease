@@ -103,6 +103,39 @@ assert.match(renderedHtml, /Aug 10, 2026 - Aug 12, 2026/);
 assert.match(renderedHtml, /2 completed jobs &bull; 1 cancellation fees/);
 assert.doesNotMatch(renderedHtml, /Private Customer/, 'no customer names');
 
+// FIN-CHART-TRUTH (2026-12-23): a reimbursed job cost is paid to the Easer
+// but is not Easer earnings. The summary cards still chain to platform gross,
+// and Easer Earnings plus Reimbursed Job Costs is the Contractor Cost total.
+const cardValues = html => {
+  const out = {};
+  for (const m of html.matchAll(/margin-bottom:6px">([^<]+)<\/div><div style="font-size:18px;font-weight:800;color:[^"]+">([^<]+)<\/div>/g)) {
+    out[m[1]] = Math.round(Number(m[2].replace(/[()$,]/g, '')) * 100) * (m[2].startsWith('(') ? -1 : 1);
+  }
+  return out;
+};
+const plainCards = cardValues(renderedHtml);
+assert.deepEqual(Object.keys(plainCards), ['Customer Payments Collected', 'Sales Tax Liability', 'Processing Costs', 'After Tax &amp; Processing', 'Easer Earnings', 'Platform Gross'], 'no reimbursement, no card for it');
+assert.equal(plainCards['After Tax &amp; Processing'] + plainCards['Easer Earnings'], plainCards['Platform Gross']);
+renderedHtml = '';
+const reimbursedFin = {
+  summary: { customerRevenue: 50_000, salesTaxCollected: 3_810, processingFees: 1_480, easerPayouts: 32_000, reimbursedJobCosts: 3_000, platformGrossProfit: 9_710 },
+  ledger: [
+    { ref: 'AAE-RMB', service: 'Furniture Assembly', date: '2026-10-04', eventType: 'completed_job', customerRevenue: 50_000, salesTax: 3_810, processingFee: 1_480, easerPayout: 35_000, platformGrossProfit: 9_710, payoutStatus: 'paid' },
+  ],
+};
+vm.runInNewContext(reportSource, makeContext(reimbursedFin));
+await exportHandler();
+const cards = cardValues(renderedHtml);
+assert.equal(cards['Easer Earnings'], -32_000, 'Easer earnings leave out the reimbursed job cost');
+assert.equal(cards['Reimbursed Job Costs'], -3_000, 'the reimbursed job cost is its own card');
+assert.equal(cards['Customer Payments Collected'] + cards['Sales Tax Liability'] + cards['Processing Costs'], cards['After Tax &amp; Processing']);
+assert.equal(cards['After Tax &amp; Processing'] + cards['Easer Earnings'] + cards['Reimbursed Job Costs'], cards['Platform Gross'], 'the cards chain to platform gross to the cent');
+assert.match(renderedHtml, /grid-template-columns:repeat\(7,1fr\)/, 'one column per card');
+const contractorTotal = renderedHtml.match(/<tfoot>.*?\(\$([\d.]+)\)<\/td><td style="padding:9px;text-align:right;font-weight:800;color:#0f6b5b">/s);
+assert.ok(contractorTotal, 'the totals row has a Contractor Cost cell');
+assert.equal(Math.round(Number(contractorTotal[1]) * 100), -(cards['Easer Earnings'] + cards['Reimbursed Job Costs']), 'the two cards add up to the Contractor Cost column');
+assert.match(renderedHtml, /\$500\.00 - \(\$38\.10\) - \(\$14\.80\) - \(\$320\.00\) - \(\$30\.00\) = \$97\.10/);
+
 renderedHtml = '';
 vm.runInNewContext(reportSource, makeContext(null));
 await exportHandler();
