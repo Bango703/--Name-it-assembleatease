@@ -19,6 +19,8 @@ import {
   loadIdentitySteps,
   nextIdentityFollowup,
   nextIdentityFollowupRunMs,
+  identityFollowupDueAt,
+  identityFollowupRunAtOrBeforeMs,
 } from '../api/_identity-followup.js';
 import { notificationDeliveryKey } from '../api/_notification-policy.js';
 import { renderEmail } from '../api/_email.js';
@@ -142,6 +144,22 @@ check('an applicant who stalled weeks ago gets the reminders spaced 2 then 4 day
   assert.deepEqual(nextIdentityFollowup({ anchorMs: anchor, sentCount: 1, lastSentMs: now, nowMs: now + 2 * DAY }), { number: 2, isLast: false });
   assert.equal(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: now + 2 * DAY, nowMs: now + 5 * DAY }), null, 'not three days later');
   assert.deepEqual(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: now + 2 * DAY, nowMs: now + 6 * DAY }), { number: 3, isLast: true });
+});
+check('the gap counts daily runs: a reminder sent seconds into a run makes the next one due exactly the planned runs later', () => {
+  // Real timing, 2026-12-23: the run starts about 15:17:24 UTC and the provider
+  // accepts the reminder at 15:17:28. Four runs later the run again starts at
+  // about 15:17:24, a few seconds before "send time + 4 days".
+  const anchor = Date.parse('2026-11-21T15:17:00Z');
+  const sentRun2 = Date.parse('2026-12-23T15:17:28Z');
+  assert.equal(identityFollowupRunAtOrBeforeMs(sentRun2), Date.parse('2026-12-23T15:17:00Z'));
+  assert.equal(identityFollowupRunAtOrBeforeMs(Date.parse('2026-12-24T09:00:00Z')), Date.parse('2026-12-23T15:17:00Z'), 'a morning retry belongs to the previous run');
+  assert.equal(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: sentRun2, nowMs: Date.parse('2026-12-26T15:17:24Z') }), null, 'not after three runs');
+  assert.deepEqual(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: sentRun2, nowMs: Date.parse('2026-12-27T15:17:24Z') }), { number: 3, isLast: true }, 'due at the fourth run, Dec 27');
+  // The owner is shown that same run.
+  const dueAt = identityFollowupDueAt({ anchorMs: anchor, sentCount: 2, lastSentMs: sentRun2 });
+  assert.equal(new Date(nextIdentityFollowupRunMs(dueAt)).toISOString(), '2026-12-27T15:17:00.000Z');
+  // Same for the 2-day gap after reminder #1.
+  assert.equal(nextIdentityFollowup({ anchorMs: anchor, sentCount: 1, lastSentMs: Date.parse('2026-12-21T15:17:27Z'), nowMs: Date.parse('2026-12-23T15:17:24Z') }).number, 2);
 });
 check('the anchor moves forward when the applicant opens a new ID session', () => {
   const session = { created: Date.parse('2026-11-20T10:00:00Z') / 1000 };

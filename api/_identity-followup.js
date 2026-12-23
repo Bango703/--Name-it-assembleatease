@@ -58,6 +58,16 @@ export function nextIdentityFollowupRunMs(ms) {
   if (run < ms) run += DAY_MS;
   return run;
 }
+
+/**
+ * The scheduled cron run that a moment belongs to: the latest 15:17 UTC at or
+ * before `ms`. A reminder sent at 15:17:28 belongs to the 15:17 run.
+ */
+export function identityFollowupRunAtOrBeforeMs(ms) {
+  if (!Number.isFinite(ms)) return null;
+  const run = nextIdentityFollowupRunMs(ms);
+  return run > ms ? run - DAY_MS : run;
+}
 const INACTIVE_ACCOUNT_STATUSES = new Set(['rejected', 'suspended', 'archived', 'deactivated']);
 
 /** Is this profile an open applicant whose application waits on the ID step? */
@@ -165,7 +175,12 @@ export function identityFollowupDueAt({ anchorMs, sentCount = 0, lastSentMs = nu
   let dueAt = anchorMs + IDENTITY_FOLLOWUP_DAYS[sentCount] * DAY_MS;
   if (sentCount > 0 && Number.isFinite(lastSentMs)) {
     const gapDays = IDENTITY_FOLLOWUP_DAYS[sentCount] - IDENTITY_FOLLOWUP_DAYS[sentCount - 1];
-    dueAt = Math.max(dueAt, lastSentMs + gapDays * DAY_MS);
+    // The gap is counted in daily runs, from the run that sent the previous
+    // reminder, not from its send time. The send lands seconds after the run
+    // starts, so counting from it made the next run, exactly the planned days
+    // later, start a few seconds short and push every reminder back a day
+    // (2026-12-23: #2 went out 15:17:28; #3 would have waited until day 8).
+    dueAt = Math.max(dueAt, identityFollowupRunAtOrBeforeMs(lastSentMs) + gapDays * DAY_MS);
   }
   return dueAt;
 }
