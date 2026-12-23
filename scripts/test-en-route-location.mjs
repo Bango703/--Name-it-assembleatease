@@ -1041,7 +1041,23 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   const enriched = objectKeys(list.slice(list.indexOf('const enriched = bookings.map(')), 'return {');
   assert.ok(enriched.length > 8, 'the booking list keys were read');
   assert.deepEqual(enriched.filter(coordinateKey), [], 'the customer booking list is never sent a coordinate');
-  console.log('PASS the customer tracking reply and booking list carry no coordinate');
+  // What they are sent instead: one sentence, from one function.
+  assert.ok(safe.includes('arrival_estimate_text') && enriched.includes('arrival_estimate_text'), 'both send the estimate sentence');
+  assert.match(track, /loadArrivalEstimates\(sb, \[booking\], \{ nowMs: Date\.now\(\) \}\)/, 'tracking reads it through the module');
+  assert.match(list, /const arrivalEstimates = await loadArrivalEstimates\(sb, bookings, \{ nowMs: Date\.now\(\) \}\);/, 'the booking list too');
+  const listColumns = new Set(((list.match(/const select = '([^']+)'/) || [])[1] || '').split(',').map(column => column.trim()));
+  assert.deepEqual(EN_ROUTE_VERDICT_BOOKING_FIELDS.filter(column => !listColumns.has(column)), [], 'the booking list selects every column the estimate reads, or it would never show');
+  // track.html shows it as text, and the 25-second refresh never scrolls the page.
+  const page = await readText('track.html');
+  assert.match(page, /var detailText = b\.customer_status_detail \|\| b\.arrival_estimate_text \|\| '';\s*if \(detailText\) \{\s*detailEl\.textContent = detailText;/, 'track.html renders the estimate with textContent');
+  assert.doesNotMatch(page, /innerHTML[^;\n]*arrival_estimate_text/, 'never as HTML');
+  const silentRefresh = page.slice(page.indexOf('async function silentRefreshBooking()'), page.indexOf('\n}\n', page.indexOf('async function silentRefreshBooking()')));
+  assert.match(silentRefresh, /renderBooking\(data\.booking, \{ silent: true \}\);/, 'the poll repaints silently');
+  assert.doesNotMatch(silentRefresh, /renderBooking\(data\.booking\);/);
+  assert.match(page, /function renderBooking\(b, options\) \{\s*var silent = !!\(options && options\.silent\);/);
+  const scrolls = page.match(/[^\n]*resultEl\.scrollIntoView[^\n]*/g) || [];
+  assert.deepEqual(scrolls.map(line => line.trim()), ["if (!silent) setTimeout(() => resultEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);"], 'the only scroll to the result waits for a lookup, not a refresh');
+  console.log('PASS the customer tracking reply and booking list carry no coordinate, only the estimate sentence; track.html shows it as text and never jumps on refresh');
 }
 
 console.log('\nEn-route location tests passed.');

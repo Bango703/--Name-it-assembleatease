@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 
-export const CUSTOMER_TERMS_VERSION = '2026-11-30-ai-research-v1';
-export const PRIVACY_NOTICE_VERSION = '2026-11-30-ai-research-v1';
+export const CUSTOMER_TERMS_VERSION = '2026-12-22-en-route-location-v1';
+export const PRIVACY_NOTICE_VERSION = '2026-12-22-en-route-location-v1';
 
 // Every earlier version, oldest first. An update to the Terms or Privacy Notice
 // never stops a booking (owner, 2026-11-30: "this update shouldnt pause any
@@ -12,13 +12,13 @@ export const EARLIER_CUSTOMER_TERMS_VERSIONS = Object.freeze([
   '2026-08-16-customer-v2', '2026-08-27-sms-v1', '2026-09-08-ai-voice-v1', '2026-10-15-consent-mode-v1',
   '2026-10-18-easer-responsibility-v1', '2026-10-20-job-photos-v1', '2026-10-24-gift-cards-v1',
   '2026-11-09-private-calls-v1', '2026-11-09-three-numbers-v1', '2026-11-10-amounts-owed-v1',
-  '2026-11-22-identity-provider-v1', '2026-11-26-ai-replies-v1',
+  '2026-11-22-identity-provider-v1', '2026-11-26-ai-replies-v1', '2026-11-30-ai-research-v1',
 ]);
 export const EARLIER_PRIVACY_NOTICE_VERSIONS = Object.freeze([
   '2026-08-16-v2', '2026-08-27-sms-v1', '2026-09-08-ai-voice-v1', '2026-10-15-consent-mode-v1',
   '2026-10-18-easer-responsibility-v1', '2026-10-20-job-photos-v1', '2026-10-24-gift-cards-v1',
   '2026-11-09-private-calls-v1', '2026-11-09-three-numbers-v1', '2026-11-10-amounts-owed-v1',
-  '2026-11-22-identity-provider-v1', '2026-11-26-ai-replies-v1',
+  '2026-11-22-identity-provider-v1', '2026-11-26-ai-replies-v1', '2026-11-30-ai-research-v1',
 ]);
 
 /** The version to record: the one the customer saw when we know it, otherwise the one live now. */

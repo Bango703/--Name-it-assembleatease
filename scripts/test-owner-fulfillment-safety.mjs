@@ -14,6 +14,8 @@ import * as bookingStageRules from '../api/booking/_booking-stage.js';
 import * as quoteState from '../api/booking/_quote-state.js';
 import * as leadQueue from '../api/_lead-queue.js';
 import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../api/_review-alerts.js';
+// Location on the way (api/_en-route-location.js): the switch is off here, so it reads nothing.
+import { loadEnRouteLocations, buildEnRouteMap } from '../api/_en-route-location.js';
 
 // Real route handlers and canonical helpers, with only the database/auth/clock
 // boundary substituted. Projection is honored: an unselected field stays absent.
@@ -85,6 +87,8 @@ function harness(source, booking, options = {}) {
     loadEaserPayAlerts: async () => ({ ok: true, enabled: false, alerts: [], error: null }),
     // Low-rating review cases (api/_review-alerts.js).
     REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject,
+    loadEnRouteLocations: (sb, bookings, opts = {}) => loadEnRouteLocations(sb, bookings, { ...opts, env: {} }),
+    buildEnRouteMap,
     // Instant payout refusals (api/_instant-payout.js): none here.
     loadInstantPayoutAlerts: async () => ({ ok: true, alerts: [], error: null }),
     // Held applicant IDs (api/_identity-followup.js, scripts/test-applicant-id-step.mjs): none here.

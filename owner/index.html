@@ -41,6 +41,7 @@
   <script src="/owner/assets/acquisition.js" defer></script>
   <script src="/owner/assets/vendor/leaflet/leaflet.js" defer></script>
   <script src="/owner/assets/market-demand-map.js" defer></script>
+  <script src="/owner/assets/en-route-map.js" defer></script>
   <script src="/owner/assets/partners.js" defer></script>
   <script src="/owner/assets/partner-outreach.js" defer></script>
   <script src="/owner/assets/gift-cards.js" defer></script>
@@ -260,6 +261,24 @@
               <button id="ops-orphan-refresh" class="btn c-sm">Recheck</button>
             </div>
             <div id="ops-orphans">—</div>
+          </div>
+
+          <!-- On the way: Easers who chose to share their location from On the
+               way until Arrived (api/_en-route-location.js buildEnRouteMap).
+               Drawn by owner/assets/en-route-map.js exactly as sent; the count
+               is the length of the two lists. Hidden while the feature is off. -->
+          <div class="ops-panel c-span-2" id="ops-enroute-panel" hidden>
+            <div class="ops-panel-header">
+              <div class="ops-panel-title">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                On the way
+              </div>
+              <small class="c-sub" id="ops-enroute-count" style="margin:0"></small>
+            </div>
+            <div class="er-map" id="ops-enroute-map"></div>
+            <div class="c-note er-note" id="ops-enroute-note" role="status" hidden></div>
+            <div id="ops-enroute-list"></div>
+            <div class="er-footnote" id="ops-enroute-footnote"></div>
           </div>
 
           <!-- Active jobs -->
@@ -5799,6 +5818,26 @@ window.intelQuick = intelQuick;
       + '</div>';
   }
 
+  // On the way, from the server's _en_route line (api/_en-route-location.js
+  // enRouteOwnerView): how recently the Easer's phone was heard from and the
+  // customer's estimate, or the one neutral "Location not shared". Never an
+  // alert and never a colour: sharing is optional for Easers.
+  function enRouteLine(b) {
+    var e = b && b._en_route;
+    if (!e) return '';
+    var parts = [];
+    if (e.hasPoint) {
+      if (e.lastSeenLabel) parts.push(e.lastSeenLabel);
+      if (e.etaText) parts.push(e.etaText);
+      if (e.accuracyLabel) parts.push(e.accuracyLabel);
+      if (e.note) parts.push(e.note);
+    } else if (e.label) {
+      parts.push(e.label);
+    }
+    if (!parts.length) return '';
+    return '<div style="font-size:0.72rem;color:var(--muted);margin-top:3px">' + parts.map(esc).join(' &middot; ') + '</div>';
+  }
+
   function easerHasAccepted(b) {
     if (!b) return false;
     return !!b.assembler_accepted_at || b.dispatch_status === 'accepted';
@@ -9554,6 +9593,13 @@ window.intelQuick = intelQuick;
 
     renderOpsActions(d);
 
+    // On the way: the server's map payload, drawn as sent (owner/assets/en-route-map.js).
+    try {
+      if (window.OwnerEnRouteMap) window.OwnerEnRouteMap.render(d.enRouteMap, { open: function (id) { opsAction('review_timeline', id); } });
+    } catch (e) {
+      console.error('On the way map render failed:', e);
+    }
+
     // Active jobs. The server decides which bookings are active and what stage
     // each one is at; this only renders that list. Rebuilding the list here from
     // enRoute + arrived + inProgress + awaitingAcceptance is what put "1 Active
@@ -9572,7 +9618,7 @@ window.intelQuick = intelQuick;
             + '<span class="c-sub">' + esc(b.assembler_name || 'Unassigned') + ' &middot; ' + esc(b.customer_name || 'Customer') + '</span>'
             + '<span class="c-sub c-mono">' + esc(b.ref) + '</span>',
           when + (b._stage_time ? '<span class="c-sub">' + esc(b._stage_time) + '</span>' : ''),
-          cPill(b._stage_kind || 'info', b._stage_label || 'Active') + arrivalBadge(b),
+          cPill(b._stage_kind || 'info', b._stage_label || 'Active') + arrivalBadge(b) + enRouteLine(b),
         ];
       }),
       active.map(function(b) { return 'class="c-click" onclick="opsAction(\'review_timeline\',\'' + b.id + '\')"'; })

@@ -46,7 +46,7 @@ Keywords: furniture,assembly,tv mounting,home services,installer,handyman,bookin
 
 Do not reuse the former Easer-only label, the blanket 'None' age answers, or its omission of device identifiers and customer payment flow.
 
-The unified app handles names, emails, phones, service addresses, booking/purchase history, messages, selected job photos, Easer user IDs and earnings, Firebase device tokens, optional arrival coordinates, and error diagnostics. Check exact Apple data categories, linkage, purposes and provider handling against the final binary and web payloads before publishing answers. Review Stripe payment information, Firebase installation identifiers and Sentry diagnostics explicitly. Do not claim payment information is outside the app: customers book physical services in the app.
+The unified app handles names, emails, phones, service addresses, booking/purchase history, messages, selected job photos, Easer user IDs and earnings, Firebase device tokens, optional arrival coordinates, an optional location shared on the way to a job (only the latest position, deleted when sharing stops; AssembleAtEase sees it, the customer sees only minutes away), and error diagnostics. Check exact Apple data categories, linkage, purposes and provider handling against the final binary and web payloads before publishing answers. Review Stripe payment information, Firebase installation identifiers and Sentry diagnostics explicitly. Do not claim payment information is outside the app: customers book physical services in the app.
 
 Optional website Ads/GA/HubSpot and advertising attribution are disabled inside Capacitor by the proposed native privacy boundary. 'No tracking' is a intended release condition requiring final SDK and device verification, not a substitute for a data inventory. Website consent behavior is unchanged.
 
@@ -60,7 +60,7 @@ Before submission, prepare a dedicated synthetic review Easer and a non-billable
 
 Review contact: Travis Gibson, service@assembleatease.com, +1 979-232-5139.
 
-Review notes must describe the tested build, its two routes, physical services (no digital in-app purchases), optional arrival location, notifications, offline handling and tested account-deletion route. Card payments for physical services are permitted under Apple guideline 3.1.3(e); do not claim all card payments must be moved to Safari. The existing contractor application browser handoff remains to be device-reviewed.
+Review notes must describe the tested build, its two routes, physical services (no digital in-app purchases), optional arrival location, optional location sharing on the way to a job (When In Use only, never Always; it ships with the native build that adds it), notifications, offline handling and tested account-deletion route. Card payments for physical services are permitted under Apple guideline 3.1.3(e); do not claim all card payments must be moved to Safari. The existing contractor application browser handoff remains to be device-reviewed.
 
 ## Release gates
 

@@ -799,3 +799,22 @@ button.md-figure:hover { border-color: var(--c-brand); }
   .md-map-card { min-height: 440px; }
   .md-panel-body { max-height: none; }
 }
+
+/* Live Ops "On the way" map (owner/assets/en-route-map.js, owner 2026-12-22).
+   One neutral style for every Easer: sharing is optional, so a quiet or
+   missing location is never drawn as an alarm. */
+#ops-enroute-panel[hidden], .er-map[hidden], .er-note[hidden], .er-footnote:empty { display: none !important; }
+.er-map { height: 280px; background: var(--c-sunken); border-bottom: 1px solid var(--c-line); font-family: inherit; }
+.er-map .leaflet-tile-pane { filter: grayscale(1) contrast(0.92) brightness(1.04); }
+.er-map .leaflet-control-attribution { font-size: 10.5px; background: rgba(255, 255, 255, 0.85); }
+.er-map .leaflet-tooltip { font-family: inherit; font-size: 12px; font-weight: 600; color: var(--c-text); border-color: var(--c-line-strong); }
+.er-note { border-bottom: 1px solid var(--c-line); }
+.er-rows { list-style: none; margin: 0; padding: 0; }
+.er-row { display: block; width: 100%; padding: 9px 16px; border: 0; border-bottom: 1px solid var(--c-line); background: none; font-family: inherit; font-size: 12.5px; text-align: left; color: var(--c-soft); cursor: pointer; }
+.er-row:hover { background: var(--c-sunken); }
+.er-row-name { font-weight: 600; color: var(--c-text); }
+.er-row-sub { display: block; margin-top: 2px; color: var(--c-muted); }
+.er-footnote { padding: 8px 16px 10px; font-size: 12px; color: var(--c-muted); }
+path.er-easer { stroke: var(--c-brand-ink); stroke-width: 2; fill: var(--c-brand); fill-opacity: 1; }
+path.er-easer-stale { stroke: var(--c-muted); fill: var(--c-muted); fill-opacity: 0.8; }
+path.er-dest { stroke: var(--c-text); stroke-width: 2; fill: var(--c-surface); fill-opacity: 1; }

@@ -27,6 +27,7 @@ import {
   ACTIVE_JOB_ARRIVAL_FIELDS,
 } from '../api/owner/_active-jobs.js';
 import { arrivalVerdict, ARRIVAL_VERDICT_FIELDS } from '../api/_geocode.js';
+import { buildEnRouteMap, loadEnRouteLocations, EN_ROUTE_TABLE, EN_ROUTE_VERDICT_BOOKING_FIELDS } from '../api/_en-route-location.js';
 
 const booking = (overrides = {}) => ({
   id: overrides.ref || 'b',
@@ -224,6 +225,105 @@ assert.equal(buildActiveJobs([booking({ assembler_id: null, payment_status: 'fai
     assert.notEqual(columns.trim(), '*', 'Live Ops never selects every column of a booking');
   }
   assert.match(panel, /arrivalBadge\(b\)/, 'the Active jobs panel renders the verdict');
+}
+
+// ── 9. On the way: the map's count is its list (2026-12-22) ─────────────────
+// Every job at the en_route stage is a pin or a row "without a location",
+// decided on the server; the browser draws what it is sent and filters nothing.
+{
+  const nowMs = Date.parse('2026-12-22T15:00:00Z');
+  const enRouteAt = new Date(nowMs - 10 * 60000).toISOString();
+  const onWay = ref => booking({ ref, status: 'en_route', assembler_id: `e-${ref}`, assembler_name: `Easer ${ref}`, assembler_accepted_at: 'now', en_route_at: enRouteAt });
+  const share = (ref, extra = {}) => ({
+    booking_id: ref, easer_id: `e-${ref}`, en_route_at: enRouteAt, started_at: enRouteAt, ended_at: null,
+    lat: 30.26715, lng: -97.74306, accuracy_m: 20, recorded_at: new Date(nowMs - 60000).toISOString(),
+    eta_seconds: 900, eta_source: 'device_route', client: 'web', ...extra,
+  });
+  const rows = [
+    onWay('pin'), onWay('stale'), onWay('nopoint'), onWay('declined'), onWay('ended'),
+    booking({ ref: 'sched', assembler_id: 'e1', assembler_accepted_at: 'now' }),
+    booking({ ref: 'site', status: 'arrived', assembler_id: 'e2', assembler_accepted_at: 'now', checked_in_at: enRouteAt }),
+  ];
+  const tables = {
+    [EN_ROUTE_TABLE]: [
+      share('pin'),
+      share('stale', { recorded_at: new Date(nowMs - 12 * 60000).toISOString() }),
+      share('nopoint', { lat: null, lng: null, accuracy_m: null, recorded_at: null, eta_seconds: null, eta_source: null }),
+      share('ended', { ended_at: new Date(nowMs - 60000).toISOString() }),
+    ],
+    bookings: [{ id: 'pin', service_lat: 30.3, service_lng: -97.7 }],
+  };
+  const fakeSb = error => ({
+    from: table => ({
+      select: () => ({
+        in: async (column, ids) => (error && table === EN_ROUTE_TABLE
+          ? { data: null, error }
+          : { data: (tables[table] || []).filter(row => ids.includes(row[column] ?? row.id)), error: null }),
+      }),
+    }),
+  });
+  const on = { EN_ROUTE_SHARING_ENABLED: 'true' };
+  const enRouteIds = rows.filter(row => row.status === 'en_route').map(row => row.id).sort();
+  const members = map => [...map.pins, ...map.withoutLocation].map(entry => entry.bookingId).sort();
+
+  const loaded = await loadEnRouteLocations(fakeSb(null), rows, { nowMs, env: on });
+  const jobs = buildActiveJobs(rows, { enRouteLocations: loaded, nowMs });
+  for (const job of jobs) {
+    if (job._stage === 'en_route') assert.ok(job._en_route, `${job.ref}: a job on the way carries its location line`);
+    else assert.equal(job._en_route, null, `${job.ref}: only the en_route stage carries a location line`);
+  }
+  const map = buildEnRouteMap(jobs, loaded, nowMs);
+  assert.deepEqual(members(map), enRouteIds, 'every job on the way is a pin or a row without a location, never neither');
+  assert.equal(map.pins.length + map.withoutLocation.length, jobs.filter(job => job._stage === 'en_route').length, 'so the count is the list');
+  assert.deepEqual(map.pins.map(pin => pin.bookingId).sort(), ['pin', 'stale']);
+  assert.equal(map.pins.find(pin => pin.bookingId === 'stale').stale, true, 'an old point is drawn as old');
+  assert.deepEqual(Object.fromEntries(map.withoutLocation.map(row => [row.bookingId, row.label])), {
+    nopoint: 'Location sharing started · no location yet',
+    declined: 'Location not shared',
+    ended: 'Location not shared',
+  }, 'declined and ended read the same neutral words');
+  assert.equal(jobs.find(job => job.id === 'pin')._en_route.etaText, 'About 15 minutes away.', 'the owner reads the customer\'s sentence');
+  assert.equal(map.footnote, 'Location sharing is optional for Easers.');
+
+  const off = await loadEnRouteLocations(fakeSb(null), rows, { nowMs, env: {} });
+  const offJobs = buildActiveJobs(rows, { enRouteLocations: off, nowMs });
+  assert.ok(offJobs.every(job => job._en_route === null), 'switch off: no row carries a location line');
+  const offMap = buildEnRouteMap(offJobs, off, nowMs);
+  assert.deepEqual([offMap.enabled, offMap.pins.length, offMap.withoutLocation.length], [false, 0, 0], 'and there is no map');
+
+  const missing = await loadEnRouteLocations(fakeSb({ code: '42P01', message: 'relation does not exist' }), rows, { nowMs, env: on });
+  assert.equal(missing.error, null, 'migration 148 missing is not an error');
+  const missingJobs = buildActiveJobs(rows, { enRouteLocations: missing, nowMs });
+  assert.ok(missingJobs.every(job => job._en_route === null), 'before migration 148: rows show no line');
+  const missingMap = buildEnRouteMap(missingJobs, missing, nowMs);
+  assert.equal(missingMap.note, 'Location sharing needs migration 148.');
+  assert.deepEqual(members(missingMap), enRouteIds, 'and the list still holds every job on the way');
+
+  const failed = await loadEnRouteLocations(fakeSb({ code: '57014', message: 'timeout' }), rows, { nowMs, env: on });
+  assert.ok(failed.error, 'a failed read is reported, so the payload is marked partial');
+  const failedMap = buildEnRouteMap(buildActiveJobs(rows, { enRouteLocations: failed, nowMs }), failed, nowMs);
+  assert.deepEqual(members(failedMap), enRouteIds);
+  assert.ok(failedMap.withoutLocation.every(row => row.label === 'Location could not be loaded'), 'and never claims "not shared"');
+
+  assert.match(liveOps, /const activeJobs = buildActiveJobs\(operationalBookings, \{ enRouteLocations, nowMs: now\.getTime\(\) \}\);/);
+  assert.match(liveOps, /const enRouteMap = buildEnRouteMap\(activeJobs, enRouteLocations, now\.getTime\(\)\);/, 'the map is built from the same list Live Ops counts');
+  assert.match(liveOps, /enRouteOnMap: enRouteMap\.pins\.length,/, 'the summary counts the pins it sends');
+  assert.match(liveOps, /enRouteWithoutLocation: enRouteMap\.withoutLocation\.length,/);
+  assert.match(liveOps, /\n    enRouteMap,/, 'and the map is sent to the browser');
+  assert.match(liveOps, /if \(enRouteLocations\.error\) optionalErrors\.push\(/, 'a failed read marks the payload partial');
+  // A column the verdict reads but Live Ops does not select would read as
+  // "Location not shared" for every Easer (the sms_consent_at lesson, 2026-09-22).
+  const liveOpsColumns = new Set(((liveOps.match(/const bookingProjection = '([^']+)'/) || [])[1] || '').split(',').map(column => column.trim()));
+  assert.deepEqual(EN_ROUTE_VERDICT_BOOKING_FIELDS.filter(column => !liveOpsColumns.has(column)), [], 'Live Ops selects every column the location verdict reads');
+
+  const mapJs = await readFile(new URL('../owner/assets/en-route-map.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(mapJs, /\.filter\(/, 'the map never filters the server list');
+  assert.match(mapJs, /count\.textContent = pins\.length \+ ' on the map · ' \+ without\.length \+ ' without a location';/, 'its count is the length of what it was sent');
+  assert.match(mapJs, /data\.enabled !== true/, 'off, it shows nothing');
+  assert.match(dashboard, /window\.OwnerEnRouteMap\.render\(d\.enRouteMap,/, 'Live Ops hands the server map to the drawing');
+  assert.match(panel, /arrivalBadge\(b\) \+ enRouteLine\(b\)/, 'each job on the way carries its location line in Active jobs');
+  assert.match(dashboard, /<script src="\/owner\/assets\/en-route-map\.js" defer><\/script>/);
+  console.log('PASS On the way map: every job on the way is a pin or a row without a location; off, missing and failed each say so');
 }
 
 console.log('Live Ops active jobs tests: PASS');

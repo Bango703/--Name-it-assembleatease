@@ -214,6 +214,55 @@ for (const required of [
   'at least four years',
 ]) assert.ok(privacy.includes(required), `Privacy Notice missing ${required}`);
 
+// Location on the way to a job (owner, 2026-12-22). The notice says what the
+// code does, and each promise is read back from the code that keeps it.
+{
+  const enRoute = await import('../api/_en-route-location.js');
+  for (const required of [
+    'never a route or location history',
+    'never your location',
+    'two hours after you tell us you are on the way',
+    'never used to rate or rank Easers',
+    'Location is never collected when you are not on the way to a job',
+    '<strong>Maps and routing</strong>',
+    '<h3>Customers on a booking</h3>',
+    '<strong>Easer location:</strong>',
+  ]) assert.ok(privacy.includes(required), `Privacy Notice missing: ${required}`);
+  assert.ok(!privacy.includes('Location is collected only at that moment, never continuously'),
+    'the check-in-only sentence would contradict the sharing paragraph next to it');
+  // "two hours after you tell us you are on the way": the cap, counted from On the way.
+  assert.equal(enRoute.EN_ROUTE_SHARE_MAX_MS, 2 * 60 * 60 * 1000, 'the notice promises two hours; change both together');
+  const onTheWay = '2026-12-22T15:00:00.000Z';
+  const booking = { id: 'b', status: 'en_route', assembler_id: 'e', en_route_at: onTheWay };
+  const row = { booking_id: 'b', easer_id: 'e', en_route_at: onTheWay, ended_at: null, lat: 30.3, lng: -97.7, recorded_at: onTheWay };
+  const at = (ms) => Date.parse(onTheWay) + ms;
+  assert.ok(enRoute.enRouteLocationVerdict(booking, row, at(enRoute.EN_ROUTE_SHARE_MAX_MS - 1000)), 'shared until the two hours');
+  assert.equal(enRoute.enRouteLocationVerdict(booking, row, at(enRoute.EN_ROUTE_SHARE_MAX_MS)), null, 'and never after');
+  // "Sharing stops when you mark yourself arrived, when the job is cancelled or
+  // moved to another Easer, when the job is no longer marked on the way, when
+  // you turn sharing off": each is an end the code records.
+  for (const reason of ['arrived', 'cancelled', 'reassigned', 'status_changed', 'consent_withdrawn', 'time_limit']) {
+    assert.ok(enRoute.EN_ROUTE_END_REASONS.includes(reason), `the notice promises sharing stops on ${reason}`);
+  }
+  assert.equal(enRoute.classifyEnRouteEnd({ ...booking, status: 'arrived' }, row, at(60000)), 'arrived');
+  assert.equal(enRoute.classifyEnRouteEnd({ ...booking, status: 'cancelled' }, row, at(60000)), 'cancelled');
+  assert.equal(enRoute.classifyEnRouteEnd({ ...booking, assembler_id: 'other' }, row, at(60000)), 'reassigned');
+  assert.equal(enRoute.classifyEnRouteEnd({ ...booking, status: 'confirmed' }, row, at(60000)), 'status_changed');
+  // "and your position is then deleted": an ended share holds no point.
+  const sql = read('api/migrations/148_en_route_location_sharing.sql');
+  assert.match(sql, /ended_no_point_check CHECK \(ended_at IS NULL OR \(lat IS NULL AND lng IS NULL AND token_hash IS NULL\)\)/);
+  assert.match(sql, /booking_id\s+UUID PRIMARY KEY/, 'one row per booking: only the most recent position, never a route');
+  // "the customer sees only an estimate of how many minutes away you are":
+  // the customer's words are minutes, never a place.
+  const { arrivalEstimateText } = await import('../api/booking/_customer-status.js');
+  assert.equal(arrivalEstimateText(14), 'About 15 minutes away.');
+  // Optional and versioned: a choice made under an older notice is asked again.
+  assert.equal(enRoute.enRouteConsentChoice({ en_route_location_consent_at: onTheWay, en_route_location_consent_version: 'older' }), 'undecided');
+  assert.equal(enRoute.enRouteConsentChoice(null), 'undecided', 'nobody shares without saying yes');
+  assert.ok(enRoute.EN_ROUTE_CONSENT_VERSION.includes(CUSTOMER_TERMS_VERSION.slice(0, 10)),
+    'the Easer consent version and the notice describing it ship together');
+}
+
 const cookies = read('assets/js/cookie-consent.js');
 assert.match(cookies, /navigator\.globalPrivacyControl === true/);
 assert.match(cookies, /ad_personalization: 'denied'/);

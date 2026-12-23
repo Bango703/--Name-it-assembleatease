@@ -71,6 +71,13 @@ export const CUSTOMER_FORBIDDEN_TERMS = Object.freeze([
   { pattern: /\b(?:null|undefined|NaN)\b/, say: 'nothing — render a real value or hide the line' },
   { pattern: /\bstack trace\b|\bexception\b/i, say: 'nothing — say what to do instead' },
 
+  // ── Where the pro is (owner, 2026-12-22) ──────────────────────────────────
+  // An Easer may share their location on the way; the customer is told only
+  // about how far away they are (booking/_customer-status.js arrivalEstimateText).
+  { pattern: /\bGPS\b|\bcoordinates?\b|\blatitude\b|\blongitude\b/i, say: '"About N minutes away"' },
+  { pattern: /\bETA\b/, say: '"About N minutes away"' },
+  { pattern: /\btrack(?:ing|ed)? (?:your |the )?(?:pro|easer|service pro)\b|\blive (?:tracking|location|map)\b/i, say: '"About N minutes away"' },
+
   // ── Supply, staffing and doubt (owner, 2026-12-20) ───────────────────────────
   // "saying pros are limited is none of the customer's business". How many
   // pros cover an area, and how a job is assigned, are the owner's signal.
