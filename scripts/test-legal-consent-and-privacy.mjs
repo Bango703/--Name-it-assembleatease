@@ -236,8 +236,10 @@ for (const required of [
   const booking = { id: 'b', status: 'en_route', assembler_id: 'e', en_route_at: onTheWay };
   const row = { booking_id: 'b', easer_id: 'e', en_route_at: onTheWay, ended_at: null, lat: 30.3, lng: -97.7, recorded_at: onTheWay };
   const at = (ms) => Date.parse(onTheWay) + ms;
-  assert.ok(enRoute.enRouteLocationVerdict(booking, row, at(enRoute.EN_ROUTE_SHARE_MAX_MS - 1000)), 'shared until the two hours');
-  assert.equal(enRoute.enRouteLocationVerdict(booking, row, at(enRoute.EN_ROUTE_SHARE_MAX_MS)), null, 'and never after');
+  // A phone still sending: its latest point a minute old (a share quiet for 15 minutes ends sooner).
+  const sending = { ...row, recorded_at: new Date(at(enRoute.EN_ROUTE_SHARE_MAX_MS - 60000)).toISOString() };
+  assert.ok(enRoute.enRouteLocationVerdict(booking, sending, at(enRoute.EN_ROUTE_SHARE_MAX_MS - 1000)), 'shared until the two hours');
+  assert.equal(enRoute.enRouteLocationVerdict(booking, sending, at(enRoute.EN_ROUTE_SHARE_MAX_MS)), null, 'and never after');
   // "Sharing stops when you mark yourself arrived, when the job is cancelled or
   // moved to another Easer, when the job is no longer marked on the way, when
   // you turn sharing off": each is an end the code records.
@@ -259,8 +261,12 @@ for (const required of [
   // Optional and versioned: a choice made under an older notice is asked again.
   assert.equal(enRoute.enRouteConsentChoice({ en_route_location_consent_at: onTheWay, en_route_location_consent_version: 'older' }), 'undecided');
   assert.equal(enRoute.enRouteConsentChoice(null), 'undecided', 'nobody shares without saying yes');
-  assert.ok(enRoute.EN_ROUTE_CONSENT_VERSION.includes(CUSTOMER_TERMS_VERSION.slice(0, 10)),
-    'the Easer consent version and the notice describing it ship together');
+  // The notice that describes it is pinned, not the newest Terms: a later,
+  // unrelated Terms or Privacy change must never ask every Easer again.
+  assert.ok([PRIVACY_NOTICE_VERSION, ...EARLIER_PRIVACY_NOTICE_VERSIONS].includes(enRoute.EN_ROUTE_DISCLOSURE_NOTICE_VERSION),
+    'the Privacy Notice that describes sharing on the way has shipped and stays an accepted version');
+  assert.ok(enRoute.EN_ROUTE_CONSENT_VERSION.includes(enRoute.EN_ROUTE_DISCLOSURE_NOTICE_VERSION.slice(0, 10)),
+    'the Easer consent version and the notice describing it shipped together');
 }
 
 const cookies = read('assets/js/cookie-consent.js');

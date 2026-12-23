@@ -99,7 +99,7 @@ Translate internal truth into concise external statuses such as:
 
 If no user action is required, do not explain which person, department, queue, payment rail, or internal event caused the status. Say what the status is and that the user will be notified when it changes. If action is required, state only that action.
 
-Location sharing on the way to a job (`api/_en-route-location.js`): a customer never sees a map, coordinates, "ETA", "GPS" or "tracking", only "About N minutes away." (`arrivalEstimateText`), and nothing at all when there is no estimate. Easer copy for location sharing never says track, tracking, monitor, GPS or required.
+Location sharing on the way to a job (`api/_en-route-location.js`): a customer never sees a map, coordinates, "ETA", "GPS" or "tracking", only the one sentence `arrivalEstimateText` returns ("Almost there.", "About N minutes away." or "More than an hour away."), and nothing at all when there is no estimate. Easer copy for location sharing never says track, tracking, monitor, GPS or required.
 
 One exception, because the Easer contract requires it. Contractor Agreement 3.10 says "The Company will show the reason for a hold in the Easer dashboard." So a payout held on a 3.10 ground (a customer report about the work, a damage report, a refund, a card dispute, or an owner pause naming one of these) states that ground in one plain sentence and what the Easer can do. It never shows the owner's private note, a person's name, an internal status, or the payment rail. The wording lives in `api/_payout-pause.js` and `api/assembler/_earnings.js`.
 

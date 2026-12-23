@@ -737,6 +737,7 @@
     "Location sharing is on.": "Compartir ubicación está activado.",
     "Location sharing is off.": "Compartir ubicación está desactivado.",
     "Location sharing stopped.": "Se dejó de compartir tu ubicación.",
+    "Location sharing did not stop. Try again.": "No se pudo dejar de compartir tu ubicación. Inténtalo de nuevo.",
     "Sharing your location": "Compartiendo tu ubicación",
     "Stops when you check in.": "Se detiene cuando registras tu llegada.",
     "Stop sharing": "Dejar de compartir",

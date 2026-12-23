@@ -304,6 +304,7 @@ assert.equal(buildActiveJobs([booking({ assembler_id: null, payment_status: 'fai
   const failedMap = buildEnRouteMap(buildActiveJobs(rows, { enRouteLocations: failed, nowMs }), failed, nowMs);
   assert.deepEqual(members(failedMap), enRouteIds);
   assert.ok(failedMap.withoutLocation.every(row => row.label === 'Location could not be loaded'), 'and never claims "not shared"');
+  assert.equal(failedMap.note, 'Easer locations could not be loaded. Live Ops tries again on its next refresh.', 'the panel says the read failed');
 
   assert.match(liveOps, /const activeJobs = buildActiveJobs\(operationalBookings, \{ enRouteLocations, nowMs: now\.getTime\(\) \}\);/);
   assert.match(liveOps, /const enRouteMap = buildEnRouteMap\(activeJobs, enRouteLocations, now\.getTime\(\)\);/, 'the map is built from the same list Live Ops counts');
@@ -318,7 +319,8 @@ assert.equal(buildActiveJobs([booking({ assembler_id: null, payment_status: 'fai
 
   const mapJs = await readFile(new URL('../owner/assets/en-route-map.js', import.meta.url), 'utf8');
   assert.doesNotMatch(mapJs, /\.filter\(/, 'the map never filters the server list');
-  assert.match(mapJs, /count\.textContent = pins\.length \+ ' on the map · ' \+ without\.length \+ ' without a location';/, 'its count is the length of what it was sent');
+  assert.match(mapJs, /if \(count && data\.available === true\) count\.textContent = pins\.length \+ ' on the map · ' \+ without\.length \+ ' without a location';/, 'its count is the length of what it was sent');
+  assert.match(mapJs, /else if \(count\) count\.textContent = total \+ ' on the way';/, 'unread or before 148, nobody is counted as without a location');
   assert.match(mapJs, /data\.enabled !== true/, 'off, it shows nothing');
   assert.match(dashboard, /window\.OwnerEnRouteMap\.render\(d\.enRouteMap,/, 'Live Ops hands the server map to the drawing');
   assert.match(panel, /arrivalBadge\(b\) \+ enRouteLine\(b\)/, 'each job on the way carries its location line in Active jobs');

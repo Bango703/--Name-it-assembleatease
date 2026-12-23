@@ -241,10 +241,10 @@ assert.doesNotMatch(read('codemagic.yaml'), /submit_to_testflight: true/);
   for (const key of sent) {
     assert.ok(code.plugin.includes(`call.getString("${key}")`) || code.plugin.includes(`number(call, "${key}")`), `the plugin reads ${key}`);
   }
-  for (const key of ['active', 'bookingId', 'expiresAt', 'lastStoredAt', 'lastHttpStatus']) {
+  for (const key of ['active', 'bookingId', 'expiresAt', 'lastStoredAt', 'lastHttpStatus', 'endReason']) {
     assert.match(methodBody(code.plugin, 'public void status(PluginCall call)'), new RegExp(`result\\.put\\("${key}"`), `status() reports ${key}`);
   }
-  for (const reason of ['PERMISSION_DENIED', 'LOCATION_OFF']) {
+  for (const reason of ['PERMISSION_DENIED', 'PRECISE_DENIED', 'NOTIFICATIONS_OFF', 'LOCATION_OFF']) {
     assert.match(share, new RegExp(`code === '${reason}'`), `the page has a line for ${reason}`);
     assert.match(code.plugin, new RegExp(`"${reason}"\\);`), `the plugin refuses with ${reason}`);
   }
@@ -254,7 +254,21 @@ assert.doesNotMatch(read('codemagic.yaml'), /submit_to_testflight: true/);
   assert.match(plugin, /@Permission\(alias = "location", strings = \{ Manifest\.permission\.ACCESS_COARSE_LOCATION, Manifest\.permission\.ACCESS_FINE_LOCATION \}\)/);
   assert.match(methodBody(code.plugin, 'public void start(PluginCall call)'), /requestPermissionForAlias\(LOCATION, call, "afterLocationPermission"\);/);
   assert.match(code.plugin, /@PermissionCallback\s+private void afterLocationPermission\(PluginCall call\)/, 'the callback the request names exists');
-  assert.match(methodBody(code.plugin, 'private void launch(PluginCall call)'), /LocationManagerCompat\.isLocationEnabled/, 'location services off is its own refusal');
+  const LAUNCH = 'private void launch(PluginCall call, boolean askedForNotifications)';
+  assert.match(methodBody(code.plugin, LAUNCH), /LocationManagerCompat\.isLocationEnabled/, 'location services off is its own refusal');
+  // Approximate location only is its own refusal, so the page can say "precise".
+  const afterLocation = methodBody(code.plugin, 'private void afterLocationPermission(PluginCall call)');
+  assert.match(afterLocation, /if \(approximateOnly\(getContext\(\)\)\) \{\s*call\.reject\([^;]*"PRECISE_DENIED"\);\s*\} else \{\s*call\.reject\([^;]*"PERMISSION_DENIED"\);/, 'approximate only reads as PRECISE_DENIED');
+  assert.match(methodBody(code.plugin, 'private static boolean approximateOnly(Context context)'), /ACCESS_COARSE_LOCATION\) == PackageManager\.PERMISSION_GRANTED\s*&& ContextCompat\.checkSelfPermission\(context, Manifest\.permission\.ACCESS_FINE_LOCATION\) != PackageManager\.PERMISSION_GRANTED/);
+  // The sharing notification must be able to show before the service starts:
+  // it is how the Easer sees sharing and stops it.
+  assert.match(plugin, /@Permission\(alias = "notifications", strings = \{ Manifest\.permission\.POST_NOTIFICATIONS \}\)/);
+  const launch = methodBody(code.plugin, LAUNCH);
+  assert.ok(launch.indexOf('notificationsOn(context)') > 0 && launch.indexOf('notificationsOn(context)') < launch.indexOf('ContextCompat.startForegroundService('), 'notifications are checked before the service starts');
+  assert.match(launch, /requestPermissionForAlias\(NOTIFICATIONS, call, "afterNotificationPermission"\);/, 'Android 13 and later ask once');
+  assert.match(launch, /if \(!askedForNotifications && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU/, 'and never twice');
+  assert.match(code.plugin, /@PermissionCallback\s+private void afterNotificationPermission\(PluginCall call\) \{\s*if \(call == null\) return;\s*launch\(call, true\);/);
+  assert.match(methodBody(code.plugin, 'static boolean notificationsOn(Context context)'), /areNotificationsEnabled\(\)[\s\S]*getNotificationChannelCompat\(EnRouteShareService\.CHANNEL_ID\)[\s\S]*IMPORTANCE_NONE/, 'the app and the sharing channel');
 
   // Started as a location foreground service, never restarted by the system.
   assert.match(code.service, /ServiceCompat\.startForeground\(this, NOTIFICATION_ID, notification, ServiceInfo\.FOREGROUND_SERVICE_TYPE_LOCATION\);/);
@@ -269,10 +283,22 @@ assert.doesNotMatch(read('codemagic.yaml'), /submit_to_testflight: true/);
   assert.match(afterPost, /if \(reply\.status == 429\) \{[\s\S]*?t\.lastAt = at;[\s\S]*?return;\s*\}/, 'a 429 counts as posted');
   assert.match(begin, /handler\.postDelayed\(timeLimit, Math\.max\(0L, next\.expiresAt - System\.currentTimeMillis\(\)\)\);/, 'the time limit is armed at the start');
   assert.match(methodBody(code.service, 'private void onFix(Location location)'), /if \(System\.currentTimeMillis\(\) >= t\.expiresAt\) \{\s*end\(\);/, 'and checked on every position (a sleeping timer can run late)');
-  assert.match(methodBody(code.service, 'private void userStop()'), /send\(t\.postUrl, t\.token, "\{\\"action\\":\\"stop\\"\}"\);/, 'Stop sharing in the notification tells the server');
+  assert.match(methodBody(code.service, 'private void userStop()'), /stopAndTell\(t, null\);/, 'Stop sharing in the notification stops and tells the server');
+  const stopAndTell = methodBody(code.service, 'private void stopAndTell(final Trip t, @Nullable String reason)');
+  assert.match(stopAndTell, /for \(int attempt = 0; attempt < STOP_ATTEMPTS; attempt \+= 1\) \{[\s\S]*?Reply reply = send\(t\.postUrl, t\.token, "\{\\"action\\":\\"stop\\"\}"\);\s*if \(stopConfirmed\(reply\.status\)\) break;/, 'the stop is tried again until the server takes it');
+  assert.ok(stopAndTell.indexOf('removeUpdates();') < stopAndTell.indexOf('poster.execute('), 'collecting stops before the server is told');
+  assert.ok(stopAndTell.indexOf('ServiceCompat.stopForeground(') < stopAndTell.indexOf('poster.execute('), 'and the notification goes at once');
+  assert.match(methodBody(code.service, 'private static boolean stopConfirmed(int status)'), /status >= 200 && status < 300\) \|\| status == 401 \|\| status == 403 \|\| status == 404 \|\| status == 410/);
+  // Location turned off mid-trip ends sharing, and the page reads why.
+  assert.match(code.service, /public void onLocationAvailability\(@NonNull LocationAvailability availability\) \{\s*if \(!availability\.isLocationAvailable\(\) && !locationEnabled\(\)\) locationTurnedOff\(\);/);
+  assert.match(methodBody(code.service, 'private void locationTurnedOff()'), /stopAndTell\(t, END_LOCATION_OFF\);/);
+  assert.match(begin, /^\s*lastEndReason = null;/, 'a new start clears the last reason');
+  const javaOff = (service.match(/static final String END_LOCATION_OFF = "([^"]+)";/) || [])[1];
+  assert.equal(javaOff, (share.match(/var NATIVE_LOCATION_OFF = '([^']+)';/) || [])[1], 'the page reads the reason the service writes');
+  assert.match(share, /status\.endReason === NATIVE_LOCATION_OFF/);
   assert.match(code.service, /\.setAction\(ACTION_USER_STOP\)/, 'the notification has the Stop sharing action');
   assert.match(methodBody(code.plugin, 'public void stop(PluginCall call)'), /if \(EnRouteShareService\.mayBeRunning\(\)\) \{[\s\S]*?context\.startService\(intent\);/, 'stop() is delivered after any start already sent');
-  assert.match(methodBody(code.plugin, 'private void launch(PluginCall call)'), /EnRouteShareService\.markStartRequested\(\);\s*try \{\s*ContextCompat\.startForegroundService\(context, intent\);/, 'a start is marked before it is sent');
+  assert.match(methodBody(code.plugin, LAUNCH), /EnRouteShareService\.markStartRequested\(\);\s*try \{\s*ContextCompat\.startForegroundService\(context, intent\);/, 'a start is marked before it is sent');
   assert.match(methodBody(code.service, 'public void onDestroy()'), /removeUpdates\(\);[\s\S]*ServiceCompat\.stopForeground\(this, ServiceCompat\.STOP_FOREGROUND_REMOVE\);/, 'destroyed means no updates and no notification');
 
   // The trip token: in a header, in memory, never logged.

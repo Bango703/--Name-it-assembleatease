@@ -2018,23 +2018,21 @@ private struct EnRouteSharingRow: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Brand.skyDark)
                 Text("Stops when you check in.").font(.subheadline).foregroundStyle(.secondary)
-                Button {
-                    working = true
-                    Task {
-                        await store.stopEnRouteSharing()
-                        working = false
-                    }
-                } label: {
-                    if working { ProgressView() } else { Text("Stop sharing") }
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(working)
-                .accessibilityLabel("Stop sharing your location")
+                stopButton
             case .starting:
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Starting location sharing").font(.subheadline).foregroundStyle(.secondary)
                 }
+            case .startedNoPoint:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Starting location sharing").font(.subheadline).foregroundStyle(.secondary)
+                }
+                stopButton
+            case .stopFailed:
+                Text("Location sharing did not stop. Try again.").font(.subheadline)
+                stopButton
             case .locationOff, .preciseOff:
                 Text(row == .locationOff ? String(localized: "Location is off for this app.") : String(localized: "Precise Location is off for this app."))
                     .font(.subheadline)
@@ -2065,12 +2063,28 @@ private struct EnRouteSharingRow: View {
             }
         }
     }
+
+    /// One Stop sharing, for a share open on the server and for a stop it has not confirmed.
+    private var stopButton: some View {
+        Button {
+            working = true
+            Task {
+                await store.stopEnRouteSharing()
+                working = false
+            }
+        } label: {
+            if working { ProgressView() } else { Text("Stop sharing") }
+        }
+        .buttonStyle(SecondaryButtonStyle())
+        .disabled(working)
+        .accessibilityLabel("Stop sharing your location")
+    }
 }
 
-/// Asked once, after Start travel, while the Easer has not chosen. The server
-/// records the answer; Account changes it later.
+/// Asked once, after Start travel, while the Easer has not chosen, and from the
+/// Account switch (job nil). The server records the answer; Account changes it later.
 private struct EnRouteSharingSheet: View {
-    let job: EaserJob
+    let job: EaserJob?
     @EnvironmentObject private var store: EaserStore
     @Environment(\.dismiss) private var dismiss
     @State private var working = false
@@ -2972,6 +2986,7 @@ private struct AccountView: View {
     @AppStorage(NavigationApp.storageKey) private var navigationApp = ""
     @State private var confirmSignOut = false
     @State private var closing = false
+    @State private var askingEnRouteConsent = false
 
     var body: some View {
         NavigationStack {
@@ -3005,9 +3020,12 @@ private struct AccountView: View {
 
                 if let preference = store.enRouteSharing, preference.available {
                     Section {
+                        // On shows the same sheet as Start travel; the choice is saved there.
                         Toggle(isOn: Binding(
                             get: { preference.choice == .on },
-                            set: { on in Task { await store.setEnRouteSharing(on) } }
+                            set: { on in
+                                if on { askingEnRouteConsent = true } else { Task { await store.setEnRouteSharing(false) } }
+                            }
                         )) {
                             Label("Share location on the way", systemImage: "location")
                         }
@@ -3058,6 +3076,7 @@ private struct AccountView: View {
                 Text("Job alerts stop on this phone.")
             }
             .sheet(isPresented: $closing) { CloseAccountSheet().environmentObject(store) }
+            .sheet(isPresented: $askingEnRouteConsent) { EnRouteSharingSheet(job: nil).environmentObject(store) }
         }
     }
 }

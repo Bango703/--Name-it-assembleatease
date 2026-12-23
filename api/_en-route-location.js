@@ -32,6 +32,12 @@ export const EN_ROUTE_TABLE = 'booking_en_route_location';
 export const EN_ROUTE_SHARE_MAX_MS = 2 * 60 * 60 * 1000;
 /** A point older than this is stale: the owner sees how old, the customer sees nothing. */
 export const EN_ROUTE_STALE_MS = 5 * 60 * 1000;
+/**
+ * A share with no stored point, and no start or resume, for this long counts no
+ * more: a phone that died, lost signal or could not send its stop is never left
+ * on the owner's map. The sweep then ends it ('no_signal').
+ */
+export const EN_ROUTE_QUIET_MS = 15 * 60 * 1000;
 /** A point older than this when it reaches us is not stored. */
 export const MAX_POINT_AGE_S = 600;
 /** A fix less precise than this is not stored, and gives no estimate. */
@@ -57,6 +63,12 @@ const MAX_ETA_SECONDS = 4 * 60 * 60;
  * Easer is asked again.
  */
 export const EN_ROUTE_CONSENT_VERSION = 'en-route-location-2026-12-22-v1';
+/**
+ * The Privacy Notice version that first described sharing on the way. A later
+ * notice keeps it in EARLIER_PRIVACY_NOTICE_VERSIONS (api/_legal-consent.js);
+ * an unrelated notice change never asks Easers again.
+ */
+export const EN_ROUTE_DISCLOSURE_NOTICE_VERSION = '2026-12-22-en-route-location-v1';
 
 /**
  * How a phone posts. Sent to every client in the start reply and the consent
@@ -76,20 +88,33 @@ export const EN_ROUTE_CLIENT_RULES = Object.freeze({
 // Each list deep-equals its CHECK in migration 148 (scripts/test-en-route-location.mjs).
 export const EN_ROUTE_END_REASONS = Object.freeze([
   'arrived', 'cancelled', 'reassigned', 'status_changed', 'time_limit',
-  'easer_stopped', 'consent_withdrawn', 'sharing_disabled',
+  'easer_stopped', 'consent_withdrawn', 'sharing_disabled', 'no_signal',
 ]);
 export const EN_ROUTE_ETA_SOURCES = Object.freeze(['device_route', 'distance_estimate']);
 export const EN_ROUTE_CLIENTS = Object.freeze(['ios', 'android', 'web']);
 export const CONSENT_SOURCE = Object.freeze({ ios: 'ios_app', android: 'android_app', web: 'easer_web' });
+/**
+ * Which recorded yes counts on each client. An app that keeps sharing with the
+ * screen off shows its own disclosure once: the Android app's is Google Play's
+ * prominent disclosure, and the iPhone app's sheet is not the website's (which
+ * says sharing pauses when the page closes). The website shares less than
+ * either app, so any recorded yes counts there.
+ */
+export const CONSENT_SOURCES_FOR_CLIENT = Object.freeze({
+  ios: Object.freeze([CONSENT_SOURCE.ios]),
+  android: Object.freeze([CONSENT_SOURCE.android]),
+  web: null,
+});
 
 /** Every profile column enRouteConsentChoice reads. Never part of EASER_ACCESS_PROFILE_PROJECTION. */
 export const EN_ROUTE_CONSENT_FIELDS = Object.freeze([
-  'en_route_location_consent_at', 'en_route_location_consent_version', 'en_route_location_declined_at',
+  'en_route_location_consent_at', 'en_route_location_consent_source', 'en_route_location_consent_version', 'en_route_location_declined_at',
 ]);
 /** Every booking column enRouteLocationVerdict and classifyEnRouteEnd read. */
 export const EN_ROUTE_VERDICT_BOOKING_FIELDS = Object.freeze(['id', 'status', 'assembler_id', 'en_route_at']);
 
-const SHARE_ROW_FIELDS = 'booking_id, easer_id, en_route_at, started_at, lat, lng, accuracy_m, recorded_at, eta_seconds, eta_source, ended_at';
+/** Every share column the verdict reads (scripts/test-en-route-location.mjs holds each reader to it). */
+export const SHARE_ROW_FIELDS = 'booking_id, easer_id, en_route_at, started_at, token_issued_at, lat, lng, accuracy_m, recorded_at, eta_seconds, eta_source, ended_at';
 const ENDED_ROW_FIELDS = 'booking_id, easer_id, started_at, point_count, client';
 const ROUTE = '/api/booking/en-route-location';
 
@@ -107,12 +132,42 @@ export function isMissingEnRouteSchema(error) {
   return ['42P01', 'PGRST205', '42703', 'PGRST204', '42883', 'PGRST202'].includes(code);
 }
 
-/** 'on' | 'off' | 'undecided'. A refusal stands until the Easer turns it on again. */
-export function enRouteConsentChoice(profile) {
+/** The recorded consent sources that count for a client, or null for any. */
+export function acceptedConsentSources(client) {
+  return CONSENT_SOURCES_FOR_CLIENT[client] || null;
+}
+
+/**
+ * 'on' | 'off' | 'undecided', for the client asking. A refusal stands everywhere
+ * until the Easer turns it on again; a yes counts only under the current
+ * disclosure and, in an app, only once that app showed its own.
+ * start_en_route_share (migration 148) checks the same under a lock, with the
+ * version and sources passed from here.
+ */
+export function enRouteConsentChoice(profile, client = null) {
   if (!profile) return 'undecided';
   if (profile.en_route_location_declined_at) return 'off';
-  if (profile.en_route_location_consent_at && profile.en_route_location_consent_version === EN_ROUTE_CONSENT_VERSION) return 'on';
-  return 'undecided';
+  if (!profile.en_route_location_consent_at || profile.en_route_location_consent_version !== EN_ROUTE_CONSENT_VERSION) return 'undecided';
+  const sources = acceptedConsentSources(client);
+  if (sources && !sources.includes(profile.en_route_location_consent_source)) return 'undecided';
+  return 'on';
+}
+
+/**
+ * True when this Easer's yes to sharing on the way is on record, from any app.
+ * The Arrived check-in reads it to say where the phone's permission came from.
+ * Reads nothing while the switch is off; a missing column or a failed read is
+ * false. Never throws.
+ */
+export async function enRouteConsentOnRecord(sb, easerId, { env = process.env } = {}) {
+  if (!sb || !easerId || !enRouteSharingEnabled(env)) return false;
+  try {
+    const { data, error } = await sb.from('profiles').select(EN_ROUTE_CONSENT_FIELDS.join(', ')).eq('id', easerId).maybeSingle();
+    if (error) return false;
+    return enRouteConsentChoice(data) === 'on';
+  } catch {
+    return false;
+  }
 }
 
 /** Only the hash is stored, so clearing the row revokes the token at once. */
@@ -191,6 +246,16 @@ const sameInstant = (a, b) => {
 };
 
 /**
+ * Nothing from the phone for EN_ROUTE_QUIET_MS: no stored point and no start or
+ * resume. A row with none of the three times known is never called quiet.
+ */
+export function enRouteShareQuiet(row, nowMs = Date.now()) {
+  const times = [row?.recorded_at, row?.token_issued_at, row?.started_at].map(value => Date.parse(value || '')).filter(Number.isFinite);
+  if (!times.length) return false;
+  return nowMs - Math.max(...times) > EN_ROUTE_QUIET_MS;
+}
+
+/**
  * THE rule for whether a share counts, read on every view. Null unless the
  * booking is on the way, with the Easer the share belongs to, on the same trip,
  * not ended, and inside the 2 hours. A row that fails any of these is never
@@ -205,6 +270,7 @@ export function enRouteLocationVerdict(booking, row, nowMs = Date.now()) {
   const enRouteMs = Date.parse(booking.en_route_at);
   const endsMs = enRouteMs + EN_ROUTE_SHARE_MAX_MS;
   if (!(nowMs < endsMs)) return null;
+  if (enRouteShareQuiet(row, nowMs)) return null;
 
   const recordedMs = Date.parse(row.recorded_at || '');
   const hasPoint = row.lat != null && row.lng != null && Number.isFinite(recordedMs);
@@ -227,7 +293,7 @@ export function enRouteLocationVerdict(booking, row, nowMs = Date.now()) {
 
 /**
  * Why a share no longer counts: 'arrived' | 'cancelled' | 'reassigned' |
- * 'status_changed' | 'time_limit', or null while it still does.
+ * 'status_changed' | 'time_limit' | 'no_signal', or null while it still does.
  */
 export function classifyEnRouteEnd(booking, row, nowMs = Date.now()) {
   if (!row) return null;
@@ -239,6 +305,7 @@ export function classifyEnRouteEnd(booking, row, nowMs = Date.now()) {
   if (status !== 'en_route' || !sameInstant(row.en_route_at, booking.en_route_at)) return 'status_changed';
   const enRouteMs = Date.parse(booking.en_route_at);
   if (!(nowMs < enRouteMs + EN_ROUTE_SHARE_MAX_MS)) return 'time_limit';
+  if (enRouteShareQuiet(row, nowMs)) return 'no_signal';
   return null;
 }
 
@@ -268,7 +335,9 @@ export async function loadEnRouteLocations(sb, bookings = [], { nowMs = Date.now
   if (!out.enabled) return { ...out, available: false };
   const onTheWay = (bookings || []).filter(b => b?.id && b.status === 'en_route');
   const ids = [...new Set(onTheWay.map(b => b.id))];
-  if (!ids.length || !sb) return out;
+  if (!sb) return out;
+  // Nothing on the way: nothing to read, and nothing failed.
+  if (!ids.length) return { ...out, available: true };
   try {
     const { data: rows, error } = await sb.from(EN_ROUTE_TABLE).select(SHARE_ROW_FIELDS).in('booking_id', ids);
     if (error) {
@@ -358,6 +427,7 @@ export const EN_ROUTE_NOT_SHARED_LABEL = 'Location not shared';
 export const EN_ROUTE_NO_POINT_LABEL = 'Location sharing started · no location yet';
 export const EN_ROUTE_UNREAD_LABEL = 'Location could not be loaded';
 export const EN_ROUTE_MIGRATION_NOTE = 'Location sharing needs migration 148.';
+export const EN_ROUTE_UNREAD_NOTE = 'Easer locations could not be loaded. Live Ops tries again on its next refresh.';
 export const EN_ROUTE_FOOTNOTE = 'Location sharing is optional for Easers.';
 
 /** "Last seen just now" under a minute, then whole minutes. */
@@ -466,6 +536,9 @@ export function buildEnRouteMap(activeJobs = [], loaded = null, nowMs = Date.now
       map.withoutLocation.push({ ...base, label });
     }
   }
+  // A failed read: the rows say "could not be loaded", and so does the panel,
+  // so its count never reads as "nobody is sharing".
+  if (available !== true && available !== false && map.withoutLocation.length) map.note = EN_ROUTE_UNREAD_NOTE;
   return map;
 }
 
@@ -480,12 +553,21 @@ const END_WORDS = Object.freeze({
 });
 
 /**
- * The owner's timeline line. An end the Easer chose (stopped, turned off) or
- * the switch reads only "Location sharing ended.", so the timeline never says
- * an Easer turned sharing off.
+ * The owner's timeline line. An end the Easer chose (stopped, turned off), the
+ * switch, or a phone that went quiet reads only "Location sharing ended.", so
+ * the timeline never says an Easer turned sharing off.
  */
 export function enRouteEndDescription(reason) {
   return END_WORDS[reason] ? `Location sharing ended: ${END_WORDS[reason]}.` : 'Location sharing ended.';
+}
+
+/**
+ * True for an end the owner is not told the cause of: its timeline row has the
+ * system as actor and no reason, so a declined share and a lost signal read the
+ * same (the share's own row keeps end_reason for the server).
+ */
+export function enRouteEndIsNeutral(reason) {
+  return !END_WORDS[reason];
 }
 
 /**
@@ -546,16 +628,18 @@ export async function endEnRouteLocation(sb, { bookingId = null, easerId = null,
       console.error('[en-route-location] end failed:', error.message || error);
       return { ok: false, ended: [], error: error.message || String(error) };
     }
+    const neutral = enRouteEndIsNeutral(reason);
     for (const row of ended || []) {
       const startedMs = Date.parse(row.started_at || '');
       const durationSeconds = Number.isFinite(startedMs) ? Math.max(0, Math.round((nowMs - startedMs) / 1000)) : null;
+      const shared = { pointCount: row.point_count ?? null, durationSeconds, client: row.client || null };
       await logActivity(sb, {
         bookingId: row.booking_id,
         eventType: 'en_route_location_ended',
-        actorType: actor,
+        actorType: neutral ? 'system' : actor,
         actorName: 'Location sharing',
         description: enRouteEndDescription(reason),
-        metadata: { reason, pointCount: row.point_count ?? null, durationSeconds, client: row.client || null },
+        metadata: neutral ? shared : { reason, ...shared },
       });
       await recordOperationalEvents(sb, enRouteEvent('en_route_location_ended', {
         bookingId: row.booking_id,
@@ -573,15 +657,16 @@ export async function endEnRouteLocation(sb, { bookingId = null, easerId = null,
 
 /**
  * The backstop, run by the arrival-nudge cron every 15 minutes: ends every open
- * share that no longer counts (a writer that forgot, a phone that went quiet
- * past 2 hours), and every open share while the switch is off. Each end is
- * conditional on the trip it read. Never throws. Returns { ended, available }.
+ * share that no longer counts (a writer that forgot, the 2 hours, a phone quiet
+ * for EN_ROUTE_QUIET_MS whose stop never arrived), and every open share while
+ * the switch is off. Each end is conditional on the trip it read. Never throws.
+ * Returns { ended, available }.
  */
 export async function sweepEnRouteLocations(sb, { nowMs = Date.now(), env = process.env, limit = 500 } = {}) {
   if (!sb) return { ended: 0, available: null };
   try {
     const { data: rows, error } = await sb.from(EN_ROUTE_TABLE)
-      .select('booking_id, easer_id, en_route_at, started_at')
+      .select('booking_id, easer_id, en_route_at, started_at, token_issued_at, recorded_at')
       .is('ended_at', null)
       .limit(limit);
     if (error) {

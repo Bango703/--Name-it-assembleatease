@@ -407,12 +407,19 @@ struct EnRouteSharingPreference: Decodable, Equatable {
     let choice: Choice
     /// How long a share lasts, from the server's rules.
     let maxMinutes: Int
+    /// The job whose share the server still counts, if any.
+    let activeShareBookingID: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: DynamicKey.self)
         maxMinutes = Int(c.number("maxMinutes") ?? 0)
         available = (c.bool("available") ?? false) && maxMinutes > 0
         choice = Choice(rawValue: c.string("choice") ?? "") ?? .undecided
+        if let share = try? c.nestedContainer(keyedBy: DynamicKey.self, forKey: DynamicKey("activeShare")) {
+            activeShareBookingID = share.string("bookingId")
+        } else {
+            activeShareBookingID = nil
+        }
     }
 }
 

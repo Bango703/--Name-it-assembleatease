@@ -153,8 +153,11 @@
     panel.hidden = false;
     bind();
 
+    // Unread or before migration 148, nobody is known to be without a
+    // location: the count is the jobs on the way, and the note says why.
     var count = el('ops-enroute-count');
-    if (count) count.textContent = pins.length + ' on the map · ' + without.length + ' without a location';
+    if (count && data.available === true) count.textContent = pins.length + ' on the map · ' + without.length + ' without a location';
+    else if (count) count.textContent = total + ' on the way';
 
     var note = el('ops-enroute-note');
     var mapFailed = pins.length > 0 && !(window.L && typeof window.L.map === 'function');

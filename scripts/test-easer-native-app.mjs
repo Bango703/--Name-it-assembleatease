@@ -551,7 +551,32 @@ assert.doesNotMatch(assignApi, /\(booking\.date \|\| ''\)/, 'no raw stored date 
   // On screen: one consent sheet, one Account switch read from the server, one Stop button.
   once(/EnRouteSharingSheet\(job: job\)/g, 'the consent sheet');
   once(/Label\("Share location on the way"/g, 'the Account setting');
-  assert.match(swift['EaserViews.swift'], /Toggle\(isOn: Binding\(\s*get: \{ preference\.choice == \.on \},\s*set: \{ on in Task \{ await store\.setEnRouteSharing\(on\) \} \}/, 'the switch shows the saved choice, never the tap');
+  assert.match(swift['EaserViews.swift'], /Toggle\(isOn: Binding\(\s*get: \{ preference\.choice == \.on \},\s*set: \{ on in\s*if on \{ askingEnRouteConsent = true \} else \{ Task \{ await store\.setEnRouteSharing\(false\) \} \}\s*\}/,
+    'the switch shows the saved choice, never the tap; on shows the consent sheet, never a yes by itself');
+  once(/\.sheet\(isPresented: \$askingEnRouteConsent\) \{ EnRouteSharingSheet\(job: nil\)\.environmentObject\(store\) \}/g, 'the Account consent sheet');
+  assert.match(swift['EaserViews.swift'], /private struct EnRouteSharingSheet: View \{\s*let job: EaserJob\?/);
+  // The choice read is this app's own: a yes given on the website is asked again here.
+  assert.equal((store.match(/"\/api\/assembler\/en-route-sharing\?client=ios", as: EnRouteSharingPreference\.self/g) || []).length, 2, 'every read of the choice names the iPhone app');
+  assert.doesNotMatch(store, /"\/api\/assembler\/en-route-sharing", as:/, 'never a read without the client');
+  assert.match(prefs, /const asked = Array\.isArray\(req\.query\?\.client\)/, 'the server reads the client');
+  // Stop sharing says stopped only once the server confirms; otherwise the row says it did not stop.
+  assert.match(body(enRoute, 'private func confirmStop(token: String, attempts: Int) async -> Bool'),
+    /for attempt in 0\.\.<max\(1, attempts\) \{[\s\S]*?let \(status, _\) = await post\(\["action": "stop"\], token: token\)\s*if \(200\.\.\.299\)\.contains\(status\) \|\| \[401, 403, 404, 410\]\.contains\(status\) \{ return true \}/);
+  assert.match(body(enRoute, 'func stopAndClear('), /guard let token else \{ return false \}\s*return await confirmStop\(token: token,/);
+  assert.doesNotMatch(enRoute, /_ = await (self\.)?post\(\["action": "stop"\]/, 'no stop is sent once and forgotten');
+  const stopTap = body(store, 'func stopEnRouteSharing() async');
+  assert.match(stopTap, /var stopped = await enRoute\.stopAndClear\(\.stoppedByEaser\)\s*if !stopped, let id \{ stopped = await stopShareSignedIn\(id\) \}\s*if stopped \{[\s\S]*?"Location sharing stopped\."[\s\S]*?\} else \{\s*enRouteStopPending = id\s*banner = Banner\(text: "Location sharing did not stop\. Try again\.", kind: \.problem\)/,
+    '"stopped" only on the server\'s answer');
+  assert.match(body(store, 'private func stopShareSignedIn('), /"\/api\/booking\/en-route-location", body: \["action": "stop", "bookingId": id\]/);
+  assert.match(body(store, 'private func settleStopPending('), /value\.activeShareBookingID != pending/, 'a stop the phone could not confirm settles on the server\'s answer');
+  assert.ok(swift['EaserModels.swift'].includes('"activeShare"') && swift['EaserModels.swift'].includes('"bookingId"'), 'the app reads the share the server still counts');
+  // Open on the server with no point yet: Stop sharing is there already.
+  assert.match(store, /case \.starting\(let id\) where id == job\.id: return enRoute\.isSharing\(job\.id\) \? \.startedNoPoint : \.starting/);
+  assert.match(store, /if enRouteStopPending == job\.id \{ return \.stopFailed \}/);
+  const row = body(swift['EaserViews.swift'], 'private struct EnRouteSharingRow: View');
+  for (const kind of ['sharing', 'startedNoPoint', 'stopFailed']) {
+    assert.match(row, new RegExp(`case \\.${kind}:[\\s\\S]*?stopButton\\n\\s*case `), `${kind} offers Stop sharing`);
+  }
   assert.match(swift['EaserViews.swift'], /if let preference = store\.enRouteSharing, preference\.available \{/, 'nothing new shows while the server has it off');
   once(/accessibilityLabel\("Stop sharing your location"\)/g, 'Stop sharing');
   assert.match(swift['EaserViews.swift'], /if enRoute\.state == \.sharing\(job\.id\) \{\s*Label\("Sharing your location"/, 'the Today card shows a running share');

@@ -51,7 +51,7 @@ ALTER TABLE public.booking_en_route_location ADD CONSTRAINT booking_en_route_loc
 ALTER TABLE public.booking_en_route_location DROP CONSTRAINT IF EXISTS booking_en_route_location_client_check;
 ALTER TABLE public.booking_en_route_location ADD CONSTRAINT booking_en_route_location_client_check CHECK (client IS NULL OR client IN ('ios','android','web'));
 ALTER TABLE public.booking_en_route_location DROP CONSTRAINT IF EXISTS booking_en_route_location_end_reason_check;
-ALTER TABLE public.booking_en_route_location ADD CONSTRAINT booking_en_route_location_end_reason_check CHECK (end_reason IS NULL OR end_reason IN ('arrived','cancelled','reassigned','status_changed','time_limit','easer_stopped','consent_withdrawn','sharing_disabled'));
+ALTER TABLE public.booking_en_route_location ADD CONSTRAINT booking_en_route_location_end_reason_check CHECK (end_reason IS NULL OR end_reason IN ('arrived','cancelled','reassigned','status_changed','time_limit','easer_stopped','consent_withdrawn','sharing_disabled','no_signal'));
 ALTER TABLE public.booking_en_route_location DROP CONSTRAINT IF EXISTS booking_en_route_location_ended_check;
 ALTER TABLE public.booking_en_route_location ADD CONSTRAINT booking_en_route_location_ended_check CHECK ((ended_at IS NULL) = (end_reason IS NULL));
 ALTER TABLE public.booking_en_route_location DROP CONSTRAINT IF EXISTS booking_en_route_location_ended_no_point_check;
@@ -81,16 +81,28 @@ ALTER TABLE public.profiles ADD CONSTRAINT profiles_en_route_location_consent_so
 
 -- Start or resume a share under the booking row lock. A resume on the same trip
 -- rotates the token; a new trip (different en_route_at or Easer) replaces the row.
+-- The consent is read again with the Easer's profile row locked FOR SHARE: a
+-- "turn it off" that commits first is seen here, and one that commits after
+-- waits for this start, then ends what it opened. p_consent_sources NULL means
+-- any recorded yes (the website); an app passes its own source.
+DROP FUNCTION IF EXISTS public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER);
 CREATE OR REPLACE FUNCTION public.start_en_route_share(
-  p_booking_id UUID, p_easer_id UUID, p_token_hash TEXT, p_client TEXT, p_max_seconds INTEGER)
+  p_booking_id UUID, p_easer_id UUID, p_token_hash TEXT, p_client TEXT, p_max_seconds INTEGER,
+  p_consent_version TEXT, p_consent_sources TEXT[])
 RETURNS TEXT LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
-DECLARE b RECORD; s RECORD;
+DECLARE b RECORD; s RECORD; c RECORD;
 BEGIN
   SELECT status, assembler_id, en_route_at INTO b FROM public.bookings WHERE id = p_booking_id FOR NO KEY UPDATE;
   IF NOT FOUND THEN RETURN 'not_found'; END IF;
   IF b.assembler_id IS DISTINCT FROM p_easer_id THEN RETURN 'not_assigned'; END IF;
   IF b.status IS DISTINCT FROM 'en_route' OR b.en_route_at IS NULL THEN RETURN 'not_on_the_way'; END IF;
   IF now() >= b.en_route_at + make_interval(secs => p_max_seconds) THEN RETURN 'time_limit'; END IF;
+  SELECT en_route_location_consent_at, en_route_location_consent_source, en_route_location_consent_version, en_route_location_declined_at
+    INTO c FROM public.profiles WHERE id = p_easer_id FOR SHARE;
+  IF NOT FOUND OR c.en_route_location_declined_at IS NOT NULL OR c.en_route_location_consent_at IS NULL
+     OR c.en_route_location_consent_version IS DISTINCT FROM p_consent_version
+     OR (p_consent_sources IS NOT NULL AND NOT COALESCE(c.en_route_location_consent_source = ANY (p_consent_sources), false))
+  THEN RETURN 'not_consented'; END IF;
   SELECT * INTO s FROM public.booking_en_route_location WHERE booking_id = p_booking_id FOR UPDATE;
   IF FOUND AND s.easer_id = p_easer_id AND s.en_route_at = b.en_route_at THEN
     UPDATE public.booking_en_route_location
@@ -110,18 +122,21 @@ BEGIN
 END $$;
 
 -- Store one point. Locks the booking first (same order as start), so a point can
--- never land after Arrived, a cancel or a reassign commits.
+-- never land after Arrived, a cancel or a reassign commits, and none is kept
+-- once the Easer has turned sharing off.
 CREATE OR REPLACE FUNCTION public.record_en_route_location(
   p_token_hash TEXT, p_lat DOUBLE PRECISION, p_lng DOUBLE PRECISION, p_accuracy_m INTEGER,
   p_recorded_at TIMESTAMPTZ, p_eta_seconds INTEGER, p_eta_source TEXT, p_max_seconds INTEGER)
 RETURNS TEXT LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
-DECLARE v_booking UUID; b RECORD; s RECORD;
+DECLARE v_booking UUID; b RECORD; s RECORD; v_declined TIMESTAMPTZ;
 BEGIN
   SELECT booking_id INTO v_booking FROM public.booking_en_route_location WHERE token_hash = p_token_hash;
   IF v_booking IS NULL THEN RETURN 'ended'; END IF;
   SELECT status, assembler_id, en_route_at INTO b FROM public.bookings WHERE id = v_booking FOR NO KEY UPDATE;
   SELECT * INTO s FROM public.booking_en_route_location WHERE booking_id = v_booking FOR UPDATE;
   IF NOT FOUND OR s.token_hash IS DISTINCT FROM p_token_hash OR s.ended_at IS NOT NULL THEN RETURN 'ended'; END IF;
+  SELECT en_route_location_declined_at INTO v_declined FROM public.profiles WHERE id = s.easer_id;
+  IF v_declined IS NOT NULL THEN RETURN 'consent_withdrawn'; END IF;
   IF b.status IS DISTINCT FROM 'en_route' OR b.assembler_id IS DISTINCT FROM s.easer_id
      OR b.en_route_at IS DISTINCT FROM s.en_route_at THEN RETURN 'not_on_the_way'; END IF;
   IF now() >= s.en_route_at + make_interval(secs => p_max_seconds) THEN RETURN 'time_limit'; END IF;
@@ -133,8 +148,8 @@ BEGIN
   RETURN 'stored';
 END $$;
 
-REVOKE ALL ON FUNCTION public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER) TO service_role;
+REVOKE ALL ON FUNCTION public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER, TEXT, TEXT[]) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER, TEXT, TEXT[]) TO service_role;
 REVOKE ALL ON FUNCTION public.record_en_route_location(TEXT, DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TIMESTAMPTZ, INTEGER, TEXT, INTEGER) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.record_en_route_location(TEXT, DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TIMESTAMPTZ, INTEGER, TEXT, INTEGER) TO service_role;
 
@@ -148,7 +163,7 @@ NOTIFY pgrst, 'reload schema';
 -- ROLLBACK (preferred: set EN_ROUTE_SHARING_ENABLED=false). Full:
 -- BEGIN;
 -- DROP FUNCTION IF EXISTS public.record_en_route_location(TEXT, DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TIMESTAMPTZ, INTEGER, TEXT, INTEGER);
--- DROP FUNCTION IF EXISTS public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER);
+-- DROP FUNCTION IF EXISTS public.start_en_route_share(UUID, UUID, TEXT, TEXT, INTEGER, TEXT, TEXT[]);
 -- DROP TABLE IF EXISTS public.booking_en_route_location;
 -- ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_en_route_location_consent_coherent_check,
 --   DROP CONSTRAINT IF EXISTS profiles_en_route_location_consent_source_check,

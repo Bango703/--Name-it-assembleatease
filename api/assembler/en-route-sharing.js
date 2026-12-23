@@ -21,8 +21,11 @@ import {
  * GET/POST /api/assembler/en-route-sharing — an Easer's own choice about
  * sharing their location on the way to a job, and the share running now.
  *
- * GET  { ok, available, choice: 'on'|'off'|'undecided', maxMinutes, consentVersion, rules, activeShare }
+ * GET  ?client=ios|android|web -> { ok, available, choice: 'on'|'off'|'undecided', maxMinutes, consentVersion, rules, activeShare }
  * POST { enabled: true|false, client: 'ios'|'android'|'web' } -> the GET shape
+ *
+ * choice is for the client asking (enRouteConsentChoice): a yes given on the
+ * website reads as undecided in an app until that app has shown its own sheet.
  *
  * Same shape as api/assembler/sms-preference.js: the caller's own row only, and
  * the consent time is always the server's. Turning it off ends any share at
@@ -33,11 +36,11 @@ import {
 const ROUTE = '/api/assembler/en-route-sharing';
 const PROFILE_FIELDS = 'id, en_route_location_consent_at, en_route_location_consent_source, en_route_location_consent_version, en_route_location_declined_at';
 
-function view({ available, profile = null, activeShare = null }) {
+function view({ available, profile = null, activeShare = null, client = null }) {
   return {
     ok: true,
     available,
-    choice: enRouteConsentChoice(profile),
+    choice: enRouteConsentChoice(profile, client),
     maxMinutes: EN_ROUTE_CLIENT_RULES.maxMinutes,
     consentVersion: EN_ROUTE_CONSENT_VERSION,
     rules: EN_ROUTE_CLIENT_RULES,
@@ -49,7 +52,7 @@ function view({ available, profile = null, activeShare = null }) {
 async function loadActiveShare(sb, easerId, nowMs) {
   try {
     const { data: rows, error } = await sb.from(EN_ROUTE_TABLE)
-      .select('booking_id, easer_id, en_route_at, started_at, client, ended_at')
+      .select('booking_id, easer_id, en_route_at, started_at, token_issued_at, recorded_at, client, ended_at')
       .eq('easer_id', easerId)
       .is('ended_at', null);
     if (error) return { share: null, missing: isMissingEnRouteSchema(error) };
@@ -101,18 +104,19 @@ export async function handleEnRouteSharing(req, res, deps = {}) {
     return { profile: data || null, missing: false, error: null };
   };
 
-  const current = async () => {
+  const current = async (client) => {
     const read = await readProfile();
     if (read.error && !read.missing) return { failed: read.error };
-    if (read.missing) return { body: view({ available: false }) };
-    if (!enabled) return { body: view({ available: false, profile: read.profile }) };
+    if (read.missing) return { body: view({ available: false, client }) };
+    if (!enabled) return { body: view({ available: false, profile: read.profile, client }) };
     const active = await loadActiveShare(sb, user.id, nowMs);
-    if (active.missing) return { body: view({ available: false, profile: read.profile }) };
-    return { body: view({ available: true, profile: read.profile, activeShare: active.share }) };
+    if (active.missing) return { body: view({ available: false, profile: read.profile, client }) };
+    return { body: view({ available: true, profile: read.profile, activeShare: active.share, client }) };
   };
 
   if (req.method === 'GET') {
-    const result = await current();
+    const asked = Array.isArray(req.query?.client) ? req.query.client[0] : req.query?.client;
+    const result = await current(EN_ROUTE_CLIENTS.includes(asked) ? asked : null);
     if (result.failed) {
       console.error('[en-route-sharing] read failed:', result.failed.message || result.failed);
       return res.status(503).json({ error: 'Your location sharing setting could not be loaded. Try again.' });
@@ -166,8 +170,8 @@ export async function handleEnRouteSharing(req, res, deps = {}) {
     easerId: user.id, reasonCode: enable ? 'enabled' : 'disabled', statusCode: 200, payload: { enabled: enable, client }, route: ROUTE,
   }));
 
-  const result = await current();
-  if (result.failed) return res.status(200).json(view({ available: enabled, profile: saved }));
+  const result = await current(client);
+  if (result.failed) return res.status(200).json(view({ available: enabled, profile: saved, client }));
   return res.status(200).json(result.body);
 }
 

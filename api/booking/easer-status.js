@@ -25,7 +25,7 @@ import { getTransitionError } from './_workflow-engine.js';
 import { guestManageUrl } from '../_payment-security.js';
 import { isOfflineLiveFlow } from '../_owner-easer.js';
 import { notifyCustomerApp } from '../_customer-push.js';
-import { endEnRouteLocation } from '../_en-route-location.js';
+import { endEnRouteLocation, enRouteConsentOnRecord } from '../_en-route-location.js';
 
 const STAGES = {
   [EASER_STAGE.EN_ROUTE]:    { status: BOOKING_STATUS.EN_ROUTE,    field: 'en_route_at',    label: 'On the way' },
@@ -202,10 +202,12 @@ export default async function handler(req, res) {
       if (consent && !consent.location_consent_at && !consent.location_declined_at) {
         try {
           // Only the first grant is stamped; a consent already on record keeps its date.
+          // An Easer who shares on the way gave the phone's permission in that sheet.
+          const source = (await enRouteConsentOnRecord(sb, user.id)) ? 'granted_with_en_route_sharing' : 'granted_at_checkin';
           const { error } = await sb.from('profiles')
             .update({
               location_consent_at: now,
-              location_consent_source: 'granted_at_checkin',
+              location_consent_source: source,
             })
             .eq('id', user.id)
             .is('location_consent_at', null);

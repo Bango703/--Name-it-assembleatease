@@ -24,11 +24,13 @@ import {
   EN_ROUTE_TABLE,
   EN_ROUTE_SHARE_MAX_MS,
   EN_ROUTE_STALE_MS,
+  EN_ROUTE_QUIET_MS,
   EN_ROUTE_CLIENT_RULES,
   EN_ROUTE_END_REASONS,
   EN_ROUTE_ETA_SOURCES,
   EN_ROUTE_CLIENTS,
   CONSENT_SOURCE,
+  CONSENT_SOURCES_FOR_CLIENT,
   EN_ROUTE_CONSENT_VERSION,
   EN_ROUTE_CONSENT_FIELDS,
   EN_ROUTE_VERDICT_BOOKING_FIELDS,
@@ -36,10 +38,13 @@ import {
   enRouteSharingEnabled,
   isMissingEnRouteSchema,
   enRouteConsentChoice,
+  acceptedConsentSources,
+  enRouteConsentOnRecord,
   hashTripToken,
   newTripToken,
   parseEnRoutePoint,
   estimateArrivalSeconds,
+  enRouteShareQuiet,
   enRouteLocationVerdict,
   classifyEnRouteEnd,
   arrivalMinutes,
@@ -51,11 +56,14 @@ import {
   endEnRouteLocation,
   sweepEnRouteLocations,
   enRouteEndDescription,
+  enRouteEndIsNeutral,
+  EN_ROUTE_UNREAD_NOTE,
 } from '../api/_en-route-location.js';
 import { arrivalEstimateText } from '../api/booking/_customer-status.js';
 import { handleEnRouteLocation } from '../api/booking/en-route-location.js';
 import { handleEnRouteSharing } from '../api/assembler/en-route-sharing.js';
 import { RATE_LIMITS } from '../api/_ratelimit.js';
+import vm from 'node:vm';
 
 const ROOT = new URL('../', import.meta.url);
 const readText = async rel => (await fs.readFile(new URL(rel, ROOT), 'utf8')).replace(/\r\n/g, '\n');
@@ -92,6 +100,21 @@ const NORTH = { lat: 30.30321, lng: -97.74306 };
     'a consent to an older disclosure reads as undecided');
   assert.equal(enRouteConsentChoice({ en_route_location_consent_at: iso(T0), en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION, en_route_location_declined_at: iso(T0 + 1) }), 'off');
   assert.equal(enRouteConsentChoice({ en_route_location_declined_at: iso(T0) }), 'off');
+  // Per client: an app counts only its own yes, because each app shows its own
+  // disclosure (the Android one is Google Play's prominent disclosure); the
+  // website counts any.
+  const yes = source => ({ en_route_location_consent_at: iso(T0), en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION, en_route_location_consent_source: source });
+  assert.deepEqual(Object.keys(CONSENT_SOURCES_FOR_CLIENT).sort(), [...EN_ROUTE_CLIENTS].sort(), 'every client has a rule');
+  assert.equal(acceptedConsentSources('web'), null);
+  assert.deepEqual(acceptedConsentSources('android'), [CONSENT_SOURCE.android]);
+  assert.deepEqual(acceptedConsentSources('ios'), [CONSENT_SOURCE.ios]);
+  assert.equal(enRouteConsentChoice(yes(CONSENT_SOURCE.web), 'android'), 'undecided', 'a yes on the website is asked again in the Android app');
+  assert.equal(enRouteConsentChoice(yes(CONSENT_SOURCE.ios), 'android'), 'undecided');
+  assert.equal(enRouteConsentChoice(yes(CONSENT_SOURCE.web), 'ios'), 'undecided', 'and in the iPhone app');
+  assert.equal(enRouteConsentChoice(yes(CONSENT_SOURCE.android), 'android'), 'on');
+  assert.equal(enRouteConsentChoice(yes(CONSENT_SOURCE.ios), 'ios'), 'on');
+  for (const source of Object.values(CONSENT_SOURCE)) assert.equal(enRouteConsentChoice(yes(source), 'web'), 'on', `the website counts a yes from ${source}`);
+  assert.equal(enRouteConsentChoice({ ...yes(CONSENT_SOURCE.android), en_route_location_declined_at: iso(T0 + 1) }, 'android'), 'off');
   const consentRead = new Set();
   enRouteConsentChoice(new Proxy({ en_route_location_consent_at: 'x', en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION }, {
     get(target, key) { if (typeof key === 'string') consentRead.add(key); return target[key]; },
@@ -171,8 +194,22 @@ const NORTH = { lat: 30.30321, lng: -97.74306 };
   assert.equal(enRouteLocationVerdict({ ...booking, en_route_at: iso(T0 + 5000) }, row, T0 + 120000), null, 'a different trip');
   assert.equal(enRouteLocationVerdict({ ...booking, en_route_at: null }, row, T0 + 120000), null, 'en_route_at');
   assert.equal(enRouteLocationVerdict(booking, { ...row, ended_at: iso(T0 + 90000) }, T0 + 120000), null, 'ended');
-  assert.equal(enRouteLocationVerdict(booking, row, T0 + EN_ROUTE_SHARE_MAX_MS), null, '2 hours');
-  assert.ok(enRouteLocationVerdict(booking, row, T0 + EN_ROUTE_SHARE_MAX_MS - 1), 'still inside the 2 hours');
+  const lateRow = { ...row, recorded_at: iso(T0 + EN_ROUTE_SHARE_MAX_MS - 60000) };
+  assert.equal(enRouteLocationVerdict(booking, lateRow, T0 + EN_ROUTE_SHARE_MAX_MS), null, '2 hours');
+  assert.ok(enRouteLocationVerdict(booking, lateRow, T0 + EN_ROUTE_SHARE_MAX_MS - 1), 'still inside the 2 hours');
+  // A phone that went quiet (its stop never arrived): no point and no start or
+  // resume for 15 minutes. Nothing shows it, and the sweep ends it.
+  assert.equal(EN_ROUTE_QUIET_MS, 15 * 60000);
+  assert.ok(EN_ROUTE_QUIET_MS > 4 * EN_ROUTE_CLIENT_RULES.heartbeatSeconds * 1000, 'several heartbeats fit before a share is called quiet');
+  const heard = T0 + 60000;
+  assert.ok(enRouteLocationVerdict(booking, row, heard + EN_ROUTE_QUIET_MS), 'at exactly 15 minutes it still counts');
+  assert.equal(enRouteLocationVerdict(booking, row, heard + EN_ROUTE_QUIET_MS + 1), null, 'quiet for 15 minutes: not shown');
+  assert.equal(classifyEnRouteEnd(booking, row, heard + EN_ROUTE_QUIET_MS + 1), 'no_signal');
+  assert.ok(enRouteLocationVerdict(booking, { ...row, token_issued_at: iso(heard + 10 * 60000) }, heard + EN_ROUTE_QUIET_MS + 1), 'a resume counts as hearing from the phone');
+  const startedNoPoint = { ...row, lat: null, lng: null, accuracy_m: null, recorded_at: null, eta_seconds: null, eta_source: null, token_issued_at: iso(T0 + 1000) };
+  assert.ok(enRouteLocationVerdict(booking, startedNoPoint, T0 + 1000 + EN_ROUTE_QUIET_MS), 'a start with no point yet counts for 15 minutes');
+  assert.equal(enRouteLocationVerdict(booking, startedNoPoint, T0 + 1000 + EN_ROUTE_QUIET_MS + 1), null, 'and then goes quiet too');
+  assert.equal(enRouteShareQuiet({}, T0), false, 'a row with no time known is never called quiet');
   assert.equal(enRouteLocationVerdict(booking, null, T0), null);
   const verdictReads = new Set();
   enRouteLocationVerdict(new Proxy(booking, { get(target, key) { if (typeof key === 'string') verdictReads.add(key); return target[key]; } }), row, T0 + 1);
@@ -219,6 +256,12 @@ const NORTH = { lat: 30.30321, lng: -97.74306 };
   for (const [minutes, text] of words) assert.equal(arrivalEstimateText(minutes), text, `${minutes} min`);
   for (const nothing of [null, undefined, 0, -3, NaN, 'soon']) assert.equal(arrivalEstimateText(nothing), null, `${String(nothing)} says nothing`);
 
+  // AGENTS.md names every sentence a customer can read, as the function writes it.
+  const agentsRule = (await readText('AGENTS.md')).split('\n').find(line => line.startsWith('Location sharing on the way to a job')) || '';
+  const forms = new Set();
+  for (let minutes = 0.5; minutes <= 240; minutes += 0.5) forms.add(arrivalEstimateText(minutes).replace(/\d+/, 'N'));
+  for (const form of forms) assert.ok(agentsRule.includes(`"${form}"`), `AGENTS.md names ${form}`);
+
   // The owner's labels.
   assert.equal(lastSeenLabel(10000), 'Last seen just now');
   assert.equal(lastSeenLabel(59999), 'Last seen just now');
@@ -226,9 +269,11 @@ const NORTH = { lat: 30.30321, lng: -97.74306 };
   assert.equal(lastSeenLabel(9 * 60000 + 5000), 'Last seen 9 min ago');
   assert.equal(enRouteEndDescription('arrived'), 'Location sharing ended: they arrived.');
   assert.equal(enRouteEndDescription('time_limit'), 'Location sharing ended: 2 hours passed.');
-  for (const reason of ['easer_stopped', 'consent_withdrawn', 'sharing_disabled']) {
+  for (const reason of ['easer_stopped', 'consent_withdrawn', 'sharing_disabled', 'no_signal']) {
     assert.equal(enRouteEndDescription(reason), 'Location sharing ended.', `${reason} never says the Easer turned it off`);
+    assert.equal(enRouteEndIsNeutral(reason), true, `${reason}: the timeline row carries no reason`);
   }
+  for (const reason of ['arrived', 'cancelled', 'reassigned', 'status_changed', 'time_limit']) assert.equal(enRouteEndIsNeutral(reason), false, reason);
   console.log('PASS the share rules: consent, tokens, points, estimates, the verdict, the 2-hour cap and every label');
 }
 
@@ -259,6 +304,13 @@ const rpcs = {
     if (b.assembler_id !== a.p_easer_id) return { data: 'not_assigned', error: null };
     if (b.status !== 'en_route' || !b.en_route_at) return { data: 'not_on_the_way', error: null };
     if (clock >= Date.parse(b.en_route_at) + a.p_max_seconds * 1000) return { data: 'time_limit', error: null };
+    // Migration 148 reads the consent again with the profile row locked.
+    const c = (db.profiles || []).find(r => r.id === a.p_easer_id);
+    if (!c || c.en_route_location_declined_at || !c.en_route_location_consent_at || c.en_route_location_consent_version !== a.p_consent_version
+      || a.p_consent_version !== EN_ROUTE_CONSENT_VERSION
+      || (a.p_consent_sources != null && !a.p_consent_sources.includes(c.en_route_location_consent_source))) {
+      return { data: 'not_consented', error: null };
+    }
     const rows = shareRows(db);
     const s = rows.find(r => r.booking_id === a.p_booking_id);
     const at = iso(clock);
@@ -280,6 +332,7 @@ const rpcs = {
     if (!hit) return { data: 'ended', error: null };
     const b = (db.bookings || []).find(r => r.id === hit.booking_id) || {};
     if (hit.ended_at) return { data: 'ended', error: null };
+    if ((db.profiles || []).find(r => r.id === hit.easer_id)?.en_route_location_declined_at) return { data: 'consent_withdrawn', error: null };
     if (b.status !== 'en_route' || b.assembler_id !== hit.easer_id || Date.parse(b.en_route_at) !== Date.parse(hit.en_route_at)) return { data: 'not_on_the_way', error: null };
     if (clock >= Date.parse(hit.en_route_at) + a.p_max_seconds * 1000) return { data: 'time_limit', error: null };
     if (hit.recorded_at && Date.parse(a.p_recorded_at) <= Date.parse(hit.recorded_at)) return { data: 'older_than_saved', error: null };
@@ -301,7 +354,7 @@ function world({ booking = {}, profile = {}, rows = [], missingColumns = {}, fai
       profiles: [{
         id: EASER, role: 'assembler', en_route_location_consent_at: iso(T0 - 86400000), en_route_location_consent_source: 'ios_app',
         en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION, en_route_location_declined_at: null, ...profile,
-      }, { id: OTHER, role: 'assembler', en_route_location_consent_at: iso(T0 - 86400000), en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION }],
+      }, { id: OTHER, role: 'assembler', en_route_location_consent_at: iso(T0 - 86400000), en_route_location_consent_source: 'ios_app', en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION }],
       [EN_ROUTE_TABLE]: rows,
       activity_logs: [],
       operational_events: [],
@@ -335,10 +388,16 @@ const authenticateBearerUser = async (req) => {
 };
 const allow = async () => ({ ok: true, retryAfterSeconds: 0 });
 const refuse = async () => ({ ok: false, retryAfterSeconds: 42 });
+// Refuses one limit by name and records every limit asked, in order.
+const refuseOnly = (name, asked = []) => async (type, key) => {
+  asked.push({ type, key });
+  return type === name ? { ok: false, retryAfterSeconds: 42 } : { ok: true, retryAfterSeconds: 0 };
+};
 const noGeocode = async () => { throw new Error('geocode must not be called'); };
 
-async function call(sb, body, { bearer = EASER, token = null, env = ON, limit = allow, geocode = noGeocode, method = 'POST' } = {}) {
+async function call(sb, body, { bearer = EASER, token = null, env = ON, limit = allow, geocode = noGeocode, method = 'POST', ip = null } = {}) {
   const headers = {};
+  if (ip) headers['x-forwarded-for'] = ip;
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   if (token) headers['x-aae-trip-token'] = token;
   const res = mockRes();
@@ -407,6 +466,38 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   const missingBooking = await call(world(), { action: 'start', bookingId: 'b0000000-0000-4000-8000-00000000ffff', client: 'ios' });
   assert.equal(missingBooking.statusCode, 404);
 
+  // A booking id that is not one, or no client: refused before any read, as the
+  // caller's mistake (never a server error the owner is shown).
+  for (const bookingId of ['not-a-uuid', 'AAE-TEST00001', '', 42, null]) {
+    const w = world();
+    const reply = await call(w, { action: 'start', bookingId, client: 'ios' });
+    assert.deepEqual([reply.statusCode, reply.body], [400, { ok: false, sharing: false, reason: 'invalid', error: 'bookingId is required' }], String(bookingId));
+    assert.equal(w.log.filter(e => e.table || e.rpc).length, 0, `${String(bookingId)}: nothing is read`);
+    assert.equal(w.db.operational_events.length, 0, 'and no failure is recorded');
+  }
+  for (const client of [undefined, 'desktop', '']) {
+    const w = world();
+    const reply = await call(w, { action: 'start', bookingId: BOOKING, client });
+    assert.deepEqual([reply.statusCode, reply.body.reason, reply.body.sharing], [400, 'invalid', false], `client ${String(client)}`);
+    assert.equal(w.log.filter(e => e.table || e.rpc).length, 0);
+  }
+
+  // A yes given on the website does not start a share from the Android app,
+  // which must show its own disclosure first; it does from the website.
+  const webYes = world({ profile: { en_route_location_consent_source: CONSENT_SOURCE.web } });
+  const fromAndroid = await call(webYes, { action: 'start', bookingId: BOOKING, client: 'android' });
+  assert.deepEqual([fromAndroid.statusCode, fromAndroid.body], [200, { ok: true, sharing: false, reason: 'not_consented' }]);
+  assert.equal(rpcCalls(webYes).length, 0);
+  assert.equal((await call(webYes, { action: 'start', bookingId: BOOKING, client: 'web' })).body.sharing, true);
+
+  // Turned off on another screen between the early read and the start: the
+  // start reads the consent again under its lock, and nothing opens.
+  const race = world({ rpc: { ...rpcs, start_en_route_share(a, db) { db.profiles[0].en_route_location_declined_at = iso(clock); return rpcs.start_en_route_share(a, db); } } });
+  const raced = await call(race, { action: 'start', bookingId: BOOKING, client: 'ios' });
+  assert.deepEqual([raced.statusCode, raced.body], [200, { ok: true, sharing: false, reason: 'not_consented' }]);
+  assert.equal(shareRows(race.db).length, 0, 'no share opens after the Easer turned it off');
+  assert.equal(race.db.activity_logs.length, 0, 'and the timeline says nothing started');
+
   // Migration 148 missing: "not available", never an error.
   const noColumns = world({ missingColumns: { profiles: ['en_route_location_consent_at'] } });
   const noColumnsReply = await call(noColumns, { action: 'start', bookingId: BOOKING, client: 'ios' });
@@ -426,7 +517,7 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
 
   // Too many starts.
   const limited = await call(world(), { action: 'start', bookingId: BOOKING, client: 'ios' }, { limit: refuse });
-  assert.deepEqual([limited.statusCode, limited.body], [429, { ok: false, sharing: true, reason: 'too_frequent', retryAfterSeconds: 42 }]);
+  assert.deepEqual([limited.statusCode, limited.body], [429, { ok: false, sharing: false, reason: 'too_frequent', retryAfterSeconds: 42 }], 'a refused start says nothing is shared');
   assert.equal(limited.headers['retry-after'], '42');
 
   // It starts.
@@ -438,6 +529,9 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.equal(started.body.endsAt, iso(T0 + EN_ROUTE_SHARE_MAX_MS), 'the 2 hours count from On the way');
   assert.deepEqual(started.body.rules, EN_ROUTE_CLIENT_RULES);
   assert.deepEqual(started.body.destination, SITE);
+  const startCall = rpcCalls(go).find(e => e.rpc === 'start_en_route_share');
+  assert.deepEqual([startCall.args.p_consent_version, startCall.args.p_consent_sources], [EN_ROUTE_CONSENT_VERSION, [CONSENT_SOURCE.ios]],
+    'the start checks the consent again with the version and the sources this client counts');
   const stored = shareRows(go.db)[0];
   assert.equal(stored.token_hash, hashTripToken(started.body.token), 'only the hash is stored');
   assert.ok(!JSON.stringify(go.db).includes(started.body.token), 'the token itself is stored nowhere');
@@ -508,8 +602,21 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.deepEqual([older.body.stored, older.body.reason], [false, 'older_than_saved']);
   assert.equal(shareRows(sb.db)[0].lat, 30.29);
 
-  const limited = await call(sb, point(), { token, bearer: null, limit: refuse });
+  const limited = await call(sb, point(), { token, bearer: null, limit: refuseOnly('en_route_location') });
   assert.deepEqual([limited.statusCode, limited.body], [429, { ok: false, sharing: true, reason: 'too_frequent', retryAfterSeconds: 42 }]);
+
+  // Per address, before the token is looked up: guessing tokens reads nothing.
+  for (const body of [point(), { action: 'stop' }]) {
+    const asked = [];
+    const before = sb.log.length;
+    const blocked = await call(sb, body, { token: newTripToken(), bearer: null, ip: '203.0.113.9', limit: refuseOnly('en_route_token', asked) });
+    assert.deepEqual([blocked.statusCode, blocked.body], [429, { ok: false, reason: 'too_frequent', retryAfterSeconds: 42 }], `${body.action}: refused, sharing unknown`);
+    assert.deepEqual(asked, [{ type: 'en_route_token', key: '203.0.113.9' }], `${body.action}: the address limit is asked first, by address`);
+    assert.equal(sb.log.slice(before).filter(e => e.table || e.rpc).length, 0, `${body.action}: no read before the limit`);
+  }
+  const askedForPoint = [];
+  await call(sb, point({ fixAgeSeconds: 0 }), { token, bearer: null, limit: refuseOnly('none', askedForPoint) });
+  assert.deepEqual(askedForPoint.map(a => a.type), ['en_route_token', 'en_route_location'], 'a point passes the address limit, then the share limit');
 
   // Arrived committed before this point: the share ends with that reason.
   sb.db.bookings[0].status = 'arrived';
@@ -521,7 +628,7 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.equal((await call(sb, point(), { token, bearer: null })).statusCode, 410, 'a late point never revives it');
 
   // The 2 hours run out mid-trip.
-  const long = world();
+  const long = world({ profile: { en_route_location_consent_source: CONSENT_SOURCE.android } });
   const { body: { token: t2 } } = await call(long, { action: 'start', bookingId: BOOKING, client: 'android' });
   await call(long, point(), { token: t2, bearer: null });
   clock = T0 + EN_ROUTE_SHARE_MAX_MS;
@@ -537,6 +644,18 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   const offReply = await call(kill, point({ fixAgeSeconds: 0 }), { token: t3, bearer: null, env: OFF });
   assert.deepEqual([offReply.statusCode, offReply.body], [410, { ok: false, sharing: false, reason: 'off' }]);
   assert.deepEqual([shareRows(kill.db)[0].end_reason, shareRows(kill.db)[0].lat, shareRows(kill.db)[0].token_hash], ['sharing_disabled', null, null]);
+
+  // Turned off on another screen: the next point is refused and ends the share,
+  // even before the off write's own end has run.
+  clock = T0 + 60000;
+  const withdrawn = world();
+  const { body: { token: t5 } } = await call(withdrawn, { action: 'start', bookingId: BOOKING, client: 'ios' });
+  await call(withdrawn, point(), { token: t5, bearer: null });
+  withdrawn.db.profiles[0].en_route_location_declined_at = iso(clock);
+  clock += 30000;
+  const afterOff = await call(withdrawn, point({ fixAgeSeconds: 0 }), { token: t5, bearer: null });
+  assert.deepEqual([afterOff.statusCode, afterOff.body], [410, { ok: false, sharing: false, reason: 'consent_withdrawn' }]);
+  assert.deepEqual([shareRows(withdrawn.db)[0].end_reason, shareRows(withdrawn.db)[0].lat, shareRows(withdrawn.db)[0].token_hash], ['consent_withdrawn', null, null]);
 
   // Migration 148 missing.
   const missing = world({ failOn: { [EN_ROUTE_TABLE]: { select: { code: '42P01', message: 'relation does not exist' } } } });
@@ -569,6 +688,20 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.equal(again.body.sharing, true);
   assert.equal(shareRows(sb.db)[0].ended_at, null);
 
+  // A stop that was not written is never answered as one: the phone says
+  // "stopped" only on a 200.
+  for (const auth of ['token', 'bearer']) {
+    const w = world();
+    const { body: { token: t6 } } = await call(w, { action: 'start', bookingId: BOOKING, client: 'ios' });
+    const failing = world({ rows: shareRows(w.db), failOn: { [EN_ROUTE_TABLE]: { update: { code: '57014', message: 'timeout' } } } });
+    const reply = auth === 'token'
+      ? await call(failing, { action: 'stop' }, { token: t6, bearer: null })
+      : await call(failing, { action: 'stop', bookingId: BOOKING }, { bearer: EASER });
+    assert.deepEqual([reply.statusCode, reply.body], [503, { ok: false, sharing: true, reason: 'try_again' }], `${auth}: a failed write is not "stopped"`);
+    assert.equal(shareRows(failing.db)[0].ended_at, null);
+  }
+  const badStop = await call(sb, { action: 'stop', bookingId: 'AAE-TEST00001' }, { bearer: EASER });
+  assert.deepEqual([badStop.statusCode, badStop.body.reason], [400, 'invalid'], 'a booking id that is not one is the caller\'s mistake');
   const notMine = await call(sb, { action: 'stop', bookingId: BOOKING }, { bearer: OTHER });
   assert.equal(notMine.statusCode, 403);
   assert.equal(shareRows(sb.db)[0].ended_at, null, 'another Easer cannot stop it');
@@ -576,9 +709,9 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.equal(mine.body.reason, 'stopped');
   assert.equal(shareRows(sb.db)[0].end_reason, 'easer_stopped');
 
-  const consent = async (w, method, body, { bearer = EASER, env = ON, limit = allow } = {}) => {
+  const consent = async (w, method, body, { bearer = EASER, env = ON, limit = allow, query = {} } = {}) => {
     const res = mockRes();
-    await handleEnRouteSharing({ method, headers: bearer ? { authorization: `Bearer ${bearer}` } : {}, body }, res,
+    await handleEnRouteSharing({ method, headers: bearer ? { authorization: `Bearer ${bearer}` } : {}, body, query }, res,
       { supabase: w, env, now, checkLimit: limit, authenticateBearerUser });
     checkRows(w.db);
     return res;
@@ -611,6 +744,17 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.deepEqual([p.en_route_location_consent_at, p.en_route_location_consent_source, p.en_route_location_consent_version, p.en_route_location_declined_at],
     [iso(clock), CONSENT_SOURCE.android, EN_ROUTE_CONSENT_VERSION, null], 'the server stamps the time, the app and the disclosure version');
 
+  // The choice is for the client asking: the Android yes above reads as on
+  // everywhere it counts, and a website yes is asked again in each app.
+  assert.equal((await consent(fresh, 'GET', null, { query: { client: 'android' } })).body.choice, 'on');
+  assert.equal((await consent(fresh, 'GET', null, { query: { client: 'ios' } })).body.choice, 'undecided');
+  assert.equal((await consent(fresh, 'GET', null, { query: { client: 'web' } })).body.choice, 'on');
+  const onWeb = await consent(fresh, 'POST', { enabled: true, client: 'web' });
+  assert.equal(onWeb.body.choice, 'on');
+  assert.equal(fresh.db.profiles[0].en_route_location_consent_source, CONSENT_SOURCE.web);
+  assert.equal((await consent(fresh, 'GET', null, { query: { client: 'android' } })).body.choice, 'undecided', 'the Android app shows its disclosure again');
+  assert.equal((await consent(fresh, 'GET', null, { query: { client: 'desktop' } })).body.choice, 'on', 'an unknown client reads as the website');
+
   // An active share is reported only while it still counts.
   const live = world();
   await call(live, { action: 'start', bookingId: BOOKING, client: 'ios' });
@@ -619,6 +763,10 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   live.db.bookings[0].status = 'arrived';
   assert.equal((await consent(live, 'GET', null)).body.activeShare, null, 'a share past Arrived is not active, even before it is cleared');
   live.db.bookings[0].status = 'en_route';
+  const heardAt = clock;
+  clock = heardAt + EN_ROUTE_QUIET_MS + 1;
+  assert.equal((await consent(live, 'GET', null)).body.activeShare, null, 'a share quiet for 15 minutes is not active');
+  clock = heardAt;
 
   // Turning it off ends the share at once.
   const { body: { token: liveToken } } = await call(live, { action: 'start', bookingId: BOOKING, client: 'ios' });
@@ -627,6 +775,9 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.deepEqual([turnedOff.statusCode, turnedOff.body.choice, turnedOff.body.activeShare], [200, 'off', null]);
   assert.equal(live.db.profiles[0].en_route_location_declined_at, iso(clock));
   assert.deepEqual([shareRows(live.db)[0].end_reason, shareRows(live.db)[0].lat], ['consent_withdrawn', null]);
+  const offLine = live.db.activity_logs.filter(e => e.event_type === 'en_route_location_ended').at(-1);
+  assert.deepEqual([offLine.actor_type, offLine.description, Object.keys(offLine.metadata).sort()], ['system', 'Location sharing ended.', ['client', 'durationSeconds', 'pointCount']],
+    'turning it off leaves the owner a line that cannot tell it from a lost signal');
   assert.ok(live.db.operational_events.some(e => e.event_type === 'en_route_consent_changed' && e.payload?.enabled === false));
   // Turning it off works even while the feature is off.
   const offWorld = world();
@@ -686,6 +837,13 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.equal(done.ended.length, 1);
   checkRows(sb.db);
   assert.equal(sb.db.activity_logs.at(-1).description, 'Location sharing ended: they arrived.');
+  assert.equal(sb.db.activity_logs.at(-1).metadata.reason, 'arrived', 'an end the owner is told about keeps its reason');
+  const chosen = world({ rows: [open()] });
+  await endEnRouteLocation(chosen, { bookingId: BOOKING, reason: 'easer_stopped', actor: 'easer', nowMs: clock });
+  const chosenLine = chosen.db.activity_logs.at(-1);
+  assert.deepEqual([chosenLine.actor_type, chosenLine.description, 'reason' in chosenLine.metadata], ['system', 'Location sharing ended.', false],
+    'a stop the Easer chose is logged as the system, with no reason');
+  assert.equal(shareRows(chosen.db)[0].end_reason, 'easer_stopped', 'the share row keeps the reason for the server');
   assert.equal((await endEnRouteLocation(sb, { bookingId: BOOKING, reason: 'arrived', nowMs: clock })).ended.length, 0, 'ending twice is a no-op');
   const missing = world({ failOn: { [EN_ROUTE_TABLE]: { update: { code: '42P01', message: 'missing' } } } });
   const noop = await endEnRouteLocation(missing, { bookingId: BOOKING, reason: 'cancelled' });
@@ -698,9 +856,12 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   const B3 = 'b0000000-0000-4000-8000-000000000003';
   const B4 = 'b0000000-0000-4000-8000-000000000004';
   const B5 = 'b0000000-0000-4000-8000-000000000005';
+  const B6 = 'b0000000-0000-4000-8000-000000000006';
   const sweepWorld = () => {
-    const w = world({ rows: [open(), open({ booking_id: B2 }), open({ booking_id: B3 }), open({ booking_id: B4 }), open({ booking_id: B5, en_route_at: iso(clock - EN_ROUTE_SHARE_MAX_MS) })] });
+    const w = world({ rows: [open(), open({ booking_id: B2 }), open({ booking_id: B3 }), open({ booking_id: B4 }), open({ booking_id: B5, en_route_at: iso(clock - EN_ROUTE_SHARE_MAX_MS) }),
+      open({ booking_id: B6, en_route_at: iso(clock - 30 * 60000), started_at: iso(clock - 30 * 60000), token_issued_at: iso(clock - 30 * 60000), recorded_at: iso(clock - EN_ROUTE_QUIET_MS - 1) })] });
     w.db.bookings.push(
+      { id: B6, status: 'en_route', assembler_id: EASER, en_route_at: iso(clock - 30 * 60000) },
       { id: B2, status: 'cancelled', assembler_id: EASER, en_route_at: iso(T0) },
       { id: B3, status: 'confirmed', assembler_id: OTHER, en_route_at: null },
       { id: B4, status: 'arrived', assembler_id: EASER, en_route_at: iso(T0) },
@@ -710,12 +871,15 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   };
   const sw = sweepWorld();
   const swept = await sweepEnRouteLocations(sw, { nowMs: clock, env: ON });
-  assert.equal(swept.ended, 4);
+  assert.equal(swept.ended, 5);
   checkRows(sw.db);
   const reasons = Object.fromEntries(shareRows(sw.db).map(r => [r.booking_id, r.end_reason]));
-  assert.deepEqual(reasons, { [BOOKING]: null, [B2]: 'cancelled', [B3]: 'reassigned', [B4]: 'arrived', [B5]: 'time_limit' });
+  assert.deepEqual(reasons, { [BOOKING]: null, [B2]: 'cancelled', [B3]: 'reassigned', [B4]: 'arrived', [B5]: 'time_limit', [B6]: 'no_signal' },
+    'a phone quiet for 15 minutes, whose stop never arrived, is ended by the sweep');
+  const quietLine = sw.db.activity_logs.find(e => e.booking_id === B6 && e.event_type === 'en_route_location_ended');
+  assert.deepEqual([quietLine.actor_type, quietLine.description, 'reason' in quietLine.metadata], ['system', 'Location sharing ended.', false]);
   const swOff = sweepWorld();
-  assert.equal((await sweepEnRouteLocations(swOff, { nowMs: clock, env: OFF })).ended, 5, 'the switch off ends every open share');
+  assert.equal((await sweepEnRouteLocations(swOff, { nowMs: clock, env: OFF })).ended, 6, 'the switch off ends every open share');
   assert.ok(shareRows(swOff.db).every(r => r.end_reason === 'sharing_disabled' && r.lat == null));
   const swMissing = await sweepEnRouteLocations(world({ failOn: { [EN_ROUTE_TABLE]: { select: { code: 'PGRST205', message: 'missing' } } } }), { nowMs: clock, env: ON });
   assert.deepEqual(swMissing, { ended: 0, available: false });
@@ -738,7 +902,13 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   const failedLoaded = await loadEnRouteLocations(world({ failOn: { [EN_ROUTE_TABLE]: { select: { code: '57014', message: 'timeout' } } } }), [job], { nowMs: clock, env: ON });
   assert.ok(failedLoaded.error, 'a failed read is reported so Live Ops can say it is partial');
   assert.equal(enRouteOwnerView(job, failedLoaded, clock), null, 'a failed read never claims "not shared"');
-  assert.equal(buildEnRouteMap([job], failedLoaded, clock).withoutLocation[0].label, 'Location could not be loaded');
+  const failedMap = buildEnRouteMap([job], failedLoaded, clock);
+  assert.equal(failedMap.withoutLocation[0].label, 'Location could not be loaded');
+  assert.equal(failedMap.note, EN_ROUTE_UNREAD_NOTE, 'the panel says the read failed, so its count never reads as nobody sharing');
+  assert.equal(EN_ROUTE_UNREAD_NOTE, 'Easer locations could not be loaded. Live Ops tries again on its next refresh.');
+  const nobodyOnTheWay = await loadEnRouteLocations(world(), [], { nowMs: clock, env: ON });
+  assert.deepEqual([nobodyOnTheWay.available, nobodyOnTheWay.error], [true, null], 'nothing on the way is a read with nothing in it, not an unknown');
+  assert.equal(buildEnRouteMap([], nobodyOnTheWay, clock).note, null);
 
   const stale = await loadEnRouteLocations(world({ rows: [open()] }), [job], { nowMs: clock + 6 * 60000, env: ON });
   const staleView = enRouteOwnerView(job, stale, clock + 6 * 60000);
@@ -824,8 +994,25 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.match(raw, /NOTIFY pgrst, 'reload schema';/);
   assert.doesNotMatch(sql, /7200|2 hours|'2 h/i, 'the 2-hour cap is a parameter from the module, never a second number in SQL');
   assert.equal((sql.match(/p_max_seconds/g) || []).length >= 4, true, 'both functions take the cap');
+  // The start reads the consent again with the profile row locked, after the
+  // booking lock, and takes the version and sources from the module.
+  const startSql = sql.slice(sql.indexOf('CREATE OR REPLACE FUNCTION public.start_en_route_share'), sql.indexOf('CREATE OR REPLACE FUNCTION public.record_en_route_location'));
+  assert.match(sql, /DROP FUNCTION IF EXISTS public\.start_en_route_share\(UUID, UUID, TEXT, TEXT, INTEGER\);\s*CREATE OR REPLACE FUNCTION public\.start_en_route_share\(/,
+    'the old start (no consent check) is dropped, so it cannot be called beside the new one');
+  assert.match(startSql, /p_consent_version TEXT, p_consent_sources TEXT\[\]\)/);
+  assert.match(startSql, /FROM public\.profiles WHERE id = p_easer_id FOR SHARE;/, 'the consent is read under a row lock that an off write must wait for');
+  assert.ok(startSql.indexOf('FOR NO KEY UPDATE') < startSql.indexOf('FOR SHARE'), 'booking first, then profile');
+  assert.ok(startSql.indexOf('FOR SHARE') < startSql.indexOf('INSERT INTO'), 'consent is checked before anything opens');
+  for (const part of [/c\.en_route_location_declined_at IS NOT NULL/, /c\.en_route_location_consent_at IS NULL/, /c\.en_route_location_consent_version IS DISTINCT FROM p_consent_version/,
+    /p_consent_sources IS NOT NULL AND NOT COALESCE\(c\.en_route_location_consent_source = ANY \(p_consent_sources\), false\)/, /THEN RETURN 'not_consented'; END IF;/]) {
+    assert.match(startSql, part, `the start refuses without consent: ${part}`);
+  }
+  assert.doesNotMatch(sql, /en-route-location-20\d\d/, 'the consent version is passed in, never a second copy in SQL');
   // A late point can never revive a share: the point function never clears ended_at.
   const record = sql.slice(sql.indexOf('FUNCTION public.record_en_route_location'), sql.indexOf('REVOKE ALL ON FUNCTION'));
+  assert.match(record, /SELECT en_route_location_declined_at INTO v_declined FROM public\.profiles WHERE id = s\.easer_id;\s*IF v_declined IS NOT NULL THEN RETURN 'consent_withdrawn'; END IF;/,
+    'a point after the Easer turned sharing off is refused');
+  assert.ok(record.indexOf("RETURN 'consent_withdrawn'") < record.indexOf('UPDATE public.booking_en_route_location'), 'before it is stored');
   assert.match(record, /s\.ended_at IS NOT NULL THEN RETURN 'ended'/);
   assert.doesNotMatch(record, /ended_at\s*=\s*NULL|INSERT INTO/i, 'a point never revives or creates a share');
   assert.match(record, /FOR NO KEY UPDATE[\s\S]*FOR UPDATE/, 'the booking is locked before the share, the same order as start');
@@ -838,7 +1025,8 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
     assert.doesNotMatch(text, /booking_en_route_location|en_route_location_(consent|declined)/, `${name} must not touch the location share`);
   }
   // The rate limits are documented like every other.
-  for (const name of ['en_route_start', 'en_route_location']) {
+  assert.equal(RATE_LIMITS.en_route_token?.keyedBy, 'ip', 'trip-token requests are limited per address');
+  for (const name of ['en_route_start', 'en_route_location', 'en_route_token']) {
     assert.ok(RATE_LIMITS[name]?.keyedBy && RATE_LIMITS[name]?.counted, `${name} is documented`);
   }
   console.log('PASS migration 148: one row per booking, nothing left on an ended share, server-only functions, one list per CHECK');
@@ -855,7 +1043,7 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   ];
   for (const { file, after, call: hook } of writers) {
     const src = await readText(file);
-    assert.match(src, /^﻿?import[^\n]*\{ endEnRouteLocation \} from '\.\.\/_en-route-location\.js';$/m, `${file} imports endEnRouteLocation`);
+    assert.match(src, /^﻿?import[^\n]*\{ endEnRouteLocation(, \w+)* \} from '\.\.\/_en-route-location\.js';$/m, `${file} imports endEnRouteLocation`);
     const check = src.indexOf(after);
     const at = src.indexOf(hook);
     assert.ok(check > 0, `${file} still has its compare-and-set check (${after})`);
@@ -997,7 +1185,12 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.doesNotMatch(pointPath, /authenticateBearerUser|requireEaser|authorization/i, 'points authenticate with the trip token alone');
   assert.match(pointPath, /hashTripToken\(token\)/, 'and look it up by its hash');
   assert.doesNotMatch(endpoint, /authenticateBearerUser/, 'the endpoint never reads a sign-in except through the assigned-work guard');
-  assert.match(start, /enRouteConsentChoice\(consent\) !== 'on'/, 'start: the consent on record, never assumed');
+  assert.match(start, /enRouteConsentChoice\(consent, client\) !== 'on'/, 'start: the consent on record for this client, never assumed');
+  assert.match(start, /p_consent_version: EN_ROUTE_CONSENT_VERSION,\s*p_consent_sources: acceptedConsentSources\(client\),/, 'and the start checks it again under its lock');
+  for (const [name, path] of [['point', pointPath], ['token stop', endpoint.slice(endpoint.indexOf('async function handleStop'))]]) {
+    const limitAt = path.indexOf('await tokenLimitOk(req, res, limit)');
+    assert.ok(limitAt > 0 && limitAt < path.indexOf('shareForToken(sb, token)'), `${name}: the address limit runs before the token is looked up`);
+  }
   assert.doesNotMatch(endpoint, /EASER_ACCESS_PROFILE_PROJECTION/, 'consent is read from its own columns');
   const sharing = await readText('api/assembler/en-route-sharing.js');
   assert.match(sharing, /\.eq\('id', user\.id\)\s*\.eq\('role', 'assembler'\)/, 'the consent endpoint changes only the caller\'s own row');
@@ -1192,6 +1385,39 @@ const rpcCalls = sb => sb.log.filter(entry => entry.rpc);
   assert.ok(disclosure, 'the Android disclosure is still one literal in en-route-share.js');
   assert.ok(notes.includes(`> ${disclosure}`), 'the notes quote the Play prominent disclosure exactly as the app shows it');
   console.log('PASS the App Review and Play texts state the server\'s interval and time limit, the stage windows, the plist purpose string in both languages and the Android disclosure');
+}
+
+// ── L. The owner never learns an Easer's choice; the check-in says where the permission came from
+{
+  const profile = {
+    id: EASER, full_name: 'Pat Lee', status: 'active', en_route_location_consent_at: iso(T0), en_route_location_consent_source: 'ios_app',
+    en_route_location_consent_version: EN_ROUTE_CONSENT_VERSION, en_route_location_declined_at: iso(T0 + 1), identity_resume_token: 'secret',
+  };
+  // list.js is a route, not a library: run its own sanitizer from source.
+  const listSource = await readText('api/assembler/list.js');
+  const start = listSource.indexOf('function sanitizeAssemblerForOwner(');
+  assert.ok(start > 0, 'the owner Easer list still has one sanitizer');
+  const end = listSource.indexOf('\n}\n', start) + 3;
+  const sanitizeAssemblerForOwner = vm.runInNewContext(`${listSource.slice(start, end)}\nsanitizeAssemblerForOwner`, { hasEffectiveEaserMembership: () => false });
+  assert.ok(/\(data \|\| \[\]\)\.map\(sanitizeAssemblerForOwner\)/.test(listSource), 'every owner list row goes through it');
+  const safe = sanitizeAssemblerForOwner(profile);
+  assert.deepEqual(Object.keys(safe).filter(key => key.startsWith('en_route_location_')), [], 'the owner Easer list never carries the location-sharing choice');
+  assert.deepEqual([safe.id, safe.full_name, safe.status, safe.identity_resume_token], [EASER, 'Pat Lee', 'active', undefined], 'everything else is as before');
+  assert.equal(profile.en_route_location_declined_at, iso(T0 + 1), 'the row it was handed is not changed');
+
+  assert.equal(await enRouteConsentOnRecord(world(), EASER, { env: ON }), true);
+  const offReads = world();
+  assert.equal(await enRouteConsentOnRecord(offReads, EASER, { env: OFF }), false);
+  assert.equal(offReads.log.length, 0, 'switch off: nothing is read');
+  assert.equal(await enRouteConsentOnRecord(world({ profile: { en_route_location_declined_at: iso(T0) } }), EASER, { env: ON }), false);
+  assert.equal(await enRouteConsentOnRecord(world({ missingColumns: { profiles: ['en_route_location_consent_at'] } }), EASER, { env: ON }), false, 'before 148: no');
+  assert.equal(await enRouteConsentOnRecord({ from() { throw new Error('boom'); } }, EASER, { env: ON }), false, 'it never throws into a check-in');
+  const status = await readText('api/booking/easer-status.js');
+  const grant = status.slice(status.indexOf('if (consent && !consent.location_consent_at && !consent.location_declined_at)'), status.indexOf('if (consent && locationConsentOk(consent))'));
+  assert.ok(grant.length > 100, 'the first-grant block is where this guard reads it');
+  assert.match(grant, /const source = \(await enRouteConsentOnRecord\(sb, user\.id\)\) \? 'granted_with_en_route_sharing' : 'granted_at_checkin';/);
+  assert.match(grant, /location_consent_source: source,/, 'the first check-in fix records where the phone\'s permission came from');
+  console.log('PASS the owner Easer list drops the sharing choice; the first check-in fix says whether the permission came with sharing on the way');
 }
 
 console.log('\nEn-route location tests passed.');

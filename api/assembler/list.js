@@ -154,6 +154,11 @@ function sanitizeAssemblerForOwner(profile = {}) {
     contractor_agreement_user_agent,
     ...safeProfile
   } = profile;
+  // An Easer's location-sharing choice is theirs (migration 148): the owner
+  // list never carries it, so it can never weigh on how an Easer is treated.
+  for (const key of Object.keys(safeProfile)) {
+    if (key.startsWith('en_route_location_')) delete safeProfile[key];
+  }
   return {
     ...safeProfile,
     has_membership: hasEffectiveEaserMembership(profile),

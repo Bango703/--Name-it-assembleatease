@@ -121,6 +121,8 @@ final class EaserStore: ObservableObject {
     /// Nil until the server answers; nil or unavailable shows nothing.
     @Published var enRouteSharing: EnRouteSharingPreference?
     @Published var enRouteSharingBusy = false
+    /// A Stop sharing the server has not confirmed: the job's row says so, with Stop sharing again.
+    @Published private(set) var enRouteStopPending: String?
 
     let api = EaserAPI()
     private let location = OneTimeLocation()
@@ -288,7 +290,7 @@ final class EaserStore: ObservableObject {
             }
             group.addTask {
                 // Never kept for the next launch: the server's answer decides each time.
-                let result = await self.capture { try await self.api.get("/api/assembler/en-route-sharing", as: EnRouteSharingPreference.self) }
+                let result = await self.capture { try await self.api.get("/api/assembler/en-route-sharing?client=ios", as: EnRouteSharingPreference.self) }
                 return .enRouteSharing(result)
             }
             for await part in group {
@@ -329,7 +331,10 @@ final class EaserStore: ObservableObject {
                     if case .success(let value) = result { reliability = value }
                 case .enRouteSharing(let result):
                     // A failed read keeps the last answer, so a running share keeps its Stop button.
-                    if case .success(let value) = result { enRouteSharing = value }
+                    if case .success(let value) = result {
+                        enRouteSharing = value
+                        settleStopPending(value)
+                    }
                 }
             }
         }
@@ -571,7 +576,7 @@ final class EaserStore: ObservableObject {
 
     /// What the job screen shows about sharing for one job, or nothing.
     enum EnRouteRow: Equatable {
-        case sharing, starting, locationOff, preciseOff, timeLimit(Int), canShare
+        case sharing, starting, startedNoPoint, stopFailed, locationOff, preciseOff, timeLimit(Int), canShare
     }
 
     /// The Easer's choice, for a job this Easer leads, while the server offers sharing.
@@ -588,16 +593,18 @@ final class EaserStore: ObservableObject {
     func enRouteRow(for job: EaserJob) -> EnRouteRow? {
         switch enRoute.state {
         case .sharing(let id) where id == job.id: return .sharing
-        case .starting(let id) where id == job.id: return .starting
+        // Open on the server, no point stored yet: Stop sharing is offered already.
+        case .starting(let id) where id == job.id: return enRoute.isSharing(job.id) ? .startedNoPoint : .starting
         default: break
         }
+        if enRouteStopPending == job.id { return .stopFailed }
         guard job.status == "en_route", let choice = enRouteChoice(for: job) else { return nil }
         switch enRoute.state {
         case .blocked(let id, let why) where id == job.id: return why == .preciseOff ? .preciseOff : .locationOff
         case .timeLimit(let id) where id == job.id: return .timeLimit(enRouteHours)
         default: break
         }
-        if enRoute.isSharing(job.id) { return .starting }
+        if enRoute.isSharing(job.id) { return .startedNoPoint }
         return choice == .off ? nil : .canShare
     }
 
@@ -622,7 +629,7 @@ final class EaserStore: ObservableObject {
                 if enRoute.begin(jobID: job.id, reply: reply, address: job.address) { return true }
                 // Off, not offered or no longer chosen: the setting is read again and the row follows it.
                 if ["off", "unavailable", "not_consented"].contains(reply.reason ?? "") {
-                    if let value = try? await api.get("/api/assembler/en-route-sharing", as: EnRouteSharingPreference.self) {
+                    if let value = try? await api.get("/api/assembler/en-route-sharing?client=ios", as: EnRouteSharingPreference.self) {
                         enRouteSharing = value
                     }
                 }
@@ -678,9 +685,40 @@ final class EaserStore: ObservableObject {
         return nil
     }
 
-    /// Stop sharing on the job screen: this phone stops at once, then the server.
+    /// Stop sharing on the job screen: this phone stops at once, then the server,
+    /// with the share's token and then the sign-in. "Stopped" only once the
+    /// server confirms (Article 16).
     func stopEnRouteSharing() async {
-        await enRoute.stopAndClear(.stoppedByEaser)
+        let id = enRoute.bookingID ?? enRouteStopPending
+        var stopped = await enRoute.stopAndClear(.stoppedByEaser)
+        if !stopped, let id { stopped = await stopShareSignedIn(id) }
+        if stopped {
+            enRouteStopPending = nil
+            banner = Banner(text: String(localized: "Location sharing stopped."), kind: .success)
+        } else {
+            enRouteStopPending = id
+            banner = Banner(text: String(localized: "Location sharing did not stop. Try again."), kind: .problem)
+        }
+    }
+
+    /// The share ended with the sign-in, when its token could not end it. A job no
+    /// longer this Easer's has nothing left to stop.
+    private func stopShareSignedIn(_ id: String) async -> Bool {
+        do {
+            _ = try await api.call("POST", "/api/booking/en-route-location", body: ["action": "stop", "bookingId": id])
+            return true
+        } catch let error as AppError {
+            return error.status == 403 || error.status == 404
+        } catch {
+            return false
+        }
+    }
+
+    /// A stop that did not confirm is settled by the server's own answer: no
+    /// share counted for that job any more.
+    private func settleStopPending(_ value: EnRouteSharingPreference) {
+        guard let pending = enRouteStopPending, value.activeShareBookingID != pending else { return }
+        enRouteStopPending = nil
         banner = Banner(text: String(localized: "Location sharing stopped."), kind: .success)
     }
 

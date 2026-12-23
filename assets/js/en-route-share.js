@@ -29,6 +29,10 @@
   var SERVER_ENDED = [401, 403, 404, 410];
   var WATCH_OPTIONS = { enableHighAccuracy: true, maximumAge: 10000, timeout: 60000 };
   var START_RETRY_MS = 1500;
+  // Waits before each try to end a share on the server.
+  var STOP_RETRY_MS = [0, 2000, 5000, 12000];
+  // The service's reason for ending by itself (EnRouteShareService.END_LOCATION_OFF).
+  var NATIVE_LOCATION_OFF = 'location_off';
 
   function hoursText(minutes) {
     var hours = Math.round((Number(minutes) / 60) * 10) / 10;
@@ -57,10 +61,14 @@
     stopSharingLabel: 'Stop sharing your location',
     blockedWeb: 'Location is blocked for this site. Allow it in your browser settings, then tap Share location.',
     blockedAndroid: 'Location is off for the app. Turn it on in Settings.',
+    preciseOffAndroid: 'Precise location is off for the app. Turn it on in Settings.',
+    notificationsOff: 'Notifications are off for the app. Turn them on in Settings.',
     locationServicesOff: 'Location is turned off on this phone. Turn it on, then tap Share location.',
     openSettings: 'Open Settings',
     startFailed: 'Location sharing did not start. Try again.',
     stopped: 'Location sharing stopped.',
+    stopping: 'Stopping location sharing',
+    stopFailed: 'Location sharing did not stop. Try again.',
     stoppedAfter: function (hours) { return 'Location sharing stopped after ' + hours + '.'; },
     saving: 'Saving…',
     notSaved: 'Your location sharing setting could not be saved. Try again.',
@@ -88,6 +96,8 @@
   var unstartable = {};
   var resumeTried = {};
   var pendingStarts = {};
+  // Stops the server has not confirmed yet: bookingId -> { bookingId, token }.
+  var unconfirmedStops = {};
   var rows = [];
   var lastBookings = null;
 
@@ -152,8 +162,12 @@
     }
   }
 
-  function writeMarker(bookingId) {
-    try { window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ bookingId: bookingId, startedAt: new Date(Date.now()).toISOString() })); } catch (e) { /* storage off: no resume */ }
+  // stopping: a Stop sharing the server has not confirmed. A reload tries it
+  // again with the sign-in, and never resumes that share.
+  function writeMarker(bookingId, stopping) {
+    var marker = { bookingId: bookingId, startedAt: new Date(Date.now()).toISOString() };
+    if (stopping) marker.stopping = true;
+    try { window.localStorage.setItem(DEVICE_KEY, JSON.stringify(marker)); } catch (e) { /* storage off: no resume */ }
   }
 
   function removeMarker() {
@@ -231,7 +245,7 @@
     if (!ready) {
       ready = bearer().then(function (token) {
         if (!token) return null;
-        return fetch(CONSENT_URL, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+        return fetch(CONSENT_URL + '?client=' + client(), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
           .then(function (response) { return response.ok ? readJson(response) : null; });
       }).catch(function () {
         return null;
@@ -285,6 +299,12 @@
       if (!pref.available || !mode() || typeof bookingId !== 'string' || !bookingId) return false;
       if (session && session.bookingId === bookingId) return true;
       if (pendingStarts[bookingId]) return pendingStarts[bookingId];
+      // A new start for the job replaces a stop still being tried, so that stop
+      // can never end the new share.
+      if (unconfirmedStops[bookingId]) {
+        unconfirmedStops[bookingId].cancelled = true;
+        delete unconfirmedStops[bookingId];
+      }
       if (session) endLocal('replaced');
       delete notices[bookingId];
       var s = { bookingId: bookingId, status: 'starting', mode: mode(), token: null, endsAt: 0, rules: null, last: null, watchId: null, heartbeat: null, endTimer: null, nativeCheck: null, inFlight: false, retryAt: 0, paused: false, forceNext: false };
@@ -308,7 +328,7 @@
     if (session !== s) {
       // Stopped while the start was in flight: end the share it opened.
       if (reply.status === 200 && body.sharing === true && typeof body.token === 'string' && body.token) {
-        serverStop({ bookingId: s.bookingId, token: body.token });
+        stopOnServer({ bookingId: s.bookingId, token: body.token });
       }
       return false;
     }
@@ -390,16 +410,19 @@
       return true;
     }, function (error) {
       if (session !== s) return false;
-      var code = error && error.code;
-      var notice = code === 'PERMISSION_DENIED'
-        ? { kind: 'blocked', text: COPY.blockedAndroid, action: 'settings' }
-        : code === 'LOCATION_OFF'
-          ? { kind: 'blocked', text: COPY.locationServicesOff, action: 'share' }
-          : { kind: 'error', text: COPY.startFailed, action: 'share' };
-      serverStop(s);
-      endLocal('failed', { notice: notice, native: false });
+      stopOnServer(s);
+      endLocal('failed', { notice: nativeRefusal(error && error.code), native: false });
       return false;
     });
+  }
+
+  // Each refusal from EnRouteSharePlugin, in the Easer's words.
+  function nativeRefusal(code) {
+    if (code === 'PERMISSION_DENIED') return { kind: 'blocked', text: COPY.blockedAndroid, action: 'settings' };
+    if (code === 'PRECISE_DENIED') return { kind: 'blocked', text: COPY.preciseOffAndroid, action: 'settings' };
+    if (code === 'NOTIFICATIONS_OFF') return { kind: 'blocked', text: COPY.notificationsOff, action: 'settings' };
+    if (code === 'LOCATION_OFF') return { kind: 'blocked', text: COPY.locationServicesOff, action: 'share' };
+    return { kind: 'error', text: COPY.startFailed, action: 'share' };
   }
 
   // "Sharing" only once the service reports the server stored a point
@@ -420,7 +443,16 @@
     Promise.resolve().then(function () { return native.status(); }).then(function (status) {
       if (session !== s || !status) return;
       if (!status.active || status.bookingId !== s.bookingId) {
-        endLocal('ended', { native: false });
+        // Ended on the phone (the notification, Location turned off, the
+        // service stopped): the server is told too, and only its answer says stopped.
+        var target = { bookingId: s.bookingId, token: s.token };
+        if (status.endReason === NATIVE_LOCATION_OFF) {
+          stopOnServer(target);
+          endLocal('ended', { native: false, notice: { kind: 'blocked', text: COPY.locationServicesOff, action: 'share' } });
+          return;
+        }
+        endLocal('stopping', { native: false, notice: { kind: 'pending', text: COPY.stopping, action: null } });
+        confirmStop(target);
         return;
       }
       if (nativeStored(status) && s.status !== 'sharing') {
@@ -555,7 +587,7 @@
 
   function onError(s, error) {
     if (session !== s || !error || error.code !== 1) return;
-    serverStop(s);
+    stopOnServer(s);
     endLocal('blocked');
   }
 
@@ -623,28 +655,91 @@
     var notice = options.notice || noticeFor(reason, s);
     if (notice) notices[s.bookingId] = notice;
     else delete notices[s.bookingId];
+    if (notice && notice.kind === 'pending') {
+      notify({ type: 'ended', bookingId: s.bookingId, reason: reason });
+      return;
+    }
     notify(notice
       ? { type: 'notice', bookingId: s.bookingId, text: notice.text, tone: notice.kind === 'stopped' ? 'info' : 'error' }
       : { type: 'ended', bookingId: s.bookingId, reason: reason });
   }
 
-  function serverStop(s) {
+  // One request to end a share on the server: the trip token, or the sign-in
+  // with the booking when this page has no token (a reload, the app's service).
+  // True once the server says it is over: a stop it took, a token it no longer
+  // knows, a job no longer this Easer's.
+  function stopOnce(target) {
     var headers = { 'Content-Type': 'application/json' };
     var body = { action: 'stop' };
+    var withToken = !!target.token;
     var auth;
-    if (s.token) {
-      headers['X-AAE-Trip-Token'] = s.token;
-      auth = Promise.resolve();
+    if (withToken) {
+      headers['X-AAE-Trip-Token'] = target.token;
+      auth = Promise.resolve(true);
     } else {
-      body.bookingId = s.bookingId;
-      auth = bearer().then(function (token) { if (token) headers.Authorization = 'Bearer ' + token; });
+      body.bookingId = target.bookingId;
+      auth = bearer().then(function (token) {
+        if (!token) return false;
+        headers.Authorization = 'Bearer ' + token;
+        return true;
+      });
     }
-    return auth.then(function () {
-      return fetch(SHARE_URL, { method: 'POST', keepalive: true, headers: headers, body: JSON.stringify(body) });
-    }).then(function (response) { return !!response.ok; }, function () { return false; });
+    return auth.then(function (signed) {
+      if (!signed) return false;
+      return fetch(SHARE_URL, { method: 'POST', keepalive: true, headers: headers, body: JSON.stringify(body) }).then(function (response) {
+        if (response.ok) return true;
+        return withToken ? SERVER_ENDED.indexOf(response.status) >= 0 : (response.status === 403 || response.status === 404);
+      });
+    }).catch(function () { return false; });
   }
 
-  // stop('user') is the Easer's tap: the server is told, then this device stops.
+  // Tries until the server confirms (STOP_RETRY_MS), unless a new start for the
+  // job cancels it. Resolves true or false; never rejects.
+  function stopOnServer(target) {
+    var attempt = 0;
+    function next() {
+      var wait = STOP_RETRY_MS[attempt];
+      var last = attempt === STOP_RETRY_MS.length - 1;
+      attempt += 1;
+      var delay = wait > 0 ? new Promise(function (resolve) { setTimeout(resolve, wait); }) : Promise.resolve();
+      return delay
+        .then(function () { return target.cancelled ? false : stopOnce(target); })
+        .then(function (done) { return done || last || target.cancelled ? done : next(); });
+    }
+    return next();
+  }
+
+  // The Easer's Stop sharing: "stopped" only once the server says so; otherwise
+  // the row says it did not stop, with Stop sharing to try again.
+  function confirmStop(target) {
+    unconfirmedStops[target.bookingId] = target;
+    writeMarker(target.bookingId, true);
+    return stopOnServer(target).then(function (done) {
+      if (unconfirmedStops[target.bookingId] !== target) return done;
+      if (!done) {
+        notices[target.bookingId] = { kind: 'error', text: COPY.stopFailed, action: 'stop' };
+        notify({ type: 'notice', bookingId: target.bookingId, text: COPY.stopFailed, tone: 'error' });
+        return false;
+      }
+      delete unconfirmedStops[target.bookingId];
+      var marker = readMarker();
+      if (marker && marker.bookingId === target.bookingId) removeMarker();
+      if (pref.activeShare && pref.activeShare.bookingId === target.bookingId) pref.activeShare = null;
+      notices[target.bookingId] = { kind: 'stopped', text: COPY.stopped, action: 'share' };
+      notify({ type: 'notice', bookingId: target.bookingId, text: COPY.stopped, tone: 'info' });
+      return true;
+    });
+  }
+
+  function retryStop(bookingId) {
+    var target = unconfirmedStops[bookingId] || { bookingId: bookingId, token: null };
+    notices[bookingId] = { kind: 'pending', text: COPY.stopping, action: null };
+    notify();
+    return confirmStop(target);
+  }
+
+  // stop('user') is the Easer's tap: this device stops collecting at once, and
+  // the row says stopped once the server confirms.
   // stop('arrived', { server: false }): the check-in already ended it on the server.
   function stop(reason, options) {
     options = options || {};
@@ -655,8 +750,13 @@
       return Promise.resolve(false);
     }
     var tellServer = options.server !== false && reason !== 'arrived';
-    var told = tellServer ? serverStop(s) : Promise.resolve(true);
-    endLocal(reason === 'user' ? 'user' : reason);
+    if (reason === 'user' && tellServer) {
+      var target = { bookingId: s.bookingId, token: s.token };
+      endLocal('stopping', { notice: { kind: 'pending', text: COPY.stopping, action: null } });
+      return confirmStop(target);
+    }
+    var told = tellServer ? stopOnServer(s) : Promise.resolve(true);
+    endLocal(reason);
     return told.then(function () { return true; });
   }
 
@@ -690,6 +790,14 @@
     }
     var share = pref.activeShare;
     var marker = readMarker();
+    if (marker && marker.stopping) {
+      // A Stop sharing the server has not confirmed: still being tried here, or
+      // from before this load (tried again while the server still has the share).
+      if (unconfirmedStops[marker.bookingId]) return;
+      if (share && share.bookingId === marker.bookingId) retryStop(marker.bookingId);
+      else removeMarker();
+      return;
+    }
     if (!share) {
       if (marker) removeMarker();
       return;
@@ -866,6 +974,11 @@
     if (session && session.bookingId === booking.id) {
       line = session.status === 'sharing' ? (here === 'native' ? COPY.sharingAndroid : COPY.sharingWeb) : COPY.starting;
       button = makeButton(COPY.stopSharing, false, function () { stop('user', { server: true, bookingId: booking.id }); }, COPY.stopSharingLabel);
+    } else if (notice && notice.kind === 'pending') {
+      line = notice.text;
+    } else if (notice && notice.action === 'stop') {
+      line = notice.text;
+      button = makeButton(COPY.stopSharing, false, function () { retryStop(booking.id); }, COPY.stopSharingLabel);
     } else if (unstartable[booking.id]) {
       if (!notice) return;
       line = notice.text;

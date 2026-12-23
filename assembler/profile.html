@@ -981,6 +981,32 @@
         return true;
       }
 
+      // Turning it on shows the same sheet as On My Way; the choice is saved there.
+      var sheet = document.getElementById('en-route-sheet');
+      var sheetBox = document.getElementById('en-route-sheet-box');
+      function closeSheet(saved) {
+        sheet.classList.remove('open');
+        sheet.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = '';
+        render(share.state());
+        if (saved) say(share.state().choice === 'on' ? copy.on : copy.off, 'good');
+        toggle.focus();
+      }
+      function openSheet() {
+        share.renderSheet(sheetBox, null, { close: function() { closeSheet(true); } });
+        sheet.classList.add('open');
+        sheet.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+        var first = document.getElementById('en-route-sheet-share');
+        if (first) first.focus();
+      }
+      if (sheet && sheetBox) {
+        sheet.addEventListener('click', function(event) { if (event.target === sheet) closeSheet(false); });
+        sheet.addEventListener('keydown', function(event) {
+          if (event.key === 'Escape') { event.preventDefault(); closeSheet(false); }
+        });
+      }
+
       share.init({
         canWatch: false,
         getToken: function() {
@@ -992,6 +1018,11 @@
 
       toggle.addEventListener('change', function() {
         var wanted = toggle.checked;
+        if (wanted && share.state().choice !== 'on' && sheet && sheetBox) {
+          toggle.checked = false;
+          openSheet();
+          return;
+        }
         toggle.disabled = true;
         say(share.copy.saving);
         share.setConsent(wanted).then(function(result) {
@@ -1461,6 +1492,9 @@
       <button class="sheet-btn-cancel" id="delete-sheet-cancel">Cancel</button>
     </div>
   </div>
+</div>
+<div class="sheet-overlay" id="en-route-sheet" role="dialog" aria-modal="true" aria-labelledby="en-route-sheet-title" aria-hidden="true">
+  <div class="sheet-box" id="en-route-sheet-box" tabindex="-1"></div>
 </div>
 </body>
 </html>

@@ -57,6 +57,7 @@ function makeEnv({
   consentStatus = 200,
   startReplies = null,
   pointReply = () => ({ status: 200, body: { ok: true, sharing: true, stored: true } }),
+  stopReply = () => ({ status: 200, body: { ok: true, sharing: false, reason: 'stopped' } }),
   capacitor = null,
   permission = 'granted',
   marker = null,
@@ -103,11 +104,12 @@ function makeEnv({
     const call = { url, method: init.method || 'GET', headers: init.headers || {}, keepalive: init.keepalive === true, body };
     fetches.push(call);
     let reply;
-    if (url === '/api/assembler/en-route-sharing' && call.method === 'GET') reply = { status: consentStatus, body: consent };
-    else if (url === '/api/assembler/en-route-sharing') reply = { status: 200, body: { ...consent, choice: body.enabled ? 'on' : 'off' } };
+    const base = String(url).split('?')[0];
+    if (base === '/api/assembler/en-route-sharing' && call.method === 'GET') reply = { status: consentStatus, body: consent };
+    else if (base === '/api/assembler/en-route-sharing') reply = { status: 200, body: { ...consent, choice: body.enabled ? 'on' : 'off' } };
     else if (body && body.action === 'start') reply = startReply();
     else if (body && body.action === 'point') reply = pointReply(call);
-    else if (body && body.action === 'stop') reply = { status: 200, body: { ok: true, sharing: false, reason: 'stopped' } };
+    else if (body && body.action === 'stop') reply = stopReply(call);
     else reply = { status: 404, body: null };
     if (reply.throws) throw new TypeError('Failed to fetch');
     return { status: reply.status, ok: reply.status >= 200 && reply.status < 300, json: async () => reply.body };
@@ -172,7 +174,8 @@ function makeEnv({
     points: () => fetches.filter(call => call.body && call.body.action === 'point'),
     startsMade: () => fetches.filter(call => call.body && call.body.action === 'start'),
     stops: () => fetches.filter(call => call.body && call.body.action === 'stop'),
-    nonConsent: () => fetches.filter(call => call.url !== '/api/assembler/en-route-sharing'),
+    nonConsent: () => fetches.filter(call => call.url.split('?')[0] !== '/api/assembler/en-route-sharing'),
+    consentGets: () => fetches.filter(call => call.url.split('?')[0] === '/api/assembler/en-route-sharing' && call.method === 'GET'),
   };
 }
 
@@ -228,6 +231,7 @@ console.log('PASS inert with the feature off, migration 148 missing, or no rules
 {
   const env = makeEnv();
   await env.init();
+  assert.deepEqual(env.consentGets().map(call => call.url), ['/api/assembler/en-route-sharing?client=web'], 'the choice is read for this client');
   const row = fakeElement('div');
   env.api.renderRow(row, EN_ROUTE);
   assert.deepEqual(textsOf(row), ['Share location'], 'before On the way is shared: one button');
@@ -464,6 +468,78 @@ console.log('PASS one silent retry then the approved message; sharing:false sile
 }
 console.log('PASS blocked, Stop sharing, Arrived and a changed job each end sharing the right way');
 
+// ── 6b. Stop sharing reads stopped only once the server confirms ────────────
+{
+  let failing = true;
+  const env = makeEnv({ stopReply: () => (failing ? { status: 503, body: { ok: false, sharing: true, reason: 'try_again' } } : { status: 200, body: { ok: true, sharing: false, reason: 'stopped' } }) });
+  await env.init();
+  const row = fakeElement('div');
+  env.api.renderRow(row, EN_ROUTE);
+  await env.api.start('b1');
+  await env.fix(0);
+  const pointsBefore = env.points().length;
+  const stopped = env.api.stop('user', { server: true, bookingId: 'b1' });
+  await flush();
+  assert.deepEqual(env.cleared, [1], 'the phone stops watching at once');
+  assert.deepEqual(textsOf(row), ['Stopping location sharing'], 'not "stopped" before the server says so (Article 16)');
+  assert.equal(JSON.parse(env.store.get('aae_en_route_device')).stopping, true, 'a reload would try the stop again');
+  await env.advance(2000 + 5000 + 12000);
+  assert.equal(await stopped, false);
+  assert.equal(env.stops().length, 4, 'tried four times');
+  assert.ok(env.stops().every(call => call.headers['X-AAE-Trip-Token'] === TOKEN));
+  assert.deepEqual(textsOf(row), ['Location sharing did not stop. Try again.', 'Stop sharing'], 'a stop the server never took says so, with the way to try again');
+  assert.ok(env.events.some(event => event.text === 'Location sharing did not stop. Try again.' && event.tone === 'error'));
+  assert.ok(!env.events.some(event => event.text === 'Location sharing stopped.'), 'it never said stopped');
+  assert.equal(env.points().length, pointsBefore, 'and no point was sent meanwhile');
+  failing = false;
+  buttonsOf(row)[0].click();
+  await env.advance(0);
+  assert.equal(env.stops().length, 5);
+  assert.deepEqual(textsOf(row), ['Location sharing stopped.', 'Share location'], 'stopped once the server confirmed');
+  assert.equal(env.store.has('aae_en_route_device'), false, 'and the marker is gone');
+}
+{
+  // A reload after a stop the server never confirmed: tried again with the
+  // sign-in (the token was never stored), and never resumed.
+  const env = makeEnv({
+    marker: { bookingId: 'b1', startedAt: new Date(START).toISOString(), stopping: true },
+    consent: { ok: true, available: true, choice: 'on', maxMinutes: RULES.maxMinutes, rules: RULES, activeShare: { bookingId: 'b1', endsAt: new Date(START + 3600000).toISOString(), client: 'web' } },
+  });
+  await env.init();
+  const row = fakeElement('div');
+  env.api.renderRow(row, EN_ROUTE);
+  env.api.sync([EN_ROUTE]);
+  await env.advance(0);
+  assert.equal(env.startsMade().length, 0, 'a share the Easer stopped is never resumed');
+  const [again] = env.stops();
+  assert.ok(again, 'the stop is tried again');
+  assert.deepEqual([again.headers.Authorization, again.headers['X-AAE-Trip-Token'], again.body], ['Bearer easer-jwt', undefined, { action: 'stop', bookingId: 'b1' }]);
+  assert.deepEqual(textsOf(row), ['Location sharing stopped.', 'Share location']);
+}
+{
+  const env = makeEnv({ marker: { bookingId: 'b1', startedAt: new Date(START).toISOString(), stopping: true } });
+  await env.init();
+  env.api.sync([EN_ROUTE]);
+  await env.advance(0);
+  assert.deepEqual([env.stops().length, env.startsMade().length], [0, 0], 'the server has no share: nothing to stop or resume');
+  assert.equal(env.store.has('aae_en_route_device'), false, 'and the marker is cleared');
+}
+{
+  // On My Way again while a stop is still being tried: the stop is dropped, so
+  // it can never end the new share.
+  const env = makeEnv({ stopReply: () => ({ status: 503, body: { ok: false } }) });
+  await env.init();
+  await env.api.start('b1');
+  env.api.stop('user', { server: true, bookingId: 'b1' });
+  await flush();
+  assert.equal(env.stops().length, 1);
+  await env.api.start('b1');
+  await env.advance(2000 + 5000 + 12000);
+  assert.equal(env.stops().length, 1, 'no stop after the new start');
+  assert.equal(env.api.state().bookingId, 'b1');
+}
+console.log('PASS Stop sharing stops the phone at once, says stopped only on the server\'s answer, tries again, and a reload finishes it');
+
 // ── 7. Resume after a reload: only this device, only with permission ────────
 for (const [label, marker, permission, expected] of [
   ['this device, allowed', { bookingId: 'b1', startedAt: new Date(START).toISOString() }, 'granted', 1],
@@ -512,6 +588,7 @@ console.log('PASS a reload resumes only on the device that started, with locatio
   env.api.afterEnRoute('b1', EN_ROUTE);
   await env.advance(0);
   assert.equal(env.startsMade()[0].body.client, 'android');
+  assert.deepEqual(env.consentGets().map(call => call.url), ['/api/assembler/en-route-sharing?client=android'], 'the app reads its own choice (the Play disclosure is its own)');
   assert.equal(calls.start.length, 1, 'the plugin is started');
   const options = calls.start[0];
   assert.equal(options.postUrl, NATIVE_POST_URL, 'the exact https URL');
@@ -550,6 +627,8 @@ const androidApp = plugin => ({
 });
 for (const [code, expected] of [
   ['PERMISSION_DENIED', ['Location is off for the app. Turn it on in Settings.', 'Open Settings']],
+  ['PRECISE_DENIED', ['Precise location is off for the app. Turn it on in Settings.', 'Open Settings']],
+  ['NOTIFICATIONS_OFF', ['Notifications are off for the app. Turn them on in Settings.', 'Open Settings']],
   ['LOCATION_OFF', ['Location is turned off on this phone. Turn it on, then tap Share location.', 'Share location']],
   ['START_FAILED', ['Location sharing did not start. Try again.', 'Share location']],
 ]) {
@@ -576,6 +655,31 @@ for (const [code, expected] of [
   await env.advance(RULES.minIntervalSeconds * 1000);
   assert.deepEqual(textsOf(row), ['Location sharing stopped.', 'Share location'], 'a service sharing another job is not this job\'s sharing');
   assert.equal(env.api.state().sharing, false);
+}
+// Ended on the phone (the notification's Stop sharing, Location turned off):
+// the page tells the server too, and says stopped only on its answer.
+for (const [endReason, line] of [
+  [null, 'Location sharing stopped.'],
+  ['location_off', 'Location is turned off on this phone. Turn it on, then tap Share location.'],
+]) {
+  let reports = 0;
+  const env = makeEnv({ capacitor: androidApp({
+    start: async () => ({ started: true }),
+    status: async () => {
+      reports += 1;
+      return reports === 1
+        ? { active: true, bookingId: 'b1', expiresAt: START + EN_ROUTE_SHARE_MAX_MS, lastPostAt: START, lastStoredAt: START, lastHttpStatus: 200 }
+        : { active: false, bookingId: null, endReason };
+    },
+  }) });
+  await env.init();
+  const row = fakeElement('div');
+  env.api.renderRow(row, EN_ROUTE);
+  env.api.afterEnRoute('b1', EN_ROUTE);
+  await env.advance(RULES.minIntervalSeconds * 1000 * 2);
+  assert.equal(env.stops().length, 1, `${endReason}: the server is told the share ended on the phone`);
+  assert.equal(env.stops()[0].headers['X-AAE-Trip-Token'], TOKEN);
+  assert.equal(textsOf(row)[0], line, `${endReason}: ${line}`);
 }
 console.log('PASS Android app: a refusal says which one; a service for another job is never shown as this one');
 
@@ -622,6 +726,10 @@ console.log('PASS copy: no explaining, no tracking words, no emojis, business vo
   assert.match(profile, /toggle\.checked = state\.choice === 'on';/, 'the switch shows the saved choice');
   assert.match(profile, /share\.setConsent\(wanted\)\.then\(function\(result\) \{\s*if \(!result\.ok\) \{\s*toggle\.checked = !wanted;/, 'a failed save puts the switch back');
   assert.match(profile, /id="en-route-pref-section" style="display:none"/, 'hidden until the server says available');
+  assert.match(profile, /if \(wanted && share\.state\(\)\.choice !== 'on' && sheet && sheetBox\) \{\s*toggle\.checked = false;\s*openSheet\(\);\s*return;\s*\}/,
+    'turning it on shows the disclosure sheet; the switch never records a yes by itself');
+  assert.match(profile, /share\.renderSheet\(sheetBox, null, \{ close: function\(\) \{ closeSheet\(true\); \} \}\);/, 'the same sheet as On My Way');
+  assert.match(profile, /<div class="sheet-overlay" id="en-route-sheet" role="dialog" aria-modal="true" aria-labelledby="en-route-sheet-title" aria-hidden="true">\s*<div class="sheet-box" id="en-route-sheet-box" tabindex="-1"><\/div>/);
 
   // Only the Jobs page may ask for a location, and only it watches.
   const vercel = JSON.parse(read('vercel.json'));

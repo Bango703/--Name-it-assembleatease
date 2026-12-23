@@ -203,7 +203,7 @@ final class EnRouteSharer: NSObject, ObservableObject, CLLocationManagerDelegate
         guard canShareNow else {
             disarm(jobID)
             state = .blocked(jobID, authorized ? .preciseOff : .locationOff)
-            Task { _ = await self.post(["action": "stop"], token: token) }
+            Task { _ = await self.confirmStop(token: token, attempts: 3) }
             return false
         }
         if let current = bookingID, current != jobID {
@@ -218,7 +218,7 @@ final class EnRouteSharer: NSObject, ObservableObject, CLLocationManagerDelegate
             // Without the tap's session iOS gives a background app no locations.
             guard UIApplication.shared.applicationState == .active else {
                 disarm(jobID)
-                Task { _ = await self.post(["action": "stop"], token: token) }
+                Task { _ = await self.confirmStop(token: token, attempts: 3) }
                 return false
             }
             activity = CLBackgroundActivitySession()
@@ -250,7 +250,7 @@ final class EnRouteSharer: NSObject, ObservableObject, CLLocationManagerDelegate
         guard record.endsAt > Date(), record.rules.usable else { EnRouteVault.clear(); return }
         guard canShareNow else {
             EnRouteVault.clear()
-            Task { _ = await self.post(["action": "stop"], token: record.token) }
+            Task { _ = await self.confirmStop(token: record.token, attempts: 3) }
             return
         }
         activity = CLBackgroundActivitySession()
@@ -453,18 +453,34 @@ final class EnRouteSharer: NSObject, ObservableObject, CLLocationManagerDelegate
         sending = nil
         EnRouteVault.clear()
         if reason == .timeLimit, let id { state = .timeLimit(id) } else { state = .idle }
-        if tellServer, let token { Task { _ = await self.post(["action": "stop"], token: token) } }
+        if tellServer, let token { Task { _ = await self.confirmStop(token: token, attempts: 3) } }
     }
 
     /// Stop sharing, turning it off and signing out. Ends here first, waits for a
     /// point already on its way, then ends the share on the server, so no point
-    /// lands after the stop.
-    func stopAndClear(_ reason: StopReason) async {
+    /// lands after the stop. True once the server confirmed it; false when it
+    /// did not, or when this phone held no share to stop. Turning it off and
+    /// signing out try once: the server ends those shares by itself.
+    @discardableResult
+    func stopAndClear(_ reason: StopReason) async -> Bool {
         let token = self.token
         let pending = inFlight
         end(reason)
         await pending?.value
-        if let token { _ = await post(["action": "stop"], token: token) }
+        guard let token else { return false }
+        return await confirmStop(token: token, attempts: reason == .signedOut || reason == .turnedOff ? 1 : 3)
+    }
+
+    /// Ends the share on the server with its own token, trying again after a
+    /// dropped request or a server error. True once the server took the stop or
+    /// no longer has the share.
+    private func confirmStop(token: String, attempts: Int) async -> Bool {
+        for attempt in 0..<max(1, attempts) {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt * 2))) }
+            let (status, _) = await post(["action": "stop"], token: token)
+            if (200...299).contains(status) || [401, 403, 404, 410].contains(status) { return true }
+        }
+        return false
     }
 
     /// Location or Precise Location was turned off while sharing.
@@ -477,7 +493,7 @@ final class EnRouteSharer: NSObject, ObservableObject, CLLocationManagerDelegate
         if let token {
             Task {
                 await pending?.value
-                _ = await self.post(["action": "stop"], token: token)
+                _ = await self.confirmStop(token: token, attempts: 3)
             }
         }
     }

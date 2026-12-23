@@ -5,10 +5,12 @@ import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
+import android.location.LocationManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -20,7 +22,9 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.location.LocationManagerCompat;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationAvailability;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationResult;
@@ -55,7 +59,9 @@ import org.json.JSONObject;
  *   the share ends here; START_NOT_STICKY means the system never restarts it.
  * - It ends on: Stop sharing in the notification, stop() from the page,
  *   the server's 401, 403, 404 or 410 (Arrived, cancelled, reassigned, the time
- *   limit, sharing turned off), the time limit here, or lost permission.
+ *   limit, sharing turned off), the time limit here, lost permission, or
+ *   Location turned off on the phone. Stop sharing and Location turned off
+ *   stop collecting at once, then tell the server, trying again on failure.
  * - It never logs a position or the token.
  */
 public class EnRouteShareService extends Service {
@@ -78,7 +84,10 @@ public class EnRouteShareService extends Service {
     static final String EXTRA_TEXT = "text";
     static final String EXTRA_STOP_LABEL = "stopLabel";
 
-    private static final String CHANNEL_ID = "en_route_share";
+    static final String CHANNEL_ID = "en_route_share";
+    // status().endReason after the service ended because Location was turned off
+    // (NATIVE_LOCATION_OFF in en-route-share.js).
+    static final String END_LOCATION_OFF = "location_off";
     private static final int NOTIFICATION_ID = 4401;
     // How often the phone is asked for a position. Not a post rule: the
     // server's rules decide which positions are sent.
@@ -86,6 +95,8 @@ public class EnRouteShareService extends Service {
     private static final long SAMPLE_MIN_INTERVAL_MS = 5000L;
     private static final int HTTP_TIMEOUT_MS = 15000;
     private static final long USER_STOP_WAIT_MS = 10000L;
+    private static final int STOP_ATTEMPTS = 3;
+    private static final long STOP_RETRY_MS = 2000L;
     private static final int NO_REPLY = -1;
 
     /** What EnRouteSharePlugin.status() reads. Never a coordinate or the token. */
@@ -113,9 +124,16 @@ public class EnRouteShareService extends Service {
     // Set by the plugin just before it starts the service, cleared once the
     // start is handled, so a stop() sent in between is never lost.
     private static volatile boolean startRequested = false;
+    // Why the last share ended on this phone, when the page cannot know: null,
+    // or END_LOCATION_OFF. Cleared by the next start.
+    private static volatile String lastEndReason = null;
 
     static Snapshot snapshot() {
         return snapshot;
+    }
+
+    static String endReason() {
+        return lastEndReason;
     }
 
     static boolean mayBeRunning() {
@@ -196,6 +214,12 @@ public class EnRouteShareService extends Service {
                 Location location = result.getLastLocation();
                 if (location != null) onFix(location);
             }
+
+            @Override
+            public void onLocationAvailability(@NonNull LocationAvailability availability) {
+                // Location turned off mid-trip: no position can come, so sharing ends here.
+                if (!availability.isLocationAvailable() && !locationEnabled()) locationTurnedOff();
+            }
         };
     }
 
@@ -222,6 +246,7 @@ public class EnRouteShareService extends Service {
 
     // --- Start ---
     private void begin(Intent intent) {
+        lastEndReason = null;
         // startForegroundService() requires startForeground() first, every time.
         try {
             createChannel(intent.getStringExtra(EXTRA_CHANNEL_NAME), intent.getStringExtra(EXTRA_CHANNEL_DESCRIPTION));
@@ -270,6 +295,11 @@ public class EnRouteShareService extends Service {
 
     private boolean hasLocationPermission() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean locationEnabled() {
+        LocationManager manager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        return manager != null && LocationManagerCompat.isLocationEnabled(manager);
     }
 
     @SuppressLint("MissingPermission")
@@ -486,29 +516,54 @@ public class EnRouteShareService extends Service {
     }
 
     // --- Stop ---
-    // Stop sharing in the notification: tell the server, then end.
+    // Stop sharing in the notification.
     private void userStop() {
         final Trip t = trip;
         if (t == null) {
             end();
             return;
         }
+        stopAndTell(t, null);
+    }
+
+    private void locationTurnedOff() {
+        Trip t = trip;
+        if (t == null || t.stopping) return;
+        stopAndTell(t, END_LOCATION_OFF);
+    }
+
+    // Collecting stops and the notification goes at once; then the server is
+    // told, up to STOP_ATTEMPTS times. The page and the server's sweep end a
+    // share whose stop never arrived.
+    private void stopAndTell(final Trip t, @Nullable String reason) {
         if (t.stopping) return;
         t.stopping = true;
+        lastEndReason = reason;
         removeUpdates();
         snapshot = Snapshot.IDLE;
+        handler.removeCallbacks(timeLimit);
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
         final Runnable finish = () -> {
             if (trip == t) end();
         };
         handler.postDelayed(finish, USER_STOP_WAIT_MS);
         try {
             poster.execute(() -> {
-                send(t.postUrl, t.token, "{\"action\":\"stop\"}");
+                for (int attempt = 0; attempt < STOP_ATTEMPTS; attempt += 1) {
+                    if (attempt > 0) SystemClock.sleep(STOP_RETRY_MS);
+                    Reply reply = send(t.postUrl, t.token, "{\"action\":\"stop\"}");
+                    if (stopConfirmed(reply.status)) break;
+                }
                 handler.post(finish);
             });
         } catch (RuntimeException e) {
             end();
         }
+    }
+
+    // The server took the stop, or has no share for this token any more.
+    private static boolean stopConfirmed(int status) {
+        return (status >= 200 && status < 300) || status == 401 || status == 403 || status == 404 || status == 410;
     }
 
     private void end() {

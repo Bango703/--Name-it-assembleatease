@@ -3,9 +3,13 @@ package com.assembleatease.easer;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.location.LocationManager;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
+import androidx.core.app.NotificationChannelCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.location.LocationManagerCompat;
 import com.getcapacitor.JSObject;
@@ -27,11 +31,16 @@ import org.json.JSONObject;
  *         heartbeatMs, maxAccuracyM, channelName, channelDescription, title,
  *         text, stopLabel })   starts EnRouteShareService. Rejects with
  *                              INVALID_OPTIONS, PERMISSION_DENIED,
- *                              LOCATION_OFF or START_FAILED.
+ *                              PRECISE_DENIED (approximate location only),
+ *                              NOTIFICATIONS_OFF (the sharing notification
+ *                              could not be shown), LOCATION_OFF or
+ *                              START_FAILED.
  * stop()                       ends it on this phone.
  * status()                     { active, bookingId, expiresAt, lastPostAt,
- *                                lastStoredAt, lastHttpStatus }, never a
- *                                coordinate or the token.
+ *                                lastStoredAt, lastHttpStatus, endReason },
+ *                                never a coordinate or the token. endReason
+ *                                is "location_off" after the service ended
+ *                                because Location was turned off.
  * openSettings()               this app's page in Settings.
  *
  * The page passes the server's rules and every word of the notification; this
@@ -42,7 +51,8 @@ import org.json.JSONObject;
 @CapacitorPlugin(
     name = "EnRouteShare",
     permissions = {
-        @Permission(alias = "location", strings = { Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION })
+        @Permission(alias = "location", strings = { Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION }),
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
     }
 )
 public class EnRouteSharePlugin extends Plugin {
@@ -56,6 +66,7 @@ public class EnRouteSharePlugin extends Plugin {
     private static final Pattern TOKEN = Pattern.compile("^[A-Za-z0-9_-]{20,256}$");
     private static final Pattern BOOKING_ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
     private static final String LOCATION = "location";
+    private static final String NOTIFICATIONS = "notifications";
 
     @PluginMethod
     public void start(PluginCall call) {
@@ -67,20 +78,45 @@ public class EnRouteSharePlugin extends Plugin {
             requestPermissionForAlias(LOCATION, call, "afterLocationPermission");
             return;
         }
-        launch(call);
+        launch(call, false);
     }
 
     @PermissionCallback
     private void afterLocationPermission(PluginCall call) {
         if (call == null) return;
         if (getPermissionState(LOCATION) != PermissionState.GRANTED) {
-            call.reject("Fine location permission not granted.", "PERMISSION_DENIED");
+            // Approximate location only: the page asks for precise in Settings.
+            if (approximateOnly(getContext())) {
+                call.reject("Precise location permission not granted.", "PRECISE_DENIED");
+            } else {
+                call.reject("Fine location permission not granted.", "PERMISSION_DENIED");
+            }
             return;
         }
-        launch(call);
+        launch(call, false);
     }
 
-    private void launch(PluginCall call) {
+    @PermissionCallback
+    private void afterNotificationPermission(PluginCall call) {
+        if (call == null) return;
+        launch(call, true);
+    }
+
+    private static boolean approximateOnly(Context context) {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED;
+    }
+
+    // The sharing notification can be shown: notifications on for the app and
+    // its channel not turned off. It is the Easer's way to see and stop sharing.
+    static boolean notificationsOn(Context context) {
+        NotificationManagerCompat manager = NotificationManagerCompat.from(context);
+        if (!manager.areNotificationsEnabled()) return false;
+        NotificationChannelCompat channel = manager.getNotificationChannelCompat(EnRouteShareService.CHANNEL_ID);
+        return channel == null || channel.getImportance() != NotificationManagerCompat.IMPORTANCE_NONE;
+    }
+
+    private void launch(PluginCall call, boolean askedForNotifications) {
         // Checked again: the permission dialog may have been open a while.
         Intent intent = startIntent(call);
         if (intent == null) {
@@ -91,6 +127,16 @@ public class EnRouteSharePlugin extends Plugin {
         LocationManager locationManager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
         if (locationManager == null || !LocationManagerCompat.isLocationEnabled(locationManager)) {
             call.reject("Location services are off.", "LOCATION_OFF");
+            return;
+        }
+        if (!notificationsOn(context)) {
+            // Android 13 and later ask once, with the Easer's tap.
+            if (!askedForNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && getPermissionState(NOTIFICATIONS) != PermissionState.GRANTED) {
+                requestPermissionForAlias(NOTIFICATIONS, call, "afterNotificationPermission");
+                return;
+            }
+            call.reject("Notifications are off.", "NOTIFICATIONS_OFF");
             return;
         }
         EnRouteShareService.markStartRequested();
@@ -134,6 +180,8 @@ public class EnRouteSharePlugin extends Plugin {
         result.put("lastPostAt", snapshot.lastPostAt > 0L ? (Object) snapshot.lastPostAt : JSONObject.NULL);
         result.put("lastStoredAt", snapshot.lastStoredAt > 0L ? (Object) snapshot.lastStoredAt : JSONObject.NULL);
         result.put("lastHttpStatus", snapshot.lastHttpStatus > 0 ? (Object) snapshot.lastHttpStatus : JSONObject.NULL);
+        String endReason = EnRouteShareService.endReason();
+        result.put("endReason", snapshot.active || endReason == null ? JSONObject.NULL : endReason);
         call.resolve(result);
     }
 

@@ -2245,6 +2245,17 @@
         }
       }
     },
+    "Location sharing did not stop. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo dejar de compartir tu ubicación. Inténtalo de nuevo."
+          }
+        }
+      }
+    },
     "Location sharing is off." : {
       "extractionState" : "manual",
       "localizations" : {

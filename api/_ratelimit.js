@@ -121,6 +121,8 @@ export const RATE_LIMITS = Object.freeze({
   // seconds.
   en_route_start: { count: 30, seconds: 600, keyedBy: 'account', counted: 'every start or resume' },
   en_route_location: { count: 12, seconds: 60, keyedBy: 'booking (the share)', counted: 'every point (a phone sends at most one every 30 s)' },
+  // Before a trip token is looked up, so guessing tokens costs no reads.
+  en_route_token: { count: 60, seconds: 60, keyedBy: 'ip', counted: 'every request with a trip token' },
 });
 
 function buildLimiter(name, spec) {
