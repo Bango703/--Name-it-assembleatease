@@ -160,7 +160,7 @@
     try { window.localStorage.removeItem(DEVICE_KEY); } catch (e) { /* nothing stored */ }
   }
 
-  // ── The post rule (the Android service ports it as is) ────────────────────
+  // ── The post rule (EnRouteShareService.shouldPost in the Android app is the same) ──
   function metresBetween(a, b) {
     var rad = Math.PI / 180;
     var dLat = (b.lat - a.lat) * rad;
@@ -402,7 +402,13 @@
     });
   }
 
-  // "Sharing" only once the service reports the server took a point.
+  // "Sharing" only once the service reports the server stored a point
+  // (lastStoredAt). A 200 that stored nothing (an imprecise fix) is not enough.
+  function nativeStored(status) {
+    var stored = Number(status && status.lastStoredAt);
+    return Number.isFinite(stored) && stored > 0;
+  }
+
   function watchNative(s) {
     if (s.nativeCheck) clearInterval(s.nativeCheck);
     s.nativeCheck = setInterval(function () { checkNative(s); }, s.rules.minIntervalSeconds * 1000);
@@ -413,12 +419,11 @@
     if (!native || session !== s) return;
     Promise.resolve().then(function () { return native.status(); }).then(function (status) {
       if (session !== s || !status) return;
-      if (!status.active) {
+      if (!status.active || status.bookingId !== s.bookingId) {
         endLocal('ended', { native: false });
         return;
       }
-      var code = Number(status.lastHttpStatus);
-      if (code >= 200 && code < 300 && s.status !== 'sharing') {
+      if (nativeStored(status) && s.status !== 'sharing') {
         s.status = 'sharing';
         notify();
       }
@@ -429,8 +434,7 @@
     var expiresAt = Number(status.expiresAt);
     var endsAt = Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : Date.parse(pref.activeShare && pref.activeShare.endsAt);
     if (!Number.isFinite(endsAt) || endsAt <= Date.now()) return;
-    var code = Number(status.lastHttpStatus);
-    var s = { bookingId: bookingId, status: code >= 200 && code < 300 ? 'sharing' : 'starting', mode: 'native', token: null, endsAt: endsAt, rules: pref.rules, last: null, watchId: null, heartbeat: null, endTimer: null, nativeCheck: null, inFlight: false, retryAt: 0, paused: false, forceNext: false };
+    var s = { bookingId: bookingId, status: nativeStored(status) ? 'sharing' : 'starting', mode: 'native', token: null, endsAt: endsAt, rules: pref.rules, last: null, watchId: null, heartbeat: null, endTimer: null, nativeCheck: null, inFlight: false, retryAt: 0, paused: false, forceNext: false };
     session = s;
     armEndTimer(s);
     watchNative(s);

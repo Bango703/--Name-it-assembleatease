@@ -486,6 +486,12 @@ console.log('PASS a reload resumes only on the device that started, with locatio
 // ── 8. Android app: the plugin posts, the page never watches ────────────────
 {
   const calls = { start: [], stop: 0, status: 0 };
+  // The service's report: first a 200 that stored nothing (an imprecise fix),
+  // then a stored point. Only the second may read "Sharing".
+  const reports = [
+    { active: true, bookingId: 'b1', expiresAt: START + EN_ROUTE_SHARE_MAX_MS, lastPostAt: START, lastStoredAt: null, lastHttpStatus: 200 },
+    { active: true, bookingId: 'b1', expiresAt: START + EN_ROUTE_SHARE_MAX_MS, lastPostAt: START, lastStoredAt: START, lastHttpStatus: 200 },
+  ];
   const capacitor = {
     isNativePlatform: () => true,
     getPlatform: () => 'android',
@@ -494,7 +500,7 @@ console.log('PASS a reload resumes only on the device that started, with locatio
       EnRouteShare: {
         start: async options => { calls.start.push(options); return { started: true }; },
         stop: async () => { calls.stop += 1; },
-        status: async () => { calls.status += 1; return { active: true, bookingId: 'b1', expiresAt: START + EN_ROUTE_SHARE_MAX_MS, lastPostAt: START, lastHttpStatus: 200 }; },
+        status: async () => { calls.status += 1; return reports[Math.min(calls.status, reports.length) - 1]; },
         openSettings: async () => {},
       },
     },
@@ -524,12 +530,54 @@ console.log('PASS a reload resumes only on the device that started, with locatio
   assert.equal(env.points().length, 0, 'and never posts a point itself');
   assert.deepEqual(textsOf(row), ['Starting location sharing', 'Stop sharing'], 'not "sharing" until the service reports a post');
   await env.advance(RULES.minIntervalSeconds * 1000);
-  assert.deepEqual(textsOf(row), ['Sharing your location', 'Stop sharing']);
+  assert.equal(calls.status, 1, 'the page asks the service, at the server\'s interval');
+  assert.deepEqual(textsOf(row), ['Starting location sharing', 'Stop sharing'], 'a 200 that stored nothing is not "sharing" (Article 16)');
+  await env.advance(RULES.minIntervalSeconds * 1000);
+  assert.deepEqual(textsOf(row), ['Sharing your location', 'Stop sharing'], '"sharing" once the service reports a stored point');
   assert.match(env.api.sheetText().lines[3], /^AssembleAtEase collects your location from when you tap On My Way to when you tap Arrived, even when the app is closed or not in use\.$/, 'the Play prominent disclosure');
   await env.api.stop('arrived', { server: false, bookingId: 'b1' });
   assert.equal(calls.stop, 1, 'Arrived stops the service');
 }
 console.log('PASS Android app: the plugin gets the pinned https URL and the server rules; the page never watches');
+
+// The plugin's refusals each reach the Easer as their own line, and a service
+// running for another job is never shown as this job's sharing.
+const androidApp = plugin => ({
+  isNativePlatform: () => true,
+  getPlatform: () => 'android',
+  isPluginAvailable: name => name === 'EnRouteShare',
+  Plugins: { EnRouteShare: { stop: async () => {}, openSettings: async () => {}, ...plugin } },
+});
+for (const [code, expected] of [
+  ['PERMISSION_DENIED', ['Location is off for the app. Turn it on in Settings.', 'Open Settings']],
+  ['LOCATION_OFF', ['Location is turned off on this phone. Turn it on, then tap Share location.', 'Share location']],
+  ['START_FAILED', ['Location sharing did not start. Try again.', 'Share location']],
+]) {
+  const env = makeEnv({ capacitor: androidApp({ start: async () => { throw Object.assign(new Error('refused'), { code }); }, status: async () => ({ active: false }) }) });
+  await env.init();
+  const row = fakeElement('div');
+  env.api.renderRow(row, EN_ROUTE);
+  env.api.afterEnRoute('b1', EN_ROUTE);
+  await env.advance(0);
+  assert.deepEqual(textsOf(row), expected, `${code}: the Easer reads what happened and what to do`);
+  assert.equal(env.stops().length, 1, `${code}: the share the server opened is closed`);
+  assert.equal(env.stops()[0].headers['X-AAE-Trip-Token'], TOKEN);
+  assert.equal(env.watches.length, 0, `${code}: the page does not fall back to watching`);
+}
+{
+  const env = makeEnv({ capacitor: androidApp({
+    start: async () => ({ started: true }),
+    status: async () => ({ active: true, bookingId: 'another-job', expiresAt: START + EN_ROUTE_SHARE_MAX_MS, lastPostAt: START, lastStoredAt: START, lastHttpStatus: 200 }),
+  }) });
+  await env.init();
+  const row = fakeElement('div');
+  env.api.renderRow(row, EN_ROUTE);
+  env.api.afterEnRoute('b1', EN_ROUTE);
+  await env.advance(RULES.minIntervalSeconds * 1000);
+  assert.deepEqual(textsOf(row), ['Location sharing stopped.', 'Share location'], 'a service sharing another job is not this job\'s sharing');
+  assert.equal(env.api.state().sharing, false);
+}
+console.log('PASS Android app: a refusal says which one; a service for another job is never shown as this one');
 
 // ── 9. Copy: the fact and the action, never tracking ────────────────────────
 {
