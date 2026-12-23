@@ -206,9 +206,10 @@ export default async function handler(req, res) {
         // this account holder: read what it saw on the ID and check it first. If
         // the read fails this throws, Stripe retries, and nobody is verified on hope.
         // The date of birth is read with the restricted key when it is set
-        // (api/_identity-outcome.js readStripeIdentityDocument); without it the
-        // check passes on the name and the owner's record says the age was not
-        // confirmed. The re-check of a held check runs this same function.
+        // (api/_identity-outcome.js readStripeIdentityDocument); without it our
+        // 18+ rule sees none, Stripe's own age-of-majority refusal still stands,
+        // and the owner's record says so. The re-check of a held check runs
+        // this same function.
         const { check, ageRead } = await evaluateStripeIdentity(stripe, session.id, profile.full_name, { restrictedStripe: identityRestrictedStripe() });
         if (!check.ok) {
           webhookMetadata = { ...webhookMetadata, identityHeld: check.reason, sessionId: session.id };

@@ -21,7 +21,9 @@
  *
  * An ID held as under the minimum age never clears here: its hold record
  * (activity_logs, easer_identity_held) is read first, because Stripe stops
- * returning the date of birth 48 hours after the check.
+ * returning the date of birth 48 hours after the check. A date of birth under
+ * the minimum age read here (the restricted key) is put on that record, whatever
+ * the name says, by every path that reads it (recordUnderAgeHold).
  */
 import Stripe from 'stripe';
 import {
@@ -30,6 +32,8 @@ import {
   identityLegalName,
   identityRestrictedStripe,
   IDENTITY_EVENT,
+  IDENTITY_HOLD_REASONS,
+  IDENTITY_OVERRIDE_SKIPS,
   loadIdentityHold,
   readStripeIdentityDocument,
   recordIdentityEvent,
@@ -47,6 +51,20 @@ export function platformIdentityStripe(env = process.env, StripeClient = Stripe)
 
 const sessionIdOf = (profile = {}) => profile.stripe_identity_session_id || profile.stripe_verification_id || null;
 const isPersonaCheck = (profile = {}) => profile.identity_provider === 'persona' && !!profile.persona_inquiry_id;
+
+/**
+ * Put a date of birth under the minimum age on the hold's record (the webhook
+ * did not read it: no restricted key then, or the read failed). No email: the
+ * hold the applicant was told about stands. Returns logActivity's { ok }.
+ */
+export async function recordUnderAgeHold(sb, { profile = {}, sessionId, via }, log = logActivity) {
+  return recordIdentityEvent(sb, {
+    userId: profile.id,
+    eventType: IDENTITY_EVENT.HELD,
+    description: `${profile.full_name || 'Easer applicant'}: the ID check re-read the date of birth. ${identityHoldOwnerWords('under_minimum_age').fact}`,
+    metadata: { reason: 'under_minimum_age', provider: 'stripe', sessionId, via, accountName: profile.full_name || null },
+  }, log);
+}
 
 /**
  * Re-run the webhook's rule on a held Stripe check with the current account
@@ -93,17 +111,10 @@ export async function recheckHeldStripeIdentity(sb, {
   if (evaluation.session?.status !== 'verified') return { outcome: 'not_held', sessionId, sessionStatus: evaluation.session?.status || null };
   const { check, ageRead } = evaluation;
   if (!check.ok) {
-    // An age the re-check read and the webhook did not: kept on record, so no
-    // later re-check can pass it once the date of birth is gone. No email: the
-    // hold the applicant was told about stands.
-    if (check.reason === 'under_minimum_age' && held?.reason !== 'under_minimum_age') {
-      await recordIdentityEvent(sb, {
-        userId: profile.id,
-        eventType: IDENTITY_EVENT.HELD,
-        description: `${profile.full_name || 'Easer applicant'}: the ID check re-read the date of birth. ${identityHoldOwnerWords('under_minimum_age').fact}`,
-        metadata: { reason: 'under_minimum_age', provider: 'stripe', sessionId, via },
-      });
-    }
+    // An age the re-check read and the webhook did not (this session has no
+    // under-age record: that returned above): kept on record, whatever the name
+    // says, so no later re-check can pass it once the date of birth is gone.
+    if (check.reason === 'under_minimum_age') await recordUnderAgeHold(sb, { profile, sessionId, via }, deps.logActivity);
     return { outcome: 'still_held', sessionId, reason: check.reason };
   }
 
@@ -114,7 +125,16 @@ export async function recheckHeldStripeIdentity(sb, {
     context: 'Stripe Identity verified on re-check',
     notificationKey: `identity-verified:${sessionId}`,
     onlyIfUnverified: true,
-    audit: { provider: 'stripe', via, sessionId, ageConfirmed: check.ageChecked === true, ageRead },
+    audit: {
+      provider: 'stripe',
+      via,
+      sessionId,
+      ageConfirmed: check.ageChecked === true,
+      ageRead,
+      // The hold this clears, for the owner's record (identityRecordVerdict).
+      heldReason: held?.sessionId === sessionId ? held.reason || null : null,
+      heldAccountName: held?.sessionId === sessionId ? held.accountName || null : null,
+    },
   });
   if (recorded?.recorded === false) return { outcome: 'already_verified', sessionId };
   return { outcome: 'verified', sessionId, ageConfirmed: check.ageChecked === true, applicantEmail: recorded?.applicantEmail || null };
@@ -190,16 +210,17 @@ export async function useIdNameAction(sb, { rawProfile, assemblerId, expectedNam
   const idName = identityLegalName(read.document);
   if (!idName) return refuse(409, WORDS.nameUnread, 'ID_NAME_UNREADABLE');
   // The name the owner would set must pass the webhook's whole rule (the age
-  // too, when the date of birth was read) before anything changes.
+  // too, when the date of birth was read) before anything changes. An age
+  // under the minimum is decided first and put on the hold's record.
   const check = identityDocumentCheck(idName, read.document, now);
-  if (!check.ok && check.reason !== 'under_minimum_age') {
+  if (!check.ok && check.reason === 'under_minimum_age') {
+    await recordUnderAgeHold(sb, { profile: { ...profile, id: assemblerId }, sessionId, via: 'owner_use_id_name' }, log);
+    return refuse(409, `${underAge.fact} ${underAge.action} Nothing was changed.`, 'ID_NAME_UNDER_AGE');
+  }
+  if (!check.ok) {
     // The ID's own name failing the name rule (a name of suffixes only) is not
     // something this button can settle.
     return refuse(409, `The name on the ID, ${idName}, does not pass the name check. Compare the ID photo yourself, then use Mark ID Verified or reject the application. Nothing was changed.`, 'ID_NAME_RULE_FAILS');
-  }
-  if (!check.ok) {
-    const words = identityHoldOwnerWords(check.reason);
-    return refuse(409, `${words.fact} ${words.action} Nothing was changed.`, 'ID_NAME_STILL_HELD', { reason: words.reason });
   }
 
   const currentName = profile.full_name || '';
@@ -290,16 +311,23 @@ export async function useIdNameAction(sb, { rawProfile, assemblerId, expectedNam
 /**
  * The record of Mark ID Verified (owner, 2026-12-23: it skipped the rule and
  * left nothing behind). The Easer record then says the owner marked it, not
- * the check (identityRecordVerdict). Returns logActivity's { ok }.
+ * the check, and why the check had held it when its record says so
+ * (identityRecordVerdict). wasHeld comes from the hold's own record for the
+ * current check (a check that simply failed is also 'failed'); null when that
+ * record could not be read, and then nothing is claimed. Returns logActivity's { ok }.
  */
-export async function recordOwnerIdentityOverride(sb, { profile = {}, assemblerId }, log = logActivity) {
+export async function recordOwnerIdentityOverride(sb, { profile = {}, assemblerId }, log = logActivity, { loadHold = loadIdentityHold } = {}) {
   const name = profile.full_name || 'this Easer';
-  const wasHeld = profile.id_verification_status === 'failed' && !!sessionIdOf(profile);
+  const sessionId = sessionIdOf(profile);
+  const held = await loadHold(sb, assemblerId);
+  const heldReason = held && sessionId && held.sessionId === sessionId ? held.reason || null : null;
+  const wasHeld = held === undefined ? null : !!heldReason;
+  const heldWords = IDENTITY_HOLD_REASONS.includes(heldReason) ? ` The ID check had held it. ${identityHoldOwnerWords(heldReason).fact}` : '';
   return recordIdentityEvent(sb, {
     userId: assemblerId,
     eventType: IDENTITY_EVENT.OWNER_OVERRIDE,
     actorType: 'owner',
-    description: `Owner override: marked ${name}'s ID verified with Mark ID Verified. The ID check did not verify it${wasHeld ? ' (it was held)' : ''}, and the age was not confirmed.`,
-    metadata: { previousStatus: profile.id_verification_status || null, sessionId: sessionIdOf(profile), wasHeld },
+    description: `Owner override: marked ${name}'s ID verified with Mark ID Verified, not by the ID check. ${IDENTITY_OVERRIDE_SKIPS}${heldWords}`,
+    metadata: { previousStatus: profile.id_verification_status || null, sessionId, wasHeld, heldReason },
   }, log);
 }

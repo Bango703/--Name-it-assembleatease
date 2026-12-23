@@ -62,6 +62,11 @@ assert.deepEqual(identityDocumentCheck('Travis Gibson', { firstName: 'TRAVIS', l
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'TRAVIS', lastName: 'GIBSON' }, now).reason, 'name_mismatch');
 assert.equal(identityDocumentCheck('Pat Doe', {}, now).reason, 'name_unreadable');
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'PAT', lastName: 'DOE', dob: { year: 2010, month: 5, day: 5 } }, now).reason, 'under_minimum_age');
+// An age under 18 is decided before the name: no name can make that ID pass,
+// and a name problem must never hide it from the hold's record.
+assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'KIM', lastName: 'YOUNG', dob: { year: 2010, month: 5, day: 5 } }, now).reason, 'under_minimum_age', 'a mismatching name never hides an age under 18');
+assert.equal(identityDocumentCheck('Pat Doe', { dob: { year: 2010, month: 5, day: 5 } }, now).reason, 'under_minimum_age', 'an unread name never hides an age under 18');
+assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'KIM', lastName: 'YOUNG', dob: { year: 1990, month: 5, day: 5 } }, now).reason, 'name_mismatch', 'an adult with another name is still a name mismatch');
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'PAT', lastName: 'DOE' }, now).ok, true, 'a missing birth date does not block on its own');
 assert.equal(identityDocumentCheck('Pat Doe', { firstName: 'PAT', lastName: 'DOE' }, now).ageChecked, false, 'and the pass says the age rule saw no date of birth');
 

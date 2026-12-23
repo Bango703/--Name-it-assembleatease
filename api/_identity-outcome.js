@@ -8,8 +8,11 @@
  * runs the same rule. Nothing in the browser can.
  *
  * Every pass and every hold leaves an activity_logs row (IDENTITY_EVENT), so
- * the owner's record can say who verified an ID (the check, or the owner by
- * Mark ID Verified) and whether the age rule saw a date of birth.
+ * the owner's record can say who verified an ID (the check, a re-check after a
+ * hold, or the owner by Mark ID Verified) and whether our 18+ rule saw a date
+ * of birth. Stripe itself does not verify anyone under the age of majority
+ * (last_error.code under_supported_age), so a Stripe pass is never described
+ * as an unconfirmed age.
  */
 import Stripe from 'stripe';
 import { sendEmail, ownerEmail, esc } from './_email.js';
@@ -78,28 +81,33 @@ export function identityAgeYears(dob, now = new Date()) {
  * Whether a passed ID check may mark this account verified. `document` is what
  * the provider read off the ID: { firstName, lastName, dob }.
  * Returns { ok: true } or { ok: false, reason, documentName }.
+ * A date of birth under the minimum age is decided first: no name can make
+ * that ID pass, so a name problem must never hide it (once Stripe stops
+ * returning the date of birth, the hold's record is all a re-check has).
  */
 export function identityDocumentCheck(accountName, document = {}, now = new Date()) {
   const documentName = [document.firstName, document.lastName].filter(Boolean).join(' ').trim();
-  if (!document.firstName || !document.lastName) return { ok: false, reason: 'name_unreadable', documentName };
-  if (!identityNameMatches(accountName, document)) return { ok: false, reason: 'name_mismatch', documentName };
   const age = identityAgeYears(document.dob, now);
   if (age !== null && age < MINIMUM_EASER_AGE) return { ok: false, reason: 'under_minimum_age', documentName };
-  // ageChecked: the 18+ rule saw a date of birth. Without one the check passes
-  // on the name alone, and the owner's record says the age was not confirmed.
+  if (!document.firstName || !document.lastName) return { ok: false, reason: 'name_unreadable', documentName };
+  if (!identityNameMatches(accountName, document)) return { ok: false, reason: 'name_mismatch', documentName };
+  // ageChecked: our 18+ rule saw a date of birth. Without one the check passes
+  // on the provider's own answer and the name, and the record says which.
   return { ok: true, documentName, ageChecked: age !== null };
 }
 
 /**
  * The legal name on the ID, every first and last name, in ordinary
  * capitalisation (api/_person-name.js: "DANIEL ANDRES" "ROJAS PENA" becomes
- * "Daniel Andres Rojas Pena"). '' when either part was not read.
+ * "Daniel Andres Rojas Pena"). Each part is normalised on its own, so a part
+ * in capitals is fixed even when the other is already mixed case. '' when
+ * either part was not read.
  */
 export function identityLegalName(document = {}) {
   const first = String(document.firstName || '').trim();
   const last = String(document.lastName || '').trim();
   if (!first || !last) return '';
-  return normalizePersonName(`${first} ${last}`);
+  return `${normalizePersonName(first)} ${normalizePersonName(last)}`;
 }
 
 // ── What Stripe read off the ID ─────────────────────────────────────────────
@@ -109,7 +117,7 @@ export function identityLegalName(document = {}) {
 // and only for 48 hours after the check (docs.stripe.com/identity/access-verification-results).
 // Measured 2026-12-23: the platform key got a 403 asking for a restricted key.
 
-/** The env var holding that restricted key. Unset: the age rule sees no date of birth. */
+/** The env var holding that restricted key. Unset: our 18+ rule sees no date of birth (Stripe's own age-of-majority refusal still applies). */
 export const IDENTITY_RESTRICTED_KEY_ENV = 'STRIPE_IDENTITY_RESTRICTED_KEY';
 
 /** Whether the date of birth was read: 'read', 'no_restricted_key' (the env var is unset), 'unreadable' (set, nothing came back). */
@@ -205,7 +213,9 @@ export function identityHoldPageCopy(reason) {
  * recordedHold is the hold's own record (loadIdentityHold): an ID held as under
  * the minimum age stays that, even once Stripe no longer returns its date of
  * birth; and "now matches" is said only when that record was read (undefined:
- * not read). Read-only; only the reason leaves here.
+ * not read). restrictedStripe: the same key the re-check uses, so "now
+ * matches" is never said of an ID the re-check would hold for its age.
+ * Read-only; only the reason leaves here.
  */
 export async function readStripeHoldReason(stripe, sessionId, accountName, { restrictedStripe = null, recordedHold = undefined } = {}) {
   if (!stripe || !sessionId) return null;
@@ -245,8 +255,9 @@ const IDENTITY_RECORD_CHUNK = 50;
 
 /**
  * The latest ID decisions for each Easer, from activity_logs:
- * Map(id -> { held: { reason, sessionId, at } | null,
- *             verification: { kind: 'check' | 'owner', at, ageConfirmed, sessionId, via } | null }).
+ * Map(id -> { held: { reason, sessionId, at, accountName } | null,
+ *             verification: { kind: 'check' | 'owner', at, ageConfirmed, sessionId, via,
+ *                             provider, accountName, heldAccountName, heldReason } | null }).
  * A failed read throws; callers say so, never "none".
  */
 export async function loadIdentityRecords(sb, ids = []) {
@@ -265,7 +276,7 @@ export async function loadIdentityRecords(sb, ids = []) {
       const entry = out.get(row.actor_id) || { held: null, verification: null };
       const meta = row.metadata || {};
       if (row.event_type === IDENTITY_EVENT.HELD) {
-        entry.held = { reason: meta.reason || null, sessionId: meta.sessionId || null, at: row.created_at || null };
+        entry.held = { reason: meta.reason || null, sessionId: meta.sessionId || null, at: row.created_at || null, accountName: meta.accountName || null };
       } else {
         entry.verification = {
           kind: row.event_type === IDENTITY_EVENT.OWNER_OVERRIDE ? 'owner' : 'check',
@@ -273,6 +284,10 @@ export async function loadIdentityRecords(sb, ids = []) {
           ageConfirmed: row.event_type === IDENTITY_EVENT.VERIFIED && meta.ageConfirmed === true,
           sessionId: meta.sessionId || null,
           via: meta.via || null,
+          provider: meta.provider || null,
+          accountName: meta.accountName || null,
+          heldAccountName: meta.heldAccountName || null,
+          heldReason: meta.heldReason || null,
         };
       }
       out.set(row.actor_id, entry);
@@ -297,28 +312,60 @@ const recordDate = (iso) => {
     ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(ms))
     : '';
 };
-export const IDENTITY_AGE_NOT_CONFIRMED = 'Age not confirmed by the ID check: the date of birth was not read.';
+/** A pass by a provider other than Stripe whose date of birth our 18+ rule did not see. */
+export const IDENTITY_AGE_NOT_CONFIRMED = 'Age not confirmed: the date of birth was not read.';
+/**
+ * A Stripe pass whose date of birth our 18+ rule did not see. True as written:
+ * Stripe does not verify anyone under the age of majority (under_supported_age).
+ */
+export const IDENTITY_AGE_STRIPE_NOTE = 'Stripe does not verify anyone under the age of majority. The date of birth was not read for our 18+ rule.';
+/** What Mark ID Verified skips, said on every override. */
+export const IDENTITY_OVERRIDE_SKIPS = 'Mark ID Verified skips the name and 18+ rules.';
+/** The reasons identityDocumentCheck holds a passed check for (each has the owner's words, identityHoldOwnerWords). */
+export const IDENTITY_HOLD_REASONS = Object.freeze(['name_mismatch', 'name_unreadable', 'under_minimum_age']);
+export const IDENTITY_RECHECK_VIA = Object.freeze({ DAILY: 'daily_recheck', OWNER: 'owner_use_id_name' });
+
+function recheckNames(verification) {
+  const held = String(verification?.heldAccountName || '').trim();
+  const now = String(verification?.accountName || '').trim();
+  if (held && now && held !== now) return ` Account name when held: ${held}; when verified: ${now}.`;
+  return now ? ` Account name when verified: ${now}.` : '';
+}
 
 /**
  * The owner's lines on how a verified ID was verified (Easer record), decided
  * here and rendered as written: { by: 'check' | 'owner' | null, at,
- * ageConfirmed, lines }. null when the ID is not verified. Never in Easer or
- * customer copy. With no record (verified before records were kept) nothing is
- * claimed about who verified it, and the age is not confirmed.
+ * ageConfirmed, lines, notes }. lines are for the owner to look at before
+ * approving (an override, a hold cleared by the daily re-check with no one
+ * deciding, a provider pass with no date of birth); notes are plain facts (a
+ * re-check the owner started, Stripe's own age-of-majority refusal). null when
+ * the ID is not verified. Never in Easer or customer copy. With no record
+ * (verified before records were kept) nothing is claimed.
  */
 export function identityRecordVerdict(profile = {}, record = null, { unreadable = false } = {}) {
   if (profile?.identity_verified !== true) return null;
-  if (unreadable) return { by: null, at: null, ageConfirmed: null, lines: ['How this ID was verified could not be read just now.'] };
+  if (unreadable) return { by: null, at: null, ageConfirmed: null, lines: ['How this ID was verified could not be read just now.'], notes: [] };
   const latest = record?.verification || null;
-  const byOwner = latest?.kind === 'owner';
-  const ageConfirmed = latest?.kind === 'check' && latest.ageConfirmed === true;
   const lines = [];
-  if (byOwner) {
-    const day = recordDate(latest.at);
-    lines.push(`Marked verified by the owner${day ? ` on ${day}` : ''} (Mark ID Verified), not by the ID check.`);
+  const notes = [];
+  const day = latest ? recordDate(latest.at) : '';
+  const on = day ? ` on ${day}` : '';
+  const ageConfirmed = latest?.kind === 'check' && latest.ageConfirmed === true;
+  if (latest?.kind === 'owner') {
+    lines.push(`Marked verified by the owner${on} (Mark ID Verified), not by the ID check. ${IDENTITY_OVERRIDE_SKIPS}`);
+    if (IDENTITY_HOLD_REASONS.includes(latest.heldReason)) lines.push(`The ID check had held it. ${identityHoldOwnerWords(latest.heldReason).fact}`);
+  } else if (latest?.kind === 'check') {
+    if (latest.via === IDENTITY_RECHECK_VIA.DAILY) {
+      lines.push(`Verified by the daily re-check${on}, after the ID check held it.${recheckNames(latest)}`);
+    } else if (latest.via === IDENTITY_RECHECK_VIA.OWNER) {
+      notes.push(`Verified${on} after the owner pressed Use the name on the ID; the ID check had held it.${recheckNames(latest)}`);
+    }
+    if (!ageConfirmed) {
+      if (latest.provider === 'stripe') notes.push(IDENTITY_AGE_STRIPE_NOTE);
+      else lines.push(IDENTITY_AGE_NOT_CONFIRMED);
+    }
   }
-  if (!ageConfirmed) lines.push(IDENTITY_AGE_NOT_CONFIRMED);
-  return { by: latest ? latest.kind : null, at: latest?.at || null, ageConfirmed, lines };
+  return { by: latest ? latest.kind : null, at: latest?.at || null, ageConfirmed, lines, notes };
 }
 
 /**
@@ -344,7 +391,8 @@ export async function recordIdentityHeldForReview(sb, { userId, profile, referen
     userId,
     eventType: IDENTITY_EVENT.HELD,
     description: `${profile?.full_name || 'Easer applicant'}: the ID check passed and is held. ${identityHoldOwnerWords(HOLD_COPY[reason] ? reason : null).fact}`,
-    metadata: { reason, provider: audit.provider || null, sessionId: audit.sessionId || null },
+    // accountName: the name it was held under, so a later pass can say what changed.
+    metadata: { reason, provider: audit.provider || null, sessionId: audit.sessionId || null, accountName: profile?.full_name || null },
   });
   if (!heldRow?.ok && reason === 'under_minimum_age') {
     throw new Error(`${context} failed: the under-age hold could not be recorded`);
@@ -382,7 +430,8 @@ export async function recordIdentityHeldForReview(sb, { userId, profile, referen
  */
 /**
  * audit: { provider, via ('webhook' or how a re-check ran), sessionId,
- * ageConfirmed (the 18+ rule saw a date of birth), ageRead } for the record.
+ * ageConfirmed (our 18+ rule saw a date of birth), ageRead, and for a
+ * re-check heldReason / heldAccountName (the hold it cleared) } for the record.
  * onlyIfUnverified (the re-check): the write happens only while the profile is
  * not verified, so two re-checks at once verify and email once; returns
  * { recorded: false } when it was already verified. Otherwise returns
@@ -412,16 +461,22 @@ export async function recordIdentityVerified(sb, { userId, profile, referenceUpd
   }
 
   const ageConfirmed = audit.ageConfirmed === true;
+  const ageWords = ageConfirmed
+    ? `Date of birth read: ${MINIMUM_EASER_AGE} or older.`
+    : audit.provider === 'stripe' ? IDENTITY_AGE_STRIPE_NOTE : IDENTITY_AGE_NOT_CONFIRMED;
   await recordIdentityEvent(sb, {
     userId,
     eventType: IDENTITY_EVENT.VERIFIED,
-    description: `${profile?.full_name || 'Easer'}: ID verified by the ID check${audit.via && audit.via !== 'webhook' ? ' on a re-check' : ''}. ${ageConfirmed ? `Date of birth read: ${MINIMUM_EASER_AGE} or older.` : 'Age not confirmed: the date of birth was not read.'}`,
+    description: `${profile?.full_name || 'Easer'}: ID verified by the ID check${audit.via && audit.via !== 'webhook' ? ' on a re-check' : ''}. ${ageWords}`,
     metadata: {
       provider: audit.provider || null,
       via: audit.via || 'webhook',
       sessionId: audit.sessionId || null,
       ageConfirmed,
       ageRead: audit.ageRead || null,
+      accountName: profile?.full_name || null,
+      heldReason: audit.heldReason || null,
+      heldAccountName: audit.heldAccountName || null,
     },
   });
 

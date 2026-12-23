@@ -204,14 +204,22 @@ await asyncCheck('history and steps load in one query each; an unreadable provid
   assert.equal(steps.get(id).stage, 'unknown');
   assert.equal(steps.get(id).label, 'Could not be read');
 });
-check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and never writes verification', () => {
+check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and writes verification only through the shared re-check', () => {
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/identity-followup'), 'cron registered in vercel.json');
   const src = read('api/cron/identity-followup.js');
   assert.match(src, /process\.env\.CRON_SECRET/);
   assert.match(src, /notificationKey/);
+  // The only way this run marks anyone verified is the re-check of a held
+  // Stripe check (api/_identity-recheck.js), which runs the webhook's rule and
+  // records a pass through its success path. Nothing here writes a profile.
+  assert.match(src, /import \{ recheckHeldStripeIdentity \} from '\.\.\/_identity-recheck\.js';/);
+  assert.match(src, /const recheck = deps\.recheck \|\| recheckHeldStripeIdentity;/);
+  assert.match(src, /if \(stage === 'held_for_review'\) \{[\s\S]{0,200}await recheck\(sb, \{ profile, stripe, restrictedStripe, via: 'daily_recheck' \}\);/);
   assert.doesNotMatch(src, /identity_verified:\s*true/);
   assert.doesNotMatch(src, /id_verification_status:\s*'verified'/);
+  assert.doesNotMatch(src, /recordIdentityVerified/, 'no second path to the success writer');
+  assert.doesNotMatch(src, /\.from\('profiles'\)[\s\S]{0,120}?\.(update|upsert|insert)\(/, 'the run reads profiles and never writes one');
 });
 
 console.log(`identity follow-up: ${passed} checks passed`);

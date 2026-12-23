@@ -21,8 +21,13 @@
 //   4. the owner alert says the name now matches and names the action;
 //   5. Mark ID Verified is recorded as an owner override and the record says so;
 //   6. the date of birth is read with STRIPE_IDENTITY_RESTRICTED_KEY when set
-//      and the 18+ rule runs on it; without it nobody is blocked and the
-//      owner's record says the age was not confirmed (never Easer copy).
+//      and the 18+ rule runs on it, before the name rule, and an under-18 read
+//      is kept on the hold's record by every path; without it nobody is
+//      blocked and the owner's record says only what is true: Stripe does not
+//      verify anyone under the age of majority, and our 18+ rule did not see
+//      the date of birth (never Easer copy);
+//   7. a pass after a hold says so on the owner's record, with the account
+//      name it was held under.
 import assert from 'node:assert/strict';
 // No email provider here: every send answers { ok: false } without a network call.
 delete process.env.RESEND_API_KEY;
@@ -31,6 +36,8 @@ import { join } from 'node:path';
 import {
   evaluateStripeIdentity,
   IDENTITY_AGE_NOT_CONFIRMED,
+  IDENTITY_AGE_STRIPE_NOTE,
+  IDENTITY_OVERRIDE_SKIPS,
   IDENTITY_AGE_READ,
   IDENTITY_EVENT,
   IDENTITY_NAME_NOW_MATCHES,
@@ -43,6 +50,7 @@ import {
   loadIdentityRecords,
   readStripeHoldReason,
   readStripeIdentityDocument,
+  recordIdentityHeldForReview,
   recordIdentityVerified,
 } from '../api/_identity-outcome.js';
 import { recheckHeldStripeIdentity, recordOwnerIdentityOverride, useIdNameAction } from '../api/_identity-recheck.js';
@@ -160,6 +168,9 @@ await check('the legal name on the ID is every first and last name, in ordinary 
   assert.equal(identityLegalName({ firstName: "SHAUN", lastName: "O'NEIL" }), "Shaun O'Neil");
   assert.equal(identityLegalName({ firstName: 'DeAndre', lastName: 'McDonald' }), 'DeAndre McDonald', 'a name with its own casing is kept');
   assert.equal(identityLegalName({ firstName: '  ANA ', lastName: ' DE LA CRUZ  ' }), 'Ana De La Cruz');
+  // Each part on its own: a part in capitals is fixed even when the other is mixed case.
+  assert.equal(identityLegalName({ firstName: 'Brian Felipe', lastName: 'VARON MORENO' }), 'Brian Felipe Varon Moreno');
+  assert.equal(identityLegalName({ firstName: 'BRIAN FELIPE', lastName: 'Varon Moreno' }), 'Brian Felipe Varon Moreno');
   assert.equal(identityLegalName({ firstName: 'BRIAN', lastName: '' }), '', 'no name when a part was not read');
   // The ID's own name always passes the webhook's name rule.
   assert.equal(identityDocumentCheck('Daniel Andres Rojas Pena', { firstName: 'DANIEL ANDRES', lastName: 'ROJAS PENA' }, NOW).ok, true);
@@ -211,7 +222,7 @@ await check('held, then the name corrected: the re-check verifies through the we
   assert.equal(seen[0].notificationKey, 'identity-verified:vs_1');
   assert.equal(seen[0].onlyIfUnverified, true);
   assert.deepEqual(seen[0].referenceUpdates, { stripe_identity_session_id: 'vs_1' });
-  assert.deepEqual(seen[0].audit, { provider: 'stripe', via: 'daily_recheck', sessionId: 'vs_1', ageConfirmed: false, ageRead: IDENTITY_AGE_READ.NO_KEY });
+  assert.deepEqual(seen[0].audit, { provider: 'stripe', via: 'daily_recheck', sessionId: 'vs_1', ageConfirmed: false, ageRead: IDENTITY_AGE_READ.NO_KEY, heldReason: 'name_mismatch', heldAccountName: null });
   const row = sb.db.profiles[0];
   assert.equal(row.identity_verified, true);
   assert.equal(row.id_verification_status, 'verified');
@@ -221,7 +232,11 @@ await check('held, then the name corrected: the re-check verifies through the we
   const verifiedRow = sb.db.activity_logs.find(r => r.event_type === IDENTITY_EVENT.VERIFIED);
   assert.equal(verifiedRow.actor_id, profile.id);
   assert.equal(verifiedRow.metadata.ageConfirmed, false);
-  assert.match(verifiedRow.description, /ID verified by the ID check on a re-check\. Age not confirmed: the date of birth was not read\./);
+  // A Stripe pass is never called an unconfirmed age: Stripe does not verify
+  // anyone under the age of majority; only our own 18+ rule saw no date of birth.
+  assert.match(verifiedRow.description, /ID verified by the ID check on a re-check\. Stripe does not verify anyone under the age of majority\. The date of birth was not read for our 18\+ rule\.$/);
+  assert.doesNotMatch(verifiedRow.description, /Age not confirmed/);
+  assert.equal(verifiedRow.metadata.accountName, 'Daniel Andres Rojas', 'the name it passed with is on the record');
 
   // Again: already verified, nothing read, nothing written, nothing sent.
   const writesBefore = sb.writes.length;
@@ -295,6 +310,85 @@ await check('age: 18+ enforced when the restricted key reads the date of birth; 
   assert.equal(sbDown.db.profiles[0].identity_verified, false);
 });
 
+await check('age before name: an under-18 read with a mismatching name is kept on record, so a corrected name never clears it', async () => {
+  const sessions = { vs_40: verifiedSession({ first_name: 'KIM ANN', last_name: 'YOUNG' }, { dob: MINOR }) };
+  const stripe = fakeStripe(sessions);
+  const withKey = fakeRestricted(sessions);
+  const expired = fakeRestricted(sessions, { fails: true }); // 48 hours later: no date of birth
+  const profile = applicant(40, { full_name: 'Kim Ann', stripe_identity_session_id: 'vs_40', stripe_verification_id: 'vs_40' });
+
+  // The webhook with the key: the age decides, whatever the name.
+  const sb = fakeSupabase({ profiles: [profile], activity_logs: [] });
+  const { check: hookCheck } = await evaluateStripeIdentity(stripe, 'vs_40', profile.full_name, { restrictedStripe: withKey, now: NOW });
+  assert.equal(hookCheck.reason, 'under_minimum_age', 'a name mismatch never hides an age under 18');
+  await recordIdentityHeldForReview(sb, { userId: profile.id, profile, reason: hookCheck.reason, documentName: hookCheck.documentName, audit: { provider: 'stripe', sessionId: 'vs_40' } });
+  const held = sb.db.activity_logs.find(r => r.event_type === IDENTITY_EVENT.HELD);
+  assert.deepEqual(held.metadata, { easerId: profile.id, reason: 'under_minimum_age', provider: 'stripe', sessionId: 'vs_40', accountName: 'Kim Ann' });
+
+  // Two days on, the name corrected: the record holds it, by the re-check and by the owner's button.
+  const corrected = { ...sb.db.profiles[0], full_name: 'Kim Ann Young' };
+  const later = await recheckHeldStripeIdentity(sb, { profile: corrected, stripe, restrictedStripe: expired, now: NOW });
+  assert.deepEqual([later.outcome, later.reason], ['still_held', 'under_minimum_age']);
+  const button = await useIdNameAction(sb, { rawProfile: corrected, assemblerId: profile.id, expectedName: 'Kim Ann Young' }, { stripe, restrictedStripe: expired, now: () => NOW });
+  assert.equal(button.body.code, 'ID_NAME_UNDER_AGE');
+  assert.equal(sb.db.profiles[0].identity_verified, false);
+  assert.equal(sb.db.profiles[0].full_name, 'Kim Ann', 'nothing changed');
+
+  // No record at the webhook (the key was added later): the daily re-check
+  // reads the age while the name still mismatches and records it.
+  const sb2 = fakeSupabase({ profiles: [profile], activity_logs: [] });
+  const daily = await recheckHeldStripeIdentity(sb2, { profile, stripe, restrictedStripe: withKey, now: NOW });
+  assert.deepEqual([daily.outcome, daily.reason], ['still_held', 'under_minimum_age']);
+  assert.equal(sb2.db.activity_logs.filter(r => r.event_type === IDENTITY_EVENT.HELD && r.metadata.reason === 'under_minimum_age').length, 1);
+  const after = await recheckHeldStripeIdentity(sb2, { profile: { ...profile, full_name: 'Kim Ann Young' }, stripe, restrictedStripe: expired, now: NOW });
+  assert.deepEqual([after.outcome, after.reason], ['still_held', 'under_minimum_age']);
+  assert.equal(sb2.db.profiles[0].identity_verified, false);
+
+  // Same through the owner's preview: refused within the 48 hours, recorded, and refused after.
+  const sb3 = fakeSupabase({ profiles: [profile], activity_logs: [] });
+  const preview = await useIdNameAction(sb3, { rawProfile: profile, assemblerId: profile.id }, { stripe, restrictedStripe: withKey, now: () => NOW });
+  assert.equal(preview.body.code, 'ID_NAME_UNDER_AGE');
+  assert.equal(sb3.db.activity_logs.filter(r => r.metadata?.reason === 'under_minimum_age').length, 1);
+  const confirmLater = await useIdNameAction(sb3, { rawProfile: profile, assemblerId: profile.id, expectedName: 'Kim Ann Young' }, { stripe, restrictedStripe: expired, now: () => NOW });
+  assert.equal(confirmLater.body.code, 'ID_NAME_UNDER_AGE');
+  assert.equal(sb3.db.profiles[0].identity_verified, false);
+  assert.equal(sb3.db.profiles[0].full_name, 'Kim Ann');
+
+  // The owner alert and the Easer list read the age with the same key: never
+  // "now matches, the daily re-check clears it" for an ID it would hold.
+  const old = Math.floor((NOW.getTime() - 3 * 24 * 60 * 60 * 1000) / 1000);
+  const shown = { vs_40: verifiedSession({ first_name: 'KIM ANN', last_name: 'YOUNG' }, { dob: MINOR, created: old }) };
+  const sb4 = fakeSupabase({ profiles: [corrected], activity_logs: [], notification_log: [] });
+  const alerts = await loadHeldIdentityAlerts(sb4, { stripe: fakeStripe(shown), restrictedStripe: fakeRestricted(shown), nowMs: NOW.getTime() });
+  assert.equal(alerts.alerts[0].holdReason, 'under_minimum_age');
+  assert.doesNotMatch(alerts.alerts[0].message, /now matches|Use the name on the ID|Mark ID Verified/);
+  const steps = await loadIdentitySteps(sb4, [corrected], { stripe: fakeStripe(shown), restrictedStripe: fakeRestricted(shown), nowMs: NOW.getTime() });
+  assert.equal(steps.get(profile.id).canUseIdName, false);
+  assert.match(read('api/assembler/verification-link.js'), /readStripeHoldReason\(stripe, check\.session\.id, profile\.full_name, \{ recordedHold, restrictedStripe: identityRestrictedStripe\(\) \}\)/, 'the Easer\'s ID page reads it with the same key');
+});
+
+await check('a pass after a hold says so on the owner\'s record, with the account name it was held under', async () => {
+  const profile = applicant(41, { full_name: 'Daniel Andres' });
+  const sb = fakeSupabase({ profiles: [profile], activity_logs: [] });
+  // The webhook's hold keeps the name it was held under.
+  await recordIdentityHeldForReview(sb, { userId: profile.id, profile, reason: 'name_mismatch', documentName: 'DANIEL ANDRES ROJAS PENA', audit: { provider: 'stripe', sessionId: 'vs_41' } });
+  assert.equal(sb.db.activity_logs[0].metadata.accountName, 'Daniel Andres');
+  // The Easer edits their own name (allowed while unverified); the next run clears it.
+  sb.db.profiles[0].full_name = 'Daniel Andres Rojas';
+  const out = await recheckHeldStripeIdentity(sb, { profile: { ...sb.db.profiles[0] }, stripe: fakeStripe({ vs_41: verifiedSession() }), via: 'daily_recheck', now: NOW });
+  assert.equal(out.outcome, 'verified');
+  const pass = sb.db.activity_logs.find(r => r.event_type === IDENTITY_EVENT.VERIFIED);
+  assert.deepEqual([pass.metadata.heldReason, pass.metadata.heldAccountName, pass.metadata.accountName], ['name_mismatch', 'Daniel Andres', 'Daniel Andres Rojas']);
+  pass.created_at = '2026-12-24T15:17:00Z';
+  const verdict = identityRecordVerdict(sb.db.profiles[0], (await loadIdentityRecords(sb, [profile.id])).get(profile.id));
+  // No one decided this one: it is a line for the owner to look at before Approve.
+  assert.deepEqual(verdict.lines, ['Verified by the daily re-check on Dec 24, 2026, after the ID check held it. Account name when held: Daniel Andres; when verified: Daniel Andres Rojas.']);
+  assert.deepEqual(verdict.notes, [IDENTITY_AGE_STRIPE_NOTE]);
+  // A webhook pass with no hold carries no re-check line.
+  const plain = identityRecordVerdict({ identity_verified: true }, { verification: { kind: 'check', via: 'webhook', provider: 'stripe', ageConfirmed: false, at: '2026-12-24T15:17:00Z' } });
+  assert.deepEqual([plain.lines, plain.notes], [[], [IDENTITY_AGE_STRIPE_NOTE]]);
+});
+
 // ── 3. The owner's Use the name on the ID ──────────────────────────────────
 await check('owner: Use the name on the ID shows the ID\'s legal name first, sets it on confirm, records it and re-checks', async () => {
   const profile = applicant(6, { full_name: 'Daniel Andres' });
@@ -336,7 +430,15 @@ await check('owner: Use the name on the ID shows the ID\'s legal name first, set
   assert.equal(audit.actor_id, profile.id);
   assert.deepEqual(audit.metadata, { easerId: profile.id, previousName: 'Daniel Andres', newName: 'Daniel Andres Rojas Pena', sessionId: 'vs_6' });
   assert.match(audit.description, /Owner set the account name from "Daniel Andres" to "Daniel Andres Rojas Pena", the legal name on the ID check \(Use the name on the ID\)\./);
-  assert.equal(sb.db.activity_logs.find(r => r.event_type === IDENTITY_EVENT.VERIFIED).metadata.via, 'owner_use_id_name');
+  const ownerPass = sb.db.activity_logs.find(r => r.event_type === IDENTITY_EVENT.VERIFIED);
+  assert.equal(ownerPass.metadata.via, 'owner_use_id_name');
+  ownerPass.created_at = '2026-12-23T20:00:00Z';
+  const ownerRecord = identityRecordVerdict(row, (await loadIdentityRecords(sb, [profile.id])).get(profile.id));
+  assert.deepEqual(ownerRecord.lines, [], 'nothing for the owner to chase: the owner decided it and Stripe passed it');
+  assert.deepEqual(ownerRecord.notes, [
+    'Verified on Dec 23, 2026 after the owner pressed Use the name on the ID; the ID check had held it. Account name when verified: Daniel Andres Rojas Pena.',
+    IDENTITY_AGE_STRIPE_NOTE,
+  ]);
 
   // Pressed again: already verified, nothing changes.
   const repeat = await useIdNameAction(sb, { rawProfile: { ...row }, assemblerId: profile.id, expectedName: 'Daniel Andres Rojas Pena' }, deps);
@@ -374,8 +476,11 @@ await check('owner: Use the name on the ID refuses, and changes nothing, where i
     assert.equal(sb.writes.filter(w => w.table === 'profiles').length, 0, `${code}: nothing changed`);
   }
   const minorWithKey = await run(applicant(10, { stripe_identity_session_id: 'vs_10', stripe_verification_id: 'vs_10' }), [], { restrictedStripe: fakeRestricted({ vs_10: { status: 'verified', dob: MINOR } }) });
-  assert.equal(minorWithKey.out.body.code, 'ID_NAME_STILL_HELD', 'an ID read as under 18 is refused before the name changes');
+  assert.equal(minorWithKey.out.body.code, 'ID_NAME_UNDER_AGE', 'an ID read as under 18 is refused before the name changes');
   assert.match(minorWithKey.out.body.error, /under 18\. Reject the application\. Nothing was changed\./);
+  const ageRecord = minorWithKey.sb.db.activity_logs.filter(r => r.event_type === IDENTITY_EVENT.HELD);
+  assert.equal(ageRecord.length, 1, 'the under-18 read is put on the hold\'s record');
+  assert.deepEqual([ageRecord[0].metadata.reason, ageRecord[0].metadata.sessionId, ageRecord[0].metadata.via], ['under_minimum_age', 'vs_10', 'owner_use_id_name']);
   const noStripe = await run(applicant(7), [], { stripe: null });
   assert.equal(noStripe.out.status, 503);
   const recordDown = fakeSupabase({ profiles: [applicant(7)], activity_logs: [] }, { fail: { activity_logs: s => s.op === 'select' } });
@@ -498,7 +603,7 @@ await check('alert: a name that now matches is said plainly with the action; an 
 
   // The applicant's ID page: the fact and what happens next, no reasons.
   assert.deepEqual(identityHoldPageCopy(IDENTITY_NAME_NOW_MATCHES), { title: 'Your ID check is being finished', copy: 'The name on your account now matches your ID. We will email you when your ID is verified.' });
-  assert.match(read('api/assembler/verification-link.js'), /const recordedHold = await loadIdentityHold\(sb, profile\.id\);\s*hold = identityHoldPageCopy\(await readStripeHoldReason\(stripe, check\.session\.id, profile\.full_name, \{ recordedHold \}\)\);/);
+  assert.match(read('api/assembler/verification-link.js'), /const recordedHold = await loadIdentityHold\(sb, profile\.id\);\s*hold = identityHoldPageCopy\(await readStripeHoldReason\(stripe, check\.session\.id, profile\.full_name, \{ recordedHold, restrictedStripe: identityRestrictedStripe\(\) \}\)\);/);
   const verdict = identityFollowupVerdict({ profile: profiles[0], stage: 'held_for_review', holdReason: null, nowMs: NOW.getTime() });
   assert.equal(verdict.canUseIdName, false, 'an unread reason offers no button');
 });
@@ -506,28 +611,52 @@ await check('alert: a name that now matches is said plainly with the action; an 
 // ── 6. Mark ID Verified is an owner override, on the record ────────────────
 await check('override: Mark ID Verified writes an owner-override row and the record says the owner marked it', async () => {
   const profile = applicant(31, { full_name: 'Daniel Andres' });
-  const sb = fakeSupabase({ profiles: [profile], activity_logs: [] });
+  const sb = fakeSupabase({ profiles: [profile], activity_logs: [
+    { actor_id: profile.id, event_type: IDENTITY_EVENT.HELD, created_at: '2026-12-23T01:33:59Z', metadata: { reason: 'name_mismatch', sessionId: 'vs_31', accountName: 'Daniel Andres' } },
+  ] });
   const out = await recordOwnerIdentityOverride(sb, { profile, assemblerId: profile.id });
   assert.equal(out.ok, true);
-  const row = sb.db.activity_logs[0];
-  assert.equal(row.event_type, IDENTITY_EVENT.OWNER_OVERRIDE);
+  const row = sb.db.activity_logs.find(r => r.event_type === IDENTITY_EVENT.OWNER_OVERRIDE);
   assert.equal(row.actor_type, 'owner');
   assert.equal(row.actor_id, profile.id);
-  assert.match(row.description, /^Owner override: marked Daniel Andres's ID verified with Mark ID Verified\. The ID check did not verify it \(it was held\), and the age was not confirmed\.$/);
+  assert.equal(row.description, `Owner override: marked Daniel Andres's ID verified with Mark ID Verified, not by the ID check. ${IDENTITY_OVERRIDE_SKIPS} The ID check had held it. The name on the ID does not match the account name.`);
+  assert.doesNotMatch(row.description, /age was not confirmed/, 'no claim about the age the record cannot make');
   assert.equal(row.metadata.wasHeld, true);
+  assert.equal(row.metadata.heldReason, 'name_mismatch');
   row.created_at = '2026-12-23T19:00:00Z';
 
   const records = await loadIdentityRecords(sb, [profile.id]);
   const marked = identityRecordVerdict({ ...profile, identity_verified: true }, records.get(profile.id));
   assert.equal(marked.by, 'owner');
-  assert.deepEqual(marked.lines, ['Marked verified by the owner on Dec 23, 2026 (Mark ID Verified), not by the ID check.', IDENTITY_AGE_NOT_CONFIRMED]);
+  assert.deepEqual(marked.lines, [
+    `Marked verified by the owner on Dec 23, 2026 (Mark ID Verified), not by the ID check. ${IDENTITY_OVERRIDE_SKIPS}`,
+    'The ID check had held it. The name on the ID does not match the account name.',
+  ]);
+  assert.deepEqual(marked.notes, []);
+
+  // A check that simply failed is also 'failed': it is not called held.
+  const failed = applicant(32, { full_name: 'Lee Stone' });
+  const sbFailed = fakeSupabase({ profiles: [failed], activity_logs: [] });
+  await recordOwnerIdentityOverride(sbFailed, { profile: failed, assemblerId: failed.id });
+  assert.equal(sbFailed.db.activity_logs[0].metadata.wasHeld, false);
+  assert.doesNotMatch(sbFailed.db.activity_logs[0].description, /held/);
+  // The hold record could not be read: the override is still recorded, and claims nothing about a hold.
+  const sbDown = fakeSupabase({ profiles: [failed], activity_logs: [] }, { fail: { activity_logs: st => st.op === 'select' } });
+  await recordOwnerIdentityOverride(sbDown, { profile: failed, assemblerId: failed.id });
+  assert.equal(sbDown.db.activity_logs[0].metadata.wasHeld, null);
 
   // A later pass by the check replaces it on the record.
-  sb.db.activity_logs.push({ actor_id: profile.id, event_type: IDENTITY_EVENT.VERIFIED, created_at: '2026-12-24T10:00:00Z', metadata: { ageConfirmed: true, sessionId: 'vs_31' } });
+  sb.db.activity_logs.push({ actor_id: profile.id, event_type: IDENTITY_EVENT.VERIFIED, created_at: '2026-12-24T10:00:00Z', metadata: { ageConfirmed: true, sessionId: 'vs_31', provider: 'stripe', via: 'webhook' } });
   const byCheck = identityRecordVerdict({ ...profile, identity_verified: true }, (await loadIdentityRecords(sb, [profile.id])).get(profile.id));
-  assert.deepEqual(byCheck, { by: 'check', at: '2026-12-24T10:00:00Z', ageConfirmed: true, lines: [] }, 'an age the check confirmed needs no line');
-  assert.deepEqual(identityRecordVerdict({ identity_verified: true }, { verification: { kind: 'check', ageConfirmed: false } }).lines, [IDENTITY_AGE_NOT_CONFIRMED]);
-  assert.deepEqual(identityRecordVerdict({ identity_verified: true }, null).lines, [IDENTITY_AGE_NOT_CONFIRMED], 'verified before records were kept: nothing claimed about who, age not confirmed');
+  assert.deepEqual(byCheck, { by: 'check', at: '2026-12-24T10:00:00Z', ageConfirmed: true, lines: [], notes: [] }, 'an age our rule confirmed needs no line');
+  // A Stripe pass with no date of birth: a plain note, never "Age not confirmed".
+  const stripeNoDob = identityRecordVerdict({ identity_verified: true }, { verification: { kind: 'check', provider: 'stripe', ageConfirmed: false } });
+  assert.deepEqual([stripeNoDob.lines, stripeNoDob.notes], [[], [IDENTITY_AGE_STRIPE_NOTE]]);
+  // Another provider with no date of birth: that one is not confirmed by anything.
+  const personaNoDob = identityRecordVerdict({ identity_verified: true }, { verification: { kind: 'check', provider: 'persona', ageConfirmed: false } });
+  assert.deepEqual([personaNoDob.lines, personaNoDob.notes], [[IDENTITY_AGE_NOT_CONFIRMED], []]);
+  const legacy = identityRecordVerdict({ identity_verified: true }, null);
+  assert.deepEqual([legacy.by, legacy.lines, legacy.notes], [null, [], []], 'verified before records were kept: nothing claimed');
   assert.deepEqual(identityRecordVerdict({ identity_verified: true }, null, { unreadable: true }).lines, ['How this ID was verified could not be read just now.']);
   assert.equal(identityRecordVerdict({ identity_verified: false }, null), null);
 
@@ -536,9 +665,12 @@ await check('override: Mark ID Verified writes an owner-override row and the rec
   assert.match(mark, /const overrideAudit = await recordOwnerIdentityOverride\(sb, \{ profile: rawProfile, assemblerId \}\);/);
   assert.match(mark, /auditRecorded: overrideAudit\?\.ok === true,/);
   const owner = read('owner/index.html');
-  assert.match(owner, /a\.identityRecord && a\.identityRecord\.lines && a\.identityRecord\.lines\.length \? '<div data-identity-record/, 'the record renders the server\'s lines');
+  assert.match(owner, /\+ identityRecordHtml\(a\.identityRecord\)/, 'the record renders the server\'s lines');
+  assert.match(owner, /function identityRecordHtml\(rec\) \{[\s\S]{0,600}lines\.map\(function\(l\) \{ return '<div data-identity-record-line[^\n]*esc\(l\)[\s\S]{0,200}notes\.map\(function\(l\) \{ return '<div data-identity-record-note[^\n]*esc\(l\)/, 'lines and notes, escaped, as written');
   assert.match(owner, /else if \(action === 'mark_id_verified' && d\.auditRecorded === false\) \{\s*toast\('ID marked verified\. The override could not be written to the activity log\.', 'error'\);/);
-  assert.match(owner, /The record will say you marked it, not the ID check, and that the age was not confirmed\./);
+  assert.match(owner, /This skips the name and 18\+ rules, and the record will say you marked it, not the ID check\./);
+  assert.match(owner, /It skips the name and 18\+ rules, and the record will say you marked it, not the ID check\./);
+  assert.doesNotMatch(owner, /age was not confirmed/, 'no age claim the record cannot make');
   const list = read('api/assembler/list.js');
   assert.match(list, /identityRecord: identityRecordVerdict\(profile, identityRecords \? identityRecords\.get\(profile\.id\) \|\| null : null, \{ unreadable: !identityRecords \}\),/);
 });
@@ -566,6 +698,10 @@ await check('age: the webhook records whether the date of birth was read; "Age n
   };
   for (const root of roots) walk(root);
   assert.deepEqual(hits, ['api/_identity-outcome.js'], `only the owner record's words say it: ${hits.join(', ')}`);
+  // "Age not confirmed" is never said of a Stripe pass (Stripe refuses anyone under the age of majority).
+  assert.doesNotMatch(read('api/_identity-recheck.js'), /age was not confirmed|Age not confirmed/);
+  assert.match(outcome, /: audit\.provider === 'stripe' \? IDENTITY_AGE_STRIPE_NOTE : IDENTITY_AGE_NOT_CONFIRMED;/);
+  assert.match(outcome, /if \(latest\.provider === 'stripe'\) notes\.push\(IDENTITY_AGE_STRIPE_NOTE\);\s*else lines\.push\(IDENTITY_AGE_NOT_CONFIRMED\);/);
   assert.doesNotMatch(read('api/assembler/verification-link.js'), /identityRecord|ageConfirmed/, 'the Easer\'s ID page never carries it');
   // No copy says the age was verified.
   for (const file of ['api/_identity-outcome.js', 'api/_identity-copy.js', 'api/_identity-recheck.js', 'owner/index.html', 'assembler/verify-identity.html']) {
@@ -587,9 +723,12 @@ await check('agreement: readiness and approval never compare names; the signed n
   const link = read('api/assembler/verification-link.js');
   assert.match(link, /if \(normalizeSignedName\(signedName\) !== normalizeSignedName\(profile\.full_name\)\)/);
   const backlog = read('business-artifacts/backlog.md');
-  for (const key of ['IDENTITY-NAME-RECHECK', 'IDENTITY-AGE-UNREAD', 'IDENTITY-OVERRIDE-AUDIT', 'AGREEMENT-SIGNED-NAME', 'LAST-NAME-PRIVATE-ORPHAN', 'CLAUDE-MD-CONNECT-STALE', 'INSTANT-LIMIT-STRIPE-REVIEW']) {
+  for (const key of ['IDENTITY-NAME-RECHECK', 'IDENTITY-AGE-UNREAD', 'IDENTITY-OVERRIDE-AUDIT', 'IDENTITY-OVERRIDE-UNDER-AGE', 'AGREEMENT-SIGNED-NAME', 'LAST-NAME-PRIVATE-ORPHAN', 'CLAUDE-MD-CONNECT-STALE', 'INSTANT-LIMIT-STRIPE-REVIEW']) {
     assert.match(backlog, new RegExp(`\\*\\*P[012] · ${key} `), `backlog has ${key}`);
   }
+  const ageItem = backlog.split('\n').find(line => line.includes('IDENTITY-AGE-UNREAD —'));
+  assert.match(ageItem, /^- \[ \] \*\*P2 · IDENTITY-AGE-UNREAD /, 'defence in depth, not a P1: Stripe already refuses minors');
+  assert.doesNotMatch(ageItem, /nothing checks it|passed on the name alone/);
 });
 
 console.log(`identity name re-check: ${passed} checks passed`);

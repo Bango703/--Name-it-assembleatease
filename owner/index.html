@@ -8519,6 +8519,18 @@ window.intelQuick = intelQuick;
     if (step.ownerAction) lines.push(step.ownerAction);
     return lines;
   }
+  // How a verified ID was verified: the server's lines (api/_identity-outcome.js
+  // identityRecordVerdict), rendered as written. lines are for the owner to
+  // look at before approving; notes are plain facts.
+  function identityRecordHtml(rec) {
+    var lines = (rec && rec.lines) || [];
+    var notes = (rec && rec.notes) || [];
+    if (!lines.length && !notes.length) return '';
+    return '<div data-identity-record style="font-size:0.75rem;margin-top:4px;max-width:300px">'
+      + lines.map(function(l) { return '<div data-identity-record-line style="color:#9a3412">' + esc(l) + '</div>'; }).join('')
+      + notes.map(function(l) { return '<div data-identity-record-note style="color:var(--muted)">' + esc(l) + '</div>'; }).join('')
+      + '</div>';
+  }
   function verificationBadge(a) {
     var step = a && a.identityStep;
     if (step) {
@@ -13141,7 +13153,7 @@ window.intelQuick = intelQuick;
     var markIdBtn = e.target.closest('[data-mark-id-verified]');
     if (markIdBtn) {
       var aId2 = markIdBtn.dataset.markIdVerified;
-      if (!confirm('Mark this Easer as ID verified yourself? Only do this after confirming their identity another way. The record will say you marked it, not the ID check, and that the age was not confirmed.')) return;
+      if (!confirm('Mark this Easer as ID verified yourself? Only do this after confirming their identity another way. This skips the name and 18+ rules, and the record will say you marked it, not the ID check.')) return;
       markIdBtn.disabled = true; markIdBtn.textContent = '…';
       try {
         var r2 = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:aId2, action:'mark_id_verified' }) });
@@ -13516,7 +13528,7 @@ window.intelQuick = intelQuick;
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">ID Verification</div>' + idVerificationBadge(a)
           + (a.identityStep ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:4px;max-width:300px">' + (a.identityStep.sentence ? [a.identityStep.sentence] : []).concat(identityStepLines(a.identityStep)).map(esc).join('<br>') + '</div>' : '')
           // How a verified ID was verified (api/_identity-outcome.js identityRecordVerdict): owner only.
-          + (a.identityRecord && a.identityRecord.lines && a.identityRecord.lines.length ? '<div data-identity-record style="font-size:0.75rem;color:#9a3412;margin-top:4px;max-width:300px">' + a.identityRecord.lines.map(esc).join('<br>') + '</div>' : '')
+          + identityRecordHtml(a.identityRecord)
           + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Connect Status</div>' + connectBadge(a) + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">' + (asmConnectRequired ? 'Payouts Enabled' : 'Payout Mode') + '</div>' + payoutCapabilityBadge(a) + '</div>'
@@ -14085,7 +14097,7 @@ window.intelQuick = intelQuick;
       approve: 'Approve this Easer? Their account will be activated but kept Offline. They must complete every current readiness item, including the current contractor agreement, before going Online or receiving new work.',
       promote: 'Promote this Easer to ' + tierLabel + '? They will be notified by email.',
       demote: 'Demote this Easer to ' + tierLabel + '?',
-      mark_id_verified: 'Mark this Easer’s identity as verified yourself? This allows them to be approved. The record will say you marked it, not the ID check, and that the age was not confirmed.',
+      mark_id_verified: 'Mark this Easer’s identity as verified yourself? This allows them to be approved. It skips the name and 18+ rules, and the record will say you marked it, not the ID check.',
       suspend: 'Suspend this Easer? They will lose dispatch eligibility immediately.',
       reinstate: 'Reinstate this Easer?'
     };

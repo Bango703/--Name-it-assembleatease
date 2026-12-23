@@ -1,9 +1,11 @@
 // Use the name on the ID, on the owner's Easer record (owner, 2026-12-23).
 // A passed ID check held because the account name did not match: the owner
 // sees the legal name read off the ID, exactly, before anything changes; the
-// confirmation sends that name back; the record then says the ID check
-// verified it and that the age was not confirmed. An ID marked with Mark ID
-// Verified says the owner marked it, not the check.
+// confirmation sends that name back; the record then notes that the owner's
+// re-check verified it and what Stripe's pass says about the age (Stripe does
+// not verify anyone under the age of majority; our 18+ rule saw no date of
+// birth). An ID marked with Mark ID Verified says the owner marked it, not the
+// check, what that skipped, and why the check had held it.
 //
 // The answers are the server's own: api/_identity-recheck.js useIdNameAction
 // runs here against an in-memory database and a fake Stripe, and the verdicts
@@ -16,7 +18,7 @@ import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { identityFollowupVerdict } from '../../api/_identity-followup.js';
-import { identityRecordVerdict, IDENTITY_AGE_NOT_CONFIRMED } from '../../api/_identity-outcome.js';
+import { identityRecordVerdict, IDENTITY_AGE_STRIPE_NOTE, IDENTITY_OVERRIDE_SKIPS, loadIdentityRecords } from '../../api/_identity-outcome.js';
 import { useIdNameAction } from '../../api/_identity-recheck.js';
 
 // No email provider here: the verified emails answer { ok: false } without a network call.
@@ -94,7 +96,8 @@ async function openRecord(page, { profiles, records, onUpdate }) {
     if (url.pathname === '/api/owner/session') return json(route, { token: 'e2e-session' });
     if (url.pathname === '/api/owner/live-ops') return json(route, { businessDate: '2026-12-23', summary: {}, alerts: [] });
     if (url.pathname === '/api/assembler/list') {
-      const list = profiles().map(p => listEntry(p, records()));
+      const recordMap = await records();
+      const list = profiles().map(p => listEntry(p, recordMap));
       return json(route, { assemblers: list, stats: { pending: list.filter(p => p.status === 'pending').length, idStepWaiting: list.filter(p => p.identityStep).map(p => p.id) }, services: [] });
     }
     if (url.pathname === '/api/assembler/update' && onUpdate) {
@@ -122,9 +125,8 @@ test('Use the name on the ID: the exact legal name is shown first, set on confir
   const requests = [];
   await openRecord(page, {
     profiles: () => db.profiles,
-    records: () => new Map(db.activity_logs.some(r => r.event_type === 'easer_identity_verified')
-      ? [[HELD_ID, { held: null, verification: { kind: 'check', at: NOW.toISOString(), ageConfirmed: false } }]]
-      : []),
+    // The record is read back from the rows the action wrote, as list.js does.
+    records: () => loadIdentityRecords(sb, [HELD_ID]),
     onUpdate: async (body) => {
       requests.push(body);
       return useIdNameAction(sb, { rawProfile: { ...db.profiles[0] }, assemblerId: body.assemblerId, expectedName: body.expectedName ?? null }, {
@@ -163,9 +165,16 @@ test('Use the name on the ID: the exact legal name is shown first, set on confir
   const audit = db.activity_logs.find(r => r.event_type === 'easer_identity_name_from_id');
   expect(audit).toMatchObject({ actor_type: 'owner', actor_id: HELD_ID });
 
-  // The record reloads from the server: verified by the check, age not confirmed, no button.
+  // The record reloads from the server: the owner's re-check verified it, and
+  // the age is described as it is (plain notes, nothing to chase); no button.
   await expect(page.locator('#asm-detail-name')).toHaveText('Daniel Andres Rojas Pena');
-  await expect(modal.locator('[data-identity-record]')).toHaveText(IDENTITY_AGE_NOT_CONFIRMED);
+  const notes = modal.locator('[data-identity-record-note]');
+  await expect(notes).toHaveText([
+    'Verified on Dec 23, 2026 after the owner pressed Use the name on the ID; the ID check had held it. Account name when verified: Daniel Andres Rojas Pena.',
+    IDENTITY_AGE_STRIPE_NOTE,
+  ]);
+  await expect(modal.locator('[data-identity-record-line]')).toHaveCount(0);
+  await expect(modal.locator('[data-identity-record]')).not.toContainText('Age not confirmed');
   await expect(modal.locator('[data-use-id-name]')).toHaveCount(0);
   await expect(modal.getByRole('button', { name: 'Mark ID Verified' })).toHaveCount(0);
   await modal.locator('[data-identity-record]').scrollIntoViewIfNeeded();
@@ -195,11 +204,14 @@ test('Mark ID Verified: the record says the owner marked it, not the ID check', 
   const marked = applicant({ id: MARKED_ID, full_name: 'Lee Stone', identity_verified: true, id_verification_status: 'verified', status: 'pending' });
   await openRecord(page, {
     profiles: () => [marked],
-    records: () => new Map([[MARKED_ID, { held: { reason: 'name_mismatch' }, verification: { kind: 'owner', at: '2026-12-23T19:00:00Z', ageConfirmed: false } }]]),
+    records: () => new Map([[MARKED_ID, { held: { reason: 'name_mismatch' }, verification: { kind: 'owner', at: '2026-12-23T19:00:00Z', ageConfirmed: false, heldReason: 'name_mismatch' } }]]),
   });
   await page.click('#asm-tabs [data-tier="pending"]');
   await page.click(`[data-view-asm="${MARKED_ID}"]`);
-  const lines = page.locator('#asm-detail-modal [data-identity-record]');
-  await expect(lines).toContainText('Marked verified by the owner on Dec 23, 2026 (Mark ID Verified), not by the ID check.');
-  await expect(lines).toContainText(IDENTITY_AGE_NOT_CONFIRMED);
+  const lines = page.locator('#asm-detail-modal [data-identity-record-line]');
+  await expect(lines).toHaveText([
+    `Marked verified by the owner on Dec 23, 2026 (Mark ID Verified), not by the ID check. ${IDENTITY_OVERRIDE_SKIPS}`,
+    'The ID check had held it. The name on the ID does not match the account name.',
+  ]);
+  await expect(page.locator('#asm-detail-modal [data-identity-record]')).not.toContainText('age was not confirmed');
 });
