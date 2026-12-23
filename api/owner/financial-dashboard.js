@@ -1,7 +1,7 @@
 import { getSupabase } from '../_supabase.js';
 import { loadContractorTaxYear } from './_contractor-tax.js';
 import { verifyOwner } from '../_email.js';
-import { MIN_PRETAX_BOOKING_BY_ZONE, SALES_TAX_RATE, getPlatformFeePct } from '../_source-of-truth.js';
+import { MIN_PRETAX_BOOKING_BY_ZONE, SALES_TAX_RATE, estimateStripeFeeCents, getPlatformFeePct } from '../_source-of-truth.js';
 import { chicagoTodayIso } from '../booking/_appt-date.js';
 import { loadLedgerFirstFinanceRows } from './_finance-ledger.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
@@ -166,7 +166,7 @@ export default async function handler(req, res) {
   });
   const breakdown = buildRevenueBreakdown({
     customerRevenue, salesTaxCollected, processingFees, easerPayouts, reimbursedJobCosts, platformGrossProfit,
-    processingFeesEstimated: !processingFeesAllActual,
+    processingFeesEstimated: money.processingFeesEstimated,
   });
   const easerEarnings = buildEaserEarnings(financeRows);
   const expansionRows = period === 'all' ? financeRows : await loadExpansionRows(sb);
@@ -181,8 +181,10 @@ export default async function handler(req, res) {
     .slice(0, ledgerLimit)
     .map(row => {
       const processingFee = Number(row.stripeFee || 0); // actual fee (migration 011) or canonical estimate — same source as the aggregate
-      // Everything paid to the Easer for the row, reimbursed job costs included.
-      const easerPayout = payoutForProfit(row);
+      // Everything paid to the Easer for the row, reimbursed job costs included;
+      // reimbursedJobCosts says how much of it was a reimbursed cost.
+      const easerParts = easerCostParts(row);
+      const easerPayout = easerParts.total;
       const netCustomerRevenue = collectedCents(row);
       const salesTax = Number(row.taxCollected || 0); // pass-through liability — excluded from profit
       return {
@@ -205,6 +207,7 @@ export default async function handler(req, res) {
         salesTax,
         processingFee,
         easerPayout,
+        reimbursedJobCosts: easerParts.reimbursed,
         bundleSlug: row.bundleSlug || null,
         assemblecashRedeemedCents: Number(row.assemblecashRedeemedCents || 0),
         platformGrossProfit: netCustomerRevenue - salesTax - processingFee - easerPayout,
@@ -264,6 +267,7 @@ export default async function handler(req, res) {
       easerPayouts,
       easerBonuses,
       reimbursedJobCosts,
+      platformCommission: platformGrossBridge.commissionCents,
       platformFee: platformGrossBridge.platformFeeCents,
       ownerEaserEarnings: laborCosting.ownerEaserEarnings,
       ownerEaserJobs: laborCosting.ownerEaserJobs,
@@ -1327,19 +1331,27 @@ export function buildEaserEarnings(financeRows = []) {
  * dashboard adds up customer payments, tax, fees and what the Easers are paid.
  *
  *   customer payments - sales tax = sales before tax
- *   sales before tax - Easers' split = platform fee
- *   platform fee - Easer bonuses - reimbursed job costs - processing fees = platform gross
+ *   sales before tax - Easers' split = commission
+ *   commission - Easer bonuses - reimbursed job costs = platform fee
+ *   platform fee - processing fees = platform gross
+ *
+ * "Platform fee" means what it means on the booking panel and in Partners
+ * (computeBookingFinancialSummary().platformFeeCents in api/_source-of-truth.js):
+ * what the platform kept before processing, after bonuses and reimbursed job
+ * costs. Commission is the same figure before those two.
  *
  * Easer earnings are the split plus bonuses. A reimbursed job cost is paid to
- * the Easer but is never earnings (computeBookingFinancialSummary in
- * api/_source-of-truth.js); it is subtracted from platform gross once.
+ * the Easer but is never earnings (computeBookingFinancialSummary); it is
+ * subtracted from platform gross once.
  */
 export function summarizeFinanceMoney(financeRows = []) {
   const rows = financeRows || [];
   const customerRevenue = sum(rows, collectedCents);
   const salesTaxCollected = sum(rows, row => row.taxCollected);
   const processingFees = sum(rows, row => row.stripeFee);
-  const processingFeesAllActual = rows.length > 0 && rows.every(row => row.stripeFeeIsActual === true);
+  // Estimated only when a row's fee is an estimate: a period with no rows has
+  // no fees, and nothing in it is estimated.
+  const processingFeesEstimated = rows.some(row => row.stripeFeeIsActual !== true);
   let easerPayouts = 0;
   let easerBonuses = 0;
   let reimbursedJobCosts = 0;
@@ -1351,44 +1363,60 @@ export function summarizeFinanceMoney(financeRows = []) {
   }
   const salesBeforeTax = customerRevenue - salesTaxCollected;
   const easerSplit = easerPayouts - easerBonuses;
+  const commission = salesBeforeTax - easerSplit;
   return {
     customerRevenue,
     salesTaxCollected,
     salesBeforeTax,
     processingFees,
-    processingFeesAllActual,
+    processingFeesAllActual: !processingFeesEstimated,
+    processingFeesEstimated,
     easerPayouts,
     easerBonuses,
     easerSplit,
     reimbursedJobCosts,
-    platformFee: salesBeforeTax - easerSplit,
+    commission,
+    platformFee: commission - easerBonuses - reimbursedJobCosts,
     platformGrossProfit: customerRevenue - salesTaxCollected - processingFees - easerPayouts - reimbursedJobCosts,
+    // Row by row, from what each row paid its Easer in total (payoutForProfit)
+    // rather than from the parts above: the bridge checks itself against it.
+    platformGrossFromRows: sum(rows, rowPlatformGross),
   };
 }
 
 /**
- * Platform fee to platform gross, in cents: the fee (sales before tax less the
- * Easers' split) less Easer bonuses, reimbursed job costs and processing fees.
- * `ties` is true when the lines add up to platform gross to the cent.
+ * Commission to platform gross, in cents: commission (sales before tax less
+ * the Easers' split) less Easer bonuses and reimbursed job costs is the
+ * platform fee; the platform fee less processing fees is platform gross.
+ * `ties` is true when those lines reach the row-by-row platform gross to the
+ * cent; the page shows the lines only then.
  */
 export function buildPlatformGrossBridge(money = {}) {
   const salesBeforeTaxCents = Number(money.salesBeforeTax || 0);
-  const platformFeeCents = Number(money.platformFee || 0);
+  const commissionCents = Number(money.commission || 0);
   const easerBonusCents = Number(money.easerBonuses || 0);
   const reimbursedJobCostsCents = Number(money.reimbursedJobCosts || 0);
+  const platformFeeCents = Number(money.platformFee || 0);
   const processingFeesCents = Number(money.processingFees || 0);
   const platformGrossCents = Number(money.platformGrossProfit || 0);
+  const rowsGrossCents = money.platformGrossFromRows == null ? platformGrossCents : Number(money.platformGrossFromRows);
+  const share = cents => (salesBeforeTaxCents > 0 ? cents / salesBeforeTaxCents : 0);
   return {
     salesBeforeTaxCents,
     easerSplitCents: Number(money.easerSplit || 0),
-    platformFeeCents,
-    platformFeeShareOfSales: salesBeforeTaxCents > 0 ? platformFeeCents / salesBeforeTaxCents : 0,
+    commissionCents,
+    commissionShareOfSales: share(commissionCents),
     easerBonusCents,
     reimbursedJobCostsCents,
+    platformFeeCents,
+    platformFeeShareOfSales: share(platformFeeCents),
     processingFeesCents,
-    processingFeesEstimated: money.processingFeesAllActual !== true,
+    processingFeesEstimated: money.processingFeesEstimated === true
+      || (money.processingFeesEstimated == null && money.processingFeesAllActual === false),
     platformGrossCents,
-    ties: platformFeeCents - easerBonusCents - reimbursedJobCostsCents - processingFeesCents === platformGrossCents,
+    ties: commissionCents - easerBonusCents - reimbursedJobCostsCents === platformFeeCents
+      && platformFeeCents - processingFeesCents === platformGrossCents
+      && platformGrossCents === rowsGrossCents,
   };
 }
 
@@ -1397,12 +1425,22 @@ export function buildPlatformGrossBridge(money = {}) {
 // tax-inclusive amount) comes out of it, so the fee less the card rate is the
 // most an ordinary job keeps. The target is one point under that, rounded
 // down to a whole percent, which leaves room for the fixed per-charge fee and
-// small bonuses or goodwill: an ordinary month reaches it.
+// small bonuses or goodwill: an ordinary month reaches it. It assumes the
+// standard catalog fee; a custom quote priced at a lower fee
+// (PLATFORM_FEE_PCT_RANGE) keeps less by design.
 const GROSS_MARGIN_TARGET_ALLOWANCE = 0.01;
+
+// The card rate, read off the canonical estimator (estimateStripeFeeCents in
+// api/_source-of-truth.js) so there is one rate: the fee on 2N less the fee on
+// N is N times the rate, the fixed part cancelling out.
+function estimatorCardRate() {
+  const n = 1_000_000;
+  return (estimateStripeFeeCents(2 * n) - estimateStripeFeeCents(n)) / n;
+}
 
 export function grossMarginTarget({ feePct = getPlatformFeePct(false) } = {}) {
   const platformFeePct = Number(feePct) / 100;
-  const cardShare = DEFAULT_ASSUMPTIONS.processingRate * (1 + SALES_TAX_RATE);
+  const cardShare = estimatorCardRate() * (1 + SALES_TAX_RATE);
   const ceilingPct = platformFeePct - cardShare;
   const targetPct = Math.max(0, Math.floor((ceilingPct - GROSS_MARGIN_TARGET_ALLOWANCE) * 100 + 1e-9) / 100);
   return {

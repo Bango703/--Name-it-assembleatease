@@ -1184,7 +1184,7 @@
           <div class="c-group-title">Operating estimate</div>
           <div class="fin-metrics fin-metrics-detail">
             <div class="fin-metric"><span class="fin-metric-label">Business Expenses Paid</span><span class="fin-metric-value" id="an-opex-allocated">&mdash;</span></div>
-            <div class="fin-metric"><span class="fin-metric-label">Stripe Fees on Tips</span><span class="fin-metric-value" id="an-tip-fees">&mdash;</span></div>
+            <div class="fin-metric"><span class="fin-metric-label">Processing Fees on Tips</span><span class="fin-metric-value" id="an-tip-fees">&mdash;</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Reserve</span><span class="fin-metric-text" id="fin-assumption-reserve">Loading...</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Processing</span><span class="fin-metric-text" id="fin-assumption-processing">Loading...</span></div>
             <div class="fin-metric"><span class="fin-metric-label">Expenses paid</span><span class="fin-metric-text" id="fin-assumption-expenses">Loading...</span></div>
@@ -3666,6 +3666,18 @@ window.intelQuick = intelQuick;
         +'</tr>';
     }).join('');
 
+    // The cards chain: After Tax & Processing less Easer Earnings and any
+    // Reimbursed Job Costs is Platform Gross, and those two cards add up to the
+    // table's Contractor Cost total.
+    var summaryCards = [
+      ['Customer Payments Collected',dollars(totGross),'#0b2538'],
+      ['Sales Tax Liability','('+dollars(totTax)+')','#334155'],
+      ['Processing Costs','('+dollars(totFee)+')','#334155'],
+      ['After Tax &amp; Processing',dollars(totNet),'#0b2538'],
+      ['Easer Earnings','('+dollars(totPayout)+')','#334155'],
+    ].concat(totReimbursed > 0 ? [['Reimbursed Job Costs','('+dollars(totReimbursed)+')','#334155']] : []).concat([
+      ['Platform Gross',dollars(totProfit),'#0f6b5b'],
+    ]);
     var reportDate = new Date().toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'});
     var html = '<!DOCTYPE html><html><head><meta charset="utf-8"/><title>AssembleAtEase Financial Performance Summary</title>'
       +'<style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#fff;color:#0f172a;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
@@ -3691,15 +3703,8 @@ window.intelQuick = intelQuick;
 
 
       // Summary cards
-      +'<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:9px;margin-bottom:1rem">'
-        +[
-          ['Customer Payments Collected',dollars(totGross),'#0b2538'],
-          ['Sales Tax Liability','('+dollars(totTax)+')','#334155'],
-          ['Processing Costs','('+dollars(totFee)+')','#334155'],
-          ['After Tax &amp; Processing',dollars(totNet),'#0b2538'],
-          ['Easer Earnings','('+dollars(totPayout)+')','#334155'],
-          ['Platform Gross',dollars(totProfit),'#0f6b5b'],
-        ].map(function(c){
+      +'<div style="display:grid;grid-template-columns:repeat('+summaryCards.length+',1fr);gap:9px;margin-bottom:1rem">'
+        +summaryCards.map(function(c){
           return '<div style="background:#f5f8fa;border:1px solid #dbe3ea;border-radius:7px;padding:11px 12px;min-height:68px">'
             +'<div style="font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#64748b;margin-bottom:6px">'+c[0]+'</div>'
             +'<div style="font-size:18px;font-weight:800;color:'+c[2]+'">'+c[1]+'</div>'
@@ -10949,17 +10954,26 @@ window.intelQuick = intelQuick;
     }).join('') + '</ul>' + (negative ? '<div class="fin-card-note">Platform gross is below zero for this period.</div>' : '');
     if (!notesEl) return;
     var notes = [];
+    // The server's bridge (platformGrossBridge): commission less bonuses and
+    // reimbursed job costs is the platform fee, the booking panel's figure;
+    // less processing fees it is platform gross. Shown only when it ties.
     var br = d.platformGrossBridge;
     if (br && br.ties === true) {
-      notes.push('Platform fee ' + fmtSigned$(br.platformFeeCents) + ' (' + fmtPct(br.platformFeeShareOfSales) + ' of sales before tax)'
-        + (br.easerBonusCents > 0 ? ' - Easer bonuses ' + fmt$(br.easerBonusCents) : '')
-        + (br.reimbursedJobCostsCents > 0 ? ' - reimbursed job costs ' + fmt$(br.reimbursedJobCostsCents) : '')
-        + ' - processing fees ' + fmt$(br.processingFeesCents)
-        + ' = platform gross ' + fmtSigned$(br.platformGrossCents) + '.');
+      var feesWord = 'processing fees' + (br.processingFeesEstimated ? ' (incl. estimate) ' : ' ');
+      var beforeFee = Number(br.easerBonusCents || 0) > 0 || Number(br.reimbursedJobCostsCents || 0) > 0;
+      notes.push((beforeFee
+        ? 'Commission ' + fmtSigned$(br.commissionCents) + ' (' + fmtPct(br.commissionShareOfSales) + ' of sales before tax)'
+          + (br.easerBonusCents > 0 ? ' - Easer bonuses ' + fmt$(br.easerBonusCents) : '')
+          + (br.reimbursedJobCostsCents > 0 ? ' - reimbursed job costs ' + fmt$(br.reimbursedJobCostsCents) : '')
+          + ' = platform fee ' + fmtSigned$(br.platformFeeCents) + '. Platform fee - '
+        : 'Platform fee ' + fmtSigned$(br.platformFeeCents) + ' (' + fmtPct(br.platformFeeShareOfSales) + ' of sales before tax) - ')
+        + feesWord + fmt$(br.processingFeesCents) + ' = platform gross ' + fmtSigned$(br.platformGrossCents) + '.');
+    } else if (br && br.ties === false) {
+      notes.push('The platform fee lines do not add up to platform gross for this period. The ledger has the rows.');
     }
     var exec = d.executiveOverview || {};
     if (exec.ownerEaserClassificationAvailable !== false && Number(exec.ownerEaserEarnings || 0) > 0) {
-      notes.push('Your own Easer pay: ' + fmt$(exec.ownerEaserEarnings) + ' on ' + Number(exec.ownerEaserJobs || 0) + ' of ' + Number(exec.completedJobs || 0) + ' jobs.');
+      notes.push('Owner-Easer labor: ' + fmt$(exec.ownerEaserEarnings) + ' of Easer earnings, on ' + Number(exec.ownerEaserJobs || 0) + ' of ' + Number(exec.completedJobs || 0) + ' jobs.');
     }
     var tips = d.tips || {};
     if (tips.available !== false && Number(tips.paidToEasersCents || 0) > 0) {
@@ -11856,18 +11870,24 @@ window.intelQuick = intelQuick;
     if (formula) {
       // An income statement, not a wall of boxes: two aligned columns, each
       // ending in its total line. Same figures as before.
+      // total: the column's last line; 'sub': a running subtotal inside it.
       var stRow = function (label, value, total) {
         var negative = /^-/.test(String(value)) && total;
-        return '<div class="c-st-row' + (total ? ' c-st-total' : '') + '"><span>' + esc(label) + '</span><span' + (negative ? ' class="c-st-neg"' : '') + '>' + value + '</span></div>';
+        var cls = total === 'sub' ? ' c-st-sub' : (total ? ' c-st-total' : '');
+        return '<div class="c-st-row' + cls + '"><span>' + esc(label) + '</span><span' + (negative ? ' class="c-st-neg"' : '') + '>' + value + '</span></div>';
       };
+      var beforeFee = Number(br.easerBonusCents || 0) > 0 || Number(br.reimbursedJobCostsCents || 0) > 0;
       formula.innerHTML = '<div class="c-statement">'
         + '<div class="c-st-col">'
           + stRow('Customer payments (incl. tax)', fmt$(s.customerRevenue))
           + stRow('Sales tax owed to the state', '-' + fmt$(s.salesTaxCollected || 0))
           + stRow('Easers\' split', '-' + fmt$(br.easerSplitCents || 0))
-          + stRow('Platform fee (' + fmtPct(br.platformFeeShareOfSales) + ' of sales before tax)', fmtSigned$(br.platformFeeCents || 0))
-          + (Number(br.easerBonusCents || 0) > 0 ? stRow('Easer bonuses', '-' + fmt$(br.easerBonusCents)) : '')
-          + (Number(br.reimbursedJobCostsCents || 0) > 0 ? stRow('Reimbursed job costs', '-' + fmt$(br.reimbursedJobCostsCents)) : '')
+          + (beforeFee
+            ? stRow('Commission (' + fmtPct(br.commissionShareOfSales) + ' of sales before tax)', fmtSigned$(br.commissionCents || 0), 'sub')
+              + (Number(br.easerBonusCents || 0) > 0 ? stRow('Easer bonuses', '-' + fmt$(br.easerBonusCents)) : '')
+              + (Number(br.reimbursedJobCostsCents || 0) > 0 ? stRow('Reimbursed job costs', '-' + fmt$(br.reimbursedJobCostsCents)) : '')
+              + stRow('Platform fee', fmtSigned$(br.platformFeeCents || 0), 'sub')
+            : stRow('Platform fee (' + fmtPct(br.platformFeeShareOfSales) + ' of sales before tax)', fmtSigned$(br.platformFeeCents || 0), 'sub'))
           + stRow('Processing fees' + (br.processingFeesEstimated ? ' (incl. estimate)' : ''), '-' + fmt$(s.processingFees))
           + stRow('Platform gross (after fees)', fmtSigned$(s.platformGrossProfit), true)
         + '</div>'
@@ -11875,7 +11895,7 @@ window.intelQuick = intelQuick;
           + stRow('Platform gross (after fees)', fmtSigned$(s.platformGrossProfit))
           + stRow('Refund and rework reserve', '-' + fmt$(s.reworkRefundReserve || 0))
             + stRow('Business expenses paid', '-' + fmt$(s.operatingExpenses || 0))
-          + (Number(s.tipProcessingFees || 0) > 0 ? stRow('Stripe fees on tips', '-' + fmt$(s.tipProcessingFees)) : '')
+          + (Number(s.tipProcessingFees || 0) > 0 ? stRow('Processing fees on tips', '-' + fmt$(s.tipProcessingFees)) : '')
           + stRow('Estimated net', fmtSigned$(s.estimatedNetOperatingProfit), true)
         + '</div>'
         + '</div>';
@@ -12004,7 +12024,8 @@ window.intelQuick = intelQuick;
         + '<td style="padding:0.55rem 0.75rem;font-size:0.82rem;color:var(--soft)">' + esc(row.service || '—') + '<div style="font-size:0.68rem;color:var(--muted)">' + eventLabel + '</div></td>'
         + '<td class="money-cell" style="padding:0.55rem 0.75rem;text-align:right;font-weight:600;color:var(--text)">' + fmt$(row.customerRevenue) + '</td>'
         + '<td class="money-cell" style="padding:0.55rem 0.75rem;text-align:right;color:#ef4444;font-size:0.8rem">' + (row.processingFee ? '-' + fmt$(row.processingFee) : '—') + '</td>'
-        + '<td class="money-cell" style="padding:0.55rem 0.75rem;text-align:right;color:var(--amber)">' + (row.easerPayout ? '-' + fmt$(row.easerPayout) : '—') + '</td>'
+        + '<td class="money-cell" style="padding:0.55rem 0.75rem;text-align:right;color:var(--amber)">' + (row.easerPayout ? '-' + fmt$(row.easerPayout) : '—')
+          + (Number(row.reimbursedJobCosts || 0) > 0 ? '<div class="fin-ledger-reimbursed" style="font-size:0.68rem;color:var(--muted)">Incl. ' + fmt$(row.reimbursedJobCosts) + ' reimbursed job costs</div>' : '') + '</td>'
         + '<td class="money-cell" style="padding:0.55rem 0.75rem;text-align:right;font-weight:700;color:' + profitColor + '">' + fmtSigned$(profit) + '</td>'
         + '<td style="padding:0.55rem 0.75rem;font-size:0.75rem;color:var(--muted)">' + sourceLabel + '</td>'
         + '<td style="padding:0.55rem 0.75rem;font-size:0.78rem;color:var(--muted)">' + formatDate(row.eventAt || row.completedAt || row.date) + '</td>'

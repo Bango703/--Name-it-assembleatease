@@ -253,6 +253,8 @@ body { background: var(--c-bg); color: var(--c-text); }
 .c-st-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--c-line); font-size: 13px; color: var(--c-soft); }
 .c-st-row span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .c-st-total { border-top: 2px solid var(--c-text); border-bottom: 0; font-weight: 700; color: var(--c-text); margin-top: 2px; }
+/* A running subtotal inside a column: ruled above, set in the text color. */
+.c-st-sub { border-top: 1px solid var(--c-line-strong); font-weight: 600; color: var(--c-text); margin-top: -1px; }
 .c-st-neg { color: var(--c-bad); }
 @media (max-width: 900px) { .c-statement { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
 

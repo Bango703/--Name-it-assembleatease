@@ -160,7 +160,7 @@ test('past twelve months the chart draws the newest twelve and says so', async (
 // by the server's own builders (scripts/lib/finance-chart-fixtures.mjs): the
 // page shows a reimbursed job cost apart from Easer earnings, marks estimated
 // fees, puts the axis on round steps, dates the months with a year, and shows
-// the platform fee tied to platform gross.
+// commission, platform fee and platform gross tied to the cent.
 const FIN_SHOT = process.env.FIN_CHART_SHOT || '';
 function truthFinance() {
   const rows = financeChartFixtureRows();
@@ -192,6 +192,13 @@ function truthFinance() {
     platformGrossBridge: buildPlatformGrossBridge(money),
     grossMarginTarget: { ...target, verdict: grossMarginVerdict(grossMarginPct, money.salesBeforeTax, target) },
     tips: { available: true, count: 1, customerPaidCents: 1000, paidToEasersCents: 1000, platformFeeCents: 0 },
+    // The reimbursed job as the API sends it on the Ledger tab.
+    ledger: [
+      ...FINANCE.ledger,
+      { bookingId: 'b-6', eventType: 'completed_job', status: 'completed', eventAt: '2026-10-04T18:00:00Z', ref: 'AAE-EYXG5NSDUN', service: 'Furniture Assembly',
+        customerName: 'Customer 7', easerName: 'Phil Hawkins', customerRevenue: 37779, salesTax: 2879, processingFee: 1126, easerPayout: 27430, reimbursedJobCosts: 3000,
+        platformGrossProfit: 6344, payoutStatus: 'paid', dataSource: 'ledger' },
+    ],
   };
 }
 
@@ -217,8 +224,9 @@ test('the charts say what each figure is: reimbursed costs apart, estimates mark
   // The notes under the donut: the fee tied to platform gross, the owner's own pay, tips.
   const notes = page.locator('#fin-breakdown-notes .fin-card-note');
   await expect(notes).toHaveText([
-    'Platform fee $1,408.74 (29.9% of sales before tax) - Easer bonuses $97.50 - reimbursed job costs $30.00 - processing fees $150.18 = platform gross $1,131.06.',
-    'Your own Easer pay: $582.17 on 5 of 13 jobs.',
+    'Commission $1,408.74 (29.9% of sales before tax) - Easer bonuses $97.50 - reimbursed job costs $30.00 = platform fee $1,281.24.'
+      + ' Platform fee - processing fees (incl. estimate) $150.18 = platform gross $1,131.06.',
+    'Owner-Easer labor: $582.17 of Easer earnings, on 5 of 13 jobs.',
     'Excludes $10.00 in tips passed to Easers.',
   ]);
   // The margin tile: on sales before tax, judged by the server against 25%.
@@ -250,15 +258,22 @@ test('the charts say what each figure is: reimbursed costs apart, estimates mark
   await expect(page.locator('#fin-easers tbody tr', { hasText: 'Phil Hawkins' })).toContainText('$1,039.15');
   await expect(page.locator('#fin-easers-reimbursed')).toHaveText('Reimbursed job costs, paid to Easers and not in these columns: Phil Hawkins $30.00.');
   if (FIN_SHOT) await page.screenshot({ path: FIN_SHOT, fullPage: true });
-  // The income statement on More: the platform fee, the bonus and the reimbursement.
+  // The Ledger tab says how much of an Easer's pay was a reimbursed job cost.
+  await page.click('.fin-tabbar [data-fin-tab="ledger"]');
+  await expect(page.locator('#an-ledger-body tr', { hasText: 'AAE-EYXG5NSDUN' })).toContainText('-$274.30Incl. $30.00 reimbursed job costs');
+  // The income statement on More: commission and platform fee as subtotals,
+  // the bonus and the reimbursement between them.
   await page.click('.fin-tabbar [data-fin-tab="more"]');
   const statement = page.locator('#fin-formula .c-st-col').first();
   await expect(statement).toContainText("Easers' split-$3,299.22");
-  await expect(statement).toContainText('Platform fee (29.9% of sales before tax)$1,408.74');
   await expect(statement).toContainText('Easer bonuses-$97.50');
   await expect(statement).toContainText('Reimbursed job costs-$30.00');
   await expect(statement).toContainText('Processing fees (incl. estimate)-$150.18');
+  await expect(statement.locator('.c-st-sub')).toHaveText(['Commission (29.9% of sales before tax)$1,408.74', 'Platform fee$1,281.24']);
   await expect(statement.locator('.c-st-total')).toHaveText('Platform gross (after fees)$1,131.06');
+  // A subtotal is ruled above, so it does not read as one more line item.
+  const subRule = await statement.locator('.c-st-sub').first().evaluate(el => getComputedStyle(el).borderTopWidth);
+  expect(subRule).toBe('1px');
   if (FIN_SHOT) await page.screenshot({ path: FIN_SHOT.replace(/\.png$/, '-more.png'), fullPage: true });
 });
 

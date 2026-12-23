@@ -13,8 +13,10 @@
 //   - platform gross is unchanged by the relabelling;
 //   - margin is on sales before tax, judged against a target the server
 //     derives from getPlatformFeePct and that an ordinary month can reach;
-//   - platform fee - bonuses - reimbursed job costs - processing fees ties to
-//     platform gross to the cent;
+//   - commission - bonuses - reimbursed job costs = platform fee, the same
+//     figure the booking panel calls Platform Fee, and platform fee -
+//     processing fees = platform gross, to the cent and checked row by row;
+//   - an empty period claims no estimate;
 //   - the finance row carries the gift card and the bonus from the booking.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -30,8 +32,8 @@ import {
   summarizeLaborCosting,
 } from '../api/owner/financial-dashboard.js';
 import { loadLedgerFirstFinanceRows } from '../api/owner/_finance-ledger.js';
-import { getPlatformFeePct, SALES_TAX_RATE, estimateStripeFeeCents } from '../api/_source-of-truth.js';
-import { financeChartFixtureRows, ESTIMATED_REF } from './lib/finance-chart-fixtures.mjs';
+import { getPlatformFeePct, SALES_TAX_RATE, computeBookingFinancialSummary, estimateStripeFeeCents } from '../api/_source-of-truth.js';
+import { financeChartFixtureRows, BONUS_REF, ESTIMATED_REF, REIMBURSED_REF } from './lib/finance-chart-fixtures.mjs';
 
 process.env.EASER_MEMBERSHIP_ENABLED = 'false';
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -53,7 +55,8 @@ assert.equal(money.easerSplit, 329922, "the Easers' split $3,299.22");
 assert.equal(money.easerBonuses, 9750, 'owner bonus $97.50');
 assert.equal(money.reimbursedJobCosts, 3000, 'reimbursed job cost $30.00');
 assert.equal(money.easerPayouts, 339672, 'Easer earnings $3,396.72: the split plus the bonus, never the reimbursement');
-assert.equal(money.platformFee, 140874, 'platform fee $1,408.74');
+assert.equal(money.commission, 140874, "commission $1,408.74: sales before tax less the Easers' split");
+assert.equal(money.platformFee, 128124, 'platform fee $1,281.24: commission less the bonus and the reimbursed job cost');
 assert.equal(money.platformGrossProfit, 113106, 'platform gross $1,131.06');
 
 // Platform gross is the same number it always was: payments less tax, fees and
@@ -83,15 +86,45 @@ assert.deepEqual(shareTenthsByLargestRemainder(oldParts, 509637), [672, 222, 76,
 assert.deepEqual(shareTenthsByLargestRemainder([100, -20, 20], 100), [1000, -200, 200], 'a negative part is rounded on its own');
 assert.deepEqual(shareTenthsByLargestRemainder([1, 2], 0), [0, 0], 'no payments, no shares');
 
-// ── Platform fee to platform gross, to the cent ──────────────────────────────
+// ── Commission to platform fee to platform gross, to the cent ───────────────
 const bridge = buildPlatformGrossBridge(money);
-assert.equal(bridge.platformFeeCents, 140874);
-assert.equal(bridge.salesBeforeTaxCents - bridge.easerSplitCents, bridge.platformFeeCents, "fee = sales before tax - the Easers' split");
-assert.equal(bridge.platformFeeCents - bridge.easerBonusCents - bridge.reimbursedJobCostsCents - bridge.processingFeesCents, bridge.platformGrossCents);
+assert.equal(bridge.commissionCents, 140874);
+assert.equal(bridge.salesBeforeTaxCents - bridge.easerSplitCents, bridge.commissionCents, "commission = sales before tax - the Easers' split");
+assert.equal(bridge.commissionCents - bridge.easerBonusCents - bridge.reimbursedJobCostsCents, bridge.platformFeeCents, 'commission - bonuses - reimbursed job costs = platform fee');
+assert.equal(bridge.platformFeeCents, 128124);
+assert.equal(bridge.platformFeeCents - bridge.processingFeesCents, bridge.platformGrossCents, 'platform fee - processing fees = platform gross');
 assert.equal(bridge.platformGrossCents, 113106);
 assert.equal(bridge.ties, true);
-assert.equal((bridge.platformFeeShareOfSales * 100).toFixed(1), '29.9', 'fee is 29.9% of sales before tax (a $5.65 goodwill discount came out of it)');
+assert.equal(money.platformGrossFromRows, 113106, 'row by row, from what each row paid its Easer in total');
+assert.equal(buildPlatformGrossBridge({ ...money, platformGrossFromRows: money.platformGrossFromRows - 1 }).ties, false, 'a cent off row by row and the bridge says it does not tie');
+assert.equal(buildPlatformGrossBridge({ ...money, platformFee: money.platformFee + 1 }).ties, false, 'a platform fee that does not follow from commission does not tie');
+assert.equal((bridge.commissionShareOfSales * 100).toFixed(1), '29.9', 'commission is 29.9% of sales before tax (a $5.65 goodwill discount came out of it)');
+assert.equal((bridge.platformFeeShareOfSales * 100).toFixed(1), '27.2');
 assert.equal(bridge.processingFeesEstimated, true);
+// "Platform fee" is one figure across the owner console: the booking panel and
+// Partners show computeBookingFinancialSummary().platformFeeCents, which is
+// after the bonus and the reimbursed job cost. On the bonus job it is -$0.90.
+const bonusRow = rows.find(r => r.ref === BONUS_REF);
+const bonusPanel = computeBookingFinancialSummary({
+  amountChargedCents: bonusRow.netCharged, taxAmountCents: bonusRow.taxCollected, stripeFeeCents: bonusRow.stripeFee,
+  assemblerDueCents: 22540, easerBonusCents: bonusRow.easerBonusCents,
+});
+assert.equal(bonusPanel.platformFeeCents, -90);
+assert.equal(summarizeFinanceMoney([bonusRow]).platformFee, bonusPanel.platformFeeCents, 'the Financials platform fee is the booking panel platform fee');
+const reimbursedRow = rows.find(r => r.ref === REIMBURSED_REF);
+const reimbursedPanel = computeBookingFinancialSummary({
+  amountChargedCents: reimbursedRow.netCharged, taxAmountCents: reimbursedRow.taxCollected, stripeFeeCents: reimbursedRow.stripeFee,
+  assemblerDueCents: 24430, payoutAmountCents: reimbursedRow.payoutAmount, easerReimbursementCents: reimbursedRow.reimbursementCents,
+});
+assert.equal(summarizeFinanceMoney([reimbursedRow]).platformFee, reimbursedPanel.platformFeeCents, 'and on the reimbursed job');
+
+// ── An empty period: no fees, so no estimate ─────────────────────────────────
+const empty = summarizeFinanceMoney([]);
+assert.equal(empty.processingFeesEstimated, false, 'no rows, nothing estimated');
+assert.equal(empty.processingFeesAllActual, true);
+assert.equal(buildPlatformGrossBridge(empty).processingFeesEstimated, false);
+assert.equal(buildPlatformGrossBridge(empty).ties, true);
+assert.equal(buildRevenueBreakdown({ ...empty, processingFeesEstimated: empty.processingFeesEstimated }).parts.at(-1).label, 'Processing fees');
 
 // ── Margin on sales before tax, judged against a reachable target ────────────
 const grossMarginPct = money.platformGrossProfit / money.salesBeforeTax;
@@ -100,7 +133,9 @@ assert.equal((money.platformGrossProfit / money.customerRevenue * 100).toFixed(1
 const target = grossMarginTarget();
 assert.equal(target.basis, 'sales_before_tax');
 assert.equal(target.platformFeePct, getPlatformFeePct(false) / 100, 'derived from the platform fee');
-assert.equal(target.ceilingPct, Math.round((getPlatformFeePct(false) / 100 - 0.029 * (1 + SALES_TAX_RATE)) * 10000) / 10000, 'fee less card processing on the tax-inclusive charge');
+// The card rate is read off the canonical estimator, never a second constant.
+const estimatorRate = (estimateStripeFeeCents(2_000_000) - estimateStripeFeeCents(1_000_000)) / 1_000_000;
+assert.equal(target.ceilingPct, Math.round((getPlatformFeePct(false) / 100 - estimatorRate * (1 + SALES_TAX_RATE)) * 10000) / 10000, 'fee less card processing on the tax-inclusive charge');
 assert.equal(target.targetPct, 0.25);
 assert.ok(target.targetPct < target.ceilingPct, 'the target sits under the most a job can keep');
 assert.equal(grossMarginTarget({ feePct: 25 }).targetPct, 0.20, 'a different fee moves the target with it');
@@ -209,6 +244,9 @@ assert.match(api, /const grossMarginPct = salesBeforeTax > 0 \? platformGrossPro
 assert.match(api, /const netProfitPct = salesBeforeTax > 0 \? estimatedNetOperatingProfit \/ salesBeforeTax : 0;/);
 assert.match(api, /grossMarginTarget: \{ \.\.\.marginTarget, verdict: grossMarginVerdictValue \}/);
 assert.match(api, /platformGrossBridge,\n/);
+assert.match(api, /const cardShare = estimatorCardRate\(\) \* \(1 \+ SALES_TAX_RATE\);/, 'the margin target reads the canonical card rate');
+assert.doesNotMatch(api, /processingRate \* \(1 \+ SALES_TAX_RATE\)/);
+assert.match(api, /processingFeesEstimated: money\.processingFeesEstimated,/, 'the breakdown marker follows the rows, not an empty-period default');
 assert.equal((api.match(/row\.netCharged/g) || []).length, 1, 'every revenue sum reads what was collected (collectedCents is the one reader)');
 const page = read('owner/index.html');
 const summary = page.slice(page.indexOf('function renderFinancialSummary(d)'), page.indexOf('function setStatTone(valueId, tone)'));
@@ -225,6 +263,12 @@ assert.doesNotMatch(chart, /\.replace\(\/\\\.\\d\\d\$\/, ''\)/, 'no axis label i
 const donut = page.slice(page.indexOf('function renderFinanceBreakdown(d)'), page.indexOf('// Health: each line is a figure the owner can open'));
 assert.doesNotMatch(donut, /\.replace\(\/\\\.\\d\\d\$\/, ''\)/, 'the donut total is rounded, not truncated');
 assert.match(donut, /Excludes ' \+ fmt\$\(tips\.paidToEasersCents\) \+ ' in tips passed to Easers\./);
+assert.match(donut, /'Commission ' \+ fmtSigned\$\(br\.commissionCents\)/, 'the bridge starts from commission, not a second platform fee');
+assert.match(donut, /' = platform fee ' \+ fmtSigned\$\(br\.platformFeeCents\)/);
+assert.match(donut, /'Owner-Easer labor: '/, 'one name for the owner\'s own labor, as on the More tab');
+assert.match(page, /<span class="fin-metric-label">Owner-Easer Labor<\/span>/);
+assert.doesNotMatch(page, /Your own Easer pay|Stripe fees on tips|Stripe Fees on Tips/i, "one name for the fee on tips, as for every other processing fee");
+assert.match(page, /<span class="fin-metric-label">Processing Fees on Tips<\/span>/);
 assert.match(page, /reimbursedJobCosts: 'var\(--c-brand-ink\)'/);
 // One color per series: Easer earnings are sky blue in the bars and the donut;
 // customer payments are not.
@@ -236,4 +280,4 @@ assert.doesNotMatch(css, /\.fin-bar-a \{ fill: var\(--c-brand\)/, 'payments are 
 const report = page.slice(page.indexOf("document.getElementById('export-csv-btn').addEventListener"), page.indexOf('// ─── Render list with search + status filter ───'));
 assert.match(report, /var totContractor = totPayout \+ totReimbursed;/);
 
-console.log('PASS finance chart truth: reimbursements are not Easer earnings, parts and shares add up, margin is on sales before tax against a reachable target, and the platform fee ties to platform gross.');
+console.log('PASS finance chart truth: reimbursements are not Easer earnings, parts and shares add up, margin is on sales before tax against a reachable target, and commission, platform fee and platform gross tie to the cent.');
