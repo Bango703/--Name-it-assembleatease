@@ -9,10 +9,13 @@
 // This guard locks, at source level:
 //   - one test, isQuoteRequestCart, decides "quote request" for display, with
 //     the same terms goToStep5Payment uses to choose the quote flow, and the
-//     two cannot drift apart unnoticed;
+//     two cannot drift apart unnoticed; a cart with nothing chosen (which
+//     step 1 never lets past) is no request;
 //   - every summary that prints a total or subtotal asks it and shows the one
-//     phrase in place of the figure;
-//   - any NEW function that formats money is either a known item/catalog
+//     phrase in place of the figure; step 4's button asks it too, and step 5
+//     hides the AssembleCash box on a quote request;
+//   - any NEW function that formats money, top-level or an inline
+//     window.name = function handler, is either a known item/catalog
 //     formatter or asks the same test;
 //   - instant-priced bookings keep their figures and copy;
 //   - what is sent to the server is not touched.
@@ -39,7 +42,29 @@ function topLevelFunctions(src) {
   }
   return out;
 }
+// The inline handlers in the step-5 <script> blocks: `window.name = function`
+// (or async function), at any indent, to the `};` at the same indent, or the
+// one line when the function closes on it.
+function inlineWindowFunctions(src) {
+  const out = {};
+  let name = null;
+  let indent = '';
+  let body = [];
+  for (const line of src.split('\n')) {
+    const m = line.match(/^(\s*)window\.([A-Za-z0-9_$]+) = (?:async )?function\s*\(/);
+    if (m && !name) {
+      if (/};\s*$/.test(line)) { out[m[2]] = line; continue; }
+      name = m[2]; indent = m[1]; body = [line]; continue;
+    }
+    if (name) {
+      body.push(line);
+      if (line === `${indent}};`) { out[name] = body.join('\n'); name = null; }
+    }
+  }
+  return out;
+}
 const fns = topLevelFunctions(book);
+const inlineFns = inlineWindowFunctions(book);
 const fn = (name) => {
   assert.ok(fns[name], `book.html still declares function ${name}`);
   return fns[name];
@@ -52,6 +77,8 @@ const fn = (name) => {
   assert.doesNotMatch(PHRASE, /because|so that|since/i, 'the phrase states the fact, never the reason');
   const helper = fn('isQuoteRequestCart');
   assert.match(helper, /if \(BOOK\.isEmergingMarket\) return false;/, 'emerging markets keep their own display');
+  assert.match(helper, /if \(!BOOK\.selectedServices\.length \|\| \(!BOOK\.wantsQuote && getJobPlanItemCount\(\) === 0\)\) return false;/,
+    'a cart with nothing chosen is no quote request (a bundle whose items were all removed)');
   assert.match(helper, /return !!BOOK\.wantsQuote \|\| !!s\.hasCustom \|\| cents === 0;/);
 }
 console.log('PASS one test (isQuoteRequestCart) and one phrase (QUOTE_PRICE_PENDING)');
@@ -64,23 +91,48 @@ console.log('PASS one test (isQuoteRequestCart) and one phrase (QUOTE_PRICE_PEND
   assert.match(book, /\n  BOOK\._grandTotalCents = itemsBlock\.hasCustom && localPricing\.itemSubtotalCents === 0 \? 0 : Math\.max\(0, Number\(pricing\.totalCents \|\| 0\)\);\n  var quotePending = isQuoteRequestCart\(snapshot, BOOK\._grandTotalCents\);\n/,
     'step 5 asks the test with the total the decision reads, right after computing it');
   assert.match(book, /if \(BOOK\.isEmergingMarket\) \{\n\n    BOOK\._isQuoteFlow = false;/, 'an emerging-market request is never the quote flow');
+  // Which carts reach step 5: step 1 refuses no service, and a service with no
+  // item unless the quote box is ticked. So a cart there has a service, and an
+  // item or the quote box.
+  const step1 = fn('goToStep2Account');
+  assert.match(step1, /if \(!hasService\) \{ showErr\('s1-err', 'Please select at least one service\.'\); return; \}/);
+  assert.match(step1, /if \(missingItems\.length > 0 && !document\.getElementById\('s1-quote'\)\.checked\) \{/);
+  assert.match(step1, /BOOK\.wantsQuote = selectedQuote;/);
 
   const decide = new Function('BOOK', `return ${decision[1]};`);
-  const helper = new Function('BOOK', 'getPricingSnapshot', `${fn('centsFromDollars')}\n${fn('isQuoteRequestCart')}\nreturn isQuoteRequestCart;`);
-  let cases = 0;
-  for (const emerging of [false, true]) for (const wantsQuote of [false, true]) for (const hasCustom of [false, true]) for (const totalCents of [0, 1, 43733]) {
-    const BOOK = { isEmergingMarket: emerging, wantsQuote, zip: '78701' };
+  const helper = new Function('BOOK', 'getPricingSnapshot', `${fn('centsFromDollars')}\n${fn('getJobPlanItemCount')}\n${fn('isQuoteRequestCart')}\nreturn isQuoteRequestCart;`);
+  let reachable = 0;
+  let unreachable = 0;
+  for (const emerging of [false, true]) for (const wantsQuote of [false, true]) for (const hasCustom of [false, true]) for (const totalCents of [0, 1, 43733]) for (const items of [0, 1]) for (const services of [0, 1]) {
+    // A custom-quote item is an item, and an item belongs to a service; with
+    // no item there is nothing to price.
+    if (items && !services) continue;
+    if (!items && (hasCustom || totalCents > 0)) continue;
+    const svc = 'Furniture Assembly';
+    const BOOK = {
+      isEmergingMarket: emerging, wantsQuote, zip: '78701',
+      selectedServices: services ? [svc] : [],
+      selectedItems: services ? { [svc]: items ? [{ name: 'item', qty: 1 }] : [] } : {},
+    };
     const snapshot = { hasCustom, grandTotal: totalCents / 100 };
-    const isQuoteFlow = !emerging && decide({ _grandTotalCents: totalCents, wantsQuote, _hasCustomQuoteItems: hasCustom });
     const test = helper(BOOK, () => snapshot);
-    assert.equal(test(snapshot, totalCents), isQuoteFlow, `step 5 display matches the decision: ${JSON.stringify({ emerging, wantsQuote, hasCustom, totalCents })}`);
-    assert.equal(test(snapshot), isQuoteFlow, `earlier steps (total from the cart) match too: ${JSON.stringify({ emerging, wantsQuote, hasCustom, totalCents })}`);
-    assert.equal(test(), isQuoteFlow, 'with no snapshot it prices the cart itself');
-    cases += 1;
+    const label = JSON.stringify({ emerging, wantsQuote, hasCustom, totalCents, items, services });
+    const reachesStep5 = services > 0 && (items > 0 || wantsQuote);
+    if (reachesStep5) {
+      const isQuoteFlow = !emerging && decide({ _grandTotalCents: totalCents, wantsQuote, _hasCustomQuoteItems: hasCustom });
+      assert.equal(test(snapshot, totalCents), isQuoteFlow, `step 5 display matches the decision: ${label}`);
+      assert.equal(test(snapshot), isQuoteFlow, `earlier steps (total from the cart) match too: ${label}`);
+      assert.equal(test(), isQuoteFlow, `with no snapshot it prices the cart itself: ${label}`);
+      reachable += 1;
+    } else {
+      for (const result of [test(snapshot, totalCents), test(snapshot), test()]) assert.equal(result, false, `nothing chosen is no quote request: ${label}`);
+      unreachable += 1;
+    }
   }
-  assert.equal(cases, 24);
+  assert.equal(reachable, 26);
+  assert.equal(unreachable, 6);
 }
-console.log('PASS the display test equals the step-5 quote decision for all 24 carts');
+console.log('PASS the display test equals the step-5 quote decision for all 26 carts that reach it, and is false for the 6 with nothing chosen');
 
 // ── Every summary asks the test and shows the phrase in place of the figure ─
 {
@@ -104,6 +156,15 @@ console.log('PASS the display test equals the step-5 quote decision for all 24 c
   assert.match(rows, /var quotePending = isQuoteRequestCart\(\);/);
   assert.match(rows, /\(svcSubtotal > 0 && !quotePending \? ' - \$' \+ svcSubtotal\.toFixed\(0\) : ''\)/, 'the service list badge drops its subtotal');
 
+  // Step 4's button names the step 5 a cart will reach.
+  const step4 = fn('goToStep4Contact');
+  assert.match(step4, /if \(BOOK\.isEmergingMarket\) \{\n      s4Btn\.innerHTML = 'Review service request <span>&#8594;<\/span>';\n    \} else if \(isQuoteRequestCart\(\)\) \{\n      s4Btn\.innerHTML = 'Review quote request <span>&#8594;<\/span>';\n    \} else \{\n      s4Btn\.innerHTML = 'Continue to payment <span>&#8594;<\/span>';/,
+    'a mixed cart (priced plus custom-quote item) is a quote request at step 4 as at step 5');
+  assert.doesNotMatch(step4, /allCustom/, 'no second copy of the quote decision on step 4');
+
+  // AssembleCash is never applied to a quote request; its box is hidden there.
+  assert.match(fn('renderStep5OrderTotal'), /var acBox = document\.getElementById\('s5-ac-box'\);\n  if \(acBox\) acBox\.hidden = quotePending;/);
+
   const sidebar = fn('updateOrderSummary');
   assert.match(sidebar, /var quotePending = isQuoteRequestCart\(\);/);
   assert.match(sidebar, /\(quotePending && !item\.customQuote \? '' : '<span class="order-line-price">' \+ esc\(fmtLinePrice\(item\)\) \+ '<\/span>'\)/, 'summary lines drop their amounts');
@@ -117,7 +178,7 @@ console.log('PASS the display test equals the step-5 quote decision for all 24 c
   assert.match(book, /\.book-page \.job-plan-price\.is-quote \{[^}]*flex-shrink: 1;[^}]*text-wrap: balance;[^}]*\}/);
   assert.match(book, /\.mobile-step-summary \.mss-quote \{[^}]*\}/);
 }
-console.log('PASS step 5, both job-plan cards, the phone bar, service badges, summary lines and bundle banners show the phrase');
+console.log('PASS step 5, both job-plan cards, the phone bar, service badges, summary lines and bundle banners show the phrase; step 4 and the AssembleCash box follow the same test');
 
 // ── A new money renderer must decide too ────────────────────────────────────
 {
@@ -139,11 +200,28 @@ console.log('PASS step 5, both job-plan cards, the phone bar, service badges, su
     .map(([name]) => name);
   assert.deepEqual(offenders, [], 'a function that prints money on /book decides with isQuoteRequestCart, or is listed with its reason');
   for (const name of Object.keys(ALLOWED)) assert.ok(fns[name], `allowlisted ${name} still exists (remove it from the list if not)`);
+
+  // The inline step-5 handlers. Each that prints money writes into a box that
+  // renderStep5OrderTotal hides on a quote request; the hiding is asserted here.
+  const step5 = fn('renderStep5OrderTotal');
+  const INLINE_ALLOWED = {
+    acCheckoutVerify: ['#s5-ac-box', /if \(acBox\) acBox\.hidden = quotePending;/],
+    giftCardRefresh: ['#s5-gc-box', /var giftUsable = !!BOOK\._giftCardsAccepting && !BOOK\._isQuoteFlow && /],
+  };
+  assert.ok(Object.keys(inlineFns).length >= 5, `the inline handlers were found (${Object.keys(inlineFns).join(', ')})`);
+  const inlineOffenders = Object.entries(inlineFns)
+    .filter(([name, body]) => formatsMoney(body) && !INLINE_ALLOWED[name] && !/\bisQuoteRequestCart\(/.test(body))
+    .map(([name]) => name);
+  assert.deepEqual(inlineOffenders, [], 'an inline window.* handler that prints money on /book is hidden on a quote request (listed here) or decides with isQuoteRequestCart');
+  for (const [name, [box, hidden]] of Object.entries(INLINE_ALLOWED)) {
+    assert.ok(inlineFns[name], `allowlisted inline ${name} still exists`);
+    assert.match(step5, hidden, `${box}, where ${name} prints money, is hidden on a quote request`);
+  }
   // buildStep5ItemLinesHtml's lines are only ever shown by step 5, gated.
   const callers = Object.entries(fns).filter(([name, body]) => name !== 'buildStep5ItemLinesHtml' && /buildStep5ItemLinesHtml\(\)/.test(body)).map(([name]) => name);
   assert.deepEqual(callers, ['renderStep5OrderTotal']);
 }
-console.log('PASS every function that prints money on /book decides with the same test or is a listed formatter');
+console.log('PASS every function that prints money on /book, top-level or inline, decides with the same test or is a listed formatter or hidden box');
 
 // ── Instant-priced copy and the request sent are untouched ──────────────────
 {
@@ -159,7 +237,7 @@ console.log('PASS every function that prints money on /book decides with the sam
   assert.match(book, /\n  BOOK\._isQuoteFlow = isQuoteFlow;\n/);
   assert.doesNotMatch(book, /isQuoteRequest: isQuoteRequestCart/, 'the display test never decides what is sent');
   const decidingReaders = (book.match(/isQuoteRequestCart\(/g) || []).length;
-  assert.equal(decidingReaders, 7, 'the test is read by the six summaries and declared once; nothing else (payment, submit) reads it');
+  assert.equal(decidingReaders, 8, 'the test is declared once and read by the six summaries and the step-4 button; nothing else (payment, submit) reads it');
 }
 console.log('PASS instant-priced copy unchanged; the request sent still uses the step-5 decision');
 

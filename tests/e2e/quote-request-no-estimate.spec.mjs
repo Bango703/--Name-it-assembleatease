@@ -8,7 +8,10 @@
 //     (the sidebar, hidden by CSS today), both job-plan cards and the review
 //     step show "Price sent after review" and no "$" amount;
 //   - a cart with a custom-quote item is a quote request too;
-//   - a bundle loaded with the quote box ticked shows no bundle price;
+//   - a bundle loaded with the quote box ticked shows no bundle price, and a
+//     bundle whose items were all removed is no quote request;
+//   - step 4's button says "Review quote request" and step 5 hides the
+//     AssembleCash box in every quote request, a mixed cart included;
 //   - an instant-priced cart still shows its dollar figures at every step;
 //   - the request sent is unchanged: isQuoteRequest true, the same items.
 // Nothing leaves this machine: every /api/* call is answered here and every
@@ -137,6 +140,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
     await toContact(page);
     await expect(page.locator('#job-plan-ready')).toContainText(PHRASE);
     expect(await text(page, '#job-plan-ready')).not.toMatch(DOLLAR);
+    await expect(page.locator('#s4-next-btn')).toHaveText(/^Review quote request/);
     await page.locator('#job-plan-ready').scrollIntoViewIfNeeded();
     await shot(page, `quote-${label}-3-contact`);
 
@@ -145,6 +149,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
     await expect(page.locator('#s5-order-total-row')).toContainText(PHRASE);
     expect(await text(page, '#booking-summary')).not.toMatch(DOLLAR);
     expect(await text(page, '#step-5')).not.toMatch(DOLLAR);
+    await expect(page.locator('#s5-ac-box')).toBeHidden();
     if (label === 'desktop') expect(await text(page, '#order-lines')).not.toMatch(DOLLAR);
     await page.locator('#s5-order-total-row').scrollIntoViewIfNeeded();
     await shot(page, `quote-${label}-4-review`);
@@ -153,6 +158,7 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
     await page.locator('#s5-submit').click();
     await expect(page.locator('#step-confirm')).toBeVisible();
     await expect(page.locator('#step-confirm .confirm-title')).toHaveText('Quote request received');
+    expect(await text(page, '#step-confirm')).not.toMatch(DOLLAR);
     const sent = log.filter((e) => e.key === 'POST /api/booking').map((e) => e.body);
     expect(sent).toHaveLength(1);
     expect(sent[0].isQuoteRequest).toBe(true);
@@ -177,9 +183,13 @@ test('a cart with a custom-quote item is a quote request: no dollar total, box u
   await expect(page.locator('#order-lines')).toContainText('Custom quote');
   await toContact(page);
   expect(await text(page, '#job-plan-ready')).not.toMatch(DOLLAR);
+  // The mixed cart becomes a quote request at step 5, so step 4 says so.
+  await expect(page.locator('#s4-next-btn')).toHaveText(/^Review quote request/);
   await toReview(page);
+  await expect(page.locator('#s5-heading')).toHaveText('Send your quote request');
   await expect(page.locator('#s5-order-total-row')).toContainText(PHRASE);
   expect(await text(page, '#booking-summary')).not.toMatch(DOLLAR);
+  await expect(page.locator('#s5-ac-box')).toBeHidden();
   expect(await page.evaluate(() => BOOK._isQuoteFlow)).toBe(true);
 });
 
@@ -203,6 +213,36 @@ test('a bundle with the quote box ticked shows no bundle price', async ({ page }
 });
 
 for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
+  test(`${label}: a bundle with every item removed and the box clear is no quote request`, async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.setViewportSize(viewport);
+    await wire(page);
+    await page.goto('/book?bundle=bedroom-ready');
+    await page.waitForFunction(() => window.BOOK && BOOK.bundleSlug === 'bedroom-ready' && BOOK.currentSvc && BOOK.itemStage === 'items');
+    const before = await page.evaluate(() => ['bundle-welcome-services', 'bundle-welcome-items'].map((id) => document.getElementById(id).innerHTML));
+    await page.evaluate(() => {
+      BOOK.selectedServices.slice().forEach((svc) => {
+        (BOOK.selectedItems[svc] || []).slice().forEach((item) => removeItemFromSummary(svc, item.name));
+      });
+    });
+    expect(await page.evaluate(() => ({ services: BOOK.selectedServices.length, wantsQuote: BOOK.wantsQuote, quote: isQuoteRequestCart() })))
+      .toEqual({ services: 0, wantsQuote: false, quote: false });
+    for (const id of ['#bundle-welcome-services', '#bundle-welcome-items']) {
+      const banner = await page.locator(id).evaluate((el) => el.textContent.replace(/\s+/g, ' '));
+      expect(banner, id).not.toContain(PHRASE);
+      expect(banner, id).not.toContain('Quote request');
+      expect(banner, id).toContain('Starts at');
+      expect(banner, id).toMatch(DOLLAR);
+    }
+    // The banners read as they did with the bundle loaded: the same bundle figures.
+    const after = await page.evaluate(() => ['bundle-welcome-services', 'bundle-welcome-items'].map((id) => document.getElementById(id).innerHTML));
+    expect(after).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
   test(`${label}: an instant-priced cart still shows its dollar figures at every step`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -220,7 +260,9 @@ for (const [label, viewport] of [['desktop', DESKTOP], ['phone', PHONE]]) {
     await toContact(page);
     const ready = await text(page, '#job-plan-ready .job-plan-price');
     expect(ready).toMatch(/^\$[\d,.]+ Estimated total$/);
+    await expect(page.locator('#s4-next-btn')).toHaveText(/^Continue to payment/);
     await toReview(page);
+    await expect(page.locator('#s5-ac-box')).toBeVisible();
     const order = await text(page, '#s5-order-total-row');
     expect(order).toContain('Subtotal $119');
     expect(order).toMatch(/Sales tax \(8\.25%\) \$[\d,.]+/);

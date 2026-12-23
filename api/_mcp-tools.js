@@ -356,7 +356,11 @@ function estimatePrice(args, { catalog, source }) {
   if (quoteLines.length) notes.push(`${quoteLines.map((l) => l.item).join('; ')} ${quoteLines.length > 1 ? 'are' : 'is'} priced by custom quote and not included in the total.`);
   if (!sameFee) notes.push('The service-call fee depends on the address; the total is shown for each case.');
   if (isSameDayServiceEnabled() && pricing.itemSubtotalCents > 0) notes.push(`A same-day appointment adds ${dollars(SAME_DAY_FEE_CENTS)} before tax.`);
-  notes.push('The same total is shown at checkout before the booking is placed. Promo codes and gift cards are applied there.');
+  // A cart with a custom-quote item is a quote request at checkout, and
+  // /book shows no total for it (book.html isQuoteRequestCart).
+  notes.push(quoteLines.length
+    ? 'Checkout sends this cart as a quote request and shows no total. The price is sent after review.'
+    : 'The same total is shown at checkout before the booking is placed. Promo codes and gift cards are applied there.');
 
   const priced = pricing.itemSubtotalCents > 0;
   const result = {
