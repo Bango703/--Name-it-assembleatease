@@ -781,7 +781,7 @@ export default async function handler(req, res) {
     });
     const emailResult = await sendEmail({
       to: profile.email,
-      subject: 'Welcome to AssembleAtEase — Set your password to get started',
+      subject: approvalEmailSubject(alreadyOnboarded),
       replyTo: 'service@assembleatease.com',
       html: buildApprovalEmail(firstName, profile.email, resetUrl, { ...accountReadiness, alreadyOnboarded }),
       meta: {
@@ -2317,6 +2317,16 @@ function buildPromotionEmail(firstName, tierLabel, tier) {
   </div>
 </div>
 </body></html>`;
+}
+
+// The subject is the first line of the email, so it follows the same rule as
+// the body: someone who already signed in has a password and is not told to
+// set one. On 2026-12-23 an Easer approved after verifying their ID got "Set
+// your password to get started" above a body that said the opposite.
+export function approvalEmailSubject(alreadyOnboarded) {
+  return alreadyOnboarded === true
+    ? 'You\'re approved — open your AssembleAtEase dashboard'
+    : 'Welcome to AssembleAtEase — Set your password to get started';
 }
 
 export function buildRejectionEmail(firstName, reason, refunded, feeWaived, feeRetained = false) {
