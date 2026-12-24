@@ -238,6 +238,30 @@ await check('decline: the real decline handler writes nothing to the Easer profi
   assert.ok(logged.some(row => row.event_type === 'dispatch_offer_declined'), 'the decline is on the booking timeline');
 });
 
+await check('decline: every reason in the list, the new ones included, is neutral: no profile write, no strike', async () => {
+  const { EASER_DECLINE_REASONS } = await import('../api/_source-of-truth.js');
+  const { default: declineHandler } = await import('../api/booking/decline-dispatch.js');
+  for (const { code } of EASER_DECLINE_REASONS) {
+    const offer = { id: 'offer-1', booking_id: JOB.id, easer_id: 'decliner', token: 'tok-1', offer_status: 'sent', expires_at: new Date(NOW + 600000).toISOString(), attempt_number: 1 };
+    const route = (request) => {
+      if (request.path.endsWith('/auth/v1/user')) return { id: 'decliner', aud: 'authenticated', role: 'authenticated', email: 'decliner@example.test' };
+      if (request.rpc === 'decline_dispatch_offer') return [{ result_action: 'open_offers', result_ref: JOB.ref, result_attempt: 1 }];
+      if (request.table === 'dispatch_offers' && request.method === 'GET') return [offer];
+      if (request.table === 'profiles' && request.method === 'GET') return request.single ? { role: 'assembler', full_name: 'Recent Decliner' } : [{ role: 'assembler', full_name: 'Recent Decliner' }];
+      if (request.table === 'bookings' && request.method === 'GET') return request.single ? JOB : [JOB];
+      return undefined;
+    };
+    const res = { status(v) { this.code = v; return this; }, json(v) { this.body = v; return this; }, setHeader() {} };
+    const { seen } = await withStandIn(route, () => declineHandler({ method: 'POST', headers: { authorization: 'Bearer easer-jwt' }, body: { bookingId: JOB.id, token: 'tok-1', reason: code } }, res));
+    assert.equal(res.code, 200, `${code}: decline answered ${res.code}: ${JSON.stringify(res.body)}`);
+    assert.deepEqual(seen.filter(r => r.table === 'profiles' && r.method !== 'GET').map(r => r.body), [], `${code} wrote to the Easer profile`);
+    const logged = seen.filter(r => r.table === 'activity_logs' && r.method === 'POST').flatMap(r => [].concat(r.body));
+    assert.deepEqual(logged.filter(row => ['easer_cancelled', 'easer_strike', 'easer_reliability_paused'].includes(row.event_type)), [], `${code} recorded a strike`);
+    const declined = logged.find(row => row.event_type === 'dispatch_offer_declined');
+    assert.equal(declined?.metadata?.reasonCode, code, `${code} is on the timeline as its code`);
+  }
+});
+
 await check('decline: no decline or unanswered-offer event counts as a strike', async () => {
   const { loadEaserStrikes } = await import('../api/_easer-reliability.js');
   const rows = ['dispatch_offer_declined', 'assignment_declined', 'offer_unanswered', 'easer_auto_offline'].map((event_type, i) => ({

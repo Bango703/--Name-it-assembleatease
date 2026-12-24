@@ -62,6 +62,11 @@ final class EaserStore: ObservableObject {
         DeclineReason(code: "too_far", label: String(localized: "Too far from my location")),
         DeclineReason(code: "not_my_skill", label: String(localized: "Not in my service scope")),
         DeclineReason(code: "unavailable", label: String(localized: "Currently unavailable")),
+        // Codes from EASER_DECLINE_REASONS (api/_source-of-truth.js). The size
+        // report ("Bigger than the booking says") needs its photo form, which
+        // is on the web Easer app only.
+        DeclineReason(code: "pay_too_low", label: String(localized: "Pay is too low for this job")),
+        DeclineReason(code: "needs_two_people", label: String(localized: "Needs two people")),
     ]
     /// Every step other than going online is done. Offline alone is not "setup":
     /// the server counts being offline as not ready, so isReady cannot decide this.

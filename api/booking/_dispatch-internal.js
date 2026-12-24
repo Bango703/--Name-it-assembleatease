@@ -10,6 +10,7 @@ import { getEaserReadiness } from '../_easer-readiness.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { logActivity } from './_activity.js';
 import { DISPATCH_HISTORY_EXCLUSION_STATUSES, notifyOwnerManualDispatch } from './_dispatch-safety.js';
+import { loadActiveExclusions } from './_dispatch-exclusions.js';
 import { automaticRoundRefusal, loadDispatchAreaSwitches } from '../_dispatch-areas.js';
 import { loadEaserStrikes } from '../_easer-reliability.js';
 import { loadDemoEaserIds, withoutDemoEasers } from '../_demo-accounts.js';
@@ -313,8 +314,24 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
     (existingOffers || []).forEach(o => easerIdsWithOfferHistory.add(o.easer_id));
   }
 
-  const scoreable = eligible.filter(e => !easerIdsWithOfferHistory.has(e.id));
-  if (!scoreable.length) return { dispatched: 0, message: 'All eligible Easers already received offers' };
+  // Easers kept off this booking without an offer row: removed by the owner,
+  // proposed another time for this date, dropped it, reported its size, or
+  // declined the owner's assignment (api/booking/_dispatch-exclusions.js).
+  // Never blocks a job: a missing table or a failed read is logged and
+  // dispatch runs as it did before migration 152.
+  const exclusions = await loadActiveExclusions(sb, booking);
+  if (exclusions.missing) console.error('dispatch exclusions table missing (migration 152); none applied');
+  else if (exclusions.error) console.error('dispatch exclusions could not be read (none applied):', exclusions.error);
+
+  const scoreable = eligible.filter(e => !easerIdsWithOfferHistory.has(e.id) && !exclusions.easerIds.has(e.id));
+  if (!scoreable.length) {
+    return {
+      dispatched: 0,
+      message: eligible.some(e => exclusions.easerIds.has(e.id))
+        ? 'All eligible Easers already received offers or are kept off this job'
+        : 'All eligible Easers already received offers',
+    };
+  }
 
   // ── Enhanced scoring ──────────────────────────────────────────────────────
   const isHighValue = (booking.total_price || 0) > 20000; // > $200

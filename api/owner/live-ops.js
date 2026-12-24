@@ -13,7 +13,7 @@ import { loadInstantPayoutAlerts } from '../_instant-payout.js';
 import { notificationOwnerAction } from '../_notification-display.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { getEaserReadiness } from '../_easer-readiness.js';
-import { DISPATCH_PAYMENT_STATUSES, easerPayoutDueCents, isBookingPaymentReadyForDispatch, isBookingPaymentReadyForStaffing } from '../_source-of-truth.js';
+import { DISPATCH_PAYMENT_STATUSES, easerPayoutDueCents, isBookingPaymentReadyForDispatch, isBookingPaymentReadyForStaffing, isTerminalBookingStatus } from '../_source-of-truth.js';
 import { payoutPauseCategory } from '../_payout-pause.js';
 import { chicagoTodayIso, appointmentTimestampMs } from '../booking/_appt-date.js';
 import { arrivalFollowUp, appointmentNeedsNewTime } from '../booking/_arrival-follow-up.js';
@@ -35,6 +35,7 @@ import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
 import { buildLeadQueue } from '../_lead-queue.js';
 import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../_review-alerts.js';
 import { loadEnRouteLocations, buildEnRouteMap } from '../_en-route-location.js';
+import { loadOpenScopeReports, scopeReportReasonLabel } from '../booking/_scope-reports.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -628,6 +629,30 @@ export default async function handler(req, res) {
         action: reviewCase.booking_id ? 'review_timeline' : null,
       });
     });
+
+  // Size reports waiting on the owner (migration 153) on jobs still to be
+  // done. A report on a job that was cancelled, declined, refunded or finished
+  // needs nothing (those jobs are not in bookingMap, or are terminal). "On
+  // hold" is said only when the job's dispatch pause is saved. Before the
+  // migration there are none to show; a failed read marks the payload partial.
+  const openScopeReports = await loadOpenScopeReports(sb);
+  if (openScopeReports.error) optionalErrors.push(['open size reports', openScopeReports.error]);
+  openScopeReports.rows.forEach(report => {
+    const booking = bookingMap.get(report.booking_id);
+    if (!booking || isTerminalBookingStatus(booking.status)) return;
+    const ref = booking.ref || '';
+    alerts.push({
+      type: 'scope_report_open',
+      severity: 'high',
+      ref,
+      bookingId: report.booking_id,
+      message: `${ref || 'A booking'}: an Easer reported the job is bigger than booked (${scopeReportReasonLabel(report.reason)}). `
+        + (booking.dispatch_paused === true
+          ? 'The job is on hold until you review the size report on the booking.'
+          : 'Dispatch is not paused on it. Review the size report on the booking.'),
+      action: 'review_timeline',
+    });
+  });
 
   optionalErrors.forEach(([source, error]) => alerts.push({
     type: 'live_ops_partial_data',

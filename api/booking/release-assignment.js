@@ -5,6 +5,7 @@ import { tellEaserOffJob } from './_easer-off-job.js';
 import { BOOKING_STATUS, isAutomaticDispatchZip } from '../_source-of-truth.js';
 import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { parseServiceLocation } from '../_booking-location.js';
+import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from './_dispatch-exclusions.js';
 
 /**
  * POST /api/booking/release-assignment — owner only.
@@ -133,6 +134,13 @@ export default async function handler(req, res) {
   // expecting it (AAE-JMVJPSQXFJ, 2026-12-10). An unaccepted dispatch OFFER
   // that expires still notifies nobody: an offer never said the job was theirs.
   const previousEaserTold = await tellEaserOffJob(booking, previousEaserId, 'released', { sb }).catch(() => ({ told: false }));
+  // The owner took the job off them: never offered this booking again by any
+  // path, on any date (api/booking/_dispatch-exclusions.js). The owner can
+  // clear it from the booking (Allow again).
+  await writeDispatchExclusion(sb, {
+    bookingId: booking.id, easerId: previousEaserId, reason: DISPATCH_EXCLUSION_REASONS.OWNER_REMOVED,
+    appliesToDate: null, createdBy: 'owner',
+  });
 
   return res.status(200).json({
     ok: true,

@@ -11,7 +11,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { EASER_RELIABILITY_POLICY as P, classifyEaserCancellation } from '../api/_source-of-truth.js';
-import { loadEaserStrikes, recordEaserCancellation, pauseEaserIfOverLimit, excuseEaserCancellation } from '../api/_easer-reliability.js';
+import { loadEaserStrikes, recordEaserCancellation, pauseEaserIfOverLimit, excuseEaserCancellation, applyWaivedScopeStrike } from '../api/_easer-reliability.js';
+import { SCOPE_REPORT_STATUS } from '../api/_source-of-truth.js';
 
 const H = 3600000;
 // 2026-09-30 10:00 Central
@@ -205,5 +206,53 @@ assert.match(noShow, /strikes: EASER_RELIABILITY_POLICY\.noShowStrikes/);
 assert.doesNotMatch(noShow, /from\('bookings'\)\.update/, 'confirming a no-show does not move the job');
 assert.match(ownerPage, /Tap again to record 3 strikes/, 'two taps, so it cannot be recorded by accident');
 assert.doesNotMatch(read('api/cron/no-show-check.js'), /recordEaserCancellation/, 'the automatic flag never adds strikes by itself');
+
+// ── A release after the Easer's own size report (owner, 2026-12-23) ────────
+// "Bigger than the booking says" or "Needs two people", sent with the size
+// report, is not a cancellation strike while the report is open or after the
+// owner confirmed it. The strike it would have cost is kept, so the owner can
+// apply it if the report does not hold up. Nothing else changes.
+{
+  const sameDay = { acceptedAtMs: accepted2dAgo, nowMs: now, appointmentMs: now + 6 * H, appointmentDate: '2026-09-30' };
+  const late = { acceptedAtMs: accepted2dAgo, nowMs: now, appointmentMs: now + 23 * H, appointmentDate: '2026-10-01' };
+  for (const input of [sameDay, late, { ...late, acceptedAtMs: now - 5 * 60000 }, { ...late, appointmentMs: now + 30 * H }]) {
+    const plain = classifyEaserCancellation(input);
+    assert.deepEqual(classifyEaserCancellation({ ...input, scopeReport: null }), plain, 'no report: identical classification');
+    assert.deepEqual(classifyEaserCancellation({ ...input, scopeReport: { status: SCOPE_REPORT_STATUS.REJECTED } }), plain, 'a rejected report excuses nothing');
+    for (const status of [SCOPE_REPORT_STATUS.OPEN, SCOPE_REPORT_STATUS.CONFIRMED]) {
+      const released = classifyEaserCancellation({ ...input, scopeReport: { status } });
+      assert.equal(released.kind, 'scope_release');
+      assert.equal(released.strikes, 0, 'no strike');
+      assert.equal(released.waivedKind, plain.kind);
+      assert.equal(released.waivedStrikes, plain.strikes);
+    }
+  }
+
+  const db = fakeDb([]);
+  const released = classifyEaserCancellation({ ...sameDay, scopeReport: { status: SCOPE_REPORT_STATUS.OPEN } });
+  const recorded = await recordEaserCancellation(db, { booking: { id: 'b9', ref: 'AAE-SIZE' }, easerId: 'e9', easerName: 'Rae Porter', classification: released, reason: 'Bigger than the booking says' });
+  assert.equal(recorded.ok, true);
+  assert.equal(db.inserted[0].metadata.strikes, 0);
+  assert.equal(db.inserted[0].metadata.waivedStrikes, P.sameDayStrikes, 'what it would have cost is on the timeline');
+  assert.equal((await loadEaserStrikes(db, ['e9'], { nowMs: now })).get('e9').strikes, 0, 'counts as no strike');
+
+  // The owner finds the report does not hold up and applies it: once.
+  let applied = await applyWaivedScopeStrike(db, { bookingId: 'b9', easerId: 'e9', easerName: 'Rae Porter', scopeReportId: 'r9' });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.strikes, P.sameDayStrikes);
+  assert.equal((await loadEaserStrikes(db, ['e9'], { nowMs: now })).get('e9').strikes, P.sameDayStrikes);
+  applied = await applyWaivedScopeStrike(db, { bookingId: 'b9', easerId: 'e9', easerName: 'Rae Porter', scopeReportId: 'r9' });
+  assert.equal(applied.applied, false);
+  assert.equal(applied.reason, 'already_applied');
+  assert.equal((await loadEaserStrikes(db, ['e9'], { nowMs: now })).get('e9').strikes, P.sameDayStrikes, 'not twice');
+  assert.equal((await applyWaivedScopeStrike(fakeDb([]), { bookingId: 'b9', easerId: 'e9', scopeReportId: 'r9' })).reason, 'no_release', 'no release, nothing to apply');
+
+  // The drop endpoint: a size reason needs the report first; the preview shows the cost.
+  assert.match(drop, /if \(sizeRelease && !ownReport\.report && preview !== true\) \{\s*return res\.status\(409\)\.json\(\{ error: 'Send the size report for this job first\.', code: 'SCOPE_REPORT_REQUIRED' \}\);/);
+  assert.match(drop, /scopeReport: ownReport\.report \|\| \(sizeRelease \? \{ status: SCOPE_REPORT_STATUS\.OPEN \} : null\),/);
+  assert.match(drop, /classification\.kind === 'scope_release' \? ' No cancellation strike\.' : ''/);
+  assert.match(easerPage, /impact\.kind === 'scope_release'/, 'the Easer sees no strike before confirming');
+  assert.match(ownerPage, /scope_release: 'Gave back after a size report \(no strike\)'/);
+}
 
 console.log('PASS Easer cancellation reliability: grace/advance/late/same-day, 90-day strikes, excuse, pause at limit, fail-open dispatch, cost shown before confirming.');

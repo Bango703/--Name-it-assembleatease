@@ -389,6 +389,7 @@
         <div id="support-reasons" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:0.6rem">
           <button type="button" class="support-reason" data-support-type="job_issue" style="padding:0.35rem 0.7rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent">Job issue</button>
           <button type="button" class="support-reason" data-support-type="cannot_make" data-active-only="true" style="padding:0.35rem 0.7rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent">Can't make it</button>
+          <button type="button" class="support-reason" data-support-type="size_report" data-active-only="true" style="padding:0.35rem 0.7rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent">Bigger than the booking says</button>
           <button type="button" class="support-reason" data-support-type="customer_unavailable" data-active-only="true" style="padding:0.35rem 0.7rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent">Customer unavailable</button>
           <button type="button" class="support-reason" data-support-type="safety_concern" data-active-only="true" style="padding:0.35rem 0.7rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent">Safety concern</button>
           <button type="button" class="support-reason" data-support-type="other" style="padding:0.35rem 0.7rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent">Other</button>
@@ -582,12 +583,28 @@
     return APP.isPrivateSessionCurrent(boundUserId) ? sessionToken : null;
   }
 
+  // The decline, drop and size-report reasons come from the server
+  // (EASER_DECLINE_REASONS, EASER_DROP_REASONS, SCOPE_REPORT_REASONS in
+  // api/_source-of-truth.js), read off every job-list answer.
+  var _easerReasons = null;
   async function fetchAssignments(token) {
     const bearerToken = token || await getToken();
-    return APP.privateFetch(boundUserId, '/api/booking/my-assignments', {
+    const resp = await APP.privateFetch(boundUserId, '/api/booking/my-assignments', {
       headers: { 'Authorization': 'Bearer ' + bearerToken },
       cache: 'no-store',
     });
+    if (resp && resp.ok && typeof resp.clone === 'function') {
+      resp.clone().json().then(function(d) { if (d && d.reasons) _easerReasons = d.reasons; }).catch(function() {});
+    }
+    return resp;
+  }
+  async function ensureEaserReasons() {
+    if (_easerReasons) return _easerReasons;
+    try {
+      var resp = await fetchAssignments();
+      if (resp.ok) { var d = await resp.clone().json(); if (d && d.reasons) _easerReasons = d.reasons; }
+    } catch (_) { /* the sheet says the list could not load */ }
+    return _easerReasons;
   }
 
   // Brings the job list up to date after a change the server already saved.
@@ -1976,6 +1993,16 @@
     });
 
     if (type === 'cannot_make') {
+      if (!_easerReasons) {
+        workflow.innerHTML = supportPanelHtml('Can\'t make this job?', 'Loading the reasons...', '');
+        workflow.style.display = 'block';
+        ensureEaserReasons().then(function(lists) {
+          if (_selectedSupportType !== 'cannot_make') return;
+          if (lists) renderSupportWorkflow('cannot_make');
+          else workflow.innerHTML = supportPanelHtml('Can\'t make this job?', 'The reasons could not load. Close this job and open it again.', '');
+        });
+        return;
+      }
       var canSelfDrop = _supportContext.canSelfDrop;
       workflow.innerHTML = supportPanelHtml(
         'Can\'t make this job?',
@@ -1983,8 +2010,8 @@
           ? 'Select a reason before cancelling. The job will be offered to another Easer.'
           : 'This job is already underway. Support can help release you from it.',
         '<div id="release-reasons" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.7rem">'
-          + ['Emergency', 'Vehicle issue', 'Running too late', 'Schedule conflict', 'Other'].map(function(reason) {
-            return '<button type="button" class="release-reason" data-release-reason="' + esc(reason) + '" style="padding:0.35rem 0.65rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.73rem;font-weight:600;cursor:pointer">' + esc(reason) + '</button>';
+          + (_easerReasons.drop || []).map(function(item) {
+            return '<button type="button" class="release-reason" data-release-reason="' + esc(item.label) + '" data-size-release="' + (item.sizeRelease ? 'true' : 'false') + '" style="padding:0.35rem 0.65rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.73rem;font-weight:600;cursor:pointer">' + esc(item.label) + '</button>';
           }).join('')
           + '</div>'
           + (canSelfDrop ? '<div id="release-impact" role="status" style="margin-top:0.65rem;padding:0.65rem 0.75rem;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:0.78rem;line-height:1.5">Checking what cancelling this job means for your reliability…</div>' : '')
@@ -2001,9 +2028,14 @@
       workflow.style.display = 'block';
       if (canSelfDrop) loadCancellationImpact();
       var selectedReason = '';
+      var selectedSizeRelease = false;
       workflow.querySelectorAll('.release-reason').forEach(function(button) {
         button.addEventListener('click', function() {
+          var wasSize = selectedSizeRelease;
           selectedReason = button.getAttribute('data-release-reason');
+          selectedSizeRelease = button.getAttribute('data-size-release') === 'true';
+          // The server prices a size release differently; ask it again.
+          if (canSelfDrop && (selectedSizeRelease || wasSize)) loadCancellationImpact(selectedSizeRelease ? selectedReason : null);
           workflow.querySelectorAll('.release-reason').forEach(function(item) {
             var chosen = item === button;
             item.style.borderColor = chosen ? 'var(--pro-teal)' : 'var(--pro-border-md)';
@@ -2036,9 +2068,37 @@
         });
         document.getElementById('release-confirm-submit').addEventListener('click', async function() {
           var note = document.getElementById('release-note').value.trim();
+          var confirmButton = this;
+          // A size reason goes with the size report, sent first.
+          if (selectedSizeRelease && !_supportContext.scopeReport) {
+            openSizeReport(_supportContext.booking, {
+              mode: 'drop',
+              preselect: selectedReason === 'Needs two people' ? 'needs_two_people' : null,
+              onSent: function() { dropCurrentJob(confirmButton, selectedReason, note); },
+            });
+            return;
+          }
           await dropCurrentJob(this, selectedReason, note);
         });
       }
+      return;
+    }
+
+    if (type === 'size_report') {
+      var report = _supportContext.scopeReport;
+      workflow.innerHTML = supportPanelHtml(
+        'Bigger than the booking says?',
+        report ? report.line
+          : _supportContext.canReportSize ? 'Send the model and a photo of the manual cover or the box label. The job goes on hold.'
+          : 'You are at the job. Add the extra work on the job instead.',
+        report || !_supportContext.canReportSize ? ''
+          : '<button type="button" id="size-report-open" class="btn btn-teal" style="width:100%;min-height:44px;margin-top:0.55rem;border-radius:10px">Send a size report</button>'
+      );
+      workflow.style.display = 'block';
+      var openButton = document.getElementById('size-report-open');
+      if (openButton) openButton.addEventListener('click', function() {
+        openSizeReport(_supportContext.booking, { mode: 'report' });
+      });
       return;
     }
 
@@ -2147,7 +2207,9 @@
   function reliabilityImpactText(impact) {
     if (!impact) return '';
     var added = impact.strikesAdded;
-    var costLine = impact.kind === 'grace'
+    var costLine = impact.kind === 'scope_release'
+      ? (impact.sizeReportRequired ? 'Send the size report with it. There is no cancellation strike.' : 'No cancellation strike.')
+      : impact.kind === 'grace'
       ? 'You accepted this job less than 15 minutes ago, so cancelling now has no reliability strike.'
       : impact.kind === 'advance'
         ? 'The job is more than 24 hours away, so cancelling now has no reliability strike.'
@@ -2159,14 +2221,14 @@
     return costLine + standing + pauseLine;
   }
 
-  async function loadCancellationImpact() {
+  async function loadCancellationImpact(reason) {
     var box = document.getElementById('release-impact');
     if (!box || !_supportContext) return;
     try {
       var response = await fetch('/api/booking/drop-job', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (await getToken()) },
-        body: JSON.stringify({ bookingId: _supportContext.bookingId, preview: true }),
+        body: JSON.stringify(Object.assign({ bookingId: _supportContext.bookingId, preview: true }, reason ? { reason: reason } : {})),
       });
       var data = await response.json();
       if (!response.ok || !data.impact) throw new Error(data.error || 'unavailable');
@@ -2200,6 +2262,108 @@
     } catch (_) { /* standing is informational; the cancel panel always shows the cost */ }
   }
   window.loadReliabilityStanding = loadReliabilityStanding;
+
+  // ── Size report (POST /api/booking/scope-report) ─────────────────────────
+  // One sheet for the offer, the drop and the job screen. The photo goes
+  // through the shared helper first (assets/js/image-upload.js).
+  var _sizeReport = null;
+  function sizeReportStatus(text, kind) {
+    var el = document.getElementById('size-report-status');
+    if (!el) return;
+    el.style.display = text ? 'block' : 'none';
+    el.style.color = kind === 'error' ? 'var(--pro-danger, #b91c1c)' : 'var(--pro-soft)';
+    el.textContent = text || '';
+  }
+  async function openSizeReport(b, opts) {
+    bindSizeReportSheet();
+    var lists = await ensureEaserReasons();
+    _sizeReport = { booking: b, opts: opts || {}, reason: (opts && opts.preselect) || null };
+    var host = document.getElementById('size-report-reasons');
+    host.innerHTML = '';
+    ((lists && lists.sizeReport) || []).forEach(function(item) {
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.setAttribute('role', 'radio');
+      chip.setAttribute('data-code', item.code);
+      chip.textContent = item.label;
+      chip.style.cssText = 'padding:0.35rem 0.65rem;border:1px solid var(--pro-border-md);border-radius:999px;background:#fff;color:var(--pro-soft);font-size:0.75rem;font-weight:600;cursor:pointer;font-family:inherit';
+      chip.addEventListener('click', function() { _sizeReport.reason = item.code; paintSizeReasons(); });
+      host.appendChild(chip);
+    });
+    paintSizeReasons();
+    ['size-report-brand', 'size-report-model', 'size-report-hours', 'size-report-note', 'size-report-photo'].forEach(function(id) {
+      var el = document.getElementById(id); if (el) el.value = '';
+    });
+    sizeReportStatus(lists ? '' : 'The form could not load. Close it and try again.', lists ? 'info' : 'error');
+    var send = document.getElementById('size-report-send');
+    send.disabled = !lists;
+    send.textContent = opts && opts.mode === 'decline' ? 'Send and decline'
+      : opts && opts.mode === 'drop' ? 'Send and cancel the job' : 'Send size report';
+    setAssignmentSheetOpen('size-report-sheet', true, 'size-report-model');
+  }
+  function paintSizeReasons() {
+    document.querySelectorAll('#size-report-reasons [data-code]').forEach(function(chip) {
+      var on = _sizeReport && chip.getAttribute('data-code') === _sizeReport.reason;
+      chip.setAttribute('aria-checked', on ? 'true' : 'false');
+      chip.style.borderColor = on ? 'var(--pro-teal)' : 'var(--pro-border-md)';
+      chip.style.background = on ? 'rgba(0,191,255,0.08)' : '#fff';
+      chip.style.color = on ? 'var(--pro-teal)' : 'var(--pro-soft)';
+    });
+  }
+  // Bound on first open: the sheet's markup comes after this script.
+  var _sizeReportBound = false;
+  function bindSizeReportSheet() {
+    if (_sizeReportBound) return;
+    _sizeReportBound = true;
+    document.getElementById('size-report-cancel').addEventListener('click', function() {
+      _sizeReport = null;
+      setAssignmentSheetOpen('size-report-sheet', false);
+    });
+    document.getElementById('size-report-send').addEventListener('click', async function() {
+      if (!_sizeReport) return;
+      var send = this;
+      var file = document.getElementById('size-report-photo').files[0];
+      if (!_sizeReport.reason) { sizeReportStatus('Choose what is different.', 'error'); return; }
+      if (!file) { sizeReportStatus('Add a photo of the manual cover or the box label.', 'error'); return; }
+      var current = _sizeReport;
+      var original = send.textContent;
+      send.disabled = true;
+      send.textContent = 'Sending...';
+      sizeReportStatus('', 'info');
+      try {
+        var prepared = await window.AAE_UPLOAD.prepare(file);
+        var response = await fetch('/api/booking/scope-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (await getToken()) },
+          body: JSON.stringify({
+            bookingId: current.booking.id,
+            reason: current.reason,
+            brand: document.getElementById('size-report-brand').value.trim(),
+            model: document.getElementById('size-report-model').value.trim(),
+            manualHours: document.getElementById('size-report-hours').value.trim(),
+            note: document.getElementById('size-report-note').value.trim(),
+            fileBase64: prepared.base64,
+            mimeType: prepared.mimeType,
+          }),
+        });
+        if (!response.ok) throw new Error(await window.AAE_UPLOAD.describeUploadFailure(response));
+        var data = await response.json();
+        _sizeReport = null;
+        setAssignmentSheetOpen('size-report-sheet', false);
+        if (current.booking) current.booking._scope_report = { status: data.report && data.report.status, line: data.message };
+        if (_supportContext && _supportContext.booking === current.booking) _supportContext.scopeReport = current.booking._scope_report;
+        if (current.opts.onSent) { current.opts.onSent(data); return; }
+        APP.showAlert('page-alert', data.message || 'Size report sent.', 'success');
+        closeAssignmentModal(false);
+        refreshAssignmentListQuietly();
+      } catch (error) {
+        sizeReportStatus(error && error.message ? error.message : 'The size report could not be sent. Try again.', 'error');
+      } finally {
+        send.disabled = false;
+        send.textContent = original;
+      }
+    });
+  }
 
   async function dropCurrentJob(button, reason, note) {
     if (_supportRequestInFlight || !_supportContext) return;
@@ -2249,6 +2413,9 @@
   function renderJobLifecycle(b, accepted, isCompleted) {
     var html = '';
     var lead = accepted && b._crew_role !== 'helper';
+    if (b._scope_report && b._scope_report.line && !isCompleted) {
+      html += '<div style="' + LIFE_BOX + '"><div style="' + LIFE_TITLE + '">Size report</div><div style="font-size:0.84rem;color:var(--pro-text);line-height:1.5">' + esc(b._scope_report.line) + '</div></div>';
+    }
     if (b._previous_slot && b._previous_slot.date && !isCompleted) {
       html += '<div style="margin-bottom:0.75rem;font-size:0.8rem;color:#92400e">Moved from ' + esc(formatDate(b._previous_slot.date)) + (b._previous_slot.time ? ' &bull; ' + esc(b._previous_slot.time) : '') + '</div>';
     }
@@ -2792,6 +2959,10 @@
     // and the panel shows it before they confirm.
     _supportContext = {
       bookingId: b.id,
+      booking: b,
+      scopeReport: b._scope_report || null,
+      // Up to arrival; once there, extra work is added on the job.
+      canReportSize: hasActiveAssignmentForSupport && ['confirmed', 'en_route'].includes(b.status),
       canSelfDrop: hasActiveAssignmentForSupport
         && b.status === 'confirmed'
         && b._can_self_drop !== false
@@ -2808,7 +2979,12 @@
     document.getElementById('asgn-msg-input').value = '';
     document.querySelectorAll('.support-reason').forEach(function(button) {
       var activeOnly = button.getAttribute('data-active-only') === 'true';
-      button.style.display = activeOnly && !hasActiveAssignmentForSupport ? 'none' : '';
+      // The size-report chip: the server's words, and only when the server can
+      // save a report (reasons.sizeReportsAvailable, api/booking/my-assignments.js).
+      var sizeChip = button.getAttribute('data-support-type') === 'size_report';
+      if (sizeChip && _easerReasons && _easerReasons.sizeReportLabel) button.textContent = _easerReasons.sizeReportLabel;
+      var sizeOff = sizeChip && _easerReasons && _easerReasons.sizeReportsAvailable === false;
+      button.style.display = (activeOnly && !hasActiveAssignmentForSupport) || sizeOff ? 'none' : '';
       button.style.borderColor = 'var(--pro-border-md)';
       button.style.background = '#fff';
       button.style.color = 'var(--pro-soft)';
@@ -2861,7 +3037,32 @@
       const declineCancel  = document.getElementById('decline-sheet-cancel');
       const declineReasons = document.getElementById('decline-reason-list');
 
-      declineBtn.addEventListener('click', function() {
+      declineBtn.addEventListener('click', async function() {
+        var lists = await ensureEaserReasons();
+        // Rebuilt on every open, so each button acts on this job only.
+        declineReasons.innerHTML = '';
+        var reasonList = (lists && lists.decline) || [];
+        reasonList.concat([{ code: '', label: 'Skip, no reason' }]).forEach(function(reason) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'decline-reason-btn';
+          btn.textContent = reason.label;
+          btn.addEventListener('click', function() {
+            if (reason.opensSizeReport) {
+              setAssignmentSheetOpen('decline-sheet', false);
+              openSizeReport(b, { mode: 'decline', onSent: function() { doDecline(reason.code); } });
+              return;
+            }
+            doDecline(reason.code);
+          });
+          declineReasons.appendChild(btn);
+        });
+        if (!reasonList.length) {
+          var missing = document.createElement('div');
+          missing.className = 'sheet-body';
+          missing.textContent = 'The reasons could not load. You can still decline without one.';
+          declineReasons.insertBefore(missing, declineReasons.firstChild);
+        }
         setAssignmentSheetOpen('decline-sheet', true, 'decline-sheet-cancel');
       });
 
@@ -2896,9 +3097,6 @@
         } catch { APP.showAlert('page-alert', 'Connection error', 'error'); declineBtn.disabled = false; declineBtn.textContent = 'Decline'; }
       }
 
-      declineReasons.querySelectorAll('.decline-reason-btn').forEach(function(btn) {
-        btn.addEventListener('click', function() { doDecline(this.dataset.reason); });
-      });
     }
 
     var copyReferenceButton = document.querySelector('#asgn-modal-body .booking-ref-copy');
@@ -3004,15 +3202,30 @@
 <div class="sheet-overlay" id="decline-sheet" role="dialog" aria-modal="true" aria-labelledby="decline-sheet-title" aria-hidden="true">
   <div class="sheet-box" tabindex="-1">
     <div class="sheet-title" id="decline-sheet-title">Why are you declining?</div>
-    <div class="sheet-body">This helps us improve future job matching. Optional.</div>
-    <div class="sheet-actions" id="decline-reason-list">
-      <button class="decline-reason-btn" data-reason="scheduling_conflict">Scheduling conflict</button>
-      <button class="decline-reason-btn" data-reason="too_far">Too far from my location</button>
-      <button class="decline-reason-btn" data-reason="not_my_skill">Not in my service scope</button>
-      <button class="decline-reason-btn" data-reason="unavailable">Currently unavailable</button>
-      <button class="decline-reason-btn" data-reason="">Skip — no reason</button>
-    </div>
+    <div class="sheet-body">Optional.</div>
+    <!-- Filled from the server's list (reasons.decline in /api/booking/my-assignments). -->
+    <div class="sheet-actions" id="decline-reason-list"></div>
     <button class="sheet-btn-cancel" id="decline-sheet-cancel" style="margin-top:0.5rem">Cancel</button>
+  </div>
+</div>
+
+<!-- Size report: the job is bigger than the booking says (POST /api/booking/scope-report) -->
+<div class="sheet-overlay" id="size-report-sheet" role="dialog" aria-modal="true" aria-labelledby="size-report-title" aria-hidden="true">
+  <div class="sheet-box" tabindex="-1" style="max-height:90vh;overflow-y:auto">
+    <div class="sheet-title" id="size-report-title">Bigger than the booking says</div>
+    <div class="sheet-body">Send the model and a photo of the manual cover or the box label.</div>
+    <div style="font-size:0.78rem;font-weight:700;color:var(--pro-text);margin-top:0.25rem">What is different?</div>
+    <div id="size-report-reasons" role="radiogroup" aria-label="What is different" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin:0.4rem 0 0.6rem"></div>
+    <label style="display:block;font-size:0.78rem;color:var(--pro-soft)">Brand<input id="size-report-brand" type="text" maxlength="120" autocomplete="off" style="width:100%;box-sizing:border-box;margin-top:0.25rem;border:1px solid var(--pro-border-md);border-radius:9px;padding:0.55rem;font:inherit;font-size:0.85rem"></label>
+    <label style="display:block;font-size:0.78rem;color:var(--pro-soft);margin-top:0.5rem">Model, from the box or the manual<input id="size-report-model" type="text" maxlength="160" autocomplete="off" style="width:100%;box-sizing:border-box;margin-top:0.25rem;border:1px solid var(--pro-border-md);border-radius:9px;padding:0.55rem;font:inherit;font-size:0.85rem"></label>
+    <label style="display:block;font-size:0.78rem;color:var(--pro-soft);margin-top:0.5rem">Hours on the manual (optional)<input id="size-report-hours" type="text" inputmode="decimal" maxlength="5" autocomplete="off" style="width:100%;box-sizing:border-box;margin-top:0.25rem;border:1px solid var(--pro-border-md);border-radius:9px;padding:0.55rem;font:inherit;font-size:0.85rem"></label>
+    <label style="display:block;font-size:0.78rem;color:var(--pro-soft);margin-top:0.5rem">Anything else (optional)<textarea id="size-report-note" maxlength="1200" rows="2" style="width:100%;box-sizing:border-box;margin-top:0.25rem;border:1px solid var(--pro-border-md);border-radius:9px;padding:0.55rem;font:inherit;font-size:0.85rem;resize:vertical"></textarea></label>
+    <label style="display:block;font-size:0.78rem;color:var(--pro-soft);margin-top:0.5rem">Photo of the manual cover or the box label<input id="size-report-photo" type="file" accept="image/*" style="display:block;margin-top:0.3rem;font-size:0.8rem"></label>
+    <div id="size-report-status" role="status" aria-live="polite" style="display:none;font-size:0.78rem;line-height:1.5;margin-top:0.6rem"></div>
+    <div class="sheet-actions" style="margin-top:0.75rem">
+      <button class="sheet-btn-primary" id="size-report-send">Send size report</button>
+      <button class="sheet-btn-cancel" id="size-report-cancel">Cancel</button>
+    </div>
   </div>
 </div>
 

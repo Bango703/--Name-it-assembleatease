@@ -3,13 +3,16 @@ import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from '../booking/_activity.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
 import { sendPushToUser } from '../_push.js';
-import { EASER_BONUS_POLICY, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents } from '../_source-of-truth.js';
+import { EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents } from '../_source-of-truth.js';
 
 /**
  * POST /api/owner/easer-bonus — the owner pays an Easer more than the split.
  *
- * Body: { bookingId, amountCents, reason }
+ * Body: { bookingId, amountCents, reason, reasonKind }
  *   amountCents 0 clears a bonus that has not been paid out yet.
+ *   reasonKind is required with a bonus: one code from EASER_BONUS_REASON_KINDS
+ *   (timing or price). It is recorded in the financial audit and the activity
+ *   log, so "how often does a job pay too little" can be counted later.
  *
  * GET /api/owner/easer-bonus?bookingId= — read-only: the Easer's pay now, the
  * most the job can carry, and whether a bonus can be set (with the reason when
@@ -84,6 +87,27 @@ function baseDueCents(booking) {
     }).assemblerDueCents;
 }
 
+/**
+ * The kind recorded with the bonus on this job now (timing or price), read
+ * from its latest easer_bonus_set timeline event. null when there is no bonus,
+ * nothing was recorded, or the read failed: the editor then asks again.
+ */
+async function lastBoostKind(sb, bookingId) {
+  try {
+    const { data, error } = await sb.from('activity_logs')
+      .select('metadata, created_at')
+      .eq('booking_id', bookingId)
+      .eq('event_type', 'easer_bonus_set')
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (error) return null;
+    const code = data?.[0]?.metadata?.boostKind;
+    return EASER_BONUS_REASON_KINDS.some(k => k.code === code) ? code : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function quote(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
   const bookingId = String(req.query?.bookingId || '').trim();
@@ -95,6 +119,7 @@ async function quote(req, res) {
   const bonus = Number(booking.easer_bonus_cents || 0);
   const base = baseDueCents(booking);
   const maxCents = block ? null : maxEaserBonusCents(booking);
+  const boostKind = bonus > 0 ? await lastBoostKind(getSupabase(), booking.id) : null;
   return res.status(200).json({
     ok: true,
     canSet: !block,
@@ -107,6 +132,8 @@ async function quote(req, res) {
     platformNetAfterCents: maxCents == null ? null : Math.max(0, maxCents - bonus) + EASER_BONUS_POLICY.minPlatformNetCents,
     hasEaser: Boolean(booking.assembler_id),
     accepted: Boolean(booking.assembler_accepted_at),
+    reasonKinds: EASER_BONUS_REASON_KINDS.map(k => ({ code: k.code, label: k.label })),
+    boostKind,
   });
 }
 
@@ -169,7 +196,7 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
-  const { bookingId, amountCents, reason } = req.body || {};
+  const { bookingId, amountCents, reason, reasonKind } = req.body || {};
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
 
   const amount = Math.round(Number(amountCents));
@@ -184,6 +211,12 @@ export default async function handler(req, res) {
   // the only question that matters is "why did we pay this?".
   if (amount > 0 && bonusReason.length < 3) {
     return res.status(400).json({ error: 'Say why this bonus is being paid.', code: 'BONUS_REASON_REQUIRED' });
+  }
+  const boostKind = amount > 0
+    ? (EASER_BONUS_REASON_KINDS.find(k => k.code === String(reasonKind || '').trim()) || null)
+    : null;
+  if (amount > 0 && !boostKind) {
+    return res.status(400).json({ error: 'Choose whether this bonus is for timing or for price.', code: 'BONUS_KIND_REQUIRED' });
   }
 
   const sb = getSupabase();
@@ -243,6 +276,7 @@ export default async function handler(req, res) {
       previousBonusCents: previous,
       bonusCents: amount,
       reason: bonusReason || null,
+      boostKind: boostKind ? boostKind.code : null,
       fundedBy: 'platform_margin',
       stage,
       maxBonusCents: maxCents,
@@ -258,7 +292,7 @@ export default async function handler(req, res) {
     description: amount > 0
       ? `Owner added a ${money(amount)} bonus for ${booking.assembler_name || 'the Easer'} — ${bonusReason}`
       : `Owner removed the bonus for ${booking.assembler_name || 'the Easer'}`,
-    metadata: { bonusCents: amount, previousBonusCents: previous },
+    metadata: { bonusCents: amount, previousBonusCents: previous, boostKind: boostKind ? boostKind.code : null },
   }).catch(() => {});
 
   // Rule 10: an Easer must always know what they will be paid. A bonus they
@@ -316,5 +350,6 @@ export default async function handler(req, res) {
     easerNotified: notified,
     offerHoldersNotified,
     hasEaser: Boolean(booking.assembler_id),
+    boostKind: boostKind ? boostKind.code : null,
   });
 }

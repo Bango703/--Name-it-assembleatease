@@ -637,6 +637,12 @@
                      an action the server would refuse. -->
                 <div id="crew-panel" style="display:none;margin-top:0.9rem;padding-top:0.9rem;border-top:1px dashed var(--border)"></div>
               </div>
+              <!-- Size reports and Easers kept off this job (api/owner/easer-signals.js).
+                   Hidden when the server has neither for the booking. -->
+              <div id="easer-signals-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
+                <div class="detail-section-title">Size Reports &amp; Dispatch Exclusions</div>
+                <div id="easer-signals-body" style="font-size:0.82rem;color:var(--soft)"></div>
+              </div>
               <!-- Owner-confirmed problems on the job (api/owner/easer-reliability.js
                    confirm_issue). Shown only where the server would accept one. -->
               <div id="easer-issue-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
@@ -4118,6 +4124,7 @@ window.intelQuick = intelQuick;
     if (!quoteStage) groupDetailFields();
     renderActions(b);
     renderAssignSection(b);
+    renderEaserSignals(b);
     renderEaserIssueSection(b);
     renderPayoutPauseSection(b);
     var dispatchTabButton = document.getElementById('detail-dispatch-tab');
@@ -4416,6 +4423,7 @@ window.intelQuick = intelQuick;
         'No ready Easer lives within their travel distance of this job': 'Ready Easers exist, but none lives within their own travel distance of this job (each Easer card shows its Job area). Assign someone directly via Easer Assignment if they agree to the drive, or recruit in this area.',
         'No Easer in the area takes this service at this time': 'Every ready Easer nearby has set work preferences that leave out this service or this time. Assign someone directly via Easer Assignment, or ask an Easer to widen their services or hours.',
         'All eligible Easers already received offers': 'Everyone eligible has already been offered this job and has not accepted. Wait for the offers to expire, or assign someone directly via Easer Assignment.',
+        'All eligible Easers already received offers or are kept off this job': 'Everyone eligible has been offered this job, or is kept off it (see Dispatch exclusions on the booking). Clear an exclusion there, or assign someone directly via Easer Assignment.',
         'Booking locked by a financial operation or reconciliation review': 'A payment, refund, cancellation, or payout action is mid-flight on this booking. Dispatch stays blocked until it finishes — do not start another money action.',
         'Booking not found': 'This booking no longer exists. Refresh the dashboard.',
         'Could not verify current dispatch offers': 'The dispatch-offer table could not be read, so nothing was sent rather than risking duplicate offers. Retry; if it repeats, the database is unreachable.',
@@ -4659,6 +4667,9 @@ window.intelQuick = intelQuick;
     host.innerHTML = '<div style="margin-top:0.6rem;padding:0.75rem;border:1px solid var(--border-md);border-radius:8px">'
       + '<div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:flex-end">'
       + '<label style="font-size:0.75rem;color:var(--muted)">Bonus ($)<br><input id="bonus-amount" type="text" inputmode="decimal" autocomplete="off" value="' + (Number(q.bonusCents || 0) > 0 ? (q.bonusCents / 100).toFixed(2) : '') + '" placeholder="0.00" style="width:7rem;' + field + '"></label>'
+      + '<label style="font-size:0.75rem;color:var(--muted)">Kind<br><select id="bonus-kind" style="' + field + '"><option value="">Choose</option>'
+      + (q.reasonKinds || []).map(function(k){ return '<option value="' + esc(k.code) + '"' + (q.boostKind === k.code ? ' selected' : '') + '>' + esc(k.label) + '</option>'; }).join('')
+      + '</select></label>'
       + '<label style="font-size:0.75rem;color:var(--muted);flex:1;min-width:12rem">Reason, shown to the Easer<br><input id="bonus-reason" type="text" maxlength="500" autocomplete="off" value="' + esc(q.reason || '') + '" placeholder="Large machine, long drive" style="width:100%;box-sizing:border-box;' + field + '"></label>'
       + '</div>'
       + '<div id="bonus-preview" style="font-size:0.8rem;margin-top:0.55rem;line-height:1.5"></div>'
@@ -4666,6 +4677,7 @@ window.intelQuick = intelQuick;
       + '</div>';
     var amountEl = document.getElementById('bonus-amount');
     var reasonEl = document.getElementById('bonus-reason');
+    var kindEl = document.getElementById('bonus-kind');
     var preview = document.getElementById('bonus-preview');
     var save = document.getElementById('bonus-save');
     function typedCents() {
@@ -4698,12 +4710,16 @@ window.intelQuick = intelQuick;
         preview.innerHTML = '<span style="color:var(--danger)">Add a reason. The Easer sees it.</span>';
         reasonEl.focus(); return;
       }
+      if (c > 0 && !kindEl.value) {
+        preview.innerHTML = '<span style="color:var(--red)">Choose whether this bonus is for timing or for price.</span>';
+        kindEl.focus(); return;
+      }
       save.disabled = true; save.textContent = 'Saving...';
       try {
         var r = await fetch('/api/owner/easer-bonus', {
           method: 'POST',
           headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
-          body: JSON.stringify({ bookingId: bookingId, amountCents: c, reason: reason })
+          body: JSON.stringify({ bookingId: bookingId, amountCents: c, reason: reason, reasonKind: c > 0 ? kindEl.value : null })
         });
         var d = await r.json().catch(function(){ return {}; });
         if (!r.ok) {
@@ -4729,6 +4745,125 @@ window.intelQuick = intelQuick;
     };
     update();
     amountEl.focus();
+  };
+
+  // Size reports and dispatch exclusions (GET /api/owner/easer-signals). The
+  // server decides which exclusions are active for this booking's date; the
+  // page lists what it was given. A review never changes the dispatch flags:
+  // after it, the owner assigns, retries or cancels from the job as usual.
+  var easerSignalsSeq = 0;
+  function renderEaserSignals(b) {
+    var section = document.getElementById('easer-signals-section');
+    var body = document.getElementById('easer-signals-body');
+    if (!section || !body || !b) return;
+    section.style.display = 'none';
+    body.innerHTML = '';
+    var seq = ++easerSignalsSeq;
+    fetch('/api/owner/easer-signals?bookingId=' + encodeURIComponent(b.id), { headers: headers() })
+      .then(function(r) { return r.json().catch(function(){ return {}; }).then(function(d) { return { ok: r.ok, d: d }; }); })
+      .then(function(res) {
+        if (seq !== easerSignalsSeq || window.selectedId !== b.id) return;
+        if (!res.ok) {
+          section.style.display = '';
+          body.innerHTML = '<div style="color:var(--red)">' + esc(res.d.error || 'Size reports could not be loaded, and the server did not say why.') + '</div>';
+          return;
+        }
+        var d = res.d;
+        var reports = d.scopeReports || [];
+        var exclusions = d.exclusions || [];
+        var notes = d.unavailable || [];
+        if (!reports.length && !exclusions.length && !notes.length) return;
+        section.style.display = '';
+        var html = '';
+        reports.forEach(function(r) {
+          var head = '<strong>' + esc(r.reasonLabel || 'Size report') + '</strong> &middot; ' + esc(r.reporterName || 'Easer') + ' &middot; ' + esc(r.reportedFrom || '')
+            + '<div style="font-size:0.72rem;color:var(--muted)">' + esc(formatDateTime(r.createdAt)) + '</div>';
+          var facts = [
+            r.brand ? 'Brand: ' + esc(r.brand) : '',
+            r.model ? 'Model: ' + esc(r.model) : '',
+            r.manualHours != null ? 'Manual says ' + esc(String(r.manualHours)) + ' h' : '',
+          ].filter(Boolean).join(' &middot; ');
+          var photo = r.photoUrl
+            ? '<a href="' + esc(r.photoUrl) + '" target="_blank" rel="noopener">Open photo</a>'
+            : (r.hasPhoto ? '<span style="color:var(--muted)">Photo link could not be made. Reload to retry.</span>' : '<span style="color:var(--muted)">No photo</span>');
+          var state;
+          if (r.status === 'open') {
+            var id = jsAttr(String(r.id));
+            state = '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem;align-items:center">'
+              + '<button type="button" class="btn btn-teal" style="font-size:0.78rem;padding:4px 12px" onclick="reviewScopeReport(&quot;' + id + '&quot;,&quot;confirmed&quot;)">Confirm: bigger than booked</button>'
+              + '<button type="button" class="btn" style="font-size:0.78rem;padding:4px 12px" onclick="reviewScopeReport(&quot;' + id + '&quot;,&quot;rejected&quot;)">Matches the booking</button>'
+              + '<label style="font-size:0.75rem;color:var(--muted);display:flex;gap:4px;align-items:center"><input type="checkbox" id="scope-strike-' + esc(String(r.id)) + '"> Apply the waived strike</label>'
+              + '</div><div style="font-size:0.72rem;color:var(--muted);margin-top:4px">' + (d.held ? 'The job is on hold until you assign, retry or cancel it.' : 'Dispatch is not paused on this job.') + '</div>';
+          } else if (r.status === 'confirmed') {
+            state = '<div style="margin-top:0.4rem;color:var(--teal)">Confirmed ' + esc(formatDateTime(r.reviewedAt)) + '. Update the job, then assign or retry it.</div>';
+          } else {
+            state = '<div style="margin-top:0.4rem;color:var(--muted)">Matches the booking (' + esc(formatDateTime(r.reviewedAt)) + ')' + (r.strikeApplied ? '; strike applied.' : '.') + '</div>';
+          }
+          html += '<div style="padding:0.6rem 0.75rem;border:1px solid var(--border-md);border-radius:8px;margin-bottom:0.5rem">' + head
+            + (facts ? '<div style="margin-top:0.3rem">' + facts + '</div>' : '')
+            + (r.note ? '<div style="margin-top:0.3rem">' + esc(r.note) + '</div>' : '')
+            + '<div style="margin-top:0.3rem">' + photo + '</div>'
+            + (r.reviewNote ? '<div style="margin-top:0.3rem;color:var(--muted)">Your note: ' + esc(r.reviewNote) + '</div>' : '')
+            + state + '</div>';
+        });
+        var active = exclusions.filter(function(x){ return x.active; });
+        var past = exclusions.length - active.length;
+        if (active.length) {
+          html += '<div style="font-size:0.75rem;color:var(--muted);margin:0.4rem 0 0.3rem">Not offered this job</div>';
+          active.forEach(function(x) {
+            html += '<div style="display:flex;justify-content:space-between;gap:0.75rem;align-items:center;padding:0.35rem 0">'
+              + '<div>' + esc(x.easerName || 'Easer') + ' &middot; ' + esc(x.label || x.reason) + (x.appliesToDate ? ' <span style="color:var(--muted)">(' + esc(x.appliesToDate) + ')</span>' : '') + '</div>'
+              + '<button type="button" class="btn" style="font-size:0.75rem;padding:3px 10px" onclick="clearDispatchExclusion(&quot;' + jsAttr(String(b.id)) + '&quot;,&quot;' + jsAttr(String(x.id)) + '&quot;)">Allow again</button></div>';
+          });
+        }
+        if (past > 0) html += '<div style="font-size:0.72rem;color:var(--muted);margin-top:0.3rem">' + past + ' earlier exclusion' + (past === 1 ? '' : 's') + ' no longer apply.</div>';
+        notes.forEach(function(n) { html += '<div style="font-size:0.75rem;color:var(--amber);margin-top:0.3rem">' + esc(n) + '</div>'; });
+        body.innerHTML = html;
+      })
+      .catch(function() {
+        if (seq !== easerSignalsSeq) return;
+        section.style.display = '';
+        body.innerHTML = '<div style="color:var(--red)">Network error. Reload to see size reports.</div>';
+      });
+  }
+
+  window.reviewScopeReport = async function(reportId, decision) {
+    var strikeBox = document.getElementById('scope-strike-' + reportId);
+    var applyStrike = decision === 'rejected' && !!(strikeBox && strikeBox.checked);
+    try {
+      var r = await fetch('/api/owner/easer-signals', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+        body: JSON.stringify({ action: 'review', reportId: reportId, decision: decision, applyStrike: applyStrike })
+      });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) { toast(d.error || 'The review could not be saved, and the server did not say why.', 'error'); return; }
+      var msg = decision === 'confirmed' ? 'Size report confirmed.' : 'Marked as matching the booking.';
+      if (d.strikeApplied) msg += ' ' + d.strikes + ' strike' + (d.strikes === 1 ? '' : 's') + ' applied.';
+      if (d.strikeWarning) msg += ' ' + d.strikeWarning;
+      if (d.paused) msg += ' The Easer is paused from new jobs.';
+      msg += d.easerTold ? ' The Easer was told.' : ' The message to the Easer did not send.';
+      toast(msg, d.strikeWarning || !d.easerTold ? 'error' : 'success', 6000);
+      if (window.selectedId) await selectBooking(window.selectedId);
+    } catch (err) {
+      toast('Network error. Reload to see whether the review saved.', 'error');
+    }
+  };
+
+  window.clearDispatchExclusion = async function(bookingId, exclusionId) {
+    try {
+      var r = await fetch('/api/owner/easer-signals', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
+        body: JSON.stringify({ action: 'clear_exclusion', bookingId: bookingId, exclusionId: exclusionId })
+      });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok) { toast(d.error || 'The exclusion could not be cleared, and the server did not say why.', 'error'); return; }
+      toast('This Easer can be offered the job again.', 'success');
+      if (window.selectedId === bookingId) await selectBooking(bookingId);
+    } catch (err) {
+      toast('Network error. Reload to see whether it cleared.', 'error');
+    }
   };
 
   // The money section's Bonus Pay button opens the same editor in place.
@@ -13829,7 +13964,7 @@ window.intelQuick = intelQuick;
   // ── Easer cancellation reliability (strikes) ─────────────────────────────
   // Server decides and counts (api/_easer-reliability.js); this only renders
   // and sends the owner's excuse. Excusing never reactivates a paused Easer.
-  var RELIABILITY_KIND_LABEL = { grace: 'Within 15 min of accepting', advance: '24+ hours notice', late: 'Under 24 hours notice', same_day: 'Same day', no_show: 'No-show (confirmed)', late_arrival: 'Late arrival (confirmed)', quality: 'Workmanship problem (confirmed)', damage: 'Property damage (confirmed)' };
+  var RELIABILITY_KIND_LABEL = { grace: 'Within 15 min of accepting', advance: '24+ hours notice', late: 'Under 24 hours notice', same_day: 'Same day', no_show: 'No-show (confirmed)', late_arrival: 'Late arrival (confirmed)', quality: 'Workmanship problem (confirmed)', damage: 'Property damage (confirmed)', scope_release: 'Gave back after a size report (no strike)' };
   // Lost bookings this Easer is named in, decided on the server
   // (api/booking/_loss-cause.js). The heading count is the list's length.
   function easerLostJobsHtml(data) {

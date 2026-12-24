@@ -16,6 +16,9 @@ import * as leadQueue from '../api/_lead-queue.js';
 import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../api/_review-alerts.js';
 // Location on the way (api/_en-route-location.js): the switch is off here, so it reads nothing.
 import { loadEnRouteLocations, buildEnRouteMap } from '../api/_en-route-location.js';
+// Dispatch exclusions and size reports (migrations 152, 153): the fixture has neither table's rows.
+import * as dispatchExclusions from '../api/booking/_dispatch-exclusions.js';
+import * as scopeReports from '../api/booking/_scope-reports.js';
 
 // Real route handlers and canonical helpers, with only the database/auth/clock
 // boundary substituted. Projection is honored: an unselected field stays absent.
@@ -74,6 +77,7 @@ function harness(source, booking, options = {}) {
   const context = vm.createContext({
     console, Date: Clock, process: { env: { VERCEL_ENV: 'production' } },
     ...truth, ...locations, ...appointments, ...authorization, ...bookingWindow, ...ownerEaser, ...activeJobs, ...leakage, ...arrival, ...bookingStageRules, ...quoteState,
+    ...dispatchExclusions, ...scopeReports,
     getSupabase: () => ({ from: table => new Query(table) }),
     verifyOwner: () => options.authorized !== false,
     logActivity: async (_sb, event) => { calls.activity.push(event); },

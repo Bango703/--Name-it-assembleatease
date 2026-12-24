@@ -914,6 +914,8 @@ struct ReleaseImpact: Decodable {
         case "grace": cost = String(localized: "You accepted this job less than 15 minutes ago, so cancelling now has no reliability strike.")
         case "advance": cost = String(localized: "The job is more than 24 hours away, so cancelling now has no reliability strike.")
         case "same_day": cost = String(localized: "The job is today. Cancelling counts as \(strikesAdded) reliability strikes.")
+        // A release after the Easer's own size report (api/booking/drop-job.js).
+        case "scope_release": cost = String(localized: "No cancellation strike.")
         default: cost = String(localized: "The job starts in less than 24 hours. Cancelling counts as \(strikesAdded) reliability strike\(plural).")
         }
         let before = strikesBefore == 1 ? "" : "s"

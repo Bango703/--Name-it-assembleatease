@@ -280,6 +280,8 @@ const commonDeps = (db) => ({
     paymentOperationInFlight: (await import('../api/owner/_schedule-edit-lock.js')).paymentOperationInFlight,
     loadOpenProposal: proposals.loadOpenProposal,
     PROPOSAL_STATUS: proposals.PROPOSAL_STATUS,
+    // Dispatch exclusions (api/booking/_dispatch-exclusions.js), against the same memory db.
+    ...(await import('../api/booking/_dispatch-exclusions.js')),
   });
   const info = await call(handler, { method: 'GET', query: { bookingId: 'b3' } });
   assert.equal(info.body.canPropose, true);

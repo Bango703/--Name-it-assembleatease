@@ -4,12 +4,16 @@ import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { dispatchBooking } from './_dispatch-internal.js';
 import { logActivity } from './_activity.js';
 import { adjustActiveJobs } from './_active-jobs.js';
-import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, EASER_RELIABILITY_POLICY, classifyEaserCancellation } from '../_source-of-truth.js';
+import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, EASER_RELIABILITY_POLICY, classifyEaserCancellation, easerDropReason, isAutomaticDispatchZip, SCOPE_REPORT_STATUS } from '../_source-of-truth.js';
 import { appointmentTimestampMs } from './_appt-date.js';
 import { loadEaserStrikeSummary, recordEaserCancellation, pauseEaserIfOverLimit } from '../_easer-reliability.js';
 import { finalizeDispatchRound, holdDispatchForPaymentReconciliation, notifyOwnerManualDispatch } from './_dispatch-safety.js';
 import { isOwnerManualOfflineBooking } from '../_owner-easer.js';
 import { isDemoEaser } from '../_demo-accounts.js';
+import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
+import { parseServiceLocation } from '../_booking-location.js';
+import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from './_dispatch-exclusions.js';
+import { loadExcusingScopeReport, loadOpenScopeReport } from './_scope-reports.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -18,7 +22,43 @@ const SITE = 'https://www.assembleatease.com';
 // no owner case to wait on) and it carries reliability strikes set by
 // EASER_RELIABILITY_POLICY: late (<24h) 1, same-day 2, pause at 3 in 90 days.
 const DROP_WINDOW_MIN = EASER_RELIABILITY_POLICY.graceMinutes;
-const DROP_REASONS = new Set(['Emergency', 'Vehicle issue', 'Running too late', 'Schedule conflict', 'Other']);
+// The reasons are EASER_DROP_REASONS in api/_source-of-truth.js. A sizeRelease
+// reason ("Bigger than the booking says", "Needs two people") goes with the
+// Easer's own size report (api/booking/scope-report.js), sent first.
+
+// Why the job goes back to the owner instead of out to other Easers (owner,
+// 2026-12-23). Owner-facing words; the codes are logged on the timeline.
+const OWNER_HOLD_WORDS = {
+  owner_offline: 'It is an owner-created offline job',
+  owner_paused: 'You paused dispatch on it',
+  area_not_automatic: 'Automatic dispatch is off in its area',
+  scope_report_open: 'A size report is open on it',
+};
+
+// bookings.dispatch_paused is also set by every owner assignment (assign.js)
+// and by a reschedule or edit that needs the Easer to reconfirm, so the column
+// alone does not mean the owner paused the job. The owner's own pause is the
+// latest of these timeline events being a pause (api/booking/dispatch-control.js).
+const OWNER_PAUSE_EVENTS = ['dispatch_paused', 'dispatch_marked_manual'];
+const PAUSE_ENDED_EVENTS = ['dispatch_unpaused', 'dispatched', 'dispatch_retried', 'assignment_released', 'assignment_declined'];
+
+/** Whether the owner paused dispatch on this booking and has not resumed it. Never throws; unknown is false (today's behaviour). */
+export async function ownerPausedDispatch(sb, booking) {
+  if (booking?.dispatch_paused !== true) return false;
+  try {
+    const { data, error } = await sb.from('activity_logs')
+      .select('event_type, created_at')
+      .eq('booking_id', booking.id)
+      .in('event_type', [...OWNER_PAUSE_EVENTS, ...PAUSE_ENDED_EVENTS])
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (error) { console.error('drop-job: owner pause read failed:', error.message || error); return false; }
+    return OWNER_PAUSE_EVENTS.includes(data?.[0]?.event_type);
+  } catch (error) {
+    console.error('drop-job: owner pause read threw:', error?.message || error);
+    return false;
+  }
+}
 
 /**
  * POST /api/booking/drop-job
@@ -44,7 +84,8 @@ export default async function handler(req, res) {
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
   const reason = String(rawReason || '').trim();
   const note = String(rawNote || '').trim();
-  if (reason && !DROP_REASONS.has(reason)) return res.status(400).json({ error: 'Choose a valid drop reason' });
+  const dropReason = reason ? easerDropReason(reason) : null;
+  if (reason && !dropReason) return res.status(400).json({ error: 'Choose a valid drop reason' });
   if (note.length > 1200) return res.status(400).json({ error: 'Additional details must be 1,200 characters or fewer' });
 
   const sb = getSupabase();
@@ -81,6 +122,21 @@ export default async function handler(req, res) {
   }
   const elapsedMin = (now.getTime() - new Date(booking.assembler_accepted_at).getTime()) / 60000;
 
+  // ── This Easer's own size report on the job, if any ───────────────────────
+  // A release after it carries no strike while it is open, or once the owner
+  // confirmed it during this assignment. Before migration 153 there is none.
+  // A failed read is not guessed either way.
+  const ownReport = await loadExcusingScopeReport(sb, bookingId, user.id, { acceptedAt: booking.assembler_accepted_at });
+  if (ownReport.error) {
+    return res.status(503).json({ error: 'Your reliability record could not be checked. The job was not released. Try again in a moment.' });
+  }
+  const sizeRelease = dropReason?.sizeRelease === true;
+  // A size reason is sent with the size report. Preview shows what it costs
+  // once the report is sent; the release itself needs the report first.
+  if (sizeRelease && !ownReport.report && preview !== true) {
+    return res.status(409).json({ error: 'Send the size report for this job first.', code: 'SCOPE_REPORT_REQUIRED' });
+  }
+
   // ── Reliability: what this cancellation costs, decided by the one rule ────
   let appointmentMs = null;
   try { appointmentMs = appointmentTimestampMs(booking.date, booking.time); } catch (_) { appointmentMs = null; }
@@ -89,6 +145,7 @@ export default async function handler(req, res) {
     nowMs: now.getTime(),
     appointmentMs,
     appointmentDate: booking.date || null,
+    scopeReport: ownReport.report || (sizeRelease ? { status: SCOPE_REPORT_STATUS.OPEN } : null),
   });
   const classification = demoTestJob ? { ...classified, strikes: 0 } : classified;
   let strikeSummary;
@@ -108,6 +165,7 @@ export default async function handler(req, res) {
     pauseAtStrikes: EASER_RELIABILITY_POLICY.pauseAtStrikes,
     windowDays: EASER_RELIABILITY_POLICY.windowDays,
     willPause,
+    ...(sizeRelease && !ownReport.report ? { sizeReportRequired: true } : {}),
   };
   if (preview === true) {
     return res.status(200).json({ ok: true, preview: true, impact });
@@ -132,6 +190,21 @@ export default async function handler(req, res) {
     return res.status(409).json({ error: 'Reassign this job from the owner dashboard.', code: 'OWNER_OWN_JOB' });
   }
 
+  // ── Does the job go back to the owner, or out to other Easers? ────────────
+  // It keeps the owner's hold when the owner was holding it before: an offline
+  // owner job, the owner's own pause on it (not the pause every assignment
+  // sets), an area where dispatch is not automatic (switched off, or off by
+  // default), or an open size report. Otherwise it is offered again, exactly
+  // as before, including a job the owner assigned in an automatic area.
+  const holdReasons = [];
+  if (returnToOwner) holdReasons.push('owner_offline');
+  if (await ownerPausedDispatch(sb, booking)) holdReasons.push('owner_paused');
+  const jobZip = parseServiceLocation({ zip: booking.service_zip, address: booking.address }).zip;
+  if (!isAutomaticDispatchZip(jobZip, await loadAutomaticDispatchMarkets(sb))) holdReasons.push('area_not_automatic');
+  const openReport = ownReport.report?.status === SCOPE_REPORT_STATUS.OPEN ? { report: ownReport.report } : await loadOpenScopeReport(sb, bookingId);
+  if (openReport.report) holdReasons.push('scope_report_open');
+  const keepOwnerHold = holdReasons.length > 0;
+
   // ── Release the job (atomic CAS on assembler_id) ──────────────────────────
   // Reset dispatch counters so it re-dispatches as a brand-new job (not counting
   // against the prior MAX_ATTEMPTS) and clears any prior offer fan-out.
@@ -145,8 +218,8 @@ export default async function handler(req, res) {
     dispatch_attempt:      0,
     dispatch_offered_to:   [],
     dispatch_offered_at:   null,
-    needs_manual_dispatch: returnToOwner,
-    dispatch_paused:       returnToOwner,
+    needs_manual_dispatch: keepOwnerHold,
+    dispatch_paused:       keepOwnerHold,
     dispatch_token:        null,
     assignment_token:      null,
     easer_fee_snapshot_easer_id: null,
@@ -172,9 +245,10 @@ export default async function handler(req, res) {
     .in('offer_status', [DISPATCH_OFFER_STATUS.SENT, DISPATCH_OFFER_STATUS.ACCEPTED, DISPATCH_OFFER_STATUS.SUPERSEDED]);
 
   // Drop within the grace window carries no penalty — that's the point of the
-  // window. The dropper is simply excluded from this one re-dispatch via
-  // excludeEaserId.
+  // window. The dropper is excluded from this re-dispatch (excludeEaserId) and
+  // from every later one (api/booking/_dispatch-exclusions.js).
   adjustActiveJobs(sb, user.id, -1).catch(() => {});
+  await writeDispatchExclusion(sb, { bookingId, easerId: user.id, reason: DISPATCH_EXCLUSION_REASONS.DROPPED, createdBy: 'easer' });
 
   // The strike is recorded and checked, then the pause applied if it reaches the limit.
   const strikeRecord = demoTestJob ? { ok: true } : await recordEaserCancellation(sb, {
@@ -191,14 +265,20 @@ export default async function handler(req, res) {
     actorType: 'easer',
     actorId: user.id,
     actorName: easerName,
-    description: classification.kind === 'grace'
-      ? `${easerName} dropped the job within the ${DROP_WINDOW_MIN}-min window — re-dispatching to other Pros`
-      : `${easerName} cancelled the job (${classification.kind.replace('_', '-')}, ${classification.strikes} strike${classification.strikes === 1 ? '' : 's'}) — re-dispatching to other Pros`,
+    description: (classification.kind === 'grace'
+      ? `${easerName} dropped the job within the ${DROP_WINDOW_MIN}-min window`
+      : classification.kind === 'scope_release'
+        ? `${easerName} gave the job back after their size report (no strike while it is reviewed)`
+        : `${easerName} cancelled the job (${classification.kind.replace('_', '-')}, ${classification.strikes} strike${classification.strikes === 1 ? '' : 's'})`)
+      + (keepOwnerHold ? ' — returned to the owner' : ' — re-dispatching to other Pros'),
     metadata: {
       elapsed_min: Math.round(elapsedMin),
       ref: booking.ref,
       reason: reason || null,
       note: note || null,
+      ownerHold: holdReasons,
+      scopeReportId: ownReport.report?.id || null,
+      waivedStrikes: classification.kind === 'scope_release' ? classification.waivedStrikes : null,
     },
   });
 
@@ -209,17 +289,19 @@ export default async function handler(req, res) {
   let finalization = null;
   let redispatchError = offerCleanupError || null;
 
-  if (returnToOwner) {
+  if (keepOwnerHold) {
     finalization = { action: 'manual_required' };
     await notifyOwnerManualDispatch(sb, {
       booking,
       source: 'drop-job',
-      reason: `${easerName} released an owner-created job. Assign it from the dashboard.`,
-      metadata: { droppedBy: user.id, demoTestJob },
+      reason: returnToOwner
+        ? `${easerName} released an owner-created job. Assign it from the dashboard.`
+        : `${easerName} released the job. ${holdReasons.map(code => OWNER_HOLD_WORDS[code]).join('. ')}, so it was not offered to other Easers. Assign it from the dashboard.`,
+      metadata: { droppedBy: user.id, demoTestJob, ownerHold: holdReasons },
     }).catch(() => {});
   }
 
-  if (!offerCleanupError && !returnToOwner) {
+  if (!offerCleanupError && !keepOwnerHold) {
     try {
       redispatch = await dispatchBooking(bookingId, { excludeEaserId: user.id });
     } catch (error) {
@@ -240,7 +322,7 @@ export default async function handler(req, res) {
     }
   }
 
-  if (!returnToOwner && (redispatchError || (!redispatch?.dispatched && redispatch?.code !== 'DISPATCH_PAYMENT_NOT_VERIFIED'))) {
+  if (!keepOwnerHold && (redispatchError || (!redispatch?.dispatched && redispatch?.code !== 'DISPATCH_PAYMENT_NOT_VERIFIED'))) {
     try {
       finalization = await finalizeDispatchRound(sb, {
         bookingId,
@@ -285,7 +367,7 @@ export default async function handler(req, res) {
       subject: `${classification.kind === 'same_day' ? 'Same-day Easer cancellation' : classification.kind === 'late' ? 'Late Easer cancellation' : 'Job Dropped'} — ${esc(booking.ref || bookingId)}`,
       html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:2rem">
         <h3 style="color:#f59e0b">${classification.kind === 'grace' ? 'Easer dropped a job within 15 minutes of accepting' : 'Easer cancelled an accepted job'}</h3>
-        <p><strong>Reliability:</strong> ${classification.strikes} strike${classification.strikes === 1 ? '' : 's'} for ${({ late: 'a late cancellation (under 24 hours)', same_day: 'a same-day cancellation', grace: 'a cancellation within 15 minutes of accepting', advance: 'a cancellation with 24+ hours notice' }[classification.kind] || 'a cancellation')}. ${esc(easerName)} now has ${strikesAfter} in the last ${EASER_RELIABILITY_POLICY.windowDays} days; new jobs pause at ${EASER_RELIABILITY_POLICY.pauseAtStrikes}.${pause.paused ? ' <strong>New jobs are now paused for this Easer. You can reactivate them from the Easers page.</strong>' : ''}${strikeRecord.ok ? '' : ' <strong>The strike could not be saved; check the booking timeline.</strong>'} For a genuine emergency, you can excuse it from the Easer's profile.</p>
+        <p><strong>Reliability:</strong> ${classification.strikes} strike${classification.strikes === 1 ? '' : 's'} for ${({ late: 'a late cancellation (under 24 hours)', same_day: 'a same-day cancellation', grace: 'a cancellation within 15 minutes of accepting', advance: 'a cancellation with 24+ hours notice', scope_release: `a release after their size report (it would have been ${classification.waivedStrikes || 0}; you can apply it if the report does not hold up)` }[classification.kind] || 'a cancellation')}. ${esc(easerName)} now has ${strikesAfter} in the last ${EASER_RELIABILITY_POLICY.windowDays} days; new jobs pause at ${EASER_RELIABILITY_POLICY.pauseAtStrikes}.${pause.paused ? ' <strong>New jobs are now paused for this Easer. You can reactivate them from the Easers page.</strong>' : ''}${strikeRecord.ok ? '' : ' <strong>The strike could not be saved; check the booking timeline.</strong>'} For a genuine emergency, you can excuse it from the Easer's profile.</p>
         <p><strong>${esc(easerName)}</strong> dropped booking <strong>${esc(booking.ref || '')}</strong> (${esc(booking.service || '')}) ${Math.round(elapsedMin)} min after accepting.</p>
         ${reason ? `<p><strong>Reason:</strong> ${esc(reason)}${note ? `<br/><strong>Additional details:</strong> ${esc(note)}` : ''}</p>` : ''}
         <p>${safelyRematching ? 'The job is being offered to other Easers.' : 'No other Easer could be offered the job automatically; assign it from the dashboard.'} The customer was not notified.</p>
@@ -303,7 +385,7 @@ export default async function handler(req, res) {
 
   const strikeText = classification.strikes > 0
     ? ` This counts as ${classification.strikes} reliability strike${classification.strikes === 1 ? '' : 's'}; you now have ${strikesAfter} in the last ${EASER_RELIABILITY_POLICY.windowDays} days.`
-    : '';
+    : classification.kind === 'scope_release' ? ' No cancellation strike.' : '';
   return res.status(200).json({
     ok: true,
     impact: { ...impact, paused: pause.paused === true },

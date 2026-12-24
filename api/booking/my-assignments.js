@@ -17,12 +17,17 @@ import {
   computeBookingSplitFromSnapshot,
   SALES_TAX_RATE,
   easerBonusCents,
+  EASER_DECLINE_REASONS,
+  EASER_DROP_REASONS,
+  SCOPE_REPORT_REASONS,
+  easerDeclineReason,
 } from '../_source-of-truth.js';
 import { isOwnerManualLiveFlow } from '../_owner-easer.js';
 import { loadCrew } from './_crew.js';
 import { evaluateEaserAppointmentGate } from './_appointment-gates.js';
 import { evaluateCustomerContactRelease, maskCustomerNameForEaser } from './_customer-contact-release.js';
 import { loadEaserJobExtras, applyEaserJobExtras } from './_easer-job-extras.js';
+import { loadEaserScopeReportsByBooking, easerScopeReportView } from './_scope-reports.js';
 import {
   loadRequiredCompletionPhotoCounts,
   summarizeCurrentCompletionPhotos,
@@ -558,6 +563,14 @@ export default async function handler(req, res) {
   const jobExtras = await loadEaserJobExtras(sb, allBookings, user.id);
   allBookings.forEach(booking => applyEaserJobExtras(booking, jobExtras.get(booking.id)));
 
+  // The Easer's own size report on each job (api/booking/scope-report.js).
+  // Before migration 153 there is none, and nothing else changes.
+  const scopeReports = await loadEaserScopeReportsByBooking(sb, user.id, allBookings);
+  allBookings.forEach(booking => { booking._scope_report = easerScopeReportView(scopeReports.byBooking.get(booking.id)); });
+  // Before migration 153 a size report cannot be saved, so the reasons that
+  // need one are not offered (a decline or drop with one would be refused).
+  const sizeReportsAvailable = !scopeReports.missing;
+
   // The Easer response carries only the user's earnings and job-operation truth.
   // Raw customer-payment, refund, review, fee, and Stripe-transfer fields remain
   // available to owner and financial workflows but never cross this boundary.
@@ -577,6 +590,18 @@ export default async function handler(req, res) {
     access: {
       agreementCurrent,
       newOffersAllowed: !applicationFeeRefundHold,
+    },
+    // The one list of each (api/_source-of-truth.js); the app renders these.
+    reasons: {
+      decline: EASER_DECLINE_REASONS
+        .filter(r => r.offered !== false && (sizeReportsAvailable || r.opensSizeReport !== true))
+        .map(r => ({ code: r.code, label: r.easerLabel, opensSizeReport: r.opensSizeReport === true })),
+      drop: EASER_DROP_REASONS
+        .filter(r => sizeReportsAvailable || r.sizeRelease !== true)
+        .map(r => ({ label: r.label, sizeRelease: r.sizeRelease })),
+      sizeReport: sizeReportsAvailable ? SCOPE_REPORT_REASONS.map(r => ({ code: r.code, label: r.label })) : [],
+      sizeReportsAvailable,
+      sizeReportLabel: easerDeclineReason('bigger_than_booked')?.easerLabel || null,
     },
   };
   if (warnings.length > 0) {

@@ -13,6 +13,7 @@ import { TIME_SLOTS, validatePublishedRescheduleSlot, reschedulePaymentConflict 
 import { paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
 import { loadOpenProposal, PROPOSAL_STATUS } from './_time-proposals.js';
 import { notifyCustomerApp } from '../_customer-push.js';
+import { DISPATCH_EXCLUSION_REASONS, clearDispatchExclusions, writeDispatchExclusion } from './_dispatch-exclusions.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -76,6 +77,8 @@ export default async function handler(req, res) {
       .eq('id', open.id).eq('status', PROPOSAL_STATUS.PENDING);
     if (withdrawError) return res.status(503).json({ error: 'That could not be saved. Try again.' });
     await logActivity(sb, { bookingId: booking.id, eventType: 'easer_time_proposal_withdrawn', actorType: 'easer', actorId: user.id, actorName: booking.assembler_name || 'Easer', description: 'The Easer withdrew their proposed time' });
+    // Withdrawing says they can make the booked time after all.
+    await clearDispatchExclusions(sb, { bookingId: booking.id, easerId: user.id, reason: DISPATCH_EXCLUSION_REASONS.PROPOSED_OTHER_TIME, clearedBy: 'easer' });
     return res.status(200).json({ ok: true });
   }
   if (action !== 'propose') return res.status(400).json({ error: 'action must be propose, withdraw or decline' });
@@ -122,6 +125,14 @@ export default async function handler(req, res) {
     console.error('[time-proposal] insert failed:', insertError?.message);
     return res.status(503).json({ error: 'Proposing a new time is unavailable right now. Use Get help on this job.' });
   }
+
+  // They said they cannot make the booked date: if the job is ever offered
+  // again for that date, it is not offered to them. Once the booking moves to
+  // another date the row no longer applies (api/booking/_dispatch-exclusions.js).
+  await writeDispatchExclusion(sb, {
+    bookingId: booking.id, easerId: user.id, reason: DISPATCH_EXCLUSION_REASONS.PROPOSED_OTHER_TIME,
+    appliesToDate: booking.date || null, createdBy: 'easer', note: `Proposed ${date} ${slot.normalizedTime}`,
+  });
 
   const firstName = String(booking.assembler_name || '').trim().split(/\s+/)[0] || 'Your pro';
   const when = `${formatAppointmentDateShort(date)}, ${formatSlotShort(slot.normalizedTime)}`;

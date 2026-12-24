@@ -18,11 +18,11 @@ export const config = { api: { bodyParser: { sizeLimit: '5mb' } } };
 
 const BUCKET = 'booking-evidence';
 
-const ALLOWED_MIME = new Set([
+export const ALLOWED_MIME = new Set([
   'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
 ]);
 
-const MIME_EXT = {
+export const MIME_EXT = {
   'image/jpeg': 'jpg',
   'image/png':  'png',
   'image/webp': 'webp',
@@ -31,7 +31,7 @@ const MIME_EXT = {
 };
 
 // Inline magic-byte checks — no library needed
-function matchesMagic(mimeType, buf) {
+export function matchesMagic(mimeType, buf) {
   switch (mimeType) {
     case 'image/jpeg':
       return buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;

@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { MAX_UPLOAD_BYTES, IMAGE_MAX_EDGE_PX } from '../api/_upload-limits.js';
-import { EASER_STAGE } from '../api/_source-of-truth.js';
+import { EASER_STAGE, EASER_DROP_REASONS, EASER_DECLINE_REASONS } from '../api/_source-of-truth.js';
 import { assertFrameSpec, assertPhotos, frameWords } from './lib/app-store-frames-spec.mjs';
 
 const read = (f) => readFileSync(f, 'utf8');
@@ -144,7 +144,11 @@ for (const field of ['_can_self_drop', 'evidence_requested_at', '_evidence_uploa
   assert.ok(assignments.includes(field), `${field} is sent by my-assignments`);
 }
 const dropJob = read('api/booking/drop-job.js');
-const serverReasons = JSON.parse(dropJob.match(/DROP_REASONS = new Set\((\[[^\]]+\])\)/)[1].replace(/'/g, '"'));
+// The server's list is EASER_DROP_REASONS. The two size releases need the
+// size-report photo form, which the app does not have yet (backlog
+// IOS-SIZE-REPORT-FORM), so the app offers every other reason, in order.
+assert.match(dropJob, /easerDropReason\(reason\)/, 'drop-job validates against the source of truth');
+const serverReasons = EASER_DROP_REASONS.filter(r => !r.sizeRelease).map(r => r.label);
 const appReasons = JSON.parse(store.match(/releaseReasons = (\[[^\]]+\])/)[1]);
 assert.deepEqual(appReasons, serverReasons, 'release reasons are the server\'s list');
 assert.match(store, /"preview": true/, 'the reliability cost is shown before releasing');
@@ -359,14 +363,19 @@ assert.match(accountViews, /\.safeAreaInset\(edge: \.bottom\) \{[\s\S]{0,400}Tex
 assert.doesNotMatch(accountViews, /struct LabeledField\b|TextField\([^)]*\)[\s\S]{0,40}\.frame\(width: 90/, 'no inline text box breaking the row alignment');
 assert.match(accountViews, /\.overlay\(alignment: \.trailing\) \{\s*if verified/, 'the verified badge sits outside the name, so the name stays centered');
 const decliningPage = read('assembler/my-assignments.html');
-const webReasons = [...decliningPage.matchAll(/data-reason="([a-z_]+)">([^<]+)</g)].map(m => [m[1], m[2]]);
+// The website draws EASER_DECLINE_REASONS from the server (my-assignments
+// answer); the app carries the same codes and words, except the size report,
+// which needs the photo form the app does not have yet (IOS-SIZE-REPORT-FORM).
+assert.match(decliningPage, /var reasonList = \(lists && lists\.decline\) \|\| \[\];/, 'the website draws the server\'s list');
+const webReasons = EASER_DECLINE_REASONS.filter(r => r.offered !== false && !r.opensSizeReport).map(r => [r.code, r.easerLabel]);
 const appDeclineReasons = [...store.matchAll(/DeclineReason\(code: "([a-z_]+)", label: "([^"]+)"\)/g)].map(m => [m[1], m[2]]);
-assert.ok(webReasons.length >= 4, 'website decline reasons found');
+assert.ok(webReasons.length >= 6, 'server decline reasons found');
 assert.deepEqual(appDeclineReasons, webReasons, 'decline reasons are the website\'s list');
 assert.match(swift['EaserViews.swift'], /confirmationDialog\("Why are you declining\?"/, 'declining asks why');
 assert.match(swift['EaserViews.swift'], /Button\("Decline without a reason"\)/, 'a reason is never required to decline');
 const declineApi = read('api/booking/decline-dispatch.js');
-for (const [code] of appDeclineReasons) assert.ok(declineApi.includes(`  ${code}: '`), `the owner sees a label for ${code}`);
+assert.match(declineApi, /easerDeclineReason\(reason\)\?\.ownerLabel/, 'decline-dispatch labels reasons from the source of truth');
+for (const [code] of appDeclineReasons) assert.ok(EASER_DECLINE_REASONS.find(r => r.code === code)?.ownerLabel, `the owner sees a label for ${code}`);
 assert.doesNotMatch(declineApi, /esc\(String\(reason\)/, 'the owner never sees a raw reason code');
 assert.match(store, /notificationOccurred\(\.success\)\s*justCompleted = CompletedJob/, 'completing a job is felt and shown');
 assert.match(swift['EaserViews.swift'], /if mode == \.completion, let done = store\.justCompleted, done\.id == job\.id/, 'the completion screen replaces the photo form in the same sheet');

@@ -74,6 +74,7 @@ const ENDPOINTS = [
   'api/booking/customer-photos.js',
   'api/owner/upload-completion-evidence.js',
   'api/owner/supply-easer-evidence.js',
+  'api/booking/scope-report.js',
 ];
 for (const file of ENDPOINTS) {
   const src = await read(file);

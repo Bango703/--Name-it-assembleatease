@@ -527,9 +527,69 @@ function calendarDateIn(timeZone, ms) {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 }
 
+// ── Why an Easer turns down or gives back a job (owner, 2026-12-23) ─────────
+// The ONE list of each. The web Easer app reads them from the my-assignments
+// answer; api/booking/decline-dispatch.js and api/booking/drop-job.js accept
+// them. `signal` marks a reason that says something about the price or the size
+// of the job (read by the owner's price-signal view); it never touches the
+// Easer's place in line (docs/decisions/2026-12-23-decline-neutral-dispatch.md).
+export const EASER_DECLINE_REASONS = Object.freeze([
+  // The first four keep the words the Easer apps have always shown (web and
+  // iPhone) and the owner's words decline-dispatch.js has always recorded.
+  Object.freeze({ code: 'scheduling_conflict', easerLabel: 'Scheduling conflict', ownerLabel: 'Scheduling conflict', signal: null }),
+  Object.freeze({ code: 'too_far', easerLabel: 'Too far from my location', ownerLabel: 'Location too far', signal: null }),
+  Object.freeze({ code: 'not_my_skill', easerLabel: 'Not in my service scope', ownerLabel: 'Outside service scope', signal: null }),
+  Object.freeze({ code: 'unavailable', easerLabel: 'Currently unavailable', ownerLabel: 'Currently unavailable', signal: null }),
+  Object.freeze({ code: 'pay_too_low', easerLabel: 'Pay is too low for this job', ownerLabel: 'Pay too low', signal: 'price' }),
+  Object.freeze({ code: 'needs_two_people', easerLabel: 'Needs two people', ownerLabel: 'Needs two people', signal: 'size' }),
+  Object.freeze({ code: 'bigger_than_booked', easerLabel: 'Bigger than the booking says', ownerLabel: 'Bigger than booked', signal: 'size', opensSizeReport: true }),
+  // Accepted from older builds; not offered as a button (declining without a
+  // reason is the other choice on every screen).
+  Object.freeze({ code: 'other', easerLabel: 'Other', ownerLabel: 'Other', signal: null, offered: false }),
+]);
+
+/** The decline reason for a code, or null when the code is not one of ours. */
+export function easerDeclineReason(code) {
+  return EASER_DECLINE_REASONS.find(r => r.code === code) || null;
+}
+
+// Reasons for giving back an accepted job. Sent and stored as the label (older
+// apps send these exact words). A `sizeRelease` reason goes with a size report
+// (api/booking/scope-report.js), so it carries no strike while it is reviewed.
+export const EASER_DROP_REASONS = Object.freeze([
+  Object.freeze({ label: 'Emergency', sizeRelease: false }),
+  Object.freeze({ label: 'Vehicle issue', sizeRelease: false }),
+  Object.freeze({ label: 'Running too late', sizeRelease: false }),
+  Object.freeze({ label: 'Schedule conflict', sizeRelease: false }),
+  Object.freeze({ label: 'Bigger than the booking says', sizeRelease: true }),
+  Object.freeze({ label: 'Needs two people', sizeRelease: true }),
+  Object.freeze({ label: 'Other', sizeRelease: false }),
+]);
+
+/** The drop reason for a label, or null when it is not one of ours. */
+export function easerDropReason(label) {
+  return EASER_DROP_REASONS.find(r => r.label === label) || null;
+}
+
+// An Easer's size report: the job is bigger than the booking says (migration
+// 153, api/booking/scope-report.js). `reason` is what differs; `status` is the
+// owner's review. Both lists match the migration's CHECKs
+// (scripts/test-easer-scope-signals.mjs).
+export const SCOPE_REPORT_REASONS = Object.freeze([
+  Object.freeze({ code: 'bigger_set', label: 'A bigger set or model' }),
+  Object.freeze({ code: 'more_pieces', label: 'More pieces or boxes' }),
+  Object.freeze({ code: 'needs_two_people', label: 'Needs two people' }),
+  Object.freeze({ code: 'site', label: 'The site: a slope, digging, or an old set to remove' }),
+]);
+export const SCOPE_REPORT_STATUS = Object.freeze({ OPEN: 'open', CONFIRMED: 'confirmed', REJECTED: 'rejected' });
+
 // Classify an Easer cancelling a job they ACCEPTED. Pure: no I/O.
-//   kind: grace | advance | late | same_day
-export function classifyEaserCancellation({ acceptedAtMs, nowMs, appointmentMs = null, appointmentDate = null }) {
+//   kind: grace | advance | late | same_day | scope_release
+// scopeReport: the Easer's own size report on this job ({ status }), or null.
+// While it is open, or after the owner confirmed it, the cancellation carries
+// no strike (kind scope_release); waivedKind/waivedStrikes keep what it would
+// have cost, for the owner's review. With no report nothing here changes.
+export function classifyEaserCancellation({ acceptedAtMs, nowMs, appointmentMs = null, appointmentDate = null, scopeReport = null }) {
   const P = EASER_RELIABILITY_POLICY;
   const minutesSinceAccept = Number.isFinite(acceptedAtMs) ? (nowMs - acceptedAtMs) / 60000 : Infinity;
   const hoursUntilStart = Number.isFinite(appointmentMs) ? (appointmentMs - nowMs) / 3600000 : null;
@@ -541,6 +601,9 @@ export function classifyEaserCancellation({ acceptedAtMs, nowMs, appointmentMs =
   else if (isSameDay) { kind = 'same_day'; strikes = P.sameDayStrikes; }
   else if (hoursUntilStart == null || hoursUntilStart < P.lateNoticeHours) { kind = 'late'; strikes = P.lateStrikes; }
   else { kind = 'advance'; strikes = 0; }
+  if (scopeReport && (scopeReport.status === SCOPE_REPORT_STATUS.OPEN || scopeReport.status === SCOPE_REPORT_STATUS.CONFIRMED)) {
+    return { kind: 'scope_release', strikes: 0, waivedKind: kind, waivedStrikes: strikes, hoursUntilStart, minutesSinceAccept };
+  }
   return { kind, strikes, hoursUntilStart, minutesSinceAccept };
 }
 
@@ -741,6 +804,14 @@ export const EASER_BONUS_POLICY = Object.freeze({
   minPlatformNetCents: 0,   // never so much that this job loses money
   statuses: Object.freeze(['confirmed', 'en_route', 'arrived', 'in_progress', 'completed']),
 });
+
+// Why a Job Boost is paid (owner-only). Every boost records one. A price boost
+// says the job pays too little for the work, and the price-signal view flags
+// its item; timing is short notice or a holiday.
+export const EASER_BONUS_REASON_KINDS = Object.freeze([
+  Object.freeze({ code: 'timing', label: 'Timing: short notice or a holiday' }),
+  Object.freeze({ code: 'price', label: 'Price: the job pays too little for the work' }),
+]);
 
 /** The bonus on this job, in cents (0 when none). */
 export function easerBonusCents(booking) {
