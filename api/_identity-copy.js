@@ -130,28 +130,40 @@ export function identityStageOwnerWords(stage) {
   return IDENTITY_STAGE_OWNER_WORDS[stage] || IDENTITY_STAGE_OWNER_WORDS.unknown;
 }
 
+/** The owner's button that sets the account name to the legal name on the ID and runs the check again (api/_identity-recheck.js). */
+export const USE_ID_NAME_LABEL = 'Use the name on the ID';
+
 /**
  * The owner's words for a check that passed but is held, by the reason the
  * account-holder rule gave (api/_identity-outcome.js identityDocumentCheck):
  * fact (what the rule found) and action (what the owner does). Mark ID
  * Verified is offered only where the person may be the account holder: never
- * for an ID under the minimum age. A reason that could not be read gets
- * neutral words, never a guessed one.
+ * for an ID under the minimum age. name_now_matches: the account name was
+ * corrected after the hold and the same rule now passes; the daily re-check
+ * (api/cron/identity-followup.js) records it. A reason that could not be read
+ * gets neutral words, never a guessed one.
  */
 const IDENTITY_HOLD_OWNER_WORDS = Object.freeze({
   name_mismatch: {
     fact: 'The name on the ID does not match the account name.',
-    action: 'If it is the same person, correct the account name to the legal name on the ID and use Mark ID Verified. If not, reject the application.',
+    action: `If it is the same person, press ${USE_ID_NAME_LABEL}: the account name becomes the legal name on the ID and the check runs again. If not, reject the application.`,
   },
   name_unreadable: {
     fact: 'The name on the ID could not be read.',
-    action: 'Compare the ID photo with the legal name the applicant replies with. If they match, correct the account name if needed and use Mark ID Verified. If not, reject the application.',
+    action: 'Compare the ID photo with the legal name the applicant replies with. If they match, use Mark ID Verified. If not, reject the application.',
+  },
+  name_now_matches: {
+    fact: 'The account name now matches the name on the ID.',
+    action: `The daily ID re-check marks it verified and emails the Easer. To finish it now, press ${USE_ID_NAME_LABEL}.`,
   },
   under_minimum_age: {
     fact: `The date of birth on the ID is under ${MINIMUM_EASER_AGE}.`,
     action: 'Reject the application.',
   },
 });
+
+/** Hold reasons the owner can settle with Use the name on the ID: the ID's name was read. */
+export const USE_ID_NAME_REASONS = Object.freeze(['name_mismatch', 'name_now_matches']);
 const IDENTITY_HOLD_UNKNOWN_WORDS = Object.freeze({
   fact: 'Why it is held could not be read just now.',
   action: 'Look at the ID check before you decide.',

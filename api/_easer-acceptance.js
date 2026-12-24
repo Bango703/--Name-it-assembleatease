@@ -12,7 +12,9 @@
 //
 // One module, read by the nightly tier job (which stores acceptance_rate) and
 // the owner roster (which shows the counts behind it), so the two never differ
-// in what they count.
+// in what they count. Information only (owner, 2026-12-23): no tier, dispatch
+// score, alert or Easer email reads it
+// (docs/decisions/2026-12-23-decline-neutral-dispatch.md).
 import { DISPATCH_OFFER_STATUS } from './_source-of-truth.js';
 
 export const ACCEPTANCE_WINDOW_DAYS = 30;

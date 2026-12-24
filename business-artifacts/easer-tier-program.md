@@ -13,6 +13,14 @@ customer visibility.**
 > on until there are ~10+ active Easers.** Turning it on early is theater. This
 > ruling overrides any board seat that wants to ship it for its own sake.
 
+> **Changed 2026-12-23 (owner approval):** acceptance rate is no longer a tier
+> gate or a dispatch input, and declining or not answering an offer carries no
+> penalty: no score change, no tier effect, no strike, no alert, no Easer email.
+> Tiers use completed jobs, rating and completion rate on accepted jobs. See
+> `docs/decisions/2026-12-23-decline-neutral-dispatch.md`. The contractor
+> agreement (2.2, 7.3) still describes the old rule until its next version
+> (backlog AGREEMENT-TIER-CRITERIA).
+
 ---
 
 ## 1. The three tiers (names, identity, how you get there)
@@ -23,14 +31,15 @@ and Easer-facing names below.
 | Tier | Easer-facing name | How you reach it (all gates required) |
 |---|---|---|
 | `starter` | **Starter Pro** | Default on approval (identity verified + agreement + code of conduct). |
-| `professional` | **Professional** | 10+ completed jobs · 4.5★+ rating · **80%+ acceptance rate** · no open damage/violation. |
-| `elite` | **Elite Pro** | 30+ completed jobs · 4.8★+ rating · **85%+ acceptance rate** · clean record (no damage upheld, no policy violation) in last 90 days. |
+| `professional` | **Professional** | 10+ completed jobs · 4.5★+ rating · **90%+ completion rate** · no open damage/violation. |
+| `elite` | **Elite Pro** | 30+ completed jobs · 4.8★+ rating · **95%+ completion rate** · clean record (no damage upheld, no policy violation) in last 90 days. |
 
 **Board fix flagged:** the current cron promotes on *volume + rating only*. It
-does **not** gate on `acceptance_rate` (which it already calculates) or on
-damage/violations. That lets a flaky or careless Easer become "Elite" — which
-poisons the badge. The acceptance + clean-record gates above must be added to
-`tier-check.js` before this ships.
+does **not** gate on damage/violations. That lets a flaky or careless Easer
+become "Elite" — which poisons the badge. The clean-record gate above must be
+added to `tier-check.js` before this ships. (An acceptance gate was added in
+2026-08 and removed on 2026-12-23: declining an offer costs nothing.
+Reliability is measured on accepted jobs, by completion rate.)
 
 ---
 
@@ -68,7 +77,7 @@ Our strongest, cheapest levers are **priority on same-day/high-value jobs** and 
 ## 4. The full Easer lifecycle (end-to-end)
 1. **Approved →** starts as **Starter Pro**. Welcome email explains the Pro Path.
 2. **Works jobs.** The Easer app shows a **live progress meter**: "8 / 10 jobs ·
-   4.6★ · 82% acceptance — 2 jobs from Professional." (Without this, the program is
+   4.6★ · 100% completion — 2 jobs from Professional." (Without this, the program is
    invisible and unmotivating — see Chairman's gaps.)
 3. **Hits the gates →** the daily `tier-check` cron promotes them; a **promotion
    email + in-app banner** fires ("You're now Professional — here's what you
@@ -80,7 +89,7 @@ Our strongest, cheapest levers are **priority on same-day/high-value jobs** and 
 
 ## 5. Demotion & maintaining status (the code has NONE — new)
 A badge only means something if it can be lost. But it must be fair (contractors):
-- **Grace, not a cliff.** If a tier's rating/acceptance falls below its threshold,
+- **Grace, not a cliff.** If a tier's rating/completion rate falls below its threshold,
   the Easer enters a **30-day grace window** with a warning email ("Your rating
   dipped to 4.6 — keep it at 4.8★ to stay Elite. You have 30 days.").
 - **Demotion** only after the grace window closes still under threshold. One step
@@ -123,7 +132,7 @@ All of the above must be built (reuse `_email.js` + the announcement engine
   about *access and recognition*, be careful with anything that reads as
   "do X or we cut your pay."
 - **Head of Data & AI:** the progress meter + promotion metrics must read from real
-  data (completed_jobs, rating, acceptance_rate), clearly, no invented numbers.
+  data (completed_jobs, rating, completion_rate), clearly, no invented numbers.
 - **Service Quality / VP Delivery Standards:** the clean-record gate — Elite must
   mean genuinely excellent, verified work, not just volume.
 
@@ -135,7 +144,7 @@ would have shipped without:
 1. **Cold-start / supply density.** (Ruling at top.) Meaningless below ~10 Easers.
    Do not launch early.
 2. **Gaming.** Volume-only promotion is gameable (cherry-pick easy jobs, pad the
-   count). Fixed by the acceptance + clean-record gates (§1).
+   count). Fixed by the completion-rate + clean-record gates (§1).
 3. **Undefined money.** "Elite earns more" cannot be promised until VP Finance
    sizes it against margin. Until then, Elite's earning benefit is **priority on
    same-day/high-value jobs** (more work), not a higher %.
@@ -152,14 +161,14 @@ would have shipped without:
 **Chairman's final ruling:** Approve the *design*. **Gate the launch on supply
 (~10+ active Easers) and on VP Finance sizing any pay benefit.** Build order when
 the time comes: (a) live progress meter, (b) promotion/demotion emails, (c) the
-acceptance + clean-record gates in `tier-check`, (d) the customer-facing badge,
+completion + clean-record gates in `tier-check`, (d) the customer-facing badge,
 (e) only then any earnings benefit. Distribution of *Easers* is the gate — same as
 distribution of *customers* is the gate for the business.
 
 ---
 
 ## 9. Implementation gap list (for when this ships)
-- `tier-check.js`: add acceptance-rate + clean-record gates; add demotion with the
+- `tier-check.js`: add clean-record gates; add demotion with the
   30-day grace window; fire transition emails.
 - New: Easer-app **tier + progress meter** (my-assignments / profile).
 - New: customer-facing **badge** on the assigned-pro card (confirmation, `/track`,
@@ -177,10 +186,11 @@ Standardized across the Easer app, the customer badge, and every email. Do not
 reintroduce "Elite Easer" / bare "Elite" / "Starter" — one name per tier.
 
 **Tier gates (ALL must hold):**
-- Professional: 10+ jobs · 4.5★ · 80% acceptance · **90% completion** · identity verified
-- Elite Pro:    30+ jobs · 4.8★ · 85% acceptance · **95% completion** · identity verified
-- acceptance_rate null (fewer than 3 scored offers) = fails (can't vouch yet).
+- Professional: 10+ jobs · 4.5★ · **90% completion** · identity verified
+- Elite Pro:    30+ jobs · 4.8★ · **95% completion** · identity verified
 - completion_rate null (no accepted-job failures yet) = passes.
+- Acceptance rate is not a gate (removed 2026-12-23). `tier-check` still stores
+  `acceptance_rate` and the owner's Easer detail shows it as information only.
 
 **Reliability floor (the enforcement layer — closes the gap vs DoorDash completion
 rate / Uber cancellation rate / TaskRabbit reliability rate):**
@@ -188,11 +198,11 @@ rate / Uber cancellation rate / TaskRabbit reliability rate):**
   `tier-check` from real `activity_logs` `no_show_flagged` events. It's the 4th
   tier gate — you can't hold the top tier if you strand customers.
 - **Owner-in-the-loop, never silent auto-suspend at launch:** the cron ALERTS the
-  owner on a repeat no-show (2+) or a chronic decliner (<50% acceptance) with a
-  recommended action; the owner decides. Dedup via `reliability_alert_count` /
-  `acceptance_alert_at`.
-- **Coaching:** the Easer gets one email (30-day cooldown) when acceptance slips
-  into [50,70)% — help before it costs a tier.
+  owner on a repeat confirmed no-show (2+) with a recommended action; the owner
+  decides. Dedup via `reliability_alert_count`.
+- **Removed 2026-12-23:** the chronic-decliner owner alert (<50% acceptance) and
+  the Easer coaching email on acceptance. Any copy still queued is stopped
+  (`RETIRED_NOTIFICATION_TYPES` in `api/_notification-retry-eligibility.js`).
 
 **Files:** `api/cron/tier-check.js` (engine), `api/assembler/tier-status.js` +
 `assembler/profile.html` Pro Path meter (progress incl. Reliability), `api/booking/track.js`

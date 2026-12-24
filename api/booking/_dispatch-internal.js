@@ -242,54 +242,10 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
   } catch (strikeError) {
     console.error('dispatch reliability lookup failed (no penalty applied):', strikeError?.message || strikeError);
   }
-  const strikePenalty = EASER_RELIABILITY_POLICY.dispatchPenaltyPerStrike;
 
   const scored = scoreable.map(e => {
-    let score = e.tier === 'elite' ? 400 : e.tier === 'professional' ? 250 : 100;
-
-    // High-value job: penalize starter Easers
-    if (isHighValue && e.tier === 'starter') score -= 100;
-
-    if (hasEffectiveEaserMembership(e)) score += 150;
-    // Nearer Easers first (0-75; the same ZIP scores the full 75 it always did).
-    score += proximityScore(e._distanceMiles);
-
-    // Rating bonus (0–75): a Bayesian average (api/_reviews-truth.js), so an
-    // Easer with no reviews ranks like a 4.5 and one review cannot swing it
-    // far. Before 2026-12-20 no reviews scored 0 and a 1-star average 15.
-    score += dispatchRatingPoints(e);
-
-    // Experience bonus (0–50)
-    score += Math.min(50, (e.completed_jobs || 0) * 2);
-
-    // Fairness: hours since last assignment (0–30)
-    if (e.last_assigned_at) {
-      const hrs = (nowMs - new Date(e.last_assigned_at).getTime()) / 3600000;
-      score += Math.min(30, Math.round(hrs));
-    } else {
-      score += 30; // Never assigned: maximum fairness bonus
-    }
-
-    // Acceptance rate bonus (0–50)
-    if (e.acceptance_rate != null) {
-      score += Math.round(Number(e.acceptance_rate) * 0.5);
-    }
-
-    // Overload penalty: already has jobs today
-    const jobsToday = e.active_jobs_today || 0;
-    if (jobsToday > 1) score -= (jobsToday - 1) * 50;
-
-    // Recent decline penalty: declined within last 2 hours → -200
-    if (e.last_dispatch_declined_at) {
-      const hrsSince = (nowMs - new Date(e.last_dispatch_declined_at).getTime()) / 3600000;
-      if (hrsSince < 2) score -= 200;
-    }
-
-    // Reliability: each active strike costs points (EASER_RELIABILITY_POLICY).
     const strikes = strikesByEaser.get(e.id)?.strikes || 0;
-    if (strikes > 0) score -= strikes * strikePenalty;
-
-    return { ...e, _score: Math.max(0, score), _strikes: strikes };
+    return { ...e, _score: dispatchScore(e, { nowMs, isHighValue, strikes }), _strikes: strikes };
   }).sort((a, b) => b._score - a._score);
 
   const top = selectOfferRecipients(scored, booking.preferred_easer_ids);
@@ -632,6 +588,54 @@ export function proximityScore(distanceMiles) {
   return Math.max(0, Math.round(75 * (1 - Math.max(0, d - 5) / span)));
 }
 
+/**
+ * One eligible Easer's place in line for an offer. Inputs: tier (with a lower
+ * score for a Starter Easer on a job over $200), membership (inactive while
+ * Easer membership is off), distance, rating, completed jobs, time since
+ * their last job, jobs already that day, and reliability strikes, which come
+ * only from accepted jobs (a late or
+ * same-day cancellation, a confirmed no-show or problem). Declining or not
+ * answering an offer is not an input (owner, 2026-12-23; see
+ * docs/decisions/2026-12-23-decline-neutral-dispatch.md). The one thing a
+ * decline does is keep that same booking from being offered to them again.
+ */
+export function dispatchScore(e, { nowMs = Date.now(), isHighValue = false, strikes = 0 } = {}) {
+  const strikePenalty = EASER_RELIABILITY_POLICY.dispatchPenaltyPerStrike;
+  let score = e.tier === 'elite' ? 400 : e.tier === 'professional' ? 250 : 100;
+
+  // High-value job: penalize starter Easers
+  if (isHighValue && e.tier === 'starter') score -= 100;
+
+  if (hasEffectiveEaserMembership(e)) score += 150;
+  // Nearer Easers first (0-75; the same ZIP scores the full 75 it always did).
+  score += proximityScore(e._distanceMiles);
+
+  // Rating bonus (0–75): a Bayesian average (api/_reviews-truth.js), so an
+  // Easer with no reviews ranks like a 4.5 and one review cannot swing it
+  // far. Before 2026-12-20 no reviews scored 0 and a 1-star average 15.
+  score += dispatchRatingPoints(e);
+
+  // Experience bonus (0–50)
+  score += Math.min(50, (e.completed_jobs || 0) * 2);
+
+  // Fairness: hours since last assignment (0–30)
+  if (e.last_assigned_at) {
+    const hrs = (nowMs - new Date(e.last_assigned_at).getTime()) / 3600000;
+    score += Math.min(30, Math.round(hrs));
+  } else {
+    score += 30; // Never assigned: maximum fairness bonus
+  }
+
+  // Overload penalty: already has jobs today
+  const jobsToday = e.active_jobs_today || 0;
+  if (jobsToday > 1) score -= (jobsToday - 1) * 50;
+
+  // Reliability: each active strike costs points (EASER_RELIABILITY_POLICY).
+  if (strikes > 0) score -= strikes * strikePenalty;
+
+  return Math.max(0, score);
+}
+
 export function selectOfferRecipients(scored, preferredIds) {
   const preferred = Array.isArray(preferredIds) ? preferredIds.filter(Boolean).map(String) : [];
   if (preferred.length) {
@@ -646,7 +650,7 @@ export async function findEligibleEasers(sb, booking, { excludeEaserId = null } 
   // ── Easer eligibility query ───────────────────────────────────────────────
   const { data: easers } = await sb
     .from('profiles')
-    .select('id, full_name, email, phone, sms_consent_at, sms_opted_out_at, city, zip, status, application_status, tier, rating, review_count, completed_jobs, has_membership, is_available, identity_verified, contractor_agreement_signed_at, contractor_agreement_version, code_of_conduct_agreed_at, application_fee_paid, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status, application_decision_key, last_assigned_at, acceptance_rate, active_jobs_today, last_dispatch_declined_at, stripe_connect_account_id, stripe_connect_onboarding_complete, stripe_connect_charges_enabled, stripe_connect_payouts_enabled, profile_photo_requested_at')
+    .select('id, full_name, email, phone, sms_consent_at, sms_opted_out_at, city, zip, status, application_status, tier, rating, review_count, completed_jobs, has_membership, is_available, identity_verified, contractor_agreement_signed_at, contractor_agreement_version, code_of_conduct_agreed_at, application_fee_paid, application_fee_waived, fee_waived_by_owner, application_fee_refunded, application_fee_refunded_cents, application_fee_refund_pending_cents, application_fee_refund_review_required_at, application_fee_refund_review_reason, account_closure_status, application_decision_key, last_assigned_at, active_jobs_today, stripe_connect_account_id, stripe_connect_onboarding_complete, stripe_connect_charges_enabled, stripe_connect_payouts_enabled, profile_photo_requested_at')
     .eq('role', 'assembler')
     .eq('status', 'active')
     .eq('identity_verified', true)

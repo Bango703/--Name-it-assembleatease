@@ -46,6 +46,7 @@ import {
   loadJobHistory, loadInactivityNotices, buildInactivityNoticeHtml,
 } from '../_easer-inactivity.js';
 import { requestEaserGoOnline } from '../_easer-go-online.js';
+import { recordOwnerIdentityOverride, useIdNameAction } from '../_identity-recheck.js';
 
 // Why an Easer is suspended, kept on their record (owner, 2026-10-28). The
 // zero-tolerance reasons map to contractor agreement 12.3.
@@ -464,7 +465,11 @@ async function verifyApprovalStripeTruth(profile, assemblerId) {
  *   reinstate        → status=active, restores previous_tier (not forced to starter)
  *   promote          → tier upgrade (status must be active)
  *   demote           → tier downgrade (status must be active)
- *   mark_id_verified → id_verified=true, id_verification_status=verified
+ *   mark_id_verified → id_verified=true, id_verification_status=verified (owner
+ *                      override: recorded, and the Easer record says so)
+ *   use_id_name      → on a held Stripe ID check: without expectedName, the legal
+ *                      name on the ID to confirm; with it, full_name becomes that
+ *                      name and the check runs again (api/_identity-recheck.js)
  *   delete           → archive account, revoke access, preserve business records
  *   retry_auth_revoke → retry sign-in revocation for an already archived account
  *   reconcile_application_fee_hold → fresh Stripe refund/dispute proof before clearing a failed-only hold
@@ -499,6 +504,7 @@ export default async function handler(req, res) {
     'promote',
     'demote',
     'mark_id_verified',
+    'use_id_name',
   ]);
   if (closureBlockedActions.has(action) && isEaserClosureBlocking(closureStatus)) {
     return res.status(409).json({
@@ -781,7 +787,7 @@ export default async function handler(req, res) {
     });
     const emailResult = await sendEmail({
       to: profile.email,
-      subject: 'Welcome to AssembleAtEase — Set your password to get started',
+      subject: approvalEmailSubject(alreadyOnboarded),
       replyTo: 'service@assembleatease.com',
       html: buildApprovalEmail(firstName, profile.email, resetUrl, { ...accountReadiness, alreadyOnboarded }),
       meta: {
@@ -1708,7 +1714,20 @@ export default async function handler(req, res) {
     });
   }
 
+  // ── USE THE NAME ON THE ID ───────────────────────────────────────────────
+  // A held Stripe check whose name did not match: the account name becomes the
+  // legal name Stripe read off the ID, and the webhook's rule runs again on it
+  // (one shared re-check, api/_identity-recheck.js). The name comes from
+  // Stripe, never from this request; expectedName only confirms what the owner saw.
+  if (action === 'use_id_name') {
+    const outcome = await useIdNameAction(sb, { rawProfile, assemblerId, expectedName: req.body?.expectedName ?? null });
+    return res.status(outcome.status).json(outcome.body);
+  }
+
   // ── MARK ID VERIFIED ─────────────────────────────────────────────────────
+  // The owner's override: no ID check verified it. It is recorded, and the
+  // Easer record says the owner marked it (api/_identity-outcome.js
+  // identityRecordVerdict).
   if (action === 'mark_id_verified') {
     // Always update identity_verified first (this column definitely exists)
     const { data: verifiedProfile, error: idErr } = await sb.from('profiles')
@@ -1737,8 +1756,15 @@ export default async function handler(req, res) {
       html: `<div style="font-family:sans-serif;padding:1.5rem"><p><strong>${esc(profile.full_name)}</strong> identity manually verified. They can now be approved. <a href="${SITE}/owner/" style="color:#00BFFF">Open dashboard</a></p></div>`,
       meta: { notificationType: 'easer_identity_verified', recipientType: 'owner', recipientUserId: assemblerId, disableDedupe: true },
     }).catch(e => ({ ok: false, error: e?.message || String(e) }));
+    const overrideAudit = await recordOwnerIdentityOverride(sb, { profile: rawProfile, assemblerId });
 
-    return res.status(200).json({ ok: true, action: 'id_verified', identity_verified: true, ownerNotified: ownerNotice?.ok === true && !ownerNotice?.suppressed });
+    return res.status(200).json({
+      ok: true,
+      action: 'id_verified',
+      identity_verified: true,
+      ownerNotified: ownerNotice?.ok === true && !ownerNotice?.suppressed,
+      auditRecorded: overrideAudit?.ok === true,
+    });
   }
 
   // ── CLOSE / ARCHIVE ACCOUNT ─────────────────────────────────────────────
@@ -2317,6 +2343,16 @@ function buildPromotionEmail(firstName, tierLabel, tier) {
   </div>
 </div>
 </body></html>`;
+}
+
+// The subject is the first line of the email, so it follows the same rule as
+// the body: someone who already signed in has a password and is not told to
+// set one. On 2026-12-23 an Easer approved after verifying their ID got "Set
+// your password to get started" above a body that said the opposite.
+export function approvalEmailSubject(alreadyOnboarded) {
+  return alreadyOnboarded === true
+    ? 'You\'re approved — open your AssembleAtEase dashboard'
+    : 'Welcome to AssembleAtEase — Set your password to get started';
 }
 
 export function buildRejectionEmail(firstName, reason, refunded, feeWaived, feeRetained = false) {

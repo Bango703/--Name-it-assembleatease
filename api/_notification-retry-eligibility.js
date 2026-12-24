@@ -6,12 +6,20 @@ import { ASSEMBLECASH } from './_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from './_source-of-truth.js';
 import { canRecoverPaymentNow } from './booking/_pending-payment-recovery.js';
 
+// Messages the platform no longer sends. One already queued before it was
+// retired (the coaching email is routine, so it waits for daytime) is stopped,
+// never delivered late: the acceptance-rate coaching email and the owner's
+// chronic-decliner alert ended 2026-12-23
+// (docs/decisions/2026-12-23-decline-neutral-dispatch.md).
+export const RETIRED_NOTIFICATION_TYPES = Object.freeze(['easer_coaching', 'easer_reliability_chronic_decline']);
+
 // Re-evaluate deferred routine messages just before sending. Their original
 // snapshot proves what was true when queued, not what is still wanted now.
 // retryable distinguishes an unreadable source from a confirmed reason to stop.
 export async function notificationRetryEligibility(sb, row, payload, booking, now = new Date()) {
   const type = String(row.notification_type || payload?.meta?.notificationType || '');
   const meta = payload?.meta || {};
+  if (RETIRED_NOTIFICATION_TYPES.includes(type)) return { ok: false, reason: 'notification_type_retired' };
   try {
     if (type === 'payment_authorization_review') {
       if (!booking || booking.id !== (row.booking_id || meta.bookingId)

@@ -328,6 +328,29 @@ await check('a browser-supplied price can never change the estimate', () => {
   assert.equal(result.structuredContent.items[0].unitPrice, `$${Number(r.item.price).toFixed(2)}`);
 });
 
+// /book shows no total for a quote request (book.html isQuoteRequestCart), and
+// a cart with a custom-quote item is one; the note says so and promises no total.
+await check('estimate_price with a custom-quote item promises no checkout total', () => {
+  const quoteItem = allItems.find((row) => row.item.customQuote);
+  assert.ok(quoteItem, 'the catalog has a custom-quote item');
+  const SAME_TOTAL = /same total is shown at checkout/i;
+  const QUOTE_NOTE = 'Checkout sends this cart as a quote request and shows no total. The price is sent after review.';
+  const mixed = callTool('estimate_price', { items: [
+    { service: mainItems[0].service, item: mainItems[0].item.name, quantity: 1 },
+    { service: quoteItem.service, item: quoteItem.item.name, quantity: 1 },
+  ] }, { catalog }).structuredContent;
+  const custom = callTool('estimate_price', { items: [{ service: quoteItem.service, item: quoteItem.item.name, quantity: 1 }] }, { catalog }).structuredContent;
+  for (const s of [mixed, custom]) {
+    assert.ok(s.notes.includes(QUOTE_NOTE), JSON.stringify(s.notes));
+    assert.ok(!s.notes.some((note) => SAME_TOTAL.test(note)), JSON.stringify(s.notes));
+  }
+  const priced = callTool('estimate_price', { items: [{ service: mainItems[0].service, item: mainItems[0].item.name, quantity: 1 }] }, { catalog }).structuredContent;
+  assert.ok(priced.notes.some((note) => SAME_TOTAL.test(note)), 'a fully priced cart still says checkout shows the same total');
+  assert.ok(!priced.notes.includes(QUOTE_NOTE));
+  assert.deepEqual(findCustomerLanguageViolations(QUOTE_NOTE), []);
+  assert.deepEqual(findJustifyingCopy(QUOTE_NOTE), []);
+});
+
 await check('list_services: every service, the catalog "From" price, and bundles priced by the engine', () => {
   const s = callTool('list_services', {}, { catalog }).structuredContent;
   assert.deepEqual(s.services.map((x) => x.service), services);

@@ -19,6 +19,8 @@ import {
   loadIdentitySteps,
   nextIdentityFollowup,
   nextIdentityFollowupRunMs,
+  identityFollowupDueAt,
+  identityFollowupRunAtOrBeforeMs,
 } from '../api/_identity-followup.js';
 import { notificationDeliveryKey } from '../api/_notification-policy.js';
 import { renderEmail } from '../api/_email.js';
@@ -103,11 +105,13 @@ check('the owner verdict: words, reminders, next run, link and the next action, 
   assert.equal(review.nextReminderAt, null);
   // A held check is worded by why it is held; an ID under 18 is never offered Mark ID Verified.
   const heldName = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'name_mismatch', nowMs: now });
-  assert.match(heldName.ownerAction, /correct the account name to the legal name on the ID and use Mark ID Verified/);
+  assert.match(heldName.ownerAction, /press Use the name on the ID: the account name becomes the legal name on the ID and the check runs again/);
+  assert.equal(heldName.canUseIdName, true, 'the owner is offered the button the words name');
   assert.match(heldName.sentence, /The name on the ID does not match the account name\./);
   const heldAge = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'under_minimum_age', nowMs: now });
   assert.equal(heldAge.ownerAction, 'Reject the application.');
-  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name/i);
+  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name|Use the name on the ID/i);
+  assert.equal(heldAge.canUseIdName, false, 'an ID under 18 is never offered the name button');
   const heldUnread = identityFollowupVerdict({ profile, stage: 'held_for_review', nowMs: now });
   assert.equal(heldUnread.holdReason, null);
   assert.doesNotMatch(`${heldUnread.sentence} ${heldUnread.ownerAction}`, /Mark ID Verified|name/i, 'an unread reason is never guessed');
@@ -142,6 +146,22 @@ check('an applicant who stalled weeks ago gets the reminders spaced 2 then 4 day
   assert.deepEqual(nextIdentityFollowup({ anchorMs: anchor, sentCount: 1, lastSentMs: now, nowMs: now + 2 * DAY }), { number: 2, isLast: false });
   assert.equal(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: now + 2 * DAY, nowMs: now + 5 * DAY }), null, 'not three days later');
   assert.deepEqual(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: now + 2 * DAY, nowMs: now + 6 * DAY }), { number: 3, isLast: true });
+});
+check('the gap counts daily runs: a reminder sent seconds into a run makes the next one due exactly the planned runs later', () => {
+  // Real timing, 2026-12-23: the run starts about 15:17:24 UTC and the provider
+  // accepts the reminder at 15:17:28. Four runs later the run again starts at
+  // about 15:17:24, a few seconds before "send time + 4 days".
+  const anchor = Date.parse('2026-11-21T15:17:00Z');
+  const sentRun2 = Date.parse('2026-12-23T15:17:28Z');
+  assert.equal(identityFollowupRunAtOrBeforeMs(sentRun2), Date.parse('2026-12-23T15:17:00Z'));
+  assert.equal(identityFollowupRunAtOrBeforeMs(Date.parse('2026-12-24T09:00:00Z')), Date.parse('2026-12-23T15:17:00Z'), 'a morning retry belongs to the previous run');
+  assert.equal(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: sentRun2, nowMs: Date.parse('2026-12-26T15:17:24Z') }), null, 'not after three runs');
+  assert.deepEqual(nextIdentityFollowup({ anchorMs: anchor, sentCount: 2, lastSentMs: sentRun2, nowMs: Date.parse('2026-12-27T15:17:24Z') }), { number: 3, isLast: true }, 'due at the fourth run, Dec 27');
+  // The owner is shown that same run.
+  const dueAt = identityFollowupDueAt({ anchorMs: anchor, sentCount: 2, lastSentMs: sentRun2 });
+  assert.equal(new Date(nextIdentityFollowupRunMs(dueAt)).toISOString(), '2026-12-27T15:17:00.000Z');
+  // Same for the 2-day gap after reminder #1.
+  assert.equal(nextIdentityFollowup({ anchorMs: anchor, sentCount: 1, lastSentMs: Date.parse('2026-12-21T15:17:27Z'), nowMs: Date.parse('2026-12-23T15:17:24Z') }).number, 2);
 });
 check('the anchor moves forward when the applicant opens a new ID session', () => {
   const session = { created: Date.parse('2026-11-20T10:00:00Z') / 1000 };
@@ -202,14 +222,22 @@ await asyncCheck('history and steps load in one query each; an unreadable provid
   assert.equal(steps.get(id).stage, 'unknown');
   assert.equal(steps.get(id).label, 'Could not be read');
 });
-check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and never writes verification', () => {
+check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and writes verification only through the shared re-check', () => {
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/identity-followup'), 'cron registered in vercel.json');
   const src = read('api/cron/identity-followup.js');
   assert.match(src, /process\.env\.CRON_SECRET/);
   assert.match(src, /notificationKey/);
+  // The only way this run marks anyone verified is the re-check of a held
+  // Stripe check (api/_identity-recheck.js), which runs the webhook's rule and
+  // records a pass through its success path. Nothing here writes a profile.
+  assert.match(src, /import \{ recheckHeldStripeIdentity \} from '\.\.\/_identity-recheck\.js';/);
+  assert.match(src, /const recheck = deps\.recheck \|\| recheckHeldStripeIdentity;/);
+  assert.match(src, /if \(stage === 'held_for_review'\) \{[\s\S]{0,200}await recheck\(sb, \{ profile, stripe, restrictedStripe, via: 'daily_recheck' \}\);/);
   assert.doesNotMatch(src, /identity_verified:\s*true/);
   assert.doesNotMatch(src, /id_verification_status:\s*'verified'/);
+  assert.doesNotMatch(src, /recordIdentityVerified/, 'no second path to the success writer');
+  assert.doesNotMatch(src, /\.from\('profiles'\)[\s\S]{0,120}?\.(update|upsert|insert)\(/, 'the run reads profiles and never writes one');
 });
 
 console.log(`identity follow-up: ${passed} checks passed`);

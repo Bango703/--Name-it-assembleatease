@@ -110,11 +110,11 @@ export default async function handler(req, res, deps = {}) {
       // Persona proves the ID and selfie; the name on the ID must also be this account's.
       const check = identityDocumentCheck(profile.full_name, personaDocumentOutputs(event?.data?.attributes?.payload));
       if (!check.ok) {
-        await hold(sb, { userId: profileId, profile, referenceUpdates, reason: check.reason, documentName: check.documentName, context: 'Persona held for review', notificationKey: key });
+        await hold(sb, { userId: profileId, profile, referenceUpdates, reason: check.reason, documentName: check.documentName, context: 'Persona held for review', notificationKey: key, audit: { provider: 'persona', sessionId: inquiryId } });
         await logEvent(sb, { requestId, eventName, inquiryId, outcome: 'held', statusCode: 200, reason: check.reason });
         return res.status(200).json({ received: true, outcome: 'held', reason: check.reason });
       }
-      await record(sb, { userId: profileId, profile, referenceUpdates, context: 'Persona verified state', notificationKey: key });
+      await record(sb, { userId: profileId, profile, referenceUpdates, context: 'Persona verified state', notificationKey: key, audit: { provider: 'persona', via: 'webhook', sessionId: inquiryId, ageConfirmed: check.ageChecked } });
     } else if (outcome === 'retry') {
       if (profile.identity_verified === true) {
         await logEvent(sb, { requestId, eventName, inquiryId, outcome: 'ignored', statusCode: 200, reason: 'already_verified' });
