@@ -64,7 +64,13 @@ async function setUp(page, state) {
     const json = (status, payload) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(payload) });
     if (key === 'GET /api/config/public-key') return json(200, { publishableKey: 'pk_test_e2e' });
     if (key === 'POST /api/booking/track') return json(200, { booking: { service: 'Furniture Assembly', pro_first_name: 'Dana' } });
-    if (key === 'POST /api/review') { state.reviewed = true; return json(200, state.reviewBody || { ok: true }); }
+    if (key === 'POST /api/review') {
+      // A queued answer first: 'abort' is no answer at all (the save may still land).
+      const queued = (state.reviewAnswers || []).shift();
+      if (queued === 'abort') { state.reviewed = true; return route.abort('connectionreset'); }
+      if (queued) return json(queued.status, queued.body);
+      state.reviewed = true; return json(200, state.reviewBody || { ok: true });
+    }
     if (key === 'POST /api/booking/tip') {
       const action = body?.action;
       if (!body?.ref || !body?.email || !body?.token) return json(400, { error: 'This tip link is incomplete.' });
@@ -218,6 +224,24 @@ test('a code promised by email is still promised after the tip is sent', async (
   await expect(page.locator('#review-reward-success-slot #review-reward')).toBeVisible();
   await expect(page.locator('#review-reward-email-note')).toHaveText('We will email you the code.');
   await expect(page.locator('#review-reward-code-line')).toBeHidden();
+});
+
+test('a first try that saved but never answered still sends the tip the customer chose', async ({ page }) => {
+  // The review saves, the answer is lost, and the page's own retry is told it
+  // is already saved: the tip must still run, never a plain thank-you.
+  const state = world({ reviewAnswers: ['abort', { status: 409, body: { error: 'A review has already been submitted for this booking.', code: 'REVIEW_EXISTS' } }] });
+  const log = await setUp(page, state);
+  await page.goto(LINK);
+  await page.locator('#star-row button[data-val="5"]').click();
+  await page.locator('.tip-chip[data-amt="20"]').click();
+  await page.locator('#r-submit').click();
+  await expect(page.locator('#r-submit')).toHaveText('Confirm $20.00 tip');
+  expect(log.filter(e => e.key === 'POST /api/review')).toHaveLength(2);
+  expect(tipCalls(log, 'send')).toHaveLength(1);
+  await page.locator('#r-submit').click();
+  await expect(page.locator('#success-state')).toBeVisible();
+  await expect(page.locator('#tip-outcome-text')).toHaveText(/Your \$20\.00 tip was sent to Dana\./);
+  await expect(page.locator('#r-err')).toBeHidden();
 });
 
 test('the $1 minimum is checked before the review is posted', async ({ page }) => {

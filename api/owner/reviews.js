@@ -1,6 +1,8 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
-import { loadReviews, summarizeReviews, recalcEaserRating } from '../_reviews-truth.js';
+import { loadReviews, summarizeReviews, recalcEaserRating, loadReviewCredits } from '../_reviews-truth.js';
+import { loadReviewRefusals } from '../_review-attempts.js';
+import { reviewStatusByJob } from '../_review-asks.js';
 import { logActivity } from '../booking/_activity.js';
 
 /**
@@ -11,8 +13,11 @@ import { logActivity } from '../booking/_activity.js';
  * visible on site" and the rating was never recalculated, so a hidden 1-star
  * stayed in the Easer's header and in dispatch.
  */
-export function reviewVisibilityMessage({ approved, easerName, rating, error }) {
-  const who = easerName || 'the Easer';
+export function reviewVisibilityMessage({ approved, easerName, easerNames = null, rating, error }) {
+  // Every pro credited with the review (lead first); the rating line is the lead's.
+  const names = (easerNames || []).filter(Boolean);
+  const who = names.length > 1 ? names.join(' and ') : (names[0] || easerName || 'the Easer');
+  const ratingWho = names.length > 1 ? `${names[0]}'s rating` : 'Rating';
   // The list changes at once; the rating only once it is recalculated.
   if (error) {
     const listed = approved
@@ -25,7 +30,7 @@ export function reviewVisibilityMessage({ approved, easerName, rating, error }) 
     : `Review hidden. It is out of ${who}'s reviews and rating.`;
   if (!rating) return did;
   return rating.reviewCount
-    ? `${did} Rating now ${Number(rating.rating).toFixed(1)} from ${rating.reviewCount} review${rating.reviewCount === 1 ? '' : 's'}.`
+    ? `${did} ${ratingWho} now ${Number(rating.rating).toFixed(1)} from ${rating.reviewCount} review${rating.reviewCount === 1 ? '' : 's'}.`
     : `${did} No reviews count toward the rating now.`;
 }
 
@@ -70,6 +75,20 @@ export default async function handler(req, res) {
         console.error('[owner-reviews] rating recalc failed:', recalcError);
       }
     }
+    // Crew helpers on the job are credited with the review too
+    // (api/_reviews-truth.js reviewCreditedEasers): their ratings move with it.
+    let creditedNames = null;
+    if (booking) {
+      try {
+        const credited = (await loadReviewCredits(sb, [booking])).get(booking.id) || [];
+        const helpers = credited.filter(c => c.role === 'helper');
+        if (helpers.length) creditedNames = [booking.assembler_name || credited.find(c => c.role === 'lead')?.name || 'the lead Easer', ...helpers.map(c => c.name || 'a crew Easer')];
+        for (const helper of helpers) await recalcEaserRating(sb, helper.easerId);
+      } catch (helperFailure) {
+        recalcError = recalcError || `a crew helper's rating: ${helperFailure?.message || 'reason unknown'}`;
+        console.error('[owner-reviews] helper rating recalc failed:', helperFailure?.message || helperFailure);
+      }
+    }
     if (booking) {
       await logActivity(sb, {
         bookingId: booking.id,
@@ -86,7 +105,7 @@ export default async function handler(req, res) {
       success: true,
       approved,
       easerRating: rating,
-      message: reviewVisibilityMessage({ approved, easerName: booking?.assembler_name, rating, error: recalcError }),
+      message: reviewVisibilityMessage({ approved, easerName: booking?.assembler_name, easerNames: creditedNames, rating, error: recalcError }),
     });
   }
 
@@ -98,15 +117,55 @@ export default async function handler(req, res) {
 
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
+  let reviews;
   try {
-    const reviews = await loadReviews(sb);
-    // The list and its counts come from one place: test-booking reviews are
-    // listed (marked) but never counted.
-    return res.status(200).json({ reviews, summary: summarizeReviews(reviews) });
+    reviews = await loadReviews(sb);
   } catch (error) {
     console.error('[owner-reviews]', error?.message || error);
-    return res.status(500).json({ error: 'Failed to fetch reviews' });
+    return res.status(500).json({ error: 'Reviews could not be loaded. Refresh to try again.' });
   }
+  const easerFilter = typeof req.query?.easer === 'string' && isUuid(req.query.easer) ? req.query.easer : null;
+  // Three lists, each read on its own: one that cannot be read says so and
+  // never shows as empty (Article 16). Counts on the panel are list lengths.
+  const [credits, refusals, status] = await Promise.all([
+    reviewBookings(sb, reviews).then(rows => loadReviewCredits(sb, rows).then(map => ({ rows, map }))).catch(error => ({ error })),
+    loadReviewRefusals(sb).catch(error => ({ error })),
+    reviewStatusByJob(sb, { easerId: easerFilter }).catch(error => ({ error })),
+  ]);
+  if (credits.error) console.error('[owner-reviews] booking or crew lookup failed:', credits.error?.message || credits.error);
+  if (refusals.error) console.error('[owner-reviews] refused reviews lookup failed:', refusals.error?.message || refusals.error);
+  if (status.error) console.error('[owner-reviews] review status lookup failed:', status.error?.message || status.error);
+  const bookingById = new Map((credits.rows || []).map(b => [b.id, b]));
+  const listed = reviews.map(review => ({
+    ...review,
+    booking_ref: bookingById.get(review.booking_id)?.ref || null,
+    easers: credits.map ? (credits.map.get(review.booking_id) || []).map(c => ({ id: c.easerId, name: c.name, role: c.role })) : null,
+  }));
+  return res.status(200).json({
+    // The list and its counts come from one place: test-booking reviews are
+    // listed (marked) but never counted.
+    reviews: listed,
+    summary: summarizeReviews(reviews),
+    easersError: credits.error ? 'The Easer on each review could not be loaded.' : null,
+    notSaved: refusals.error
+      ? { rows: null, error: 'Reviews that did not save could not be loaded. Refresh to try again.' }
+      : { rows: refusals.rows, resolvedLater: refusals.resolvedLater, windowDays: refusals.windowDays, error: null },
+    byJob: status.error
+      ? { rows: null, error: 'Review status by job could not be loaded. Refresh to try again.' }
+      : { rows: status.rows, easers: status.easers, easerId: easerFilter, windowDays: status.windowDays, truncated: status.truncated, error: null },
+  });
+}
+
+/** The bookings behind these reviews: ref, lead and crew, for the panel. */
+async function reviewBookings(sb, reviews) {
+  const ids = [...new Set((reviews || []).map(r => r.booking_id).filter(Boolean))];
+  const rows = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await sb.from('bookings').select('id, ref, assembler_id, assembler_name').in('id', ids.slice(i, i + 100));
+    if (error) throw new Error(`review bookings lookup failed: ${error.message || error}`);
+    rows.push(...(data || []));
+  }
+  return rows;
 }
 
 function isUuid(value) {

@@ -1,7 +1,8 @@
-import { POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions } from './_postjob-notifications.js';
+import { POSTJOB_GATE_FIELDS, postjobBlockReason, loadPostjobSuppressions } from './_postjob-notifications.js';
 import { NOTIFICATION_SUCCESS_STATUSES } from './_notification-policy.js';
 import { loadContactBlocks, matchContactBlock } from './_contact-blocks.js';
 import { ownerEmail } from './_email.js';
+import { loadReviewCredits } from './_reviews-truth.js';
 
 /**
  * _review-asks.js: the ONE rule for asking a customer for a review.
@@ -45,6 +46,12 @@ export const REVIEW_ASK_RULES = Object.freeze({
   MAX_TOTAL: 3,
   MAX_AGE_DAYS: 30,
 });
+
+// The daily sender's start time drifts by seconds to minutes. An ask whose due
+// time falls inside a run's hour goes out on that run, so the date the owner
+// sees (nextReviewRunAt) is the date it is sent, whatever second the run
+// starts. Part of the rule: the sender, the panel and the retry worker read it.
+export const REVIEW_ASK_RUN_TOLERANCE_MS = 60 * 60 * 1000;
 
 // Customer review asks as notification_log records them, automatic and manual.
 export const REVIEW_ASK_NOTIFICATION_TYPES = Object.freeze(['review_request', 'review_request_1', 'review_request_2', 'review_request_3']);
@@ -189,15 +196,17 @@ export function reviewAskDecision(booking, ctx) {
   if (count >= REVIEW_ASK_RULES.MAX_AUTOMATIC) return { state: 'done', reason: 'automatic_asks_used' };
 
   // Every gate except the case, so a held ask names only the case.
-  const gates = canSendPostjobMessage(booking, { openCases: new Set(), suppressed: ctx.suppressed || new Set() });
-  if (!gates) return { state: 'blocked', reason: 'not_eligible' };
+  const gate = postjobBlockReason(booking, { openCases: new Set(), suppressed: ctx.suppressed || new Set() });
+  if (gate) return { state: 'blocked', reason: 'not_eligible', gate };
 
   const stored = booking.review_requested_at ? Date.parse(booking.review_requested_at) : null;
   const lastSent = [stored, logged?.lastSentAt].filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
-  const due = count === 0
-    ? completedAt <= now - REVIEW_ASK_RULES.FIRST_DELAY_DAYS * DAY_MS
-    : Number.isFinite(lastSent) && lastSent <= now - REVIEW_ASK_RULES.FOLLOWUP_GAPS[count - 1] * DAY_MS;
-  if (!due) return { state: 'wait', reason: 'not_yet' };
+  // When the next ask becomes due (the sender sends it on its next run after).
+  const dueAt = count === 0
+    ? completedAt + REVIEW_ASK_RULES.FIRST_DELAY_DAYS * DAY_MS
+    : (Number.isFinite(lastSent) ? lastSent + REVIEW_ASK_RULES.FOLLOWUP_GAPS[count - 1] * DAY_MS : null);
+  const due = dueAt != null && dueAt <= now + REVIEW_ASK_RUN_TOLERANCE_MS;
+  if (!due) return { state: 'wait', reason: 'not_yet', nextAt: dueAt, windowStart };
   const step = count + 1;
   if (caseInfo.openCase) return { state: 'held', step, reason: 'open_case', openCase: caseInfo.openCase };
   const attempts = logged?.steps.get(step) || null;
@@ -437,4 +446,210 @@ export function reviewAskVerdict(booking, { reviewed, loggedAsks = 0, openCase =
       ? `This booking has an open case${openCase.caseRef ? ` (${openCase.caseRef})` : ''}.${automaticAskNote(automatic)}`
       : null,
   };
+}
+
+// ── Review status by job (owner's Reviews panel) ─────────────────────────────
+//
+// 2026-12-24: the owner believed a customer had reviewed an Easer. No review
+// existed: one ask was held by an open case and went out days later, the other
+// job's first ask was not due yet. Nothing on the dashboard said so. This is
+// that answer, per completed job, from the same decision the sender makes.
+
+// The automatic sender runs daily at this hour, UTC (vercel.json
+// "/api/cron/review-request" "0 14 * * *"; scripts/test-review-attempts-visible.mjs
+// fails if they part).
+export const REVIEW_ASK_RUN_HOUR_UTC = 14;
+export const REVIEW_STATUS_WINDOW_DAYS = 60;
+const STATUS_LIMIT = 1000;
+
+/** The sender's first run at or after a time. */
+export function nextReviewRunAt(at) {
+  const t = Number(at);
+  if (!Number.isFinite(t)) return null;
+  const run = new Date(t);
+  run.setUTCHours(REVIEW_ASK_RUN_HOUR_UTC, 0, 0, 0);
+  if (run.getTime() < t) run.setUTCDate(run.getUTCDate() + 1);
+  return run.getTime();
+}
+
+/** The run that sends an ask due at a time: the first run whose hour holds it. */
+export function reviewRunForDueAt(dueAt) {
+  const t = Number(dueAt);
+  if (!Number.isFinite(t)) return null;
+  return nextReviewRunAt(t - REVIEW_ASK_RUN_TOLERANCE_MS);
+}
+
+// Why a post-job gate stops the ask, in the owner's words.
+export const REVIEW_GATE_TEXT = Object.freeze({
+  not_completed: 'the job is not completed',
+  test_booking: 'test booking',
+  return_visit: 'a return visit is still due',
+  payout_paused: 'the Easer payout is paused',
+  card_dispute: 'the card payment is disputed',
+  damage_review: 'a damage report is under review',
+  no_email: 'no customer email on the booking',
+  open_case: 'an open case',
+  unsubscribed: 'the customer unsubscribed from these emails',
+});
+
+/**
+ * The review state of one completed job. Pure.
+ * ctx: { review (row or null), cases:Map, log:Map, suppressed:Set, hasCount, now }
+ * Returns { state, asks, lastAskedAt, nextAskAt, reason, caseRef, review }.
+ * state: reviewed | held | due | waiting | not_sent | asks_used | window_closed
+ */
+export function reviewJobStatus(booking, ctx = {}) {
+  const now = ctx.now ?? Date.now();
+  const logged = ctx.log?.get(booking.id) || null;
+  const asks = askCountOf(booking, logged?.sent || 0);
+  const stored = Date.parse(booking.review_requested_at || '');
+  const lastAsked = [stored, logged?.lastSentAt].filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
+  const base = {
+    asks,
+    lastAskedAt: Number.isFinite(lastAsked) ? new Date(lastAsked).toISOString() : null,
+    nextAskAt: null,
+    reason: null,
+    caseRef: null,
+    review: null,
+  };
+  if (ctx.review) {
+    return {
+      ...base,
+      state: 'reviewed',
+      review: { rating: Number(ctx.review.rating) || null, at: ctx.review.created_at || null, approved: ctx.review.approved === true },
+    };
+  }
+  const openCase = ctx.cases?.get(booking.id)?.openCase || null;
+  const decision = reviewAskDecision(booking, {
+    reviewed: new Set(), cases: ctx.cases, suppressed: ctx.suppressed, hasCount: ctx.hasCount, now, log: ctx.log,
+  });
+  const iso = ms => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+  if (decision.state === 'held' || (decision.state === 'wait' && openCase)) {
+    return { ...base, state: 'held', caseRef: openCase?.caseRef || null };
+  }
+  if (decision.state === 'due') return { ...base, state: 'due', nextAskAt: iso(nextReviewRunAt(now)) };
+  if (decision.state === 'wait') {
+    const run = reviewRunForDueAt(decision.nextAt);
+    // The window closes before that run: no automatic ask is left to promise.
+    if (run != null && Number.isFinite(decision.windowStart)
+        && decision.windowStart < run - REVIEW_ASK_RULES.MAX_AGE_DAYS * DAY_MS) {
+      return { ...base, state: 'asks_used' };
+    }
+    return { ...base, state: 'waiting', nextAskAt: iso(run) };
+  }
+  if (decision.state === 'not_sent') return { ...base, state: 'not_sent', reason: String(decision.reason || 'reason unknown') };
+  if (decision.state === 'blocked') {
+    const reason = decision.reason === 'no_completion_time'
+      ? 'no completion time on the booking'
+      : (REVIEW_GATE_TEXT[decision.gate] || 'the booking is not eligible');
+    return { ...base, state: 'not_sent', reason };
+  }
+  if (decision.reason === 'window_closed') return { ...base, state: 'window_closed' };
+  return { ...base, state: 'asks_used' };
+}
+
+// Owner words for each state. The row's own facts (dates, counts) are added
+// by the panel from the row; these are the fixed parts.
+export const REVIEW_STATUS_LABELS = Object.freeze({
+  reviewed: 'Reviewed',
+  held: 'Held by an open case',
+  due: 'Request due',
+  waiting: 'Waiting for the next request',
+  not_sent: 'Not sent',
+  asks_used: 'No automatic request left',
+  window_closed: 'Request window closed',
+});
+
+async function inChunks(ids, read) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 100) out.push(...(await read(ids.slice(i, i + 100))));
+  return out;
+}
+
+/**
+ * Every completed, non-test job in the last REVIEW_STATUS_WINDOW_DAYS days with
+ * the Easers it credits and its review state (reviewJobStatus), newest first.
+ * easerId: only the jobs that Easer worked. The count is the list's length;
+ * easers lists every Easer on any job in the window, with their job count.
+ * Returns { rows, easers, windowDays, truncated }. Throws ReviewAskPlanError.
+ */
+export async function reviewStatusByJob(sb, { now = Date.now(), easerId = null, days = REVIEW_STATUS_WINDOW_DAYS } = {}) {
+  const since = new Date(now - days * DAY_MS).toISOString();
+  let hasCount = true;
+  const select = fields => sb.from('bookings')
+    .select(fields)
+    .eq('status', 'completed')
+    .gte('completed_at', since)
+    .order('completed_at', { ascending: false })
+    .limit(STATUS_LIMIT);
+  let { data, error } = await select(REVIEW_ASK_BOOKING_FIELDS + ', review_request_count');
+  if (error && (error.code === '42703' || /review_request_count/.test(error.message || ''))) {
+    hasCount = false;
+    ({ data, error } = await select(REVIEW_ASK_BOOKING_FIELDS));
+  }
+  if (error) throw new ReviewAskPlanError('query_failed', `booking lookup failed: ${error.message || error}`);
+  const bookings = (data || []).filter(b => b.is_test_booking !== true);
+  if (!bookings.length) return { rows: [], easers: [], windowDays: days, truncated: false };
+  const ids = bookings.map(b => b.id);
+
+  const reviews = await inChunks(ids, async chunk => {
+    const { data: rows, error: reviewError } = await sb.from('reviews').select('booking_id, rating, approved, created_at').in('booking_id', chunk);
+    if (reviewError) throw new ReviewAskPlanError('review_lookup_failed', `review lookup failed: ${reviewError.message || reviewError}`);
+    return rows || [];
+  });
+  const cases = summarizeReviewCases(await inChunks(ids, chunk => loadReviewCases(sb, chunk)));
+  const log = new Map();
+  for (let i = 0; i < ids.length; i += 100) {
+    for (const [id, entry] of await loadReviewAskLog(sb, ids.slice(i, i + 100), { now })) log.set(id, entry);
+  }
+  let suppressed;
+  try {
+    suppressed = new Set([...await loadPostjobSuppressions(sb), ...await blockedCustomerEmails(sb, bookings)]);
+  } catch (prefError) {
+    throw new ReviewAskPlanError('preferences_failed', `email preferences lookup failed: ${prefError?.message || prefError}`);
+  }
+  let credits;
+  try {
+    credits = await loadReviewCredits(sb, bookings);
+  } catch (creditError) {
+    throw new ReviewAskPlanError('crew_lookup_failed', `crew lookup failed: ${creditError?.message || creditError}`);
+  }
+  const reviewByBooking = new Map();
+  for (const r of reviews) if (!reviewByBooking.has(r.booking_id)) reviewByBooking.set(r.booking_id, r);
+
+  const all = bookings.map(booking => {
+    const status = reviewJobStatus(booking, { review: reviewByBooking.get(booking.id) || null, cases, log, suppressed, hasCount, now });
+    const verdict = reviewAskVerdict(booking, {
+      reviewed: reviewByBooking.has(booking.id),
+      loggedAsks: log.get(booking.id)?.sent || 0,
+      openCase: cases.get(booking.id)?.openCase || null,
+    });
+    return {
+      bookingId: booking.id,
+      ref: booking.ref,
+      service: booking.service || null,
+      customer: booking.customer_name || null,
+      completedAt: booking.completed_at || null,
+      easers: (credits.get(booking.id) || []).map(c => ({ id: c.easerId, name: c.name, role: c.role })),
+      ...status,
+      label: REVIEW_STATUS_LABELS[status.state],
+      canSend: verdict.canSend && Boolean(booking.customer_email),
+      blockedReason: verdict.canSend ? (booking.customer_email ? null : 'No customer email on this booking.') : verdict.blockedReason,
+      caseWarning: verdict.caseWarning,
+      resend: Boolean(booking.review_requested_at),
+    };
+  });
+
+  const easerMap = new Map();
+  for (const row of all) {
+    for (const e of row.easers) {
+      const entry = easerMap.get(e.id) || { id: e.id, name: e.name, jobs: 0 };
+      entry.jobs++;
+      if (!entry.name && e.name) entry.name = e.name;
+      easerMap.set(e.id, entry);
+    }
+  }
+  const easers = [...easerMap.values()].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const rows = easerId ? all.filter(row => row.easers.some(e => e.id === easerId)) : all;
+  return { rows, easers, windowDays: days, truncated: (data || []).length >= STATUS_LIMIT };
 }

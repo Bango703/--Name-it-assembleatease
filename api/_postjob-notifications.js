@@ -16,13 +16,23 @@ export async function loadPostjobSuppressions(sb) {
 export const POSTJOB_GATE_FIELDS = 'payout_paused_at, stripe_dispute_hold, damage_review_status';
 
 export function canSendPostjobMessage(booking, { openCases, suppressed }) {
-  return booking.status === 'completed'
-    && booking.is_test_booking !== true
-    && booking.return_visit_required !== true
-    && !booking.payout_paused_at
-    && booking.stripe_dispute_hold !== true
-    && booking.damage_review_status !== 'review_required'
-    && Boolean(normalizeEmail(booking.customer_email))
-    && !openCases.has(booking.id)
-    && !suppressed.has(normalizeEmail(booking.customer_email));
+  return postjobBlockReason(booking, { openCases, suppressed }) === null;
+}
+
+/**
+ * The first gate that stops a post-job message, or null when none does. The
+ * same checks as canSendPostjobMessage, named, so the owner's Review status
+ * screen (api/_review-asks.js reviewStatusByJob) can say which one applies.
+ */
+export function postjobBlockReason(booking, { openCases, suppressed }) {
+  if (booking.status !== 'completed') return 'not_completed';
+  if (booking.is_test_booking === true) return 'test_booking';
+  if (booking.return_visit_required === true) return 'return_visit';
+  if (booking.payout_paused_at) return 'payout_paused';
+  if (booking.stripe_dispute_hold === true) return 'card_dispute';
+  if (booking.damage_review_status === 'review_required') return 'damage_review';
+  if (!normalizeEmail(booking.customer_email)) return 'no_email';
+  if (openCases.has(booking.id)) return 'open_case';
+  if (suppressed.has(normalizeEmail(booking.customer_email))) return 'unsubscribed';
+  return null;
 }

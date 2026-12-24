@@ -3,7 +3,7 @@ import {
   authenticateBearerUser,
   respondWithEaserAccessError,
 } from '../_easer-access.js';
-import { countsTowardRating } from '../_reviews-truth.js';
+import { countsTowardRating, loadCreditedBookingIds } from '../_reviews-truth.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -29,27 +29,35 @@ export default async function handler(req, res) {
 
   // The reviews that count toward this Easer's rating, by the one rule
   // (countsTowardRating: shown, finished job, not a test booking), so the list
-  // and the rating in the header can never disagree.
-  const { data: bookings, error: bookingError } = await sb.from('bookings')
-    .select('id, status, is_test_booking')
-    .eq('assembler_id', authenticated.user.id)
-    .eq('status', 'completed');
-  if (bookingError) {
-    console.error('[easer-reviews] Completed booking lookup failed:', bookingError.message || bookingError);
+  // and the rating in the header can never disagree. The jobs are the ones they
+  // led and the ones they worked as crew (loadCreditedBookingIds), the same
+  // jobs recalcEaserRating counts.
+  let bookingById;
+  try {
+    bookingById = await loadCreditedBookingIds(sb, authenticated.user.id, { completedOnly: true });
+  } catch (bookingError) {
+    console.error('[easer-reviews] Completed booking lookup failed:', bookingError?.message || bookingError);
     return res.status(503).json({
       error: 'Reviews could not be loaded right now. Please retry.',
       code: 'REVIEWS_BOOKINGS_UNAVAILABLE',
     });
   }
-  const bookingById = new Map((bookings || []).map(booking => [booking.id, booking]));
   const bookingIds = [...bookingById.keys()];
   if (!bookingIds.length) return res.status(200).json({ reviews: [] });
 
-  const { data: reviews, error: reviewError } = await sb.from('reviews')
-    .select('id, booking_id, customer_name, rating, body, approved, created_at')
-    .in('booking_id', bookingIds)
-    .eq('approved', true)
-    .order('created_at', { ascending: false });
+  // A hundred jobs per read, so a long job history never outgrows the URL.
+  const reviews = [];
+  let reviewError = null;
+  for (let i = 0; i < bookingIds.length && !reviewError; i += 100) {
+    const { data, error } = await sb.from('reviews')
+      .select('id, booking_id, customer_name, rating, body, approved, created_at')
+      .in('booking_id', bookingIds.slice(i, i + 100))
+      .eq('approved', true)
+      .order('created_at', { ascending: false });
+    if (error) reviewError = error;
+    else reviews.push(...(data || []));
+  }
+  reviews.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   if (reviewError) {
     console.error('[easer-reviews] Review lookup failed:', reviewError.message || reviewError);
     return res.status(503).json({
@@ -58,7 +66,7 @@ export default async function handler(req, res) {
     });
   }
 
-  const counted = (reviews || []).filter(review => countsTowardRating({
+  const counted = reviews.filter(review => countsTowardRating({
     ...review,
     is_test: bookingById.get(review.booking_id)?.is_test_booking === true,
     booking_status: bookingById.get(review.booking_id)?.status || null,

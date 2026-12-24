@@ -35,8 +35,10 @@ assert.match(read('api/owner/financial-dashboard.js'), /summarizeReviews\(await 
 // completed), through the same predicate, and never reads reviews itself.
 assert.match(read('api/owner/monitor.js'), /\.filter\(countsTowardRating\)/, 'the monitor counts reviews the way the rating does');
 assert.doesNotMatch(read('api/owner/monitor.js'), /\.from\('reviews'\)/, 'the monitor reads reviews only through loadReviews');
-const owner = read('owner/index.html');
-assert.match(owner, /reviewSummary = data\.summary/, 'the panel renders the server counts');
-assert.doesNotMatch(owner, /allReviews\.reduce\(/, 'the panel never computes its own average');
+// The panel lives in owner/assets/reviews.js since 2026-12-24.
+const owner = read('owner/assets/reviews.js');
+assert.match(read('owner/index.html'), /<script src="\/owner\/assets\/reviews\.js" defer><\/script>/);
+assert.match(owner, /summary: d\.summary/, 'the panel renders the server counts');
+assert.doesNotMatch(owner, /reviews\.reduce\(/, 'the panel never computes its own average');
 assert.match(owner, /No comment left\./, 'an empty comment is said, not printed as empty quotes');
 console.log('PASS reviews truth: test-booking reviews listed but never counted, one summary for dashboard, monitor and finance.');

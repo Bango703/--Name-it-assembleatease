@@ -110,7 +110,12 @@ const REVIEWS = [
   { id: u(950), rating: 5, approved: true, is_test: true, customer_name: 'Test', service: 'TV Mounting', created_at: '2026-11-10T12:00:00Z' },
   { id: u(951), rating: 3, approved: false, is_test: true, customer_name: 'Test', service: 'TV Mounting', created_at: '2026-11-10T12:00:00Z' },
 ];
-const REVIEW_DATA = { reviews: REVIEWS, summary: { total: 16, average: 4.63, fiveStar: 10, hidden: 4, testExcluded: 2 } };
+// notSaved and byJob: the panel's other two lists (api/_review-attempts.js,
+// api/_review-asks.js reviewStatusByJob); tests/e2e/owner-reviews-panel.spec.mjs drives them.
+const REVIEW_DATA = {
+  reviews: REVIEWS, summary: { total: 16, average: 4.63, fiveStar: 10, hidden: 4, testExcluded: 2 },
+  notSaved: { rows: [], resolvedLater: 0, windowDays: 30, error: null }, byJob: { rows: [], easers: [], easerId: null, windowDays: 60, truncated: false, error: null },
+};
 
 const PHOTO_STATE = i => (i < 5 ? 'available' : i < 8 ? 'collected' : 'on_website');
 const PHOTOS = {
@@ -344,7 +349,7 @@ test('Gift Cards: emails not sent and priority open their rows', async ({ page }
 
 test('Reviews: counted reviews only, test bookings under their own tab', async ({ page }) => {
   await openView(page, 'reviews');
-  expect(await cardValues(page, '#reviews-stats-row')).toEqual(['16', '4.6 / 5', '10', '4']);
+  expect(await cardValues(page, '#reviews-stats-row')).toEqual(['16', '4.6 / 5', '10', '4', '0']);
   await expect(page.locator('#reviews-list > .v2-item')).toHaveCount(16);
   await shot(page, 'reviews');
   await expect(page.locator('#reviews-tabs [data-review-tab="test"] .tab-count')).toHaveText('2');

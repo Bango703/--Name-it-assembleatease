@@ -459,7 +459,41 @@ const REVIEWS = Array.from({ length: 23 }, (_, i) => ({
   body: i % 3 ? 'Arrived on time, assembled the PAX wardrobe and both dressers, anchored them to the wall and took every box to the recycling room. Careful, quick and friendly.' : '',
   is_test: false,
 }));
-const REVIEW_DATA = { reviews: REVIEWS, summary: { total: 23, average: 4.65, fiveStar: 15, hidden: 5, testExcluded: 0 } };
+// The Reviews panel's other two lists, full length: reviews that did not save
+// (api/_review-attempts.js) and review status by job (api/_review-asks.js).
+const REVIEW_EASERS = [{ id: u(140), name: name(140), role: 'lead' }, { id: u(141), name: name(141), role: 'lead' }, { id: u(142), name: name(142), role: 'helper' }];
+const NOT_SAVED_REASONS = [
+  ['link_expired', 'The secure review link had expired.', 'send_link', true],
+  ['email_mismatch', 'The email on the link does not match the booking.', 'send_link', true],
+  ['save_failed', 'Our server could not save the review.', 'send_link', false],
+  ['not_completed', 'The job was not marked completed.', 'complete_job', false],
+];
+const NOT_SAVED = NOT_SAVED_REASONS.map(([reason, reasonText, next, canSend], i) => ({
+  bookingId: u(960 + i), ref: BOOKINGS[i].ref, service: BOOKINGS[i].service, customer: name(160 + i),
+  easers: i === 2 ? [REVIEW_EASERS[0], REVIEW_EASERS[2]] : [REVIEW_EASERS[i % 2]],
+  reason, reasonText, next, nextText: next === 'send_link' ? 'Send a new review link.' : 'Mark the job completed, then send a review link.',
+  firstAt: ago((i + 2) * DAY), lastAt: ago(i * 5 * HOUR + HOUR), occurrences: 1 + i, channels: i === 1 ? ['app', 'web'] : ['web'],
+  canSend, blockedReason: canSend || next !== 'send_link' ? null : 'This customer was asked 3 times. No more review requests can be sent.',
+  caseWarning: null, asks: 1, maxAsks: 3, resend: true,
+}));
+NOT_SAVED.push({ bookingId: null, ref: null, service: null, customer: null, easers: [], reason: 'booking_not_found', reasonText: 'The booking reference matched no booking.', next: 'none', nextText: 'No booking to follow up.', firstAt: ago(3 * DAY), lastAt: ago(2 * DAY), occurrences: 2, channels: ['web'], canSend: false, blockedReason: null, caseWarning: null, asks: null, maxAsks: null, resend: false });
+const JOB_STATES = ['reviewed', 'waiting', 'held', 'due', 'not_sent', 'asks_used', 'window_closed', 'waiting', 'reviewed', 'waiting', 'reviewed', 'not_sent', 'waiting', 'reviewed'];
+const JOB_LABELS = { reviewed: 'Reviewed', held: 'Held by an open case', due: 'Request due', waiting: 'Waiting for the next request', not_sent: 'Not sent', asks_used: 'No automatic request left', window_closed: 'Request window closed' };
+const BY_JOB = JOB_STATES.map((state, i) => ({
+  bookingId: u(980 + i), ref: BOOKINGS[i % BOOKINGS.length].ref, service: pick(SERVICES.slice(0, 6), i), customer: name(180 + i),
+  completedAt: ago((i * 4 + 2) * DAY), easers: i % 5 === 2 ? [REVIEW_EASERS[0], REVIEW_EASERS[2]] : [REVIEW_EASERS[i % 2]],
+  state, label: JOB_LABELS[state], asks: state === 'reviewed' ? 1 : i % 3, lastAskedAt: i % 3 ? ago((i + 1) * DAY) : null,
+  nextAskAt: state === 'waiting' || state === 'due' ? ago(-(i + 1) * DAY) : null,
+  reason: state === 'not_sent' ? 'the customer unsubscribed from these emails' : null, caseRef: state === 'held' ? 'CASE-LAYOUT01' : null,
+  review: state === 'reviewed' ? { rating: 5 - (i % 2), at: ago(i * DAY), approved: true } : null,
+  canSend: state === 'held' || state === 'asks_used' || state === 'window_closed', blockedReason: state === 'not_sent' ? null : null,
+  caseWarning: state === 'held' ? 'This booking has an open case (CASE-LAYOUT01). The automatic request waits until it closes.' : null, resend: i % 3 > 0,
+}));
+const REVIEW_DATA = {
+  reviews: REVIEWS, summary: { total: 23, average: 4.65, fiveStar: 15, hidden: 5, testExcluded: 0 },
+  notSaved: { rows: NOT_SAVED, resolvedLater: 1, windowDays: 30, error: null },
+  byJob: { rows: BY_JOB, easers: REVIEW_EASERS.map((e, i) => ({ id: e.id, name: e.name, jobs: 4 + i })), easerId: null, windowDays: 60, truncated: false, error: null },
+};
 const PHOTO_STATE = i => (i < 7 ? 'available' : i < 11 ? 'collected' : 'on_website');
 const PHOTOS = {
   photos: Array.from({ length: 14 }, (_, i) => ({ id: u(1100 + i), bookingRef: BOOKINGS[i].ref, service: BOOKINGS[i].service, city: BOOKINGS[i].service_city, date: BOOKINGS[i].date, previewUrl: null, state: PHOTO_STATE(i), websiteService: PHOTO_STATE(i) === 'on_website' ? 'tv-mounting' : null, suggestedServices: ['tv-mounting', 'furniture-assembly'] })),
