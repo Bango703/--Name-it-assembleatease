@@ -1,13 +1,13 @@
 /* Gift Cards on the owner console frame (owner/assets/console.css "every screen"). */
 .giftcards-muted{color:var(--c-muted);font-size:12px;margin:0}
-.giftcards-status{font-size:12px;font-weight:700;color:var(--c-brand-ink);background:var(--c-brand-wash);border-radius:999px;padding:4px 10px}
-.giftcards-note{background:var(--c-surface);border:1px solid var(--c-line);border-left:3px solid var(--c-brand);border-radius:8px;padding:9px 14px;font-size:12.5px;margin:0}
+.giftcards-note{background:var(--c-surface);border:1px solid var(--c-line);border-left:3px solid var(--c-brand);border-radius:var(--c-radius);padding:9px 14px;font-size:12.5px;margin:0}
 .giftcards-note-error{background:var(--c-bad-wash);border-left-color:var(--c-bad);color:var(--c-bad)}
 .giftcards-table td{vertical-align:top;font-variant-numeric:tabular-nums}
 .giftcards-void td{color:var(--c-muted)}
 .giftcards-warn{color:var(--c-warn);font-weight:600}
-.giftcards-actions{white-space:nowrap}
-.giftcards-actions .btn{margin:0 4px 4px 0}
 .giftcards-return{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0}
 .giftcards-return-row{display:inline-flex;gap:8px;flex-wrap:wrap}
-.giftcards-return input{font:inherit;font-size:12.5px;height:28px;padding:0 10px;border:1px solid var(--c-line-strong);border-radius:6px;min-width:200px}
+.giftcards-return input{font:inherit;font-size:var(--c-fs-sm);height:var(--c-h-sm);padding:0 10px;border:1px solid var(--c-line-strong);border-radius:var(--c-radius-ctl);min-width:200px}
+.giftcards-table{min-width:1120px}
+.giftcards-table.is-empty{min-width:0;table-layout:auto}
+.giftcards-table .c-actions{flex-wrap:wrap}

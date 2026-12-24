@@ -409,10 +409,16 @@
         <div id="giftcards-kpis"></div>
         <div class="v2-toolbar">
           <div id="giftcards-tabs"></div>
-          <div class="v2-tools"><span class="giftcards-status" id="giftcards-status">Loading</span></div>
+          <div class="v2-tools"><span class="c-pill c-pill--info" id="giftcards-status">Loading</span></div>
         </div>
+        <p id="giftcards-sale-note" class="v2-note is-warn" hidden></p>
         <p id="giftcards-notice" class="giftcards-note" role="status" hidden></p>
-        <div id="giftcards-body" class="v2-card v2-fill"></div>
+        <div class="v2-fill v2-fill-list">
+          <div class="v2-card">
+            <div class="v2-scroll" id="giftcards-body"></div>
+            <div class="v2-foot" id="giftcards-foot"></div>
+          </div>
+        </div>
       </div>
       <!-- One-time notices to Easers (holiday payout dates, tax information).
            Rules: api/_easer-notices.js; data: /api/owner/easer-notices;
