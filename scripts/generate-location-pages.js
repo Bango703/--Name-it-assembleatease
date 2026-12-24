@@ -442,7 +442,7 @@ const SERVICES = [
     slug: 'smart-home-installation',
     bookingParam: 'Smart+Home',
     tagline: 'Seamless smart device setup in every room.',
-    intro: 'From smart thermostats and doorbells to locks, cameras, lighting systems, hubs, Wi-Fi, and streaming devices. We install, connect, and test every device so it works perfectly the first time.',
+    intro: 'From smart thermostats and doorbells to locks, cameras, smart bulbs, hubs, Wi-Fi, and streaming devices. We install, connect, and test every device so it works perfectly the first time.',
     heroPhoto: 'service-smart-home.jpg',
     heroAlt: 'Assembler installing a smart video doorbell at a front entry',
     heroSummary: 'Doorbells, locks, thermostats, cameras, and smart plugs installed, connected, and tested before we leave.',
@@ -459,7 +459,7 @@ const SERVICES = [
       { q: 'Do you set up the app on my phone too?', a: 'Yes. we configure and test the device app on your phone before we leave, so everything works before we go.' },
     ],
     relatedService: 'tv-mounting',
-    brands: ['Nest', 'Ring', 'Ecobee', 'August', 'Schlage', 'Lutron', 'Philips Hue'],
+    brands: ['Nest', 'Ring', 'Ecobee', 'August', 'Schlage', 'Arlo', 'Philips Hue'],
     mainPage: '/smart-home-installation-austin-tx',
   },
   {

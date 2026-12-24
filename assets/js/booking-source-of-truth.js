@@ -334,6 +334,8 @@ window.AAE_BOOKING_SOURCE = {
         { name: 'Patch drywall after unmount (small)', price: 65, addon: true }
       ]}
     ],
+    // Battery, plug-in and low-voltage devices only (owner, 2026-10-18; backlog
+    // LICENSE-REGULATED-SERVICES). scripts/test-no-line-voltage-items.mjs holds it.
     'Smart Home': [
       { group: 'Climate Control', items: [
         { name: 'Smart thermostat — Nest, Ecobee, Honeywell', price: 99, popular: true },
@@ -358,7 +360,6 @@ window.AAE_BOOKING_SOURCE = {
         { name: 'Indoor camera (mount + cable manage)', price: 89 },
         { name: 'Outdoor camera — eave / soffit mount', price: 109 },
         { name: 'Outdoor camera — brick / concrete', price: 139 },
-        { name: 'Floodlight camera (hardwired replacement)', price: 169 },
         { name: 'Camera system — 2 cameras', price: 169 },
         { name: 'Camera system — 4 cameras', price: 279, popular: true },
         { name: 'Camera system — 6+ cameras', price: 379 },
@@ -366,11 +367,8 @@ window.AAE_BOOKING_SOURCE = {
       ]},
       { group: 'Lighting', items: [
         { name: 'Smart bulb install + app setup (per room, up to 4 bulbs)', price: 69 },
-        { name: 'Smart switch install (per switch)', price: 89 },
-        { name: 'Smart dimmer install (per switch)', price: 99 },
         { name: 'Smart plug install + setup (per 2 plugs)', price: 69 },
-        { name: 'LED strip lighting — per 10 ft run', price: 99 },
-        { name: 'Outdoor smart lighting (per fixture)', price: 109 }
+        { name: 'LED strip lighting — per 10 ft run', price: 99 }
       ]},
       { group: 'Network & Hubs', items: [
         { name: 'Wi-Fi router setup + optimization', price: 99 },
