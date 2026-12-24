@@ -12,7 +12,7 @@ const RULES = [
   { code: 'invented_count', why: 'job, customer or unit count', re: /\b(hundreds|thousands|dozens|countless)\s+of\b|\b(over|more than)\s+\d+\s+(jobs|customers|homes|installs|projects|units|clients)\b|\bwe(?:'ve| have)\s+(?:assembled|installed|mounted|completed|helped|built|done)\s+(?:hundreds|thousands|dozens|over|more than|\d+)/i },
   { code: 'experience_claim', why: 'years of experience', re: /\b\d+\+?\s+years?\s+of\s+experience\b|\b(years|decades)\s+of\s+experience\b/i },
   { code: 'insurance_license', why: 'insured, bonded or licensed', re: /\b(insured|bonded|licensed|fully covered)\b/i },
-  { code: 'electrical_work', why: 'electrical or security-system work (not offered)', re: /\b(wiring|rewir\w*|hard-?wir\w*|electrical|electrician|outlet install\w*|power setup|in-wall power|security systems?|alarm systems?|low-voltage wiring)\b/i },
+  { code: 'electrical_work', why: 'electrical or security-system work (not offered)', re: /\b(wiring|rewir\w*|hard-?wir\w*|electrical|electrician|outlet install\w*|power setup|in-wall power|security systems?|alarm systems?|low-voltage wiring|(?:smart |light )switch(?:es)?|dimmers?|light fixtures?|ceiling fans?|flood ?lights?)\b/i },
   { code: 'guarantee', why: 'guarantee', re: /\bguarantee[ds]?\b/i },
   { code: 'per_item_price', why: 'per-item price', re: /\$\s?\d+[^.\n]{0,20}\b(per|\/|each)\s*(item|piece)\b/i },
   { code: 'invented_detail', why: 'invented technical detail', re: /\b(verified torque|torque spec\w*|heat and humidity|humidity affect\w*)\b/i },

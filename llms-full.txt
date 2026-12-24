@@ -181,7 +181,6 @@
 - Indoor camera (mount + cable manage): $89
 - Outdoor camera — eave / soffit mount: $109
 - Outdoor camera — brick / concrete: $139
-- Floodlight camera (hardwired replacement): $169
 - Camera system — 2 cameras: $169
 - Camera system — 4 cameras: $279
 - Camera system — 6+ cameras: $379
@@ -190,11 +189,8 @@
 ### Lighting
 
 - Smart bulb install + app setup (per room, up to 4 bulbs): $69
-- Smart switch install (per switch): $89
-- Smart dimmer install (per switch): $99
 - Smart plug install + setup (per 2 plugs): $69
 - LED strip lighting — per 10 ft run: $99
-- Outdoor smart lighting (per fixture): $109
 
 ### Network & Hubs
 

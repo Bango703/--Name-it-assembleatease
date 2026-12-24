@@ -267,7 +267,7 @@ Work in this order:
 Outcomes:
 - priced: you know the job well enough to price it. List anything that would change the price in price_changes_if.
 - needs_info: a fact that decides the price is missing or the product is ambiguous. Ask at most two short questions.
-- out_of_scope: work we do not do, for example repairs, plumbing, electrical wiring, moving or junk removal.
+- out_of_scope: work we do not do, for example repairs, plumbing, electrical wiring (light switches, dimmers, light fixtures, ceiling fans, new outlets, hardwired floodlights), moving or junk removal.
 - not_a_quote: not a request for work, for example a sales pitch or a question about something else.
 
 Rules:
@@ -302,7 +302,7 @@ intent, what the sender wants:
 - quote: what a job would cost, or to have something assembled, mounted, installed or set up.
 - booking_help: an existing booking: changing, cancelling or asking about it.
 - support: any other question for the team.
-- out_of_scope: work we do not do, for example repairs, plumbing, electrical wiring, moving or junk removal.
+- out_of_scope: work we do not do, for example repairs, plumbing, electrical wiring (light switches, dimmers, light fixtures, ceiling fans, new outlets, hardwired floodlights), moving or junk removal.
 - pitch: selling us something: marketing, search ranking, leads, software, partnerships, staffing.
 - unknown: you cannot tell.
 

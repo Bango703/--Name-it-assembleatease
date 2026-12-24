@@ -89,7 +89,7 @@ const METRO_SERVICE_GUIDES = {
     'smart-home-installation': {
       description: 'Video doorbell, smart lock, thermostat and camera installation in Austin, priced per device: doorbells from $89, thermostats $99, locks from $99.',
       summary: 'Smart home work is priced per device. A battery video doorbell is $89 and a hardwired doorbell replacement is $119. A smart thermostat is $99, or $129 when it needs a C-wire adapter. Smart locks are $99 for a lever handle and $109 for a deadbolt replacement, and camera systems start at $169 for two cameras. Each visit ends with the device on your Wi-Fi and working in its app on your phone.',
-      preparation: 'Before the visit, install the device app and sign in, check that Wi-Fi reaches the spot (doorbells and outdoor cameras are the usual weak points), and have the device with everything from its box. The work uses existing wiring and low-voltage connections; new circuits or outlets are for a licensed electrician.',
+      preparation: 'Before the visit, install the device app and sign in, check that Wi-Fi reaches the spot (doorbells and outdoor cameras are the usual weak points), and have the device with everything from its box. The work uses existing low-voltage wiring, such as doorbell and thermostat wires; new circuits or outlets are for a licensed electrician.',
       guide: { href: '/blog/video-doorbell-installation-guide', label: 'Battery or wired: what video doorbell installation involves' },
       extraGuide: { href: '/blog/smart-thermostat-installation-and-c-wire', label: 'Check whether your thermostat needs a C-wire adapter' },
       faq: { q: 'Can a wired doorbell be replaced with a video doorbell in Austin?', a: 'Yes, when an existing doorbell button and chime are in place. The new doorbell connects to the wires already there for $119. Without doorbell wiring, a battery model installs on any door frame for $89.' },
@@ -128,8 +128,8 @@ const METRO_SERVICE_GUIDES = {
     // 88-93% the same as the other hub cities. Each gets its own pricing and
     // preparation; every price is taken from the booking catalog.
     'smart-home-installation': {
-      description: 'Smart lock, keypad, camera and lighting installation in Dallas, priced per device: deadbolt smart locks $109, four-camera systems $279.',
-      summary: 'Dallas smart home requests are priced per device. A smart lock that replaces the deadbolt is $109, an outdoor keypad entry is $119 and a floodlight camera that replaces a wired fixture is $169. Camera systems are $279 for four cameras, with recorder setup at $129. Smart switches are $89 each, dimmers $99, and LED strip lighting $99 per ten-foot run.',
+      description: 'Smart lock, keypad, camera and smart bulb installation in Dallas, priced per device: deadbolt smart locks $109, four-camera systems $279.',
+      summary: 'Dallas smart home requests are priced per device. A smart lock that replaces the deadbolt is $109 and an outdoor keypad entry is $119. Camera systems are $279 for four cameras, with recorder setup at $129. Smart bulbs are $69 for a room of up to four, and LED strip lighting is $99 per ten-foot run.',
       preparation: 'In a condo or apartment, check building and HOA rules on door hardware, exterior cameras and drilling before booking, and keep the original lock for move-out if the lease asks for it. List each device with its brand and model, its room, the app you want to use and whether the spot already has power. Sign in to the apps on your own phone during setup.',
       faq: { q: 'Can a smart lock be installed in a Dallas apartment?', a: 'Often, with the building\'s approval. A lock that replaces the deadbolt is $109, and the original lock can go back on at move-out. Check the lease and any HOA rules first, and include the door type in the booking.' },
     },
@@ -178,7 +178,7 @@ const METRO_SERVICE_GUIDES = {
     // every price is taken from the booking catalog.
     'smart-home-installation': {
       description: 'Outdoor camera, garage opener, sensor and window AC controller installation in Houston, priced per device: outdoor cameras from $109.',
-      summary: 'Houston smart home work is priced per device. An outdoor camera on an eave or soffit is $109, or $139 on brick or concrete, and a six-camera system is $379. A floodlight camera that replaces a wired fixture is $169. A smart garage door opener or controller is $109, door and window sensors are $89 for up to four, battery smart smoke and CO detectors are $79, and a smart controller for a window or mini-split AC is $89.',
+      summary: 'Houston smart home work is priced per device. An outdoor camera on an eave or soffit is $109, or $139 on brick or concrete, and a six-camera system is $379. A smart garage door opener or controller is $109, door and window sensors are $89 for up to four, battery smart smoke and CO detectors are $79, and a smart controller for a window or mini-split AC is $89.',
       preparation: 'Heat and humidity are hard on outdoor electronics, so choose cameras and doorbells rated for outdoor use and mount them under an eave where you can. List each device with its location, whether power is already there and the app you want, and check that Wi-Fi reaches the garage and the yard.',
       faq: { q: 'Can a smart garage door opener be installed in Houston?', a: 'Yes. A smart garage door opener or controller is $109. Include the opener brand and model and check that Wi-Fi reaches the garage, since the controller needs a steady connection.' },
     },
@@ -997,7 +997,7 @@ const SERVICES = [
       { n: 'Camera System (4 cameras)', p: '$279' },
     ],
     faqs: [
-      { q: 'What can you install?', a: 'Thermostats, video doorbells, cameras, smart locks, plugs, switches and hubs. If it connects to an app, we can usually mount it, wire it, and set it up.' },
+      { q: 'What can you install?', a: 'Thermostats, video doorbells, cameras, smart locks, garage door controllers, smart plugs, smart bulbs, sensors, Wi-Fi routers and hubs. We mount each device and set it up in its app.' },
       { q: 'Do I need to buy the device first?', a: 'Yes. have your device and any subscription ready. We handle mounting, wiring where needed, app setup and testing on your Wi-Fi.' },
       { q: 'Will it work with my existing setup?', a: 'We connect new devices to your Wi-Fi and your existing app or ecosystem (Google, Alexa, Apple Home where supported) and test everything before we leave.' },
       { q: 'Do you serve Round Rock too?', a: 'Yes. we currently serve participating ZIP codes in Round Rock, Cedar Park, Pflugerville, and Lakeway. Enter the service address during booking to confirm current availability.' },
