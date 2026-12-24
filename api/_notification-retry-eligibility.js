@@ -1,6 +1,6 @@
 import { POSTJOB_GATE_FIELDS, loadPostjobSuppressions, canSendPostjobMessage } from './_postjob-notifications.js';
 import { bookingsWithOpenCase } from './_review-email.js';
-import { loadReviewCases, summarizeReviewCases, reviewAskStatus, REVIEW_ASK_RULES, REVIEW_ASK_RUN_TOLERANCE_MS } from './_review-asks.js';
+import { loadReviewCases, summarizeReviewCases, reviewAskStatus, REVIEW_ASK_RULES } from './_review-asks.js';
 import { ruleFor } from './_announcements.js';
 import { ASSEMBLECASH } from './_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from './_source-of-truth.js';
@@ -129,7 +129,7 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
       const completedMs = new Date(current.completed_at).getTime();
       const ageDays = (nowMs - completedMs) / 86400000;
       const windowDays = (nowMs - Math.max(completedMs, lastClosedAt || 0)) / 86400000;
-      if (!Number.isFinite(ageDays) || ageDays < (isReview ? REVIEW_ASK_RULES.FIRST_DELAY_DAYS - REVIEW_ASK_RUN_TOLERANCE_MS / 86400000 : 21)
+      if (!Number.isFinite(ageDays) || ageDays < (isReview ? REVIEW_ASK_RULES.FIRST_DELAY_DAYS - REVIEW_ASK_RULES.RUN_TOLERANCE_MS / 86400000 : 21)
           || (isReview ? windowDays > REVIEW_ASK_RULES.MAX_AGE_DAYS : ageDays > 35)) {
         return { ok: false, reason: 'postjob_window_ended' };
       }

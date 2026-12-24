@@ -45,13 +45,13 @@ export const REVIEW_ASK_RULES = Object.freeze({
   MAX_AUTOMATIC: 2,
   MAX_TOTAL: 3,
   MAX_AGE_DAYS: 30,
+  // The daily sender's start time drifts by seconds to minutes. An ask whose
+  // due time falls inside a run's hour goes out on that run, so the date the
+  // owner sees (reviewRunForDueAt) is the date it is sent, whatever second the
+  // run starts. The sender, the panel and the retry worker all read it here.
+  RUN_TOLERANCE_MS: 60 * 60 * 1000,
 });
-
-// The daily sender's start time drifts by seconds to minutes. An ask whose due
-// time falls inside a run's hour goes out on that run, so the date the owner
-// sees (nextReviewRunAt) is the date it is sent, whatever second the run
-// starts. Part of the rule: the sender, the panel and the retry worker read it.
-export const REVIEW_ASK_RUN_TOLERANCE_MS = 60 * 60 * 1000;
+export const REVIEW_ASK_RUN_TOLERANCE_MS = REVIEW_ASK_RULES.RUN_TOLERANCE_MS;
 
 // Customer review asks as notification_log records them, automatic and manual.
 export const REVIEW_ASK_NOTIFICATION_TYPES = Object.freeze(['review_request', 'review_request_1', 'review_request_2', 'review_request_3']);
