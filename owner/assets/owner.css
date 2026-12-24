@@ -379,7 +379,6 @@ body{font-family:'DM Sans', 'DM Sans Fallback',sans-serif;background:var(--bg);c
 .payout-easer-name{min-width:0;overflow-wrap:anywhere}
 .payout-easer-tier{width:7.25rem}
 .payout-easer-tier .sb{box-sizing:border-box;width:100%;justify-content:center;white-space:nowrap}
-#cust-table{min-width:760px}
 #md-requests-table{min-width:780px}
 #mk-social-table{min-width:720px}
 #mk-recent-table{min-width:520px}

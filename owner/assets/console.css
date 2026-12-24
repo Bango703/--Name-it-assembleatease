@@ -383,6 +383,11 @@ body { background: var(--c-bg); color: var(--c-text); }
 #fin-subtabs { display: inline-flex; margin-bottom: 16px; }
 /* Plain tables sit on the same white panel as every other list. */
 #cust-table, #asm-table, #wl-table, .pro-table { background: var(--c-surface); box-shadow: 0 0 0 1px var(--c-line); border-radius: var(--c-radius); }
+/* Static tables with a column plan (a colgroup in the markup): fixed columns,
+   and a floor below which the table scrolls inside its card with the actions
+   column pinned. */
+.v2-card #cust-table, .v2-card #asm-table, .v2-card #wl-table { width: 100%; table-layout: fixed; box-shadow: none; border-radius: 0; }
+#cust-table { min-width: 1000px; }
 /* Each Financials group has as many columns as tiles, so no row ends early. */
 #analytics-view .stats-row.c-metrics.c-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
 #analytics-view .stats-row.c-metrics.c-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }

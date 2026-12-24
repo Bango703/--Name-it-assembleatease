@@ -906,22 +906,25 @@
             </div>
           </div>
         </div>
-        <div class="v2-card v2-fill">
-          <div class="v2-scroll">
-          <table id="cust-table" style="width:100%">
-            <thead>
-              <tr style="text-align:left">
-                <th>Customer</th>
-                <th>Phone</th>
-                <th>Bookings</th>
-                <th>Net Payments</th>
-                <th>Last Service</th>
-                <th>Last Booking</th>
-                <th>Rebook</th>
-              </tr>
-            </thead>
-            <tbody id="cust-tbody"></tbody>
-          </table>
+        <div class="v2-fill v2-fill-list">
+          <div class="v2-card">
+            <div class="v2-scroll">
+              <table id="cust-table">
+                <colgroup><col><col style="width:176px"><col style="width:84px"><col style="width:116px"><col style="width:15%"><col style="width:112px"><col style="width:148px"></colgroup>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Phone</th>
+                    <th class="c-num">Bookings</th>
+                    <th class="c-num">Net payments</th>
+                    <th>Last service</th>
+                    <th>Last booking</th>
+                    <th class="c-actions-col"><span class="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody id="cust-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
@@ -10368,13 +10371,13 @@ window.intelQuick = intelQuick;
     tbody.innerHTML = filtered.map(function(c){
       var date = c.lastDate ? new Date(c.lastDate).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '—';
       return '<tr class="c-click" data-cust-booking="' + esc(c.lastBookingId || '') + '">'
-        +'<td><strong>'+esc(c.name||'—')+'</strong><span class="c-sub">'+esc(c.email||'')+'</span></td>'
-        +'<td style="white-space:nowrap">'+(hasValidUsPhone(c.phone) ? phoneWithCall(c.phone, 'booking', c.lastBookingId) : '<span class="c-pill c-pill--bad">Valid phone required</span>')+'</td>'
-        +'<td>'+c.bookings+(c.completedJobs>1 ? ' <span class="c-tag" title="More than one completed job">Repeat</span>' : '')+'</td>'
-        +'<td class="c-num" style="text-align:left">'+(c.spent==null ? '—' : fmt$(c.spent))+'</td>'
+        +'<td><strong>'+esc(c.name||'—')+'</strong>'+(c.completedJobs>1 ? '<span class="c-tag" title="More than one completed job">Repeat</span>' : '')+'<span class="c-sub">'+emailBreak(c.email||'')+'</span></td>'
+        +'<td>'+(hasValidUsPhone(c.phone) ? phoneWithCall(c.phone, 'booking', c.lastBookingId) : '<span class="c-phone"><span class="c-pill c-pill--bad">Valid phone required</span></span>')+'</td>'
+        +'<td class="c-num">'+c.bookings+'</td>'
+        +'<td class="c-num">'+(c.spent==null ? '—' : fmt$(c.spent))+'</td>'
         +'<td>'+esc(c.lastService)+'</td>'
-        +'<td style="color:var(--c-muted)">'+date+'</td>'
-        +'<td style="white-space:nowrap">'+(c.email ? '<button class="btn c-sm" onclick="rebookCustomer(\''+jsAttr(c.email)+'\',\''+jsAttr(c.name||'')+'\',\''+jsAttr(c.phone||'')+'\')">Email to rebook</button>' : '<span class="c-sub">No email</span>')+'</td>'
+        +'<td class="c-muted c-nowrap">'+date+'</td>'
+        +'<td class="c-actions-col">'+(c.email ? '<button class="btn c-sm" onclick="rebookCustomer(\''+jsAttr(c.email)+'\',\''+jsAttr(c.name||'')+'\',\''+jsAttr(c.phone||'')+'\')">Email to rebook</button>' : '<span class="c-sub">No email</span>')+'</td>'
       +'</tr>';
     }).join('');
   }
