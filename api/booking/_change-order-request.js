@@ -5,6 +5,7 @@ import { writeFinancialAudit } from '../_financial-audit.js';
 import {
   loadChangeOrders,
   summarizeChangeOrders,
+  changeOrderBeforeVisit,
   CHANGE_ORDER_STATUS,
   CHANGE_ORDER_APPROVAL_TTL_MS,
 } from './_change-orders.js';
@@ -81,7 +82,7 @@ export async function createChangeOrderRequest(sb, { booking, description: clean
   const approvalUrl = `${SITE}/api/booking/change-order-approve?token=${encodeURIComponent(token)}`;
   const emailResult = await sendEmail({
     to: booking.customer_email,
-    subject: `Approval needed for additional work — ${booking.ref}`,
+    subject: changeOrderCustomerCopy({ beforeVisit: changeOrderBeforeVisit(booking.status) }).subject(booking.ref),
     html: buildApprovalEmail({ booking, description: cleanDescription, priced, approvalUrl, expiresAt }),
     replyTo: ownerEmail(),
     meta: {
@@ -101,32 +102,73 @@ export function money(cents) {
   return `$${(Number(cents || 0) / 100).toFixed(2)}`;
 }
 
-export function buildApprovalEmail({ booking, description, priced, approvalUrl, expiresAt }) {
+/**
+ * The words a customer reads about a change order, in the email and on the
+ * approval page (api/booking/change-order-approve.js). One place, two stages.
+ *
+ * Before the visit (CHANGE_ORDER_PRE_VISIT_BOOKING_STATUSES) nobody has been to
+ * the home, so nothing was "found while working on your job", and the booking's
+ * price is changing rather than work being added on the day (Article 16).
+ * After the visit has begun, the words are the ones a pro on site means.
+ */
+export function changeOrderCustomerCopy({ beforeVisit = false } = {}) {
+  if (beforeVisit) {
+    return {
+      subject: ref => `Approval needed for a change to your booking — ${ref}`,
+      title: service => `A change to your ${service || 'booking'}`,
+      opening: () => 'Before your appointment, your booking needs a change that adds to the price.',
+      boxLabel: 'What changes',
+      lineLabel: 'Price of the change',
+      chargeLine: 'This is added to your booking total and charged to the card already on your booking, only when the job is finished.',
+      pageChargeLine: 'Added to your booking total and charged to the card on your booking, only when the job is finished.',
+      declineButton: 'Decline this change',
+      declinedMessage: 'Nothing has been charged. We will be in touch about your booking.',
+    };
+  }
+  return {
+    subject: ref => `Approval needed for additional work — ${ref}`,
+    title: service => `Additional work on your ${service || 'booking'}`,
+    opening: ({ assemblerName } = {}) => `while working on your job${assemblerName ? ` your pro, ${assemblerName},` : ' we'} found work that was not part of the original booking.`,
+    boxLabel: 'Additional work',
+    lineLabel: 'Additional work',
+    chargeLine: 'This is charged to the card already on your booking, and only when the job is finished — exactly like the original amount. Your original booking total is unchanged.',
+    pageChargeLine: 'Charged to the card on your booking, and only when the job is finished. Your original total is unchanged.',
+    declineButton: 'No thanks — do not do this work',
+    declinedMessage: 'Thanks — we have let the team know, and nothing has been charged. Your original booking is unchanged.',
+  };
+}
+
+export function buildApprovalEmail({ booking, description, priced, approvalUrl, expiresAt, beforeVisit = changeOrderBeforeVisit(booking?.status) }) {
   const expires = expiresAt.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  const copy = changeOrderCustomerCopy({ beforeVisit });
+  const firstName = esc((booking.customer_name || '').split(' ')[0] || 'there');
+  const opening = beforeVisit
+    ? `Hi ${firstName}, ${esc(copy.opening())}`
+    : `Hi ${firstName}, ${esc(copy.opening({ assemblerName: booking.assembler_name || '' }))}`;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head>
 <body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;color:#1a1a1a">
 <div style="max-width:560px;margin:0 auto;padding:24px 16px">
   <div style="background:#fff;border:1px solid #e4e4e7;border-radius:10px;overflow:hidden">
     <div style="padding:22px 24px;border-bottom:3px solid #00BFFF">
       <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:#0369a1">Approval needed</div>
-      <div style="font-size:20px;font-weight:800;margin-top:6px">Additional work on your ${esc(booking.service || 'booking')}</div>
+      <div style="font-size:20px;font-weight:800;margin-top:6px">${esc(copy.title(booking.service))}</div>
     </div>
     <div style="padding:24px">
-      <p style="margin:0 0 16px;font-size:15px;line-height:1.7;color:#52525b">Hi ${esc((booking.customer_name || '').split(' ')[0] || 'there')}, while working on your job${booking.assembler_name ? ` your pro, ${esc(booking.assembler_name)},` : ' we'} found work that was not part of the original booking. <strong>Nothing has been charged</strong> — this only happens if you approve it.</p>
+      <p style="margin:0 0 16px;font-size:15px;line-height:1.7;color:#52525b">${opening} <strong>Nothing has been charged</strong> — this only happens if you approve it.</p>
 
       <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:8px;margin-bottom:18px">
         <tr><td style="padding:14px 16px">
-          <p style="margin:0 0 10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#71717a">Additional work</p>
+          <p style="margin:0 0 10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#71717a">${esc(copy.boxLabel)}</p>
           <p style="margin:0 0 14px;font-size:15px;color:#1a1a1a;line-height:1.6">${esc(description)}</p>
           <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;color:#52525b">
-            <tr><td style="padding:3px 0">Additional work</td><td style="padding:3px 0;text-align:right">${money(priced.subtotalCents)}</td></tr>
+            <tr><td style="padding:3px 0">${esc(copy.lineLabel)}</td><td style="padding:3px 0;text-align:right">${money(priced.subtotalCents)}</td></tr>
             <tr><td style="padding:3px 0">Sales tax</td><td style="padding:3px 0;text-align:right">${money(priced.taxCents)}</td></tr>
             <tr><td style="padding:9px 0 0;border-top:1px solid #e4e4e7;font-weight:800;color:#1a1a1a">Added to your total</td><td style="padding:9px 0 0;border-top:1px solid #e4e4e7;text-align:right;font-weight:800;color:#1a1a1a">${money(priced.totalCents)}</td></tr>
           </table>
         </td></tr>
       </table>
 
-      <p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:#52525b">This is charged to the card already on your booking, and only when the job is finished — exactly like the original amount. Your original booking total is unchanged.</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:#52525b">${esc(copy.chargeLine)}</p>
 
       <div style="text-align:center;margin:22px 0">
         <a href="${esc(approvalUrl)}" style="display:inline-block;background:#00BFFF;color:#fff;padding:14px 34px;border-radius:8px;text-decoration:none;font-size:16px;font-weight:700">Review &amp; approve ${money(priced.totalCents)}</a>

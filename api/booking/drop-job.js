@@ -14,6 +14,7 @@ import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { parseServiceLocation } from '../_booking-location.js';
 import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from './_dispatch-exclusions.js';
 import { loadExcusingScopeReport, loadOpenScopeReport } from './_scope-reports.js';
+import { describeAssignmentGuardFailure } from './_assignment-guard-reasons.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -57,6 +58,25 @@ export async function ownerPausedDispatch(sb, booking) {
   } catch (error) {
     console.error('drop-job: owner pause read threw:', error?.message || error);
     return false;
+  }
+}
+
+// The refusal an Easer reads when migration 101 keeps a job with crew pay on
+// it from changing lead. Names the second pro only when one is on the job: a
+// lone lead row (left before migration 150) is crew pay without a helper.
+export const CREW_DROP_REFUSAL = 'A second pro is on this job. Contact us to change the lead.';
+export const CREW_PAY_DROP_REFUSAL = 'Crew pay is set on this job. Contact us to change the lead.';
+
+async function crewDropRefusal(sb, bookingId, leadId) {
+  try {
+    const { data, error } = await sb.from('booking_crew')
+      .select('easer_id, role')
+      .eq('booking_id', bookingId)
+      .is('removed_at', null);
+    if (error) return CREW_PAY_DROP_REFUSAL;
+    return (data || []).some(row => row.easer_id !== leadId) ? CREW_DROP_REFUSAL : CREW_PAY_DROP_REFUSAL;
+  } catch {
+    return CREW_PAY_DROP_REFUSAL;
   }
 }
 
@@ -233,7 +253,16 @@ export default async function handler(req, res) {
   .is('financial_operation_key', null)
   .select('id');
 
-  if (relErr || !releasedRows || releasedRows.length === 0) {
+  if (relErr) {
+    // Migration 101 refuses a lead change while crew pay is set on the job.
+    // Say that, in the Easer's words, instead of guessing at a cause.
+    if (describeAssignmentGuardFailure(relErr).code === 'CREW_HANDOFF_REQUIRES_REVIEW') {
+      return res.status(409).json({ error: await crewDropRefusal(sb, bookingId, user.id), code: 'CREW_LEAD_CHANGE_BLOCKED' });
+    }
+    console.error('drop-job release error:', relErr);
+    return res.status(503).json({ error: 'The job could not be released. It is still yours. Try again in a minute.', code: 'DROP_RELEASE_FAILED' });
+  }
+  if (!releasedRows || releasedRows.length === 0) {
     return res.status(409).json({ error: 'Could not drop this job — it may have already changed. Refresh and try again.' });
   }
 

@@ -685,6 +685,55 @@ for (const file of await jsFiles(join(ROOT, 'api'))) {
   }
 }
 
+// ── Change orders: the email, the approval page and every answer ─────────────
+// The approval email is built outside its send call and the approval page has
+// no doctype of its own, so neither was reached above; the page's answers are
+// positional reply() arguments, not `message:` properties. "authorized on your
+// card" sat in the approval answer unseen. Before the visit (P1
+// CHANGE-ORDER-PREVISIT-COPY) nobody has been to the home, so the words must
+// not say a pro found work while working, or that the booking total is
+// unchanged when this adds to it.
+{
+  const { buildApprovalEmail, changeOrderCustomerCopy } = await import('../api/booking/_change-order-request.js');
+  const { approvalPageHtml, changeOrderAttemptVerdict } = await import('../api/booking/change-order-approve.js');
+  const { changeOrderBeforeVisit } = await import('../api/booking/_change-orders.js');
+  const priced = { subtotalCents: 30000, taxCents: 2475, totalCents: 32475 };
+  const changeOrder = { description: 'Larger playset size', subtotal_cents: 30000, tax_cents: 2475, total_cents: 32475 };
+  const expiresAt = new Date('2027-01-10T12:00:00Z');
+  const said = [];
+  for (const [status, beforeVisit] of [['confirmed', true], ['en_route', true], ['arrived', false], ['in_progress', false]]) {
+    assert.equal(changeOrderBeforeVisit(status), beforeVisit, `${status} is ${beforeVisit ? 'before' : 'after'} the visit`);
+    const booking = { ref: 'AAE-CO', service: 'Outdoor & Playsets', status, customer_name: 'Pat Lee', assembler_name: 'Sam Pro' };
+    const copy = changeOrderCustomerCopy({ beforeVisit });
+    const email = visibleCustomerText(buildApprovalEmail({ booking, description: changeOrder.description, priced, approvalUrl: 'https://www.assembleatease.com/x', expiresAt }));
+    const page = visibleCustomerText(approvalPageHtml({ booking, changeOrder, token: 't', beforeVisit }));
+    const words = [copy.subject(booking.ref), email, page, copy.declinedMessage];
+    said.push(...words);
+    if (beforeVisit) {
+      for (const text of words) {
+        assert.doesNotMatch(text, /found work|while working|original (?:booking )?total is unchanged|do not do this work|Additional work on your/i, `before the visit (${status}) the change order says only what is true: "${text.slice(0, 120)}"`);
+      }
+      assert.match(copy.subject('AAE-CO'), /a change to your booking/);
+    } else {
+      assert.match(email, /while working on your job your pro, Sam Pro, found work/, 'after the visit begins the on-site words stay');
+    }
+  }
+  const approve = (await readFile(join(ROOT, 'api/booking/change-order-approve.js'), 'utf8')).replace(/\r\n/g, '\n');
+  const replies = [...approve.matchAll(/\breply\(\s*\d{3}\s*,\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*,\s*(?:(['"`])((?:(?!\3)[^\\]|\\.)*)\3)?/gs)];
+  assert.ok(replies.length >= 10, `the approval answers are read (${replies.length})`);
+  for (const m of replies) said.push(m[2], m[4] || '');
+  for (const [, text] of approve.matchAll(/const CUSTOMER_[A-Z_]+_MESSAGE = '([^']+)'/g)) said.push(text);
+  for (const intent of [null, { status: 'requires_action' }, { status: 'requires_payment_method', last_payment_error: { code: 'card_declined', type: 'card_error' } }, { status: 'requires_confirmation' }]) {
+    const verdict = changeOrderAttemptVerdict({ intent, error: intent ? null : { type: 'StripeConnectionError', message: 'no response' } });
+    said.push(verdict.customerTitle, verdict.customerMessage);
+    assert.doesNotMatch(verdict.customerMessage, /contact us/i, 'a failed approval never sends the customer to us (Rule 16)');
+  }
+  for (const text of said.filter(Boolean)) {
+    for (const hit of findCustomerLanguageViolations(text)) failures.push(`change-order copy "${text.slice(0, 80)}" says "${hit.term}" — say ${hit.say}`);
+    for (const hit of findJustifyingCopy(text)) failures.push(`change-order copy explains itself with "${hit.phrase}": "${hit.sentence}"`);
+  }
+}
+
 assert.deepEqual(failures, [], `internal vocabulary reached a customer:\n  ${failures.join('\n  ')}`);
 
 console.log(`PASS customer language: ${CUSTOMER_FORBIDDEN_TERMS.length} banned terms on customer surfaces, ${JUSTIFYING_PHRASES.length} self-justifying phrases on customer and Easer surfaces`);

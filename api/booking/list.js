@@ -314,7 +314,7 @@ export default async function handler(req, res) {
       changeOrdersReadOk = false;
       data.forEach(booking => {
         booking._change_orders = [];
-        booking._change_order_summary = { count: 0, rows: [], billableTotalCents: 0, billableTaxCents: 0, capturedTotalCents: 0, refundedCents: 0, pendingTotalCents: 0, pendingCount: 0, openCount: 0 };
+        booking._change_order_summary = { count: 0, rows: [], billableTotalCents: 0, billableTaxCents: 0, capturedTotalCents: 0, refundedCents: 0, pendingTotalCents: 0, pendingCount: 0, openCount: 0, cardNotConfirmedCount: 0 };
         // The one place it DOES surface is the control the owner would reach for,
         // stated plainly instead of as an alarm.
         booking._change_order_eligible = false;

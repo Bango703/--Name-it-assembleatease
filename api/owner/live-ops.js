@@ -36,6 +36,7 @@ import { buildLeadQueue } from '../_lead-queue.js';
 import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../_review-alerts.js';
 import { loadEnRouteLocations, buildEnRouteMap } from '../_en-route-location.js';
 import { loadOpenScopeReports, scopeReportReasonLabel } from '../booking/_scope-reports.js';
+import { loadChangeOrdersCardNotConfirmed } from '../booking/_change-orders.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -650,6 +651,25 @@ export default async function handler(req, res) {
         + (booking.dispatch_paused === true
           ? 'The job is on hold until you review the size report on the booking.'
           : 'Dispatch is not paused on it. Review the size report on the booking.'),
+      action: 'review_timeline',
+    });
+  });
+
+  // Extra work the customer approved and the card did not authorize. Nothing
+  // is held; it stays here until it is withdrawn or approved again
+  // (api/booking/change-order-approve.js, api/owner/change-order.js).
+  const unconfirmedChangeOrders = await loadChangeOrdersCardNotConfirmed(sb);
+  if (unconfirmedChangeOrders.error) optionalErrors.push(['extra work waiting on a card', unconfirmedChangeOrders.error]);
+  unconfirmedChangeOrders.rows.forEach(order => {
+    const booking = bookingMap.get(order.booking_id);
+    if (!booking || isTerminalBookingStatus(booking.status)) return;
+    const ref = booking.ref || '';
+    alerts.push({
+      type: 'change_order_card_not_confirmed',
+      severity: 'high',
+      ref,
+      bookingId: order.booking_id,
+      message: `${ref || 'A booking'}: the customer approved extra work ($${(Number(order.total_cents || 0) / 100).toFixed(2)}) and the card was not confirmed. Nothing is held. Withdraw it on the booking, or contact the customer to approve again.`,
       action: 'review_timeline',
     });
   });
