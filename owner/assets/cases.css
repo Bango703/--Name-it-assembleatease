@@ -38,10 +38,8 @@
   flex-direction: column;
   gap: 0.25rem;
   color: var(--muted);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .cases-filter select {
@@ -157,52 +155,7 @@
   overflow-wrap: anywhere;
 }
 
-.cases-badge {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 0.22rem 0.48rem;
-  border: 1px solid #cbd5e1;
-  border-radius: 999px;
-  background: #f8fafc;
-  color: #334155;
-  font-size: 0.64rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  line-height: 1.2;
-  text-transform: uppercase;
-  overflow-wrap: anywhere;
-}
-
-.cases-badge.status-open,
-.cases-badge.status-acknowledged,
-.cases-badge.status-in_progress {
-  border-color: #bae6fd;
-  background: #f0f9ff;
-  color: #075985;
-}
-
-.cases-badge.status-waiting_customer,
-.cases-badge.status-waiting_easer,
-.cases-badge.severity-high {
-  border-color: #fed7aa;
-  background: #fff7ed;
-  color: #9a3412;
-}
-
-.cases-badge.status-resolved,
-.cases-badge.status-closed {
-  border-color: #a7f3d0;
-  background: #ecfdf5;
-  color: #065f46;
-}
-
-.cases-badge.severity-critical,
-.cases-badge.notification-failed {
-  border-color: #fecaca;
-  background: #fef2f2;
-  color: #991b1b;
-}
+/* Case pills: shape and tone live in console.css (one pill for the console). */
 
 .cases-detail {
   padding: clamp(1rem, 2vw, 1.75rem);
@@ -234,10 +187,9 @@
 .cases-section-label {
   margin-bottom: 0.9rem;
   color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .cases-description,
@@ -382,10 +334,8 @@
 
 .cases-meta-label {
   color: var(--muted);
-  font-size: 0.65rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .cases-meta-value {
@@ -621,15 +571,6 @@
 
 .cases-badge.cases-badge-test {
   margin-left: 0.35rem;
-  background: var(--elevated);
-  color: var(--soft);
-  border: 1px solid var(--border-md);
-}
-/* The AI closed this case (owner, 2026-11-26); Reopen undoes it. */
-.cases-badge.cases-badge-ai {
-  background: var(--elevated);
-  color: var(--teal);
-  border: 1px solid var(--teal);
 }
 
 /* Finding cases left over from testing. Each suspect carries the reason it is

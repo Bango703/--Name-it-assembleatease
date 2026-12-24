@@ -7,7 +7,7 @@
 
 /* ── The card ─────────────────────────────────────────────────────────────── */
 .qa-card { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--c-text); }
-.qa-card-title { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-soft); }
+.qa-card-title { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); }
 .qa-proposal { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--c-line); border-left: 3px solid var(--c-brand); border-radius: var(--c-radius); padding: 12px 14px; background: var(--c-surface); }
 .qa-proposal[data-qa-proposal-status="failed"] { border-left-color: var(--c-warn); }
 .qa-proposal[data-qa-proposal-status="dismissed"],
@@ -48,7 +48,7 @@
 
 .qa-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
 .qa-section { min-width: 0; }
-.qa-section-title { margin: 0 0 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-muted); }
+.qa-section-title { margin: 0 0 4px; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); }
 .qa-list { margin: 0; padding-left: 18px; color: var(--c-soft); }
 .qa-list li { margin: 2px 0; overflow-wrap: anywhere; }
 .qa-message { white-space: pre-wrap; font-size: 13px; color: var(--c-text); background: var(--c-sunken); border: 1px solid var(--c-line); border-radius: 6px; padding: 8px 10px; }

@@ -32,7 +32,7 @@ const sync = page.slice(syncStart, page.indexOf('\n  }\n', syncStart));
 assert.match(sync, /report\.style\.display = view === 'analytics' \? '' : 'none';/, 'the Financial Report button is on Financials only');
 assert.doesNotMatch(page, /Add Customer \+ Booking/, 'one name for the one create form');
 assert.doesNotMatch(page, /id="new-booking-btn"[^>]*><svg[^>]*><path d="M14 3h7v7"/, 'no "opens a new page" icon on a button that opens a form');
-assert.match(page, /id="new-booking-btn" type="button"><svg[^>]*><path d="M12 5v14"\/><path d="M5 12h14"\/><\/svg> Create Booking/);
+assert.match(page, /id="new-booking-btn" type="button"><svg[^>]*><path d="M12 5v14"\/><path d="M5 12h14"\/><\/svg> Create booking/);
 assert.match(page, /placeholder="Search bookings"/, 'the search placeholder fits its box');
 
 const social = page.slice(page.indexOf("var note = document.getElementById('mk-social-note');"), page.indexOf('Queue coverage is healthy.'));

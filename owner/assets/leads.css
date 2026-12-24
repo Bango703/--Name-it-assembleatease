@@ -30,7 +30,7 @@
 .lead-lane--likely_booked { border-top-color: var(--c-ok); }
 .lead-lane-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 9px 12px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-soft);
+  padding: 8px 12px; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text);
 }
 .lead-lane-count {
   min-width: 22px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--c-surface); border: 1px solid var(--c-line);

@@ -188,8 +188,8 @@
         <div class="topbar-heading"><div class="topbar-title">Live Operations</div><div class="topbar-sub" id="topbar-sub"></div></div>
       </div>
       <div class="topbar-right">
-        <button class="btn" id="export-csv-btn" style="font-size:0.78rem">Financial Report</button>
-        <button class="btn btn-teal" id="new-booking-btn" type="button"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Create Booking</button>
+        <button class="btn" id="export-csv-btn">Financial report</button>
+        <button class="btn btn-teal" id="new-booking-btn" type="button"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Create booking</button>
         <button class="btn" id="refresh-btn"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg> Refresh</button>
       </div>
     </div>
@@ -3195,10 +3195,10 @@ window.intelQuick = intelQuick;
   // link dials from the owner's own phone and hands over the personal number.
   function businessCallButton(type, id, label) {
     if (!id) return "";
-    return '<button type="button" onclick="callViaBusinessLine(\'' + esc(type) + '\', \'' + esc(id) + '\', this)" style="background:#00BFFF;color:#04222c;border:none;border-radius:8px;padding:0.3rem 0.7rem;font-size:0.75rem;font-weight:800;cursor:pointer">' + esc(label || "Call") + '</button>';
+    return '<button type="button" class="btn c-sm c-phone-call" onclick="callViaBusinessLine(\'' + esc(type) + '\', \'' + esc(id) + '\', this)">' + esc(label || "Call") + '</button>';
   }
   function phoneWithCall(phone, type, id) {
-    return '<span style="white-space:nowrap">' + esc(formatUsPhone(phone)) + '</span> ' + businessCallButton(type, id);
+    return '<span class="c-phone"><span class="c-phone-num">' + esc(formatUsPhone(phone)) + '</span>' + businessCallButton(type, id) + '</span>';
   }
   async function apiPost(path, body) {
     const r = await fetch(API + path, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
@@ -8434,45 +8434,47 @@ window.intelQuick = intelQuick;
   }
 
   function bookingBadge(b) {
-    // Derives the richest possible booking state from available fields
+    // Derives the richest possible booking state from available fields.
+    // Tone: warn = waiting on someone, brand = scheduled or in motion,
+    // ok = done, info = closed without work.
     var s = b.status;
-    var cls, label;
+    var tone, label;
     // A quote must never read as a pending booking anywhere in the dashboard.
     var lane = quoteLane(b);
-    if (lane) return '<span class="sb bk-quote">' + esc(QUOTE_STAGE_LABEL[lane]) + '</span>';
+    if (lane) return cPill('warn', QUOTE_STAGE_LABEL[lane]);
     if (s === 'pending') {
       // The server's stage names an unfinished checkout (list.js _stage).
-      cls = 'bk-pending'; label = b._stage === 'payment_unfinished' ? (b._stage_label || 'Payment not finished') : 'Pending';
+      tone = 'warn'; label = b._stage === 'payment_unfinished' ? (b._stage_label || 'Payment not finished') : 'Pending';
     } else if (s === 'confirmed') {
       if (!b.assembler_id && b.dispatch_status === 'offered') {
-        cls = 'bk-dispatched'; label = 'Dispatching';
+        tone = 'brand'; label = 'Dispatching';
       } else if (!b.assembler_id && b.needs_manual_dispatch) {
-        cls = 'bk-dispatched'; label = 'Needs Easer';
+        tone = 'warn'; label = 'Needs Easer';
       } else if (!b.assembler_id) {
-        cls = 'bk-confirmed'; label = 'Confirmed';
+        tone = 'brand'; label = 'Confirmed';
       } else if (b.assembler_id && !easerHasAccepted(b)) {
-        cls = 'bk-dispatched'; label = 'Awaiting Accept';
+        tone = 'brand'; label = 'Awaiting accept';
       } else {
-        cls = 'bk-accepted'; label = 'Accepted';
+        tone = 'brand'; label = 'Accepted';
       }
     } else if (s === 'en_route') {
-      cls = 'bk-en-route'; label = 'En Route';
+      tone = 'brand'; label = 'En route';
     } else if (s === 'arrived') {
-      cls = 'bk-arrived'; label = 'Arrived';
+      tone = 'brand'; label = 'Arrived';
     } else if (s === 'in_progress') {
-      cls = 'bk-in-progress'; label = 'In Progress';
+      tone = 'brand'; label = 'In progress';
     } else if (s === 'completed') {
-      cls = 'bk-completed'; label = 'Completed';
+      tone = 'ok'; label = 'Completed';
     } else if (s === 'cancelled') {
-      cls = 'bk-cancelled'; label = 'Cancelled';
+      tone = 'info'; label = 'Cancelled';
     } else if (s === 'declined') {
-      cls = 'bk-declined'; label = customerQuoteDecline(b) ? 'Quote declined' : 'Declined';
+      tone = 'info'; label = customerQuoteDecline(b) ? 'Quote declined' : 'Declined';
     } else if (s === 'refunded') {
-      cls = 'bk-refunded'; label = 'Refunded';
+      tone = 'info'; label = 'Refunded';
     } else {
-      cls = 'bk-confirmed'; label = s || '—';
+      tone = 'info'; label = s || '—';
     }
-    return '<span class="sb ' + cls + '">' + esc(label) + '</span>';
+    return cPill(tone, label);
   }
 
   function easerAccountBadge(status) {
@@ -9333,7 +9335,7 @@ window.intelQuick = intelQuick;
   };
   function setTopbarSub(view) {
     var el = document.getElementById('topbar-sub');
-    if (el) el.textContent = VIEW_SUBTITLES[view] || '';
+    if (el) { el.textContent = VIEW_SUBTITLES[view] || ''; el.title = el.textContent; }
   }
   setTopbarSub('liveops');
   function syncPrimaryOwnerAction(view) {
@@ -9343,7 +9345,7 @@ window.intelQuick = intelQuick;
     var report = document.getElementById('export-csv-btn');
     if (report) report.style.display = view === 'analytics' ? '' : 'none';
     $newBookingBtn.style.display = show ? '' : 'none';
-    $newBookingBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Create Booking';
+    $newBookingBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Create booking';
     $newBookingBtn.title = view === 'customers'
       ? 'Add customer details and create an owner booking record'
       : 'Create owner manual booking';
@@ -9430,12 +9432,15 @@ window.intelQuick = intelQuick;
     var k = ['bad', 'warn', 'brand', 'ok', 'info'].indexOf(kind) >= 0 ? kind : 'info';
     return '<span class="c-pill c-pill--' + k + '">' + esc(text) + '</span>';
   }
-  // cols: [{ t: 'Header', w: '20%', c: 'c-right' }]; rows: arrays of cell HTML.
+  // cols: [{ t: 'Header', w: '120px', c: 'c-num', sr: true }]; rows: arrays of cell HTML.
+  // sr: the header is for screen readers only (the actions column). With px
+  // widths the table keeps a min-width (px columns + 200 per flexible column)
+  // and scrolls inside its own frame below that.
   function cTable(cols, rows, rowAttrs) {
-    return '<div class="c-table-wrap"><table class="c-table"><colgroup>'
+    return '<div class="c-table-wrap"><table class="c-table"' + cTableMinWidth(cols) + '><colgroup>'
       + cols.map(function (c) { return '<col' + (c.w ? ' style="width:' + c.w + '"' : '') + '>'; }).join('')
       + '</colgroup><thead><tr>'
-      + cols.map(function (c) { return '<th' + (c.c ? ' class="' + c.c + '"' : '') + '>' + esc(c.t || '') + '</th>'; }).join('')
+      + cols.map(function (c) { return '<th' + (c.c ? ' class="' + c.c + '"' : '') + '>' + (c.sr ? '<span class="sr-only">' + esc(c.t || '') + '</span>' : esc(c.t || '')) + '</th>'; }).join('')
       + '</tr></thead><tbody>'
       + rows.map(function (cells, i) {
         return '<tr' + (rowAttrs && rowAttrs[i] ? ' ' + rowAttrs[i] : '') + '>'
@@ -9443,6 +9448,17 @@ window.intelQuick = intelQuick;
           + '</tr>';
       }).join('')
       + '</tbody></table></div>';
+  }
+  function cTableMinWidth(cols) {
+    var px = 0;
+    for (var i = 0; i < cols.length; i++) {
+      var w = cols[i].w;
+      if (!w) { px += 200; continue; }
+      var m = /^(\d+)px$/.exec(String(w));
+      if (!m) return '';
+      px += Number(m[1]);
+    }
+    return ' style="min-width:' + px + 'px"';
   }
   function cEmpty(text) { return '<div class="c-empty">' + esc(text) + '</div>'; }
 
@@ -14014,6 +14030,7 @@ window.intelQuick = intelQuick;
     if (digits.length !== 10) return String(value || '');
     return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
   }
+  window.formatUsPhone = formatUsPhone;
 
   function hasValidUsPhone(value) {
     var digits = String(value || '').replace(/\D/g, '');
