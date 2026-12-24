@@ -410,7 +410,7 @@ body { background: var(--c-bg); color: var(--c-text); }
 /* The top bar already names the screen; the repeated in-page title is dropped. */
 .cases-toolbar-copy h2, .voice-calls-toolbar h2, .partners-view h2, .inbox-view h2 { display: none; }
 .cases-toolbar-copy p, .voice-calls-toolbar .voice-muted, .partners-view h2 + p, .inbox-view h2 + p { font-size: 13px; color: var(--c-muted); }
-.cases-panel, .voice-calls-list, .voice-calls-detail, .partners-listwrap, .partners-detail, .inbox-list, .sms-panel {
+.cases-panel, .voice-calls-list, .voice-calls-detail, .partners-listwrap, .partners-detail {
   background: var(--c-surface) !important; border: 1px solid var(--c-line) !important; border-radius: var(--c-radius) !important; box-shadow: none !important;
 }
 .voice-calls-note, .partners-note, .inbox-note {
@@ -778,15 +778,7 @@ body { background: var(--c-bg); color: var(--c-text); }
 .dg-job { grid-column: 1 / -1; }
 
 /* Messages: list on the left, the conversation on the right. */
-.inbox-split { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
-.inbox-split .inbox-list { max-height: calc(100vh - 220px); overflow-y: auto; }
-.inbox-side { position: sticky; top: 76px; min-width: 0; }
-.inbox-side .sms-panel { margin-top: 0; }
-.sms-panel[hidden], .sms-placeholder[hidden] { display: none !important; }
-.sms-placeholder { border: 1px dashed var(--c-line-strong); border-radius: var(--c-radius); padding: 40px 20px; text-align: center; color: var(--c-muted); font-size: 13px; background: var(--c-surface); }
 .inbox-row.active { background: var(--c-brand-wash); box-shadow: inset 3px 0 0 var(--c-brand); }
-.inbox-toolbar .inbox-muted { margin: 0; }
-@media (max-width: 1099px) { .inbox-split { grid-template-columns: minmax(0, 1fr); } .inbox-side { position: static; } }
 
 
 /* ── Owner console v2, every screen (owner, 2026-11-16) ─────────────────────
@@ -926,13 +918,24 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 .v2-section h4 { font-size: 13px; font-weight: 700; margin: 0 0 8px; }
 @media (max-width: 1100px) { .v2-grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
-/* Messages on the frame: full width, list and conversation fill the screen. */
+/* Messages: list beside the conversation; the thread and the AI card scroll in
+   one body and the reply box stays pinned under them. */
 #messages-view.inbox-view { max-width: none; }
-#messages-view .inbox-split .inbox-list { max-height: none; overflow-y: auto; }
-#messages-view .inbox-side { position: static; display: flex; flex-direction: column; min-height: 0; }
-#messages-view .inbox-side .sms-panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-#messages-view .sms-placeholder { flex: 1; display: flex; align-items: center; justify-content: center; }
-#messages-view .sms-thread-body { flex: 1; max-height: none; overflow-y: auto; min-height: 0; }
+.inbox-listcard { display: flex; flex-direction: column; overflow: hidden; }
+.inbox-listcard > .inbox-list { border: 0; border-radius: 0; background: none; }
+.inbox-side { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.inbox-side > .v2-placeholder, .inbox-side > .sms-panel { flex: 1 1 auto; min-height: 0; }
+#messages-view .sms-panel { margin: 0; }
+#messages-view .sms-thread-head { padding: 12px 16px; border-bottom: 1px solid var(--c-line); }
+#messages-view .sms-thread-body { max-height: none; overflow: visible; padding: 0; margin: 0; }
+#messages-view #sms-ai:not([hidden]) { margin-top: 12px; }
+#messages-view .v2-compose .msg-compose, #messages-view .msg-compose.v2-compose { align-items: flex-end; }
+#messages-view .v2-compose .msg-input { flex: 1 1 240px; min-width: 0; min-height: 64px; max-height: 160px; field-sizing: content; padding: 8px 12px; background: var(--c-surface); border: 1px solid var(--c-line-strong); border-radius: var(--c-radius-ctl); font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); }
+#messages-view .v2-compose .msg-input:focus { border-color: var(--c-brand); }
+.sms-thread-body .msg { max-width: min(68ch, 78%); }
+.inbox-row-top { align-items: center; }
+.inbox-row-top .inbox-name { min-width: 0; overflow-wrap: anywhere; }
+.inbox-body { max-width: 80ch; }
 #messages-view .inbox-row:hover { background: var(--c-sunken); }
 
 /* Partners on the frame. */

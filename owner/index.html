@@ -341,30 +341,27 @@
         <div id="inbox-kpis"></div>
         <div class="v2-toolbar">
           <div id="inbox-tabs"></div>
-          <div class="v2-tools"><span class="v2-meta">Booking chat stays inside the booking record.</span></div>
         </div>
         <div id="inbox-notice" class="inbox-note" role="status" hidden></div>
         <div class="inbox-split v2-split v2-fill">
-        <div id="inbox-list" class="inbox-list"><div class="inbox-empty">Loading messages</div></div>
-        <div class="inbox-side">
-        <div id="sms-placeholder" class="sms-placeholder">Choose a conversation to read it and reply.</div>
-        <div id="sms-panel" class="sms-panel" hidden>
-          <div class="sms-thread-head">
-            <div>
-              <div id="sms-thread-title" class="sms-thread-title">SMS conversation</div>
-              <div id="sms-thread-meta" class="sms-thread-meta"></div>
+          <div class="v2-card inbox-listcard"><div id="inbox-list" class="inbox-list v2-scroll"><div class="inbox-empty">Loading messages</div></div></div>
+          <div class="inbox-side">
+            <div id="sms-placeholder" class="v2-placeholder">Choose a conversation to read it and reply.</div>
+            <div id="sms-panel" class="sms-panel v2-card v2-detail is-sectioned" hidden>
+              <div class="sms-thread-head v2-card-head v2-rec-head">
+                <div class="v2-rec-title"><h3 id="sms-thread-title" class="sms-thread-title">Conversation</h3><div id="sms-thread-meta" class="v2-rec-sub"></div></div>
+              </div>
+              <div class="v2-scroll v2-pad" id="sms-scroll">
+                <div id="sms-thread-body" class="msg-thread sms-thread-body"></div>
+                <!-- AI suggested text (owner/assets/ai-assist.js). "Use this reply" only fills the box below. -->
+                <div id="sms-ai" hidden></div>
+              </div>
+              <div class="msg-compose v2-compose">
+                <textarea id="sms-reply-input" class="msg-input" rows="2" maxlength="2000" placeholder="Reply by text..."></textarea>
+                <button id="sms-reply-send" type="button" class="btn btn-teal">Send SMS</button>
+              </div>
             </div>
           </div>
-          <div id="sms-thread-body" class="msg-thread sms-thread-body"></div>
-          <!-- AI suggested text (owner/assets/ai-assist.js). "Use this reply" only fills the box below. -->
-          <div id="sms-ai" hidden></div>
-          <div class="msg-compose">
-            <textarea id="sms-reply-input" class="msg-input" rows="3" maxlength="2000" placeholder="Reply by text..."></textarea>
-            <button id="sms-reply-send" type="button" class="btn btn-teal">Send SMS</button>
-          </div>
-          <div class="sms-note">Replies send as SMS only when this number has text-message consent. Consent or STOP replies remain governed by the existing SMS rules.</div>
-        </div>
-        </div>
         </div>
       </div>
 
@@ -4231,7 +4228,33 @@ window.intelQuick = intelQuick;
     if (tab === 'notes' && selectedId) loadNotes(selectedId);
     if (tab === 'dispatch' && selectedId) loadDispatchLog(selectedId);
     if (tab === 'evidence' && selectedId) loadEvidence(selectedId);
+    if (tab === 'messages') stickThreadToEnd(document.getElementById('msg-scroll'));
   }
+  // The newest message stays in view: the thread opens at its end, and while
+  // the suggestion below it loads the body follows it, never past the top of
+  // the newest message. Scrolling by hand stops the following.
+  function stickThreadToEnd(scroll) {
+    if (!scroll) return;
+    var follow = function() {
+      var msgs = scroll.querySelectorAll('.msg');
+      var last = msgs.length ? msgs[msgs.length - 1] : null;
+      var end = scroll.scrollHeight - scroll.clientHeight;
+      var lastTop = last ? last.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop - 8 : end;
+      scroll.scrollTop = Math.max(0, Math.min(end, lastTop));
+      scroll._autoTop = scroll.scrollTop;
+    };
+    if (!scroll.dataset.stickBound) {
+      scroll.dataset.stickBound = '1';
+      scroll.addEventListener('scroll', function() { if (Math.abs(scroll.scrollTop - (scroll._autoTop || 0)) > 2) scroll._follow = false; });
+      if (window.ResizeObserver) {
+        var ro = new ResizeObserver(function() { if (scroll._follow) follow(); });
+        Array.prototype.forEach.call(scroll.children, function(child) { ro.observe(child); });
+      }
+    }
+    scroll._follow = true;
+    follow();
+  }
+  window.stickThreadToEnd = stickThreadToEnd;
   window.switchDetailTab = switchDetailTab;
 
   // ── Dispatch Log ────────────────────────────────────────────────────────────
@@ -7946,11 +7969,10 @@ window.intelQuick = intelQuick;
       return '<div class="msg ' + senderClass + '">'
         + '<div>' + esc(m.body) + '</div>'
         + caseLink
-        + '<div class="msg-time">' + senderLabel + ' &bull; ' + formatDateTime(m.created_at) + '</div>'
+        + '<div class="msg-time">' + senderLabel + ' &middot; ' + formatDateTime(m.created_at) + '</div>'
         + '</div>';
     }).join('');
-    var msgScroll = document.getElementById('msg-scroll');
-    if (msgScroll) msgScroll.scrollTop = msgScroll.scrollHeight;
+    stickThreadToEnd(document.getElementById('msg-scroll'));
   }
 
   document.getElementById('msg-send').addEventListener('click', sendMessage);
