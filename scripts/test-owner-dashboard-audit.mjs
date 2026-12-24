@@ -113,7 +113,7 @@ assert.doesNotMatch(ownerUi, /deleteReview\(/);
 assert.match(ownerUi, /s\.readyEasers \|\| 0/);
 assert.match(await read('owner/assets/market-demand-map.js'), /fact\('Ready Easers', src\.supply \? readyRows\.length : unknown\)/, 'Market Demand shows ready Easers only');
 assert.doesNotMatch(ownerUi, /id="fin-assumption-reserve">2%/);
-assert.match(ownerUi, /Add to Buffer Queue/);
+assert.match(ownerUi, /Add to Buffer queue/);
 assert.match(ownerUi, /Confirm Buffer queue/);
 assert.match(ownerUi, /Generate and review this article copy/);
 assert.match(ownerUi, /Copy preview:/);

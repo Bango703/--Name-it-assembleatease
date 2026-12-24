@@ -1113,10 +1113,42 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 .ocb-area { resize: vertical; }
 .ocb-hint { margin: 6px 0 0; }
 .ocb-tax-preview { margin: 0 0 12px; }
-.ocb-check { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); cursor: pointer; }
-.ocb-check input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--c-brand); }
+.ocb-check input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--c-brand); }
+.ocb-check { margin: 0 0 8px; line-height: 1.5; }
 .ocb-check.is-terms { margin-top: 12px; }
 .ocb-error { margin-top: 12px; }
+/* Content Kit */
+.ck-modal .v2-field select { margin: 0; cursor: pointer; }
+.ck-intro { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); margin: 0 0 12px; }
+.ck-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 12px; margin: 0 0 12px; align-items: end; }
+.ck-grid.is-hook { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr); align-items: stretch; }
+.ck-hook-desc { padding: 6px 10px; border: 1px solid var(--c-line); border-radius: var(--c-radius-ctl); background: var(--c-sunken); color: var(--c-soft); font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); align-self: end; min-height: var(--c-h-ctl); }
+.ck-channels { border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-sunken); padding: 12px; margin: 0 0 12px; }
+.ck-channels-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin: 0 0 8px; }
+.ck-channels-head h4 { margin: 0; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); }
+.ck-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.ck-channel { display: flex; align-items: flex-start; gap: 8px; flex: 1 1 170px; min-width: 0; padding: 8px 10px; border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-surface); cursor: pointer; }
+.ck-channel.is-ready { border-color: var(--c-brand); background: var(--c-brand-wash); }
+.ck-channel.is-off { cursor: not-allowed; opacity: 0.68; }
+.ck-channel input { flex: none; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--c-brand); }
+.ck-channel-text { display: block; min-width: 0; }
+.ck-channel-name { display: block; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); }
+.ck-channel-note { margin-top: 8px; }
+.ck-none { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); }
+.ck-none, .ck-warn { color: var(--c-warn); }
+.ck-ok { color: var(--c-ok); }
+.ck-bad, .ck-channel .c-sub.ck-bad { color: var(--c-bad); }
+.ck-status { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); margin: 0 0 8px; }
+.ck-status:empty, .ck-history:empty { display: none; }
+.ck-history { margin: 0 0 12px; font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-soft); }
+.ck-panel { border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-sunken); padding: 8px 12px; }
+.ck-panel > div + div { margin-top: 2px; }
+.ck-block { margin: 0 0 12px; }
+.ck-block-title { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); font-weight: 600; color: var(--c-text); margin: 0 0 4px; }
+.ck-out { border: 1px solid var(--c-line); border-radius: var(--c-radius); margin: 0 0 12px; overflow: hidden; }
+.ck-out-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: var(--c-sunken); border-bottom: 1px solid var(--c-line); font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); font-weight: 600; color: var(--c-soft); }
+.ck-out-body { padding: 10px 12px; font-size: var(--c-fs-sm); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--c-text); }
+@media (max-width: 720px) { .ck-grid, .ck-grid.is-hook { grid-template-columns: minmax(0, 1fr); } }
 /* An invisible toast covers nothing. */
 .toast { pointer-events: none; border-radius: var(--c-radius); }
 .toast.show { pointer-events: auto; }

@@ -1628,47 +1628,49 @@ window.intelQuick = intelQuick;
 
 <!-- ─── Edit Booking Modal ─── -->
 <div class="modal-overlay" id="content-kit-modal">
-  <div class="modal" style="max-width:680px;max-height:88vh;overflow-y:auto">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.4rem">
-      <h3 style="margin:0">Blog Content Pipeline</h3>
-      <button onclick="document.getElementById('content-kit-modal').classList.remove('open')" style="background:none;border:none;font-size:1.5rem;line-height:1;cursor:pointer;color:#999">&times;</button>
+  <div class="modal v2-modal ck-modal">
+    <div class="v2-modal-head">
+      <h3>Blog content pipeline</h3>
+      <button type="button" class="btn c-sm" onclick="document.getElementById('content-kit-modal').classList.remove('open')">Close</button>
     </div>
-    <p style="font-size:0.8rem;color:#666;margin:0 0 0.75rem">Pick a blog, choose a hook, generate posts and hashtags, test the Buffer payloads, then queue approved content. Copy buttons stay as a backup.</p>
-    <div style="display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1.4fr);gap:0.5rem;margin-bottom:0.6rem">
-      <input id="ck-filter" placeholder="Search blogs..." oninput="window.ckRenderArticleOptions&&window.ckRenderArticleOptions()" style="width:100%;padding:0.5rem;border:1px solid #ddd;border-radius:8px;font-size:0.85rem;font-family:inherit" />
-      <select id="ck-article" onchange="window.ckArticleChanged&&window.ckArticleChanged()" style="width:100%;padding:0.5rem;border:1px solid #ddd;border-radius:8px;font-size:0.85rem;font-family:inherit"><option>Loading…</option></select>
+    <div class="v2-modal-body">
+    <p class="ck-intro">Pick a blog, choose a hook, generate posts and hashtags, test the Buffer payloads, then queue approved content. Copy buttons stay as a backup.</p>
+    <div class="ck-grid">
+      <label class="v2-field">Search<input id="ck-filter" type="search" placeholder="Search blogs" oninput="window.ckRenderArticleOptions&&window.ckRenderArticleOptions()" /></label>
+      <label class="v2-field">Blog<select id="ck-article" onchange="window.ckArticleChanged&&window.ckArticleChanged()"><option>Loading…</option></select></label>
     </div>
-    <div style="display:grid;grid-template-columns:minmax(160px,0.9fr) minmax(240px,1.4fr);gap:0.5rem;margin-bottom:0.6rem">
-      <select id="ck-hook" onchange="window.ckHookChanged&&window.ckHookChanged()" style="width:100%;padding:0.5rem;border:1px solid #ddd;border-radius:8px;font-size:0.85rem;font-family:inherit">
+    <div class="ck-grid is-hook">
+      <label class="v2-field">Angle<select id="ck-hook" onchange="window.ckHookChanged&&window.ckHookChanged()">
         <option value="security">Security angle</option>
         <option value="cost">Cost angle</option>
         <option value="mistake">DIY mistake angle</option>
         <option value="local">Local angle</option>
         <option value="proof">Proof / trust angle</option>
         <option value="direct-offer">Direct offer angle</option>
-      </select>
-      <div id="ck-hook-desc" style="font-size:0.78rem;color:#555;line-height:1.45;padding:0.45rem 0.55rem;border:1px solid #e5e7eb;border-radius:8px;background:#fafafa">Smart locks, cameras, porch visibility, and before-you-need-it urgency without fake crime claims.</div>
+      </select></label>
+      <div id="ck-hook-desc" class="ck-hook-desc">Smart locks, cameras, porch visibility, and before-you-need-it urgency without fake crime claims.</div>
     </div>
-    <div style="border:1px solid #e5e7eb;border-radius:10px;padding:0.7rem 0.8rem;background:#fafafa;margin-bottom:0.65rem">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.45rem">
-        <div style="font-size:0.76rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#52525b">Send to Buffer</div>
-        <div style="display:flex;gap:0.4rem;flex-wrap:wrap">
-          <button class="btn" type="button" onclick="window.ckSelectAllChannels&&window.ckSelectAllChannels()" style="font-size:0.72rem;padding:0.22rem 0.55rem">All ready</button>
-          <button class="btn" type="button" onclick="window.ckClearChannels&&window.ckClearChannels()" style="font-size:0.72rem;padding:0.22rem 0.55rem">Clear</button>
+    <section class="ck-channels">
+      <div class="ck-channels-head">
+        <h4>Send to Buffer</h4>
+        <div class="c-actions">
+          <button class="btn c-sm" type="button" onclick="window.ckSelectAllChannels&&window.ckSelectAllChannels()">All ready</button>
+          <button class="btn c-sm" type="button" onclick="window.ckClearChannels&&window.ckClearChannels()">Clear</button>
         </div>
       </div>
-      <div id="ck-channel-picker" style="display:flex;gap:0.5rem;flex-wrap:wrap"></div>
-      <div id="ck-channel-note" style="font-size:0.74rem;color:#64748b;line-height:1.45;margin-top:0.45rem">Choose which connected channels should receive this post.</div>
-    </div>
-    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin-bottom:0.6rem">
-      <button class="btn btn-teal" id="ck-generate" onclick="window.ckGenerate(false)">Generate</button>
-      <button class="btn btn-teal" id="ck-publish" onclick="window.ckPublish(false)">Add to Buffer Queue</button>
-      <button class="btn" id="ck-dryrun" onclick="window.ckPublish(true)">Test only</button>
-      <button class="btn" id="ck-email" onclick="window.ckGenerate(true)">Email to me</button>
-    </div>
-    <div id="ck-status" style="font-size:0.8rem;color:#666;margin-bottom:0.5rem"></div>
-    <div id="ck-history" style="font-size:0.78rem;color:#555;margin-bottom:0.65rem"></div>
+      <div id="ck-channel-picker" class="ck-picker"></div>
+      <div id="ck-channel-note" class="c-sub ck-channel-note">Choose which connected channels should receive this post.</div>
+    </section>
+    <div id="ck-status" class="ck-status"></div>
+    <div id="ck-history" class="ck-history"></div>
     <div id="ck-results"></div>
+    </div>
+    <div class="v2-modal-foot">
+      <button class="btn is-left" id="ck-email" onclick="window.ckGenerate(true)">Email to me</button>
+      <button class="btn" id="ck-dryrun" onclick="window.ckPublish(true)">Test only</button>
+      <button class="btn" id="ck-publish" onclick="window.ckPublish(false)">Add to Buffer queue</button>
+      <button class="btn btn-teal" id="ck-generate" onclick="window.ckGenerate(false)">Generate</button>
+    </div>
   </div>
 </div>
 
@@ -1862,15 +1864,15 @@ window.intelQuick = intelQuick;
     <div id="ocb-tax-preview" class="c-sub ocb-tax-preview">Final price is tax-inclusive. Enter a final price to preview subtotal + tax.</div>
     <label class="modal-label" for="ocb-note">Owner note</label>
     <textarea class="modal-input ocb-area" id="ocb-note" placeholder="Optional internal note" rows="2"></textarea>
-    <label class="ocb-check">
+    <label class="v2-check ocb-check">
       <input type="checkbox" id="ocb-send-confirmation" checked/>
       <span id="ocb-send-confirmation-copy">Email confirmation to customer if email is provided</span>
     </label>
-    <label id="ocb-completed-row" class="ocb-check">
+    <label id="ocb-completed-row" class="v2-check ocb-check">
       <input type="checkbox" id="ocb-already-completed"/>
       Job already completed - create as completed and send the completion email instead of the booking confirmation
     </label>
-    <label id="ocb-customer-terms-row" class="ocb-check is-terms">
+    <label id="ocb-customer-terms-row" class="v2-check ocb-check is-terms">
       <input type="checkbox" id="ocb-customer-terms"/>
       <span>I confirmed the customer agreed to the current <a href="/terms" target="_blank" rel="noopener">Terms</a>, including the displayed total and cancellation policy, and received the current <a href="/privacy" target="_blank" rel="noopener">Privacy Notice</a>. This records my owner attestation.</span>
     </label>
@@ -3019,7 +3021,7 @@ window.intelQuick = intelQuick;
     if (!box) return;
     var channels = _ckSocialAutomation && _ckSocialAutomation.channels ? _ckSocialAutomation.channels : null;
     if (!channels || !Object.keys(channels).length) {
-      box.innerHTML = '<div style="font-size:0.78rem;color:#92400e">No Buffer channels are connected yet.</div>';
+      box.innerHTML = '<div class="ck-none">No Buffer channels are connected yet.</div>';
       window.ckUpdateChannelNote();
       return;
     }
@@ -3031,11 +3033,11 @@ window.intelQuick = intelQuick;
       var missing = Array.isArray(channel.missing) && channel.missing.length
         ? ('Missing ' + channel.missing.join(', '))
         : 'Not connected yet';
-      return '<label style="display:flex;align-items:flex-start;gap:0.5rem;min-width:170px;padding:0.5rem 0.65rem;border:1px solid ' + (ready ? '#bae6fd' : '#e5e7eb') + ';border-radius:10px;background:' + (ready ? '#f0f9ff' : '#ffffff') + ';cursor:' + (ready ? 'pointer' : 'not-allowed') + ';opacity:' + (ready ? '1' : '0.68') + '">'
-        + '<input type="checkbox" name="ck-channel" value="' + esc(key) + '"' + (checked ? ' checked' : '') + (ready ? '' : ' disabled') + ' onchange="window.ckUpdateChannelNote&&window.ckUpdateChannelNote()" style="margin-top:0.18rem" />'
-        + '<span style="display:block">'
-          + '<span style="display:block;font-size:0.8rem;font-weight:700;color:#111827">' + esc(ckChannelLabel(key)) + '</span>'
-          + '<span style="display:block;font-size:0.72rem;color:' + (ready ? '#475569' : '#b91c1c') + ';margin-top:0.12rem">' + esc(ready ? 'Connected to Buffer' : missing) + '</span>'
+      return '<label class="ck-channel' + (ready ? ' is-ready' : ' is-off') + '">'
+        + '<input type="checkbox" name="ck-channel" value="' + esc(key) + '"' + (checked ? ' checked' : '') + (ready ? '' : ' disabled') + ' onchange="window.ckUpdateChannelNote&&window.ckUpdateChannelNote()" />'
+        + '<span class="ck-channel-text">'
+          + '<span class="ck-channel-name">' + esc(ckChannelLabel(key)) + '</span>'
+          + '<span class="c-sub' + (ready ? '' : ' ck-bad') + '">' + esc(ready ? 'Connected to Buffer' : missing) + '</span>'
         + '</span>'
       + '</label>';
     }).join('');
@@ -3043,14 +3045,14 @@ window.intelQuick = intelQuick;
   }
   function ckPublishRender(publish) {
     var keys = Object.keys(publish || {});
-    if (!keys.length) return '<div style="border:1px solid #fbbf24;background:#fffbeb;color:#92400e;border-radius:8px;padding:10px 12px;font-size:0.82rem;margin-bottom:10px">No Buffer channels are configured yet. Add the Buffer API key and channel IDs, then Add to Buffer Queue will send posts to Buffer.</div>';
-    return '<div style="border:1px solid #d1fae5;background:#ecfdf5;border-radius:8px;padding:10px 12px;margin-bottom:10px">'
-      + '<div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#047857;margin-bottom:6px">Publish results</div>'
+    if (!keys.length) return '<div class="v2-note is-warn ck-block">No Buffer channels are configured yet. Add the Buffer API key and channel IDs, then Add to Buffer queue will send posts to Buffer.</div>';
+    return '<div class="v2-note is-ok ck-block">'
+      + '<div class="ck-block-title">Publish results</div>'
       + keys.map(function(k){
           var p = publish[k] || {};
-          var color = p.status === 'published' || p.status === 'queued' || p.status === 'dry_run' ? '#047857' : (p.status === 'skipped' ? '#92400e' : '#b91c1c');
+          var tone = p.status === 'published' || p.status === 'queued' || p.status === 'dry_run' ? 'ck-ok' : (p.status === 'skipped' ? 'ck-warn' : 'ck-bad');
           var detail = p.id ? (' ID: ' + esc(p.id)) : (p.reason ? (' ' + esc(p.reason)) : (p.error ? (' ' + esc(p.error)) : ''));
-          return '<div style="font-size:0.82rem;line-height:1.5;color:' + color + '"><strong>' + esc(k) + ':</strong> ' + esc(p.status || 'unknown') + detail + '</div>';
+          return '<div class="' + tone + '"><strong>' + esc(k) + ':</strong> ' + esc(p.status || 'unknown') + detail + '</div>';
         }).join('')
       + '</div>';
   }
@@ -3103,22 +3105,22 @@ window.intelQuick = intelQuick;
     var rows = (ckHistory()[slug] || []).slice(0, 4);
     if (!slug) { box.innerHTML = ''; return; }
     if (!rows.length) {
-      box.innerHTML = '<div style="border:1px solid #e5e7eb;background:#fafafa;border-radius:8px;padding:8px 10px">No action history for this blog yet.</div>';
+      box.innerHTML = '<div class="ck-panel">No action history for this blog yet.</div>';
       return;
     }
-    box.innerHTML = '<div style="border:1px solid #dbeafe;background:#eff6ff;border-radius:8px;padding:8px 10px">'
-      + '<div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#1d4ed8;margin-bottom:5px">This blog history</div>'
+    box.innerHTML = '<div class="ck-panel">'
+      + '<div class="ck-block-title">This blog history</div>'
       + rows.map(function(row) {
           var when = new Date(row.at).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
           var channels = ckHistoryChannels(row.publish);
-          return '<div style="font-size:0.78rem;line-height:1.45;color:#1f2937"><strong>' + esc(row.action || 'action') + '</strong> - ' + esc(when) + (row.note ? (' - ' + esc(row.note)) : '') + channels + '</div>';
+          return '<div><strong>' + esc(row.action || 'action') + '</strong> - ' + esc(when) + (row.note ? (' - ' + esc(row.note)) : '') + channels + '</div>';
         }).join('')
       + '</div>';
   }
   function ckHistoryChannels(publish) {
     var keys = Object.keys(publish || {});
     if (!keys.length) return '';
-    return ' <span style="color:#64748b">(' + keys.map(function(k){ return esc(k) + ':' + esc((publish[k] || {}).status || 'unknown'); }).join(', ') + ')</span>';
+    return ' <span class="c-muted">(' + keys.map(function(k){ return esc(k) + ':' + esc((publish[k] || {}).status || 'unknown'); }).join(', ') + ')</span>';
   }
   function ckCurrentHook() {
     var sel = document.getElementById('ck-hook');
@@ -3150,10 +3152,10 @@ window.intelQuick = intelQuick;
     var sections = [['Facebook', kit.facebook], ['LinkedIn', kit.linkedin], ['Google Business', kit.googleBusiness], ['Hashtags', kit.hashtags], ['Video script', kit.videoScript], ['Apartment outreach', kit.apartmentOutreach]];
     return sections.map(function(s, i){
       var id = 'ck-box-' + i;
-      return '<div style="border:1px solid #e4e4e7;border-radius:8px;margin-bottom:10px;overflow:hidden">'
-        + '<div style="display:flex;justify-content:space-between;align-items:center;background:#f4f4f5;padding:6px 12px"><span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#3f3f46">' + s[0] + '</span>'
-        + '<button class="btn" style="font-size:0.72rem;padding:2px 10px" onclick="window.ckCopy(\'' + id + '\',this)">Copy</button></div>'
-        + '<div id="' + id + '" style="padding:10px 12px;font-size:0.82rem;line-height:1.55;white-space:pre-wrap;color:#1a1a1a">' + esc(s[1] || '—') + '</div></div>';
+      return '<div class="ck-out">'
+        + '<div class="ck-out-head"><span>' + s[0] + '</span>'
+        + '<button class="btn c-sm" onclick="window.ckCopy(\'' + id + '\',this)">Copy</button></div>'
+        + '<div id="' + id + '" class="ck-out-body">' + esc(s[1] || '—') + '</div></div>';
     }).join('');
   }
   window.ckCopy = function(id, btn) {
