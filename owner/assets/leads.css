@@ -105,7 +105,8 @@
 .lead-next { font-size: 12.5px; color: var(--c-soft); }
 .lead-error { font-size: 12px; color: var(--c-bad); background: var(--c-bad-wash); border-radius: 4px; padding: 6px 8px; }
 /* Two buttons a row; an odd last button takes the row. */
-.lead-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 2px; }
+/* Two buttons a line while each label fits on one line; one a line in a narrow lane. */
+.lead-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: 6px; margin-top: 2px; }
 .lead-actions > :only-child, .lead-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 /* .lead-actions .btn.c-sm outranks console.css .btn.c-sm (fixed 28px height,
    loaded after this file), so a two-line label grows the button instead of

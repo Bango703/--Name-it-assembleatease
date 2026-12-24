@@ -1048,8 +1048,13 @@ td.v2-empty, td.c-empty { padding: 16px !important; }
 
 .v2-grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--c-gap); align-items: start; }
 .v2-grid-2 > .v2-wide { grid-column: 1 / -1; }
-/* AI Intelligence: alerts and the chat share one row height. */
-#intelligence-view .v2-grid-2 { align-items: stretch; }
+/* AI Intelligence: each card ends at its content; empty is one line. */
+#intelligence-view .v2-grid-2 { align-items: start; }
+.intel-briefing:has(> .v2-empty) { min-height: 0; padding: 0; background: none; }
+.intel-briefing > .v2-empty, .intel-alerts > .v2-empty { padding: 0; text-align: left; }
+.intel-chat-msgs:empty { display: none; }
+.intel-chat-msgs:not(:empty) + .intel-quick { margin-top: 10px; }
+.intel-quick { margin: 0 0 8px; }
 .v2-note { border: 1px solid var(--c-line); border-left: 3px solid var(--c-brand); border-radius: var(--c-radius); background: var(--c-surface); padding: 9px 14px; font-size: 12.5px; line-height: 1.5; color: var(--c-soft); }
 .v2-note.is-warn { border-left-color: var(--c-warn); background: var(--c-warn-wash); }
 .v2-note.is-bad { border-left-color: var(--c-bad); background: var(--c-bad-wash); }
@@ -1169,6 +1174,7 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 #marketing-stats-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 900px) { #marketing-stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #giftcards-view .giftcards-actions { white-space: normal; }
+#giftcards-view .giftcards-bonus { white-space: normal; }
 #asm-table td:nth-child(10) { white-space: nowrap; }
 /* Modal: head, one scroll body, pinned foot. */
 .modal.v2-modal {

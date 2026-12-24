@@ -44,7 +44,7 @@
   // The table's columns: px for the fixed ones, none for the three that share
   // the rest. Below the floor the table scrolls inside its card.
   var COLS = [
-    { t: 'Bought', w: '112px', c: 'c-nowrap' }, { t: 'Card' }, { t: 'Paid', w: '96px', c: 'c-num' }, { t: 'Left', w: '150px' },
+    { t: 'Bought', w: '112px', c: 'c-nowrap' }, { t: 'Card' }, { t: 'Paid', w: '96px', c: 'c-num' }, { t: 'Left', w: '150px', c: 'c-num' },
     { t: 'To' }, { t: 'From' }, { t: 'Email', w: '140px' }, { t: 'Actions', w: '208px', c: 'c-actions-col giftcards-actions', sr: true },
   ];
   // A table with no rows fits its card: the floor only applies to rows.
@@ -95,7 +95,8 @@
     var html = tableOpen(!rows.length);
     if (!rows.length) html += emptyRow('No cards in this tab.');
     rows.forEach(function (c) {
-      var left = c.status === 'void' ? 'Void' : money(c.balancePaidCents + c.balanceBonusCents) + (c.balanceBonusCents ? ' (' + money(c.balanceBonusCents) + ' bonus, ends ' + day(c.bonusExpiresAt) + ')' : '');
+      var left = c.status === 'void' ? 'Void' : money(c.balancePaidCents + c.balanceBonusCents);
+      var leftBonus = c.status !== 'void' && c.balanceBonusCents ? money(c.balanceBonusCents) + ' bonus, ends ' + day(c.bonusExpiresAt) : '';
       var mail = c.deliveredAt ? 'Sent ' + day(c.deliveredAt) : (c.deliveryError ? 'Failed: ' + c.deliveryError : 'Not sent yet');
       var actions = c.status === 'active'
         ? '<button type="button" class="btn c-sm" data-resend="' + esc(c.id) + '">Resend code</button>' +
@@ -107,7 +108,7 @@
         '<td class="c-nowrap">' + esc(day(c.createdAt)) + '</td>' +
         '<td>' + esc(c.name) + '<span class="c-sub">ending ' + esc(c.last4) + (c.priorityUntil && new Date(c.priorityUntil) > new Date() ? ', priority to ' + esc(day(c.priorityUntil)) : '') + '</span></td>' +
         '<td class="c-num">' + esc(money(c.paidCents)) + '</td>' +
-        '<td>' + esc(left) + '</td>' +
+        '<td class="c-num">' + esc(left) + (leftBonus ? '<span class="c-sub giftcards-bonus">' + esc(leftBonus) + '</span>' : '') + '</td>' +
         '<td>' + esc(c.recipientName || '') + '<span class="c-sub">' + emailBreak(c.recipientEmail) + '</span></td>' +
         '<td>' + esc(c.purchaserName || '') + '<span class="c-sub">' + emailBreak(c.purchaserEmail) + '</span></td>' +
         '<td class="' + (c.deliveredAt ? '' : 'giftcards-warn') + '">' + esc(mail) + '</td>' +

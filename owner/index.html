@@ -837,14 +837,14 @@
           <!-- AI Briefing -->
           <div class="v2-card v2-wide">
             <div class="v2-card-head"><h3>Platform analysis</h3><button id="intel-refresh-btn" onclick="runIntelligence()" class="btn btn-teal c-sm">Run analysis</button></div>
-            <div class="v2-card-body"><div id="intel-briefing" class="intel-briefing">Click "Run analysis" to get a full AI analysis of your platform.</div></div>
+            <div class="v2-card-body"><div id="intel-briefing" class="intel-briefing"><div class="v2-empty">No analysis yet.</div></div></div>
           </div>
 
           <!-- Alert Cards -->
           <div class="v2-card" id="intel-alerts-card">
             <div class="v2-card-head"><h3>Active alerts</h3></div>
             <div class="v2-card-body"><div id="intel-alert-list" class="intel-alerts">
-              <div class="v2-meta">Run a check to see alerts.</div>
+              <div class="v2-empty">Run analysis to see alerts.</div>
             </div></div>
           </div>
 
@@ -852,10 +852,8 @@
           <div class="v2-card">
             <div class="v2-card-head"><h3>Ask the AI</h3><button type="button" onclick="clearIntelChat()" class="btn c-sm">New chat</button></div>
             <div class="v2-card-body intel-chat">
-            <div id="intel-chat-msgs" class="intel-chat-msgs">
-              <div class="v2-meta">Ask about your business, get a draft email, analyze trends, or request specific actions.</div>
-            </div>
-            <div class="v2-actions" style="margin:10px 0 8px">
+            <div id="intel-chat-msgs" class="intel-chat-msgs"></div>
+            <div class="v2-actions intel-quick">
               <button onclick="intelQuick('Why am I getting cancellations?')" class="v2-chip">Cancellation reasons</button>
               <button onclick="intelQuick('Write a follow-up email for a customer who cancelled')" class="v2-chip">Draft follow-up email</button>
               <button onclick="intelQuick('What should I charge for furniture assembly across my active Texas markets?')" class="v2-chip">Pricing advice</button>
@@ -863,7 +861,7 @@
               <button onclick="intelQuick('Which service makes me the most money?')" class="v2-chip">Most profitable service</button>
             </div>
             <div class="intel-compose">
-              <input id="intel-chat-input" type="text" maxlength="2000" placeholder="Ask anything about your business…" onkeydown="if(event.key==='Enter')sendIntelChat()"/>
+              <input id="intel-chat-input" type="text" maxlength="2000" placeholder="Ask about bookings, Easers or revenue" onkeydown="if(event.key==='Enter')sendIntelChat()"/>
               <button id="intel-chat-send" type="button" onclick="sendIntelChat()" class="btn btn-teal">Send</button>
             </div>
             </div>
@@ -1615,9 +1613,7 @@ function clearIntelChat() {
   var sendButton = document.getElementById('intel-chat-send');
   if (sendButton) sendButton.disabled = false;
   var msgs = document.getElementById('intel-chat-msgs');
-  if (msgs) {
-    msgs.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);line-height:1.5">Ask about your business, get a draft email, analyze trends, or request specific actions.</div>';
-  }
+  if (msgs) msgs.innerHTML = '';
 }
 
 window.runIntelligence = runIntelligence;
