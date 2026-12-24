@@ -434,7 +434,7 @@ const ready = await getEaserReadiness(readyProfile, { connectRequired: false });
   const { default: bonusHandler } = await import('../api/owner/easer-bonus.js');
   const bonusState = { bookings: [job()], booking_crew: [leadCrew, helperCrew], dispatch_offers: [] };
   const post = captureResponse();
-  await withCrewStandIn(bonusState, {}, () => bonusHandler(harness.ownerRequest({ bookingId: booking.id, amountCents: 1500, reason: 'Hard job' }), post));
+  await withCrewStandIn(bonusState, {}, () => bonusHandler(harness.ownerRequest({ bookingId: booking.id, amountCents: 1500, reason: 'Hard job', reasonKind: 'price' }), post));
   assert.equal(post.statusCode, 409);
   assert.equal(post.body.code, 'CREW_BOOST_NOT_AVAILABLE', 'a boost on a crew job is refused with its reason');
   const get = captureResponse();
@@ -442,7 +442,7 @@ const ready = await getEaserReadiness(readyProfile, { connectRequired: false });
   assert.equal(get.body.canSet, false);
   assert.equal(get.body.blockedReason, 'This job has a helper on it, so a boost cannot be set.');
   const soloPost = captureResponse();
-  await withCrewStandIn({ bookings: [job()], booking_crew: [], dispatch_offers: [] }, {}, () => bonusHandler(harness.ownerRequest({ bookingId: booking.id, amountCents: 1500, reason: 'Hard job' }), soloPost));
+  await withCrewStandIn({ bookings: [job()], booking_crew: [], dispatch_offers: [] }, {}, () => bonusHandler(harness.ownerRequest({ bookingId: booking.id, amountCents: 1500, reason: 'Hard job', reasonKind: 'price' }), soloPost));
   assert.notEqual(soloPost.body?.code, 'CREW_BOOST_NOT_AVAILABLE', 'a one-pro job still takes a boost');
   console.log('PASS each pro is shown their own pay: crew row, lead share, or pool plus extra work');
 }
