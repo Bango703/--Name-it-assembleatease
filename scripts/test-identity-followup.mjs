@@ -103,11 +103,13 @@ check('the owner verdict: words, reminders, next run, link and the next action, 
   assert.equal(review.nextReminderAt, null);
   // A held check is worded by why it is held; an ID under 18 is never offered Mark ID Verified.
   const heldName = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'name_mismatch', nowMs: now });
-  assert.match(heldName.ownerAction, /correct the account name to the legal name on the ID and use Mark ID Verified/);
+  assert.match(heldName.ownerAction, /press Use the name on the ID: the account name becomes the legal name on the ID and the check runs again/);
+  assert.equal(heldName.canUseIdName, true, 'the owner is offered the button the words name');
   assert.match(heldName.sentence, /The name on the ID does not match the account name\./);
   const heldAge = identityFollowupVerdict({ profile, stage: 'held_for_review', holdReason: 'under_minimum_age', nowMs: now });
   assert.equal(heldAge.ownerAction, 'Reject the application.');
-  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name/i);
+  assert.doesNotMatch(`${heldAge.sentence} ${heldAge.ownerAction}`, /Mark ID Verified|correct the account name|Use the name on the ID/i);
+  assert.equal(heldAge.canUseIdName, false, 'an ID under 18 is never offered the name button');
   const heldUnread = identityFollowupVerdict({ profile, stage: 'held_for_review', nowMs: now });
   assert.equal(heldUnread.holdReason, null);
   assert.doesNotMatch(`${heldUnread.sentence} ${heldUnread.ownerAction}`, /Mark ID Verified|name/i, 'an unread reason is never guessed');
@@ -202,14 +204,22 @@ await asyncCheck('history and steps load in one query each; an unreadable provid
   assert.equal(steps.get(id).stage, 'unknown');
   assert.equal(steps.get(id).label, 'Could not be read');
 });
-check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and never writes verification', () => {
+check('the cron is scheduled, CRON_SECRET-protected, keyed once per reminder and writes verification only through the shared re-check', () => {
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.crons.some(c => c.path === '/api/cron/identity-followup'), 'cron registered in vercel.json');
   const src = read('api/cron/identity-followup.js');
   assert.match(src, /process\.env\.CRON_SECRET/);
   assert.match(src, /notificationKey/);
+  // The only way this run marks anyone verified is the re-check of a held
+  // Stripe check (api/_identity-recheck.js), which runs the webhook's rule and
+  // records a pass through its success path. Nothing here writes a profile.
+  assert.match(src, /import \{ recheckHeldStripeIdentity \} from '\.\.\/_identity-recheck\.js';/);
+  assert.match(src, /const recheck = deps\.recheck \|\| recheckHeldStripeIdentity;/);
+  assert.match(src, /if \(stage === 'held_for_review'\) \{[\s\S]{0,200}await recheck\(sb, \{ profile, stripe, restrictedStripe, via: 'daily_recheck' \}\);/);
   assert.doesNotMatch(src, /identity_verified:\s*true/);
   assert.doesNotMatch(src, /id_verification_status:\s*'verified'/);
+  assert.doesNotMatch(src, /recordIdentityVerified/, 'no second path to the success writer');
+  assert.doesNotMatch(src, /\.from\('profiles'\)[\s\S]{0,120}?\.(update|upsert|insert)\(/, 'the run reads profiles and never writes one');
 });
 
 console.log(`identity follow-up: ${passed} checks passed`);

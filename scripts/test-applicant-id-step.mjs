@@ -612,7 +612,7 @@ await check('live ops: an ID held for the owner more than a day is an alert, wor
   assert.deepEqual(result.alerts.map(a => a.holdReason), ['name_mismatch', 'under_minimum_age', 'name_unreadable']);
   const [name, minor, blank] = result.alerts;
   assert.equal(name.type, 'identity_held');
-  assert.match(name.message, /^Bill Gray: the ID check passed but is held for you since \w{3} \d{1,2}\. The name on the ID does not match the account name\. If it is the same person, correct the account name to the legal name on the ID and use Mark ID Verified\. If not, reject the application\. Open Easers, Waiting on ID\.$/);
+  assert.match(name.message, /^Bill Gray: the ID check passed but is held for you since \w{3} \d{1,2}\. The name on the ID does not match the account name\. If it is the same person, press Use the name on the ID: the account name becomes the legal name on the ID and the check runs again\. If not, reject the application\. Open Easers, Waiting on ID\.$/);
   assert.match(minor.message, /The date of birth on the ID is under 18\. Reject the application\. Open Easers/);
   assert.doesNotMatch(minor.message, /Mark ID Verified|correct the account name/i, 'an ID under 18 is never offered verification');
   assert.match(blank.message, /The name on the ID could not be read\. Compare the ID photo with the legal name the applicant replies with\./);
@@ -628,7 +628,7 @@ await check('live ops: an ID held for the owner more than a day is an alert, wor
   const steps = await loadIdentitySteps(fakeSupabase({ profiles, notification_log: [] }), profiles, { stripe, nowMs: Date.now() });
   assert.equal(steps.get('held-minor').ownerAction, 'Reject the application.');
   assert.equal(steps.get('held-minor').sentence, identityHoldOwnerWords('under_minimum_age').sentence);
-  assert.match(steps.get('held-old').ownerAction, /Mark ID Verified/);
+  assert.match(steps.get('held-old').ownerAction, /Use the name on the ID/);
   assert.equal(steps.get('held-blank').holdReason, 'name_unreadable');
 
   // The owner's email when the hold is recorded says the same action.

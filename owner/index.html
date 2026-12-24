@@ -8519,6 +8519,18 @@ window.intelQuick = intelQuick;
     if (step.ownerAction) lines.push(step.ownerAction);
     return lines;
   }
+  // How a verified ID was verified: the server's lines (api/_identity-outcome.js
+  // identityRecordVerdict), rendered as written. lines are for the owner to
+  // look at before approving; notes are plain facts.
+  function identityRecordHtml(rec) {
+    var lines = (rec && rec.lines) || [];
+    var notes = (rec && rec.notes) || [];
+    if (!lines.length && !notes.length) return '';
+    return '<div data-identity-record style="font-size:0.75rem;margin-top:4px;max-width:300px">'
+      + lines.map(function(l) { return '<div data-identity-record-line style="color:#9a3412">' + esc(l) + '</div>'; }).join('')
+      + notes.map(function(l) { return '<div data-identity-record-note style="color:var(--muted)">' + esc(l) + '</div>'; }).join('')
+      + '</div>';
+  }
   function verificationBadge(a) {
     var step = a && a.identityStep;
     if (step) {
@@ -13141,13 +13153,14 @@ window.intelQuick = intelQuick;
     var markIdBtn = e.target.closest('[data-mark-id-verified]');
     if (markIdBtn) {
       var aId2 = markIdBtn.dataset.markIdVerified;
-      if (!confirm('Mark this Easer as ID verified? Only do this after confirming their identity through Stripe or another method.')) return;
+      if (!confirm('Mark this Easer as ID verified yourself? Only do this after confirming their identity another way. This skips the name and 18+ rules, and the record will say you marked it, not the ID check.')) return;
       markIdBtn.disabled = true; markIdBtn.textContent = '…';
       try {
         var r2 = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:aId2, action:'mark_id_verified' }) });
         var d2 = await r2.json();
         if (d2.error) { toast(d2.error, 'error'); return; }
-        toast('ID marked as verified — you can now approve this Easer', 'success');
+        if (d2.auditRecorded === false) toast('ID marked verified. The override could not be written to the activity log.', 'error');
+        else toast('ID marked as verified — you can now approve this Easer', 'success');
         await reloadAssemblersAndMaybeRefreshDetail(aId2, false);
       } catch { toast('Failed', 'error'); }
       finally { markIdBtn.disabled = false; markIdBtn.textContent = 'Mark ID Verified'; }
@@ -13389,6 +13402,12 @@ window.intelQuick = intelQuick;
     // APPLICATION ACTIONS (pending status)
     if (a.status === 'pending' && !closureHeld) {
       actionBtns += '<button class="btn" data-resend-onboarding="' + a.id + '" onclick="resendEaserOnboarding(\'' + a.id + '\',this)">Resend Secure Onboarding Link</button> ';
+      // Server verdict (identityStep.canUseIdName, api/_identity-followup.js): a
+      // passed ID held because the names differ, with the ID's name read. The
+      // account name becomes the legal name on the ID and the check runs again.
+      if (idStatus !== 'verified' && a.identityStep && a.identityStep.canUseIdName) {
+        actionBtns += '<button class="btn btn-teal" data-use-id-name="' + esc(a.id) + '" onclick="previewIdName(\'' + a.id + '\',this)">Use the name on the ID</button> ';
+      }
       if (idStatus !== 'verified') {
         actionBtns += '<button class="btn btn-teal" onclick="asmAction(\'' + a.id + '\',\'mark_id_verified\')">Mark ID Verified</button> ';
       }
@@ -13506,6 +13525,8 @@ window.intelQuick = intelQuick;
         + (a.tier_grace_started_at ? '<div style="font-size:0.75rem;color:var(--muted);max-width:300px">Tier grace started ' + esc(formatDate(a.tier_grace_started_at)) + '. The stored tier remains in effect while the performance program allows recovery.</div>' : '')
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">ID Verification</div>' + idVerificationBadge(a)
           + (a.identityStep ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:4px;max-width:300px">' + (a.identityStep.sentence ? [a.identityStep.sentence] : []).concat(identityStepLines(a.identityStep)).map(esc).join('<br>') + '</div>' : '')
+          // How a verified ID was verified (api/_identity-outcome.js identityRecordVerdict): owner only.
+          + identityRecordHtml(a.identityRecord)
           + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Connect Status</div>' + connectBadge(a) + '</div>'
         + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">' + (asmConnectRequired ? 'Payouts Enabled' : 'Payout Mode') + '</div>' + payoutCapabilityBadge(a) + '</div>'
@@ -13580,6 +13601,7 @@ window.intelQuick = intelQuick;
         + '</div>',
       // Actions
       '<div style="margin-top:0.75rem;padding-top:0.85rem;border-top:1px solid var(--border)">'
+        + '<div id="asm-id-name-box"></div>'
         + (actionBtns ? '<div style="display:flex;gap:0.5rem;flex-wrap:wrap">' + actionBtns + '</div>' : '')
         + (dangerBtns ? '<div style="margin-top:' + (actionBtns ? '0.9rem' : '0') + ';padding-top:0.75rem;border-top:1px dashed #f1c9c9"><div style="font-size:0.64rem;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#b91c1c;margin-bottom:0.55rem">Sensitive actions</div><div style="display:flex;gap:0.5rem;flex-wrap:wrap">' + dangerBtns + '</div></div>' : '')
         + '</div>',
@@ -14073,7 +14095,7 @@ window.intelQuick = intelQuick;
       approve: 'Approve this Easer? Their account will be activated but kept Offline. They must complete every current readiness item, including the current contractor agreement, before going Online or receiving new work.',
       promote: 'Promote this Easer to ' + tierLabel + '? They will be notified by email.',
       demote: 'Demote this Easer to ' + tierLabel + '?',
-      mark_id_verified: 'Mark this Easer’s identity as verified? This allows them to be approved.',
+      mark_id_verified: 'Mark this Easer’s identity as verified yourself? This allows them to be approved. It skips the name and 18+ rules, and the record will say you marked it, not the ID check.',
       suspend: 'Suspend this Easer? They will lose dispatch eligibility immediately.',
       reinstate: 'Reinstate this Easer?'
     };
@@ -14124,6 +14146,8 @@ window.intelQuick = intelQuick;
         toast('Easer account reinstated; email needs manual follow-up and readiness still applies', 'error');
       } else if (action === 'reject' && d.emailDelivered === false) {
         toast('Application rejected; Easer email needs manual follow-up', 'error');
+      } else if (action === 'mark_id_verified' && d.auditRecorded === false) {
+        toast('ID marked verified. The override could not be written to the activity log.', 'error');
       } else {
         toast(successMsgs[action] || 'Updated', 'success');
       }
@@ -14132,6 +14156,63 @@ window.intelQuick = intelQuick;
   };
 
   window.approveFromDetail = function(id) { asmAction(id, 'approve'); };
+
+  // Use the name on the ID (api/assembler/update.js action use_id_name,
+  // api/_identity-recheck.js). The server reads the legal name off the ID; the
+  // owner sees exactly that name before anything changes, and the confirmation
+  // sends it back so the server sets only the name that was shown.
+  function idNameNote(text) {
+    return '<div data-id-name-message style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;color:#9a3412;font-size:0.8rem;line-height:1.5">' + esc(text) + '</div>';
+  }
+  function renderIdNameConfirm(box, id, d, lead) {
+    var question = d.nameChanges === false
+      ? 'The account name is already <strong data-id-name>' + esc(d.idName) + '</strong>, the legal name on the ID. Run the ID check again with it?'
+      : 'Set the account name to <strong data-id-name>' + esc(d.idName) + '</strong>, the legal name on the ID?';
+    box.innerHTML = '<div data-id-name-confirm style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:0.7rem 0.8rem;margin-bottom:0.75rem;color:#0f172a;font-size:0.82rem;line-height:1.5">'
+      + (lead ? '<div style="color:#9a3412;margin-bottom:4px">' + esc(lead) + '</div>' : '')
+      + '<div>' + question + '</div>'
+      + (d.nameChanges === false ? '' : '<div style="font-size:0.75rem;color:var(--muted);margin-top:2px">On the account now: ' + esc(d.currentName || '(none)') + '</div>')
+      + (d.confirmSentence ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:2px">' + esc(d.confirmSentence) + '</div>' : '')
+      + '<div style="display:flex;gap:0.5rem;margin-top:0.55rem"><button class="btn btn-teal" data-id-name-confirm-btn>' + (d.nameChanges === false ? 'Run the check' : 'Use this name') + '</button><button class="btn" data-id-name-cancel>Cancel</button></div>'
+      + '</div>';
+    box.querySelector('[data-id-name-cancel]').onclick = function() { box.innerHTML = ''; };
+    box.querySelector('[data-id-name-confirm-btn]').onclick = function() { confirmIdName(id, d, this); };
+    box.scrollIntoView({ block: 'nearest' });
+  }
+  window.previewIdName = async function(id, button) {
+    var box = document.getElementById('asm-id-name-box');
+    if (!box) return;
+    var label = button.textContent;
+    button.disabled = true; button.textContent = 'Reading the ID...';
+    try {
+      var r = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:id, action:'use_id_name' }) });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok || d.error) { box.innerHTML = idNameNote(d.error || 'The name on the ID could not be read just now. Nothing was changed.'); return; }
+      if (d.alreadyVerified) { toast(d.message || 'This ID is already verified.', 'success'); await reloadAssemblersAndMaybeRefreshDetail(id, true); return; }
+      renderIdNameConfirm(box, id, d, '');
+    } catch (err) {
+      box.innerHTML = idNameNote('The name on the ID could not be read just now. Nothing was changed.');
+    } finally {
+      if (document.body.contains(button)) { button.disabled = false; button.textContent = label; }
+    }
+  };
+  async function confirmIdName(id, shown, button) {
+    var box = document.getElementById('asm-id-name-box');
+    button.disabled = true; button.textContent = 'Saving...';
+    try {
+      var r = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:id, action:'use_id_name', expectedName:shown.idName }) });
+      var d = await r.json().catch(function(){ return {}; });
+      if (r.status === 409 && d.code === 'ID_NAME_CHANGED' && d.idName && box) {
+        renderIdNameConfirm(box, id, { idName: d.idName, currentName: d.currentName, nameChanges: true, confirmSentence: shown.confirmSentence }, d.error);
+        return;
+      }
+      if (!r.ok || d.error) { if (box) box.innerHTML = idNameNote(d.error || 'The name could not be saved. Nothing was changed.'); return; }
+      toast(d.message || 'Saved.', d.identityVerified ? 'success' : 'error', 9000);
+      await reloadAssemblersAndMaybeRefreshDetail(id, true);
+    } catch (err) {
+      if (box) box.innerHTML = idNameNote('The answer did not arrive. Reload the record to see whether the name changed.');
+    }
+  }
 
   window.rejectFromDetail = function(id) {
     document.getElementById('asm-detail-modal').classList.remove('open');
