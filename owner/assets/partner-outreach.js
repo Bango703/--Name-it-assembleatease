@@ -2,7 +2,7 @@
 // Draws the server's numbers and lists; decides nothing.
 (function () {
   'use strict';
-  var state = { data: null, open: null, timer: null };
+  var state = { data: null, open: null, timer: null, latestOpen: false };
   function el(id) { return document.getElementById(id); }
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function headers(json) { var h = typeof window._ownerHeaders === 'function' ? window._ownerHeaders() : {}; return json ? Object.assign({}, h, { 'Content-Type': 'application/json' }) : h; }
@@ -27,28 +27,31 @@
     var d = state.data;
     if (!box || !d) return;
     if (!d.ready) { box.innerHTML = '<p class="partners-muted">' + esc(d.setup || 'Outreach is not set up yet.') + '</p>'; return; }
-    var html = '<div class="po-head"><h3>Outreach</h3>' + status(d)
-      + (d.mailbox.connected ? '<button type="button" class="btn c-sm" data-po-action="test">Send me a test</button>'
-        + '<button type="button" class="btn c-sm" data-po-action="' + (d.paused ? 'resume' : 'pause') + '">' + (d.paused ? 'Resume' : 'Pause') + '</button>' : '')
+    // Head: one strip. Title and state, one meta line, the actions right.
+    var html = '<div class="po-head c-strip"><div class="c-strip-main"><div class="c-strip-line"><h3>Outreach</h3>' + status(d) + '</div>'
+      + '<div class="c-strip-meta">' + (d.mailbox.connected
+        ? esc('Sent today: ' + d.today.sent + ' of ' + d.today.cap + ' from ' + d.mailbox.address + '. First emails written and waiting: ' + d.introsWaiting + '.')
+        : esc(d.introsWaiting + ' first emails are written and waiting. They send once the outreach mailbox is connected.')) + '</div></div>'
+      + (d.mailbox.connected ? '<div class="c-strip-actions"><button type="button" class="btn c-sm" data-po-action="test">Send me a test</button>'
+        + '<button type="button" class="btn c-sm" data-po-action="' + (d.paused ? 'resume' : 'pause') + '">' + (d.paused ? 'Resume' : 'Pause') + '</button></div>' : '')
       + '</div><p id="po-result" class="partners-muted" role="status" hidden></p>';
-    html += '<p class="partners-muted">' + (d.mailbox.connected
-      ? esc('Sent today: ' + d.today.sent + ' of ' + d.today.cap + ' from ' + d.mailbox.address + '. First emails written and waiting: ' + d.introsWaiting + '.')
-      : esc(d.introsWaiting + ' first emails are written and waiting. They send once the outreach mailbox is connected.')) + '</p>';
-    html += '<div class="po-counts">' + COUNTS.map(function (c) {
-      return '<div class="po-count"><span class="po-count-n">' + esc(d.counts[c[0]] || 0) + '</span><span class="po-count-l">' + esc(c[1]) + '</span></div>';
+    // The nine counts: one inset strip, one line when it fits, 5 + 4 below.
+    html += '<div class="kpi-row is-inset po-counts">' + COUNTS.map(function (c) {
+      return '<div class="kpi is-static po-count"><span class="po-count-n">' + esc(d.counts[c[0]] || 0) + '</span><span class="po-count-l">' + esc(c[1]) + '</span></div>';
     }).join('') + '</div>';
     if (d.needsYou.length) {
       html += '<section class="po-section"><h4>Interested (' + d.needsYou.length + ')</h4><ul class="po-list">' + d.needsYou.map(function (p) {
         return '<li>' + pill('ok', 'Interested') + ' <strong>' + esc(p.name) + '</strong> <span class="partners-muted">' + esc(p.city || '') + ' · ' + esc(when(p.lastReplyAt)) + '</span></li>';
       }).join('') + '</ul></section>';
     }
-    html += '<section class="po-section"><h4>Latest emails (' + d.recent.length + ')</h4>' + (d.recent.length ? '<ul class="po-list">' + d.recent.map(function (m) {
+    // Latest emails fold away; open, the list flows with the page.
+    html += '<details class="po-section po-latest"' + (state.latestOpen ? ' open' : '') + '><summary><h4>Latest emails (' + d.recent.length + ')</h4></summary>' + (d.recent.length ? '<ul class="po-list">' + d.recent.map(function (m) {
       var tag = m.direction === 'in' ? (REPLY[m.classification] || REPLY.other) : m.status === 'failed' ? ['bad', 'Not sent'] : ['brand', STEP[m.step] || 'Sent'];
       return '<li><details><summary>' + pill(tag[0], tag[1]) + ' <strong>' + esc(m.partnerName) + '</strong> <span class="partners-muted">'
         + esc(m.direction === 'in' ? 'wrote ' + when(m.received_at || m.created_at) : when(m.sent_at || m.created_at)) + '</span></summary>'
         + '<p class="po-subject">' + esc(m.subject || '') + '</p><pre class="po-body">' + esc(m.body || '') + '</pre>'
         + (m.error ? '<p class="partners-muted">' + esc(m.error) + '</p>' : '') + '</details></li>';
-    }).join('') + '</ul>' : '<p class="partners-muted">No emails sent or received yet.</p>') + '</section>';
+    }).join('') + '</ul>' : '<p class="partners-muted">No emails sent or received yet.</p>') + '</details>';
     box.innerHTML = html;
   }
 
@@ -64,6 +67,11 @@
       if (box) box.innerHTML = '<p class="partners-muted">' + esc(error.message) + '</p>';
     }
   }
+
+  document.addEventListener('toggle', function (event) {
+    var t = event.target;
+    if (t && t.classList && t.classList.contains('po-latest')) state.latestOpen = t.open;
+  }, true);
 
   document.addEventListener('click', async function (event) {
     var btn = event.target.closest('[data-po-action]');
