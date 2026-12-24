@@ -8,7 +8,6 @@
 .voice-call-timeline { list-style: none; padding: 0; margin: 0; }
 .voice-call-timeline li { padding: 0 0 12px 14px; border-left: 2px solid var(--c-line-strong); line-height: 1.55; font-size: 13px; }
 .voice-call-timeline span { display: block; color: var(--c-muted); font-size: 12px; }
-.voice-call-case { padding: 10px 0; }
 .voice-call-empty { padding: 24px 16px; line-height: 1.6; color: var(--c-muted); font-size: 13px; }
 .voice-calls-view button:focus-visible { outline: 2px solid var(--c-brand); outline-offset: -2px; }
 .voice-calls-view .v2-foot:has(> [hidden]:only-child) { display: none; }

@@ -410,7 +410,7 @@ body { background: var(--c-bg); color: var(--c-text); }
 /* The top bar already names the screen; the repeated in-page title is dropped. */
 .cases-toolbar-copy h2, .voice-calls-toolbar h2, .partners-view h2, .inbox-view h2 { display: none; }
 .cases-toolbar-copy p, .voice-calls-toolbar .voice-muted, .partners-view h2 + p, .inbox-view h2 + p { font-size: 13px; color: var(--c-muted); }
-.cases-panel, .voice-calls-list, .voice-calls-detail, .partners-listwrap, .partners-detail {
+.cases-panel, .voice-calls-detail, .partners-listwrap, .partners-detail {
   background: var(--c-surface) !important; border: 1px solid var(--c-line) !important; border-radius: var(--c-radius) !important; box-shadow: none !important;
 }
 .voice-calls-note, .partners-note, .inbox-note {
@@ -968,10 +968,28 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 .intel-compose input { flex: 1; height: 34px; padding: 0 12px; border: 1px solid var(--c-line-strong); border-radius: var(--c-radius-ctl); background: var(--c-surface); color: var(--c-text); font-family: inherit; font-size: 13px; }
 .intel-compose input:focus { outline: none; border-color: var(--c-brand); box-shadow: 0 0 0 3px var(--c-brand-wash); }
 
-/* Polish after the screenshot pass (2026-11-16). */
+/* Phone Calls: list rows keep time and pill on one line; the record leads with
+   the outcome and its review pill, then the facts. */
 .voice-calls-detail .btn { display: inline-flex; width: auto; }
 .voice-calls-detail .voice-call-section h3 { font-size: 13px; font-weight: 700; margin: 0 0 6px; }
 .voice-calls-detail p { font-size: 13px; }
+#voice-calls-list { container: vclist / inline-size; }
+#voice-calls-list .v2-item { align-items: center; }
+#voice-calls-list .v2-item-side { flex-direction: row; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+@container vclist (width < 440px) {
+  #voice-calls-list .v2-item { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  #voice-calls-list .v2-item-side { justify-content: flex-start; }
+}
+.voice-call-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 4px; }
+.voice-calls-detail .voice-call-head h2 { margin: 0; }
+.voice-call-facts { margin: 12px 0; }
+.voice-call-ref { overflow-wrap: anywhere; word-break: break-all; }
+.voice-call-review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 12px 0 0; }
+.voice-calls-view .voice-call-parent { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-call-case { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--c-line); }
+.voice-call-case-main { flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.voice-call-case-subject { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); overflow-wrap: anywhere; }
+.voice-call-case-main .v2-item-sub { flex-basis: 100%; margin: 0; }
 #marketing-stats-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 900px) { #marketing-stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #giftcards-view .giftcards-actions { white-space: normal; }
