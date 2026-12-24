@@ -115,7 +115,8 @@
     }).join('') + (list.length > state.limit ? '<button type="button" class="partners-button partners-more" data-partner-more>Show ' + Math.min(100, list.length - state.limit) + ' more of ' + (list.length - state.limit) + '</button>' : '');
   }
   function fact(name, html) { return '<div><dt>' + esc(name) + '</dt><dd>' + html + '</dd></div>'; }
-  function copyButton(text, what) { return ' <button type="button" class="partners-copy" data-partner-copy="' + esc(text) + '" data-partner-copy-what="' + esc(what) + '">Copy</button>'; }
+  function copyButton(text, what) { return ' <button type="button" class="btn c-sm partners-copy" data-partner-copy="' + esc(text) + '" data-partner-copy-what="' + esc(what) + '">Copy</button>'; }
+  function phoneText(v) { return typeof window.formatUsPhone === 'function' ? (window.formatUsPhone(v) || String(v || '')) : String(v || ''); }
   function renderDetail() {
     var box = el('partners-detail');
     var p = partners().find(function(x) { return x.id === state.selected; });
@@ -125,7 +126,7 @@
       : p.bookings ? p.bookings + (p.bookings === 1 ? ' booking' : ' bookings') + ', ' + p.completedJobs + ' completed' + (p.bookingRefs.length ? ' (' + p.bookingRefs.map(esc).join(', ') + ')' : '') : 'No bookings through this link yet';
     var html = '<div class="partners-detail-head"><div><div class="partners-eyebrow">' + esc(kind.label) + (p.rank ? ' &middot; Rank ' + esc(p.rank) : '') + (p.source === 'manual' ? ' &middot; Added by you' : '') + '</div><h3>' + esc(p.name) + '</h3></div></div>';
     html += '<dl class="partners-facts">';
-    if (p.phone) html += fact('Phone', esc(p.phone) + ' <button type="button" class="partners-copy" data-partner-call="' + esc(p.id) + '">Call</button>' + copyButton(p.phone, 'Phone'));
+    if (p.phone) html += fact('Phone', '<span class="c-phone"><span class="c-phone-num">' + esc(phoneText(p.phone)) + '</span><button type="button" class="btn c-sm c-phone-call" data-partner-call="' + esc(p.id) + '">Call</button></span>' + copyButton(p.phone, 'Phone'));
     if (p.email) html += fact('Email', esc(p.email) + copyButton(p.email, 'Email'));
     if (p.website) html += fact('Website', '<a href="' + esc(p.website) + '" target="_blank" rel="noopener">' + esc(p.website.replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/$/, '')) + '</a>');
     if (p.address) html += fact('Address', esc(p.address));
@@ -228,7 +229,7 @@
     if (!cfg.enabled) html += '<p class="v2-note is-warn">Account pricing is switched off (COMMERCIAL_ACCOUNTS_ENABLED). The code does not apply at checkout until it is on.</p>';
     if (a) {
       html += '<dl class="partners-facts partners-account-facts">'
-        + fact('Booking code', '<strong>' + esc(a.code) + '</strong>' + copyButton(a.code, 'Account code') + ' <button type="button" class="partners-copy" data-partner-account-code>Replace</button>')
+        + fact('Booking code', '<strong>' + esc(a.code) + '</strong>' + copyButton(a.code, 'Account code') + ' <button type="button" class="btn c-sm partners-copy" data-partner-account-code>Replace</button>')
         + fact('Booking link', '<span class="partners-account-link">' + esc(a.link) + '</span>' + copyButton(a.link, 'Account link'))
         + '</dl>';
       var r = a.report;

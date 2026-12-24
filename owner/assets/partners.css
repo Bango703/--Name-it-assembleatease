@@ -54,7 +54,7 @@
 .partners-facts dt { color: var(--c-muted); font-size: var(--c-fs-xs); font-weight: 600; }
 .partners-facts dd { margin: 0; overflow-wrap: anywhere; }
 .partners-facts a, .partners-detail a { color: var(--c-brand-ink); }
-.partners-copy { border: 0; background: none; color: var(--c-brand-ink); font: inherit; font-size: var(--c-fs-xs); font-weight: 600; cursor: pointer; padding: 0 0 0 6px; }
+.partners-facts dd .partners-copy { margin-left: 6px; vertical-align: middle; }
 .partners-section { border-top: 1px solid var(--c-line); padding-top: 16px; margin-top: 16px; }
 .partners-section h4 { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; margin: 0 0 8px; }
 .partners-link { font-size: var(--c-fs-sm); overflow-wrap: anywhere; background: var(--c-sunken); border-radius: var(--c-radius-ctl); padding: 8px 12px; margin: 0 0 8px; }

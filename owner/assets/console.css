@@ -1108,7 +1108,7 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 
 /* Partners on the frame. */
 #partners-view.partners-view { max-width: none; }
-#partners-view .partners-filters { margin: 0; flex-shrink: 0; max-width: 100%; }
+#partners-view .partners-filters { margin: 0 0 0 auto; flex-shrink: 0; max-width: 100%; }
 #partners-view .partners-filters .search-bar { flex: 1 1 264px; min-width: 264px; max-width: 360px; }
 #partners-view .partners-filters select { height: 32px; padding: 0 28px 0 10px; border: 1px solid var(--c-line-strong); border-radius: var(--c-radius-ctl); font-size: 12.5px; font-weight: 600; }
 #partners-view .partners-add { position: relative; margin: 0; }
