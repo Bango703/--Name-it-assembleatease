@@ -159,7 +159,7 @@ assert.doesNotMatch(marketHtml, /data-demand-easer="waiting"/);
 assert.match(uiContext.payoutCapabilityBadge({ stripe_connect_payouts_enabled: true }), />Enabled</);
 assert.match(uiContext.payoutCapabilityBadge({ stripe_connect_payouts_enabled: false }), />Not enabled</);
 uiContext.asmConnectRequired = false;
-assert.match(uiContext.payoutCapabilityBadge({}), /MANUAL PAYOUT/);
+assert.match(uiContext.payoutCapabilityBadge({}), />Manual payout</);
 assert.match(uiContext.easerTierBadge('professional'), /Stored platform tier/);
 assert.doesNotMatch(uiContext.window.OwnerMarketDemand._cityHtml({ ...sanAntonio, marketLabel: '<script>x</script>', supplyRows: { ...sanAntonio.supplyRows, all: [{ id: 'safe', recordType: 'easer', name: '<script>alert(1)</script>' }] } }, snapshotSources), /<script>/);
 for (const script of dashboard.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {

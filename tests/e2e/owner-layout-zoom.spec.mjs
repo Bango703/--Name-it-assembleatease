@@ -353,7 +353,9 @@ function layoutAudit({ scope, exclude }) {
       const r = c.getBoundingClientRect();
       const x = r.left + r.width * fx;
       const y = r.top + r.height * fy;
-      if (x < visible.left || x > visible.right || y < visible.top || y > visible.bottom || x < 0 || y < 0 || x >= W || y >= H) return;
+      // The visible box is half-open: a point on its right or bottom edge is
+      // already outside the clip (a row cut by its scroll box at that edge).
+      if (x < visible.left || x >= visible.right || y < visible.top || y >= visible.bottom || x < 0 || y < 0 || x >= W || y >= H) return;
       const hit = document.elementFromPoint(x, y);
       if (!hit || hit === c || c.contains(hit) || hit.contains(c)) return;
       if (hit.tagName === 'LABEL' && hit.control === c) return;

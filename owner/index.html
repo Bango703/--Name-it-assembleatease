@@ -746,9 +746,9 @@
             <div class="v2-form-grid" style="margin-top:12px"><label class="v2-field" for="wl-add-notes">Notes (optional)<input id="wl-add-notes" type="text" placeholder="Where you met them, what they do, who referred them" /></label></div>
             <label class="v2-check" style="margin-top:12px">
               <input type="checkbox" id="wl-add-notify" />
-              <span>Email them a confirmation. Only tick this if they asked to be added &mdash; they did not fill in a form, so an unexpected email from us is a cold email.</span>
+              <span>Email them a confirmation.</span>
             </label>
-            <div id="wl-add-msg" style="display:none;margin-top:0.9rem;font-size:0.82rem;line-height:1.55;border-radius:8px;padding:0.6rem 0.75rem"></div>
+            <div id="wl-add-msg" class="v2-note wl-add-msg" style="display:none"></div>
             <div class="v2-actions" style="margin-top:14px">
               <button class="btn btn-teal" id="wl-add-save" type="button">Add to waitlist</button>
               <button class="btn" id="wl-add-cancel" type="button">Cancel</button>
@@ -757,16 +757,17 @@
         </div>
         <div class="v2-card v2-fill">
           <div class="v2-scroll">
-          <table style="width:100%" id="wl-table">
+          <table id="wl-table">
+            <colgroup><col><col><col style="width:148px"><col><col style="width:116px"><col style="width:112px"><col style="width:232px"></colgroup>
             <thead>
-              <tr style="text-align:left">
+              <tr>
                 <th>Name</th>
                 <th>Email</th>
                 <th>Phone</th>
                 <th>Location</th>
                 <th>Date</th>
                 <th>Status</th>
-                <th>Actions</th>
+                <th class="c-actions-col"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody id="wl-tbody"></tbody>
@@ -780,7 +781,7 @@
         <div id="asm-stats-row"></div>
         <!-- Easer referral rewards (migration 134): the server decides what is
              owed; this lists it and records payment. -->
-        <div id="asm-referrals" style="display:none;margin:0 0 0.75rem;padding:0.75rem 0.9rem;border:1px solid var(--border);border-radius:10px;background:var(--surface,#fff)"></div>
+        <div id="asm-referrals" class="v2-card asm-referrals" style="display:none"></div>
         <div class="v2-toolbar">
         <div class="tabs bk-tabs" id="asm-tabs">
           <button class="tab active" data-tier="active">Active</button>
@@ -794,32 +795,32 @@
           <button class="tab" data-tier="rejected">Rejected</button>
         </div>
           <div class="v2-tools">
-            <button class="btn c-sm" id="check-phones-btn">Email Missing Phones</button>
+            <button class="btn c-sm" id="check-phones-btn">Email missing phones</button>
             <button class="btn btn-teal c-sm" id="add-easer-btn"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Add Easer</button>
           </div>
         </div>
         <div class="v2-card v2-fill">
           <div class="v2-scroll">
-          <table style="width:100%" id="asm-table">
+          <table id="asm-table">
             <thead>
-              <tr style="text-align:left">
+              <tr>
                 <th>Name</th>
-                <th>Status</th>
-                <th>Tier</th>
-                <th>ID Verification</th>
-                <th>Connect Status</th>
-                <th>Payouts Enabled</th>
-                <th>SMS Job Offers</th>
-                <th>Completed jobs</th>
-                <th>Rating</th>
-                <th>Applied</th>
-                <th>Actions</th>
+                <th class="asm-c-status">Status</th>
+                <th class="asm-c-tier">Tier</th>
+                <th class="asm-c-id">ID verification</th>
+                <th class="asm-c-connect">Connect status</th>
+                <th class="asm-c-payouts">Payouts enabled</th>
+                <th class="asm-c-sms">SMS job offers</th>
+                <th class="c-num asm-c-jobs">Completed jobs</th>
+                <th class="c-num asm-c-rating">Rating</th>
+                <th class="asm-c-applied">Applied</th>
+                <th class="c-actions-col asm-c-actions"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody id="asm-tbody"></tbody>
           </table>
           </div>
-          <div class="v2-foot">Active means the account is approved. Job readiness also requires the current onboarding steps and availability. Tier is the stored platform level; identity verification and payout capability are separate.</div>
+          <div class="v2-foot" id="asm-foot"></div>
         </div>
       </div>
 
@@ -1961,10 +1962,10 @@ window.intelQuick = intelQuick;
 
 <!-- ─── Assembler Detail Modal ─── -->
 <div class="modal-overlay" id="asm-detail-modal">
-  <div class="modal" style="max-width:540px">
-    <h3 id="asm-detail-name">Easer</h3>
-    <div id="asm-detail-body" style="font-size:0.85rem;color:var(--soft);line-height:1.7;margin-bottom:1rem"></div>
-    <div class="modal-actions">
+  <div class="modal v2-modal is-lg">
+    <div class="v2-modal-head"><h3 id="asm-detail-name">Easer</h3></div>
+    <div id="asm-detail-body" class="v2-modal-body asm-record"></div>
+    <div class="v2-modal-foot">
       <button class="btn" id="asm-detail-close">Close</button>
     </div>
   </div>
@@ -12601,7 +12602,7 @@ window.intelQuick = intelQuick;
   var currentWlFilter = 'all';
 
   async function loadWaitlist() {
-    document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="7" style="padding:2rem;text-align:center;color:var(--muted)">Loading waitlist...</td></tr>';
+    document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="7" class="v2-empty">Loading waitlist...</td></tr>';
     try {
       var r = await fetch('/api/owner/waitlist', { headers: headers() });
       if (!r.ok) throw new Error('Failed');
@@ -12613,7 +12614,7 @@ window.intelQuick = intelQuick;
       else $navWl.style.display = 'none';
       renderWaitlistTable();
     } catch(e) {
-      document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="7" style="padding:2rem;text-align:center;color:var(--red)">Failed to load waitlist</td></tr>';
+      document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="7" class="v2-empty c-bad">Failed to load waitlist</td></tr>';
     }
   }
 
@@ -12677,12 +12678,11 @@ window.intelQuick = intelQuick;
   }
 
     var tbody = document.getElementById('wl-tbody');
-    if (!filtered.length) { tbody.innerHTML = '<tr><td colspan="7" style="padding:2rem;text-align:center;color:var(--muted)">No waitlist entries found</td></tr>'; return; }
+    if (!filtered.length) { tbody.innerHTML = '<tr><td colspan="7" class="v2-empty">No waitlist entries found</td></tr>'; return; }
     tbody.innerHTML = filtered.map(function(w) {
-      var rs = 'padding:0.65rem 1rem;border-bottom:1px solid var(--border);vertical-align:middle';
       var expired = w.invite_expires_at && new Date(w.invite_expires_at) < new Date();
       var actions = '';
-      var deleteBtn = '<button class="btn btn-red" data-wl-delete="' + w.id + '" data-wl-name="' + esc(w.name) + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Remove</button>';
+      var deleteBtn = '<button class="btn c-sm" data-wl-delete="' + w.id + '" data-wl-name="' + esc(w.name) + '">Remove</button>';
       // Someone who APPLIED and was waitlisted is not a lead to invite — they
       // already applied and accepted the terms. Offering "Invite" would ask
       // them to do it again, and Delete would remove a real application
@@ -12690,20 +12690,20 @@ window.intelQuick = intelQuick;
       // not a second copy of them. Whether their ID is verified is the
       // server's field (identityVerified), not assumed from being here.
       if (w.isApplicant) {
-        actions = '<span style="display:block;font-size:0.72rem;color:var(--muted);margin-bottom:4px">' + (w.identityVerified ? 'ID verified' : 'ID not verified yet') + '</span>'
-          + '<button class="btn btn-teal" data-wl-goto-asm="1" style="font-size:0.75rem;padding:0.3rem 0.6rem">Review application</button>';
+        actions = '<span class="c-muted wl-act-note">' + (w.identityVerified ? 'ID verified' : 'ID not verified yet') + '</span>'
+          + '<button class="btn btn-teal c-sm" data-wl-goto-asm="1">Review application</button>';
       } else if (w.status === 'pending') {
-        actions = '<button class="btn btn-teal" data-wl-invite="' + w.id + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Invite</button> <button class="btn btn-red" data-wl-reject="' + w.id + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Reject</button> ' + deleteBtn;
+        actions = '<button class="btn btn-teal c-sm" data-wl-invite="' + w.id + '">Invite</button><button class="btn c-sm" data-wl-reject="' + w.id + '">Reject</button>' + deleteBtn;
       } else if (w.status === 'invited' && expired) {
-        actions = '<button class="btn btn-amber" data-wl-invite="' + w.id + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Re-invite</button> <button class="btn btn-red" data-wl-reject="' + w.id + '" style="font-size:0.75rem;padding:0.3rem 0.6rem">Reject</button> ' + deleteBtn;
+        actions = '<button class="btn btn-teal c-sm" data-wl-invite="' + w.id + '">Re-invite</button><button class="btn c-sm" data-wl-reject="' + w.id + '">Reject</button>' + deleteBtn;
       } else if (w.status === 'invited') {
-        actions = '<span style="font-size:0.78rem;color:var(--muted)">Sent ' + (w.invite_sent_at ? formatDate(w.invite_sent_at) : '') + (w.invite_expires_at ? ' &bull; Expires ' + formatDate(w.invite_expires_at) : '') + '</span> ' + deleteBtn;
+        actions = '<span class="c-muted wl-act-note">Sent ' + (w.invite_sent_at ? formatDate(w.invite_sent_at) : '') + (w.invite_expires_at ? ' &bull; Expires ' + formatDate(w.invite_expires_at) : '') + '</span>' + deleteBtn;
       } else if (w.status === 'applied') {
-        actions = '<button class="btn" data-wl-goto-asm="1" style="font-size:0.75rem;padding:0.3rem 0.6rem">View in Easers</button> ' + deleteBtn;
+        actions = '<button class="btn c-sm" data-wl-goto-asm="1">View in Easers</button>' + deleteBtn;
       } else {
         actions = deleteBtn;
       }
-      return '<tr><td style="' + rs + '"><strong>' + esc(w.name) + '</strong>' + (w.isApplicant ? ' <span title="Applied and was waitlisted" style="font-size:0.62rem;font-weight:700;letter-spacing:0.06em;color:var(--brand-deep,#0077a3);border:1px solid currentColor;border-radius:99px;padding:0.1rem 0.35rem;vertical-align:middle">APPLIED</span>' : '') + (w.source === 'owner_added' ? ' <span title="You added this person" style="font-size:0.62rem;font-weight:700;letter-spacing:0.06em;color:var(--muted);border:1px solid var(--border);border-radius:99px;padding:0.1rem 0.35rem;vertical-align:middle">ADDED BY YOU</span>' : '') + '</td><td style="' + rs + '">' + esc(w.email) + '</td><td style="' + rs + ';white-space:nowrap">' + (hasValidUsPhone(w.phone) ? esc(formatUsPhone(w.phone)) : '<span style="color:var(--red)">Valid phone required</span>') + '</td><td style="' + rs + '">' + wlLocationCell(w) + '</td><td style="' + rs + ';font-size:0.78rem;color:var(--muted)">' + formatDate(w.created_at) + '</td><td style="' + rs + '">' + wlStatusBadge(w.status) + (expired && w.status==='invited' ? ' <span style="font-size:0.7rem;color:var(--red)">expired</span>' : '') + '</td><td style="' + rs + '">' + actions + '</td></tr>';
+      return '<tr><td><strong>' + esc(w.name) + '</strong>' + (w.isApplicant ? ' <span class="c-pill c-pill--brand" title="Applied and was waitlisted">APPLIED</span>' : '') + (w.source === 'owner_added' ? ' <span class="c-pill" title="You added this person">Added by you</span>' : '') + '</td><td>' + emailBreak(w.email) + '</td><td class="c-nowrap">' + (hasValidUsPhone(w.phone) ? esc(formatUsPhone(w.phone)) : '<span class="c-sub c-bad">Valid phone required</span>') + '</td><td>' + wlLocationCell(w) + '</td><td class="c-muted c-nowrap">' + formatDate(w.created_at) + '</td><td>' + wlStatusBadge(w.status) + (expired && w.status==='invited' ? '<span class="c-sub c-bad">Expired</span>' : '') + '</td><td class="c-actions-col"><span class="c-actions">' + actions + '</span></td></tr>';
     }).join('');
   }
 
@@ -12716,11 +12716,8 @@ window.intelQuick = intelQuick;
 
   function wlAddMsg(kind, text) {
     if (!text) { $wlAddMsg.style.display = 'none'; return; }
-    var tone = kind === 'ok'
-      ? 'background:var(--green-dim);color:var(--green)'
-      : 'background:rgba(220,38,38,0.08);color:var(--red)';
-    var base = 'display:block;margin-top:0.9rem;font-size:0.82rem;line-height:1.55;border-radius:8px;padding:0.6rem 0.75rem;';
-    $wlAddMsg.setAttribute('style', base + tone);
+    $wlAddMsg.className = 'v2-note wl-add-msg' + (kind === 'ok' ? ' is-ok' : ' is-bad');
+    $wlAddMsg.style.display = '';
     $wlAddMsg.textContent = text;
   }
 
@@ -12893,14 +12890,13 @@ window.intelQuick = intelQuick;
       var pending = (d.rewards || []).filter(function(x){ return x.status === 'pending'; });
       var money = function(c){ return '$' + (Number(c || 0) / 100).toFixed(2); };
       box.style.display = '';
-      box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">'
-        + '<strong>Referral rewards</strong>'
-        + '<span style="font-size:0.8rem;color:var(--muted)">' + owed.length + ' to pay (' + money(d.owedCents) + ') &middot; ' + pending.length + ' in progress &middot; ' + money(d.policy && d.policy.rewardCents) + ' after ' + ((d.policy && d.policy.qualifyingJobs) || 2) + ' paid jobs</span></div>'
+      box.innerHTML = '<div class="v2-card-head"><h3>Referral rewards</h3>'
+        + '<span class="c-muted asm-ref-meta">' + owed.length + ' to pay (' + money(d.owedCents) + ') &middot; ' + pending.length + ' in progress &middot; ' + money(d.policy && d.policy.rewardCents) + ' after ' + ((d.policy && d.policy.qualifyingJobs) || 2) + ' paid jobs</span></div>'
         + (owed.length ? owed.map(function(x){
-          return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0.45rem 0;border-top:1px solid var(--border);font-size:0.85rem">'
+          return '<div class="asm-ref-row">'
             + '<span><strong>' + esc(x.referrerName) + '</strong> referred ' + esc(x.refereeName) + (x.refereeArea ? ' (' + esc(x.refereeArea) + ')' : '') + ': <strong>' + money(x.amount_cents) + '</strong></span>'
-            + '<span><button type="button" class="btn" style="font-size:0.72rem;padding:2px 8px" onclick="window.markReferralPaid(&quot;' + esc(String(x.id)) + '&quot;)">Mark paid</button></span></div>';
-        }).join('') : '<div style="font-size:0.8rem;color:var(--muted);margin-top:0.35rem">Nothing to pay right now.</div>');
+            + '<button type="button" class="btn c-sm" onclick="window.markReferralPaid(&quot;' + esc(String(x.id)) + '&quot;)">Mark paid</button></div>';
+        }).join('') : '<div class="asm-ref-row c-muted">Nothing to pay right now.</div>');
     } catch (e) { box.style.display = 'none'; }
   }
   window.markReferralPaid = async function(id) {
@@ -12921,7 +12917,7 @@ window.intelQuick = intelQuick;
 
   async function loadAssemblerList() {
     loadReferralRewards();
-    document.getElementById('asm-tbody').innerHTML = '<tr><td colspan="10" style="padding:2rem;text-align:center;color:var(--muted)">Loading Easers...</td></tr>';
+    document.getElementById('asm-tbody').innerHTML = '<tr><td colspan="11" class="v2-empty">Loading Easers...</td></tr>';
     try {
       var r = await fetch('/api/assembler/list', { headers: headers() });
       if (!r.ok) throw new Error('Failed');
@@ -12938,7 +12934,7 @@ window.intelQuick = intelQuick;
       renderAssemblerTable();
       return true;
     } catch(e) {
-      document.getElementById('asm-tbody').innerHTML = '<tr><td colspan="10" style="padding:2rem;text-align:center;color:var(--red)">Failed to load Easers</td></tr>';
+      document.getElementById('asm-tbody').innerHTML = '<tr><td colspan="11" class="v2-empty c-bad">Failed to load Easers</td></tr>';
       return false;
     }
   }
@@ -13013,25 +13009,26 @@ window.intelQuick = intelQuick;
   }
   function connectBadge(a) {
     var s = connectState(a);
-    return '<span style="display:inline-block;background:' + s.bg + ';color:' + s.fg + ';font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:0.04em;white-space:nowrap">' + s.label + '</span>';
+    var tone = { enabled: ' c-pill--ok', restricted: ' c-pill--warn', 'action-required': ' c-pill--bad' }[s.code] || '';
+    return '<span class="c-pill' + tone + '">' + s.label + '</span>';
   }
   function boolBadge(value) {
     return value
-      ? '<span style="display:inline-block;background:#d1fae5;color:#065f46;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px">TRUE</span>'
-      : '<span style="display:inline-block;background:#fee2e2;color:#991b1b;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px">FALSE</span>';
+      ? '<span class="c-pill c-pill--ok">Yes</span>'
+      : '<span class="c-pill c-pill--bad">No</span>';
   }
   function payoutCapabilityBadge(a) {
     if (!asmConnectRequired) {
-      return '<span style="display:inline-block;background:#e0f2fe;color:#0369a1;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap">MANUAL PAYOUT</span>';
+      return '<span class="c-pill">Manual payout</span>';
     }
     return a.stripe_connect_payouts_enabled
       ? '<span class="sb vr-verified" title="Payout capability only; not evidence that an Easer was paid">Enabled</span>'
       : '<span class="sb vr-pending" title="Payout capability is not enabled">Not enabled</span>';
   }
   function smsStatusBadge(a) {
-    if (a.readiness && a.readiness.jobTextsEnabled) return '<span style="display:inline-block;background:#d1fae5;color:#065f46;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap">ON</span>';
-    var label = a.sms_opted_out_at ? 'STOPPED' : (a.phone ? 'OFF' : 'NO PHONE');
-    return '<span title="' + esc(a.sms_opted_out_at ? 'Easer opted out of job texts' : 'Easer must enable job texts before receiving offers') + '" style="display:inline-block;background:#fee2e2;color:#991b1b;font-size:0.68rem;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap">' + label + '</span>';
+    if (a.readiness && a.readiness.jobTextsEnabled) return '<span class="c-pill c-pill--ok">On</span>';
+    var label = a.sms_opted_out_at ? 'Stopped' : (a.phone ? 'Off' : 'No phone');
+    return '<span class="c-pill c-pill--bad" title="' + esc(a.sms_opted_out_at ? 'Easer opted out of job texts' : 'Easer must enable job texts before receiving offers') + '">' + label + '</span>';
   }
 
   // Suspended, deactivated and rejected accounts are HISTORY, not roster. They
@@ -13111,27 +13108,28 @@ window.intelQuick = intelQuick;
 
     renderAsmKpis();
     var tbody = document.getElementById('asm-tbody');
-    if (!filtered.length) { tbody.innerHTML = '<tr><td colspan="11" style="padding:2rem;text-align:center;color:var(--muted)">No Easers found</td></tr>'; return; }
-    var rs = 'padding:0.65rem 1rem;border-bottom:1px solid var(--border);vertical-align:middle';
+    var foot = document.getElementById('asm-foot');
+    if (foot) foot.textContent = filtered.length ? filtered.length + (filtered.length === 1 ? ' Easer' : ' Easers') : '';
+    if (!filtered.length) { tbody.innerHTML = '<tr><td colspan="11" class="v2-empty">No Easers found</td></tr>'; return; }
 
     tbody.innerHTML = filtered.map(function(a) {
       // Quick action buttons based on status
       var quickActions = '';
       if (a.status === 'pending') {
         if (a.identity_verified && easerApprovalFeeSatisfied(a)) {
-          quickActions += '<button class="btn btn-teal" data-approve="' + a.id + '" style="font-size:0.73rem;padding:3px 10px">Approve</button> ';
+          quickActions += '<button class="btn btn-teal c-sm" data-approve="' + a.id + '">Approve</button>';
         } else if (!a.identity_verified) {
-          quickActions += '<button class="btn" data-mark-id-verified="' + a.id + '" style="font-size:0.73rem;padding:3px 10px">Mark ID Verified</button> ';
+          quickActions += '<button class="btn c-sm" data-mark-id-verified="' + a.id + '">Mark ID Verified</button>';
         } else {
-          quickActions += '<button class="btn" disabled title="Application fee or refund truth must be reconciled first" style="font-size:0.73rem;padding:3px 10px;opacity:0.5">Approve</button> ';
+          quickActions += '<button class="btn c-sm" disabled title="Application fee or refund truth must be reconciled first">Approve</button>';
         }
         // A third answer. Without it a promising applicant in a market that is
         // not open yet had to be REJECTED — which refunds their fee, closes them
         // out, and loses the lead. Waitlisting is reversible and keeps them here.
         if (String(a.application_status || '').toLowerCase() !== 'waitlist') {
-          quickActions += '<button class="btn btn-amber" data-waitlist-asm="' + a.id + '" style="font-size:0.73rem;padding:3px 10px">Waitlist</button> ';
+          quickActions += '<button class="btn c-sm" data-waitlist-asm="' + a.id + '">Waitlist</button>';
         }
-        quickActions += '<button class="btn btn-red" data-reject-asm="' + a.id + '" style="font-size:0.73rem;padding:3px 10px">Reject</button> ';
+        quickActions += '<button class="btn btn-red c-sm" data-reject-asm="' + a.id + '">Reject</button>';
       }
       // Archive was offered for 'rejected' only, so a DEACTIVATED account had no
       // way out of the roster and sat there forever looking like live supply. The
@@ -13143,29 +13141,29 @@ window.intelQuick = intelQuick;
       // with no action available. The server gate is unchanged — it still refuses
       // while there are active jobs or unpaid earnings, which is the real check.
       if (['rejected', 'deactivated', 'suspended'].includes(a.status)) {
-        quickActions += '<button class="btn btn-red" data-delete-asm="' + a.id + '" style="font-size:0.73rem;padding:3px 10px">Archive</button> ';
+        quickActions += '<button class="btn btn-red c-sm" data-delete-asm="' + a.id + '">Archive</button>';
       }
-      quickActions += '<button class="btn" data-view-asm="' + a.id + '" style="font-size:0.73rem;padding:3px 10px">View</button>';
+      quickActions += '<button class="btn c-sm" data-view-asm="' + a.id + '">View</button>';
 
       return '<tr style="cursor:pointer" data-asm-id="' + a.id + '">'
-        + '<td style="' + rs + '"><strong>' + esc(a.full_name) + '</strong>'
-          + (a.has_membership ? ' <span style="background:#00BFFF;color:#fff;font-size:9px;font-weight:700;padding:1px 5px;border-radius:999px">MEMBER</span>' : '')
-          + (a.is_demo_account ? ' <span title="App Review demo account: test jobs only, not counted as an active Easer" style="background:#64748b;color:#fff;font-size:9px;font-weight:700;padding:1px 5px;border-radius:999px">DEMO</span>' : '')
-          + '<br><span style="font-size:0.72rem;color:var(--muted)">' + esc(a.email) + '</span>'
-          + (!hasValidUsPhone(a.phone) ? ' <span style="font-size:0.68rem;color:#ef4444;font-weight:600">Valid phone required</span>' : '')
+        + '<td><strong>' + esc(a.full_name) + '</strong>'
+          + (a.has_membership ? ' <span class="c-pill c-pill--brand">Member</span>' : '')
+          + (a.is_demo_account ? ' <span class="c-pill" title="App Review demo account: test jobs only, not counted as an active Easer">Demo</span>' : '')
+          + '<div class="c-sub">' + emailBreak(a.email) + '</div>'
+          + (!hasValidUsPhone(a.phone) ? '<div class="c-sub c-bad">Valid phone required</div>' : '')
           + '</td>'
-        + '<td style="' + rs + '">' + statusBadge(a.status) + (a.status === 'active' ? '<div style="font-size:0.7rem;color:var(--muted);margin-top:4px">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '') + inactivityTag(a) + '</td>'
-        + '<td style="' + rs + '">' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div style="font-size:0.7rem;color:var(--muted);margin-top:4px">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</td>'
-        + '<td style="' + rs + '">' + idVerificationBadge(a)
-          + identityStepLines(a.identityStep).map(function (line) { return '<div style="font-size:0.7rem;color:var(--muted);margin-top:4px;max-width:220px">' + esc(line) + '</div>'; }).join('')
+        + '<td>' + statusBadge(a.status) + (a.status === 'active' ? '<div class="c-sub">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '') + inactivityTag(a) + '</td>'
+        + '<td>' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div class="c-sub">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</td>'
+        + '<td>' + idVerificationBadge(a)
+          + identityStepLines(a.identityStep).map(function (line) { return '<div class="c-sub">' + esc(line) + '</div>'; }).join('')
           + '</td>'
-        + '<td style="' + rs + '">' + connectBadge(a) + '</td>'
-        + '<td style="' + rs + '">' + payoutCapabilityBadge(a) + '</td>'
-        + '<td style="' + rs + '">' + smsStatusBadge(a) + '</td>'
-        + '<td style="' + rs + '">' + (a.completed_jobs||0) + '</td>'
-        + '<td style="' + rs + '">' + (a.rating ? Number(a.rating).toFixed(1) : '—') + '</td>'
-        + '<td style="' + rs + ';font-size:0.78rem;color:var(--muted)">' + formatDate(a.created_at) + '</td>'
-        + '<td style="' + rs + '">' + quickActions + '</td>'
+        + '<td>' + connectBadge(a) + '</td>'
+        + '<td>' + payoutCapabilityBadge(a) + '</td>'
+        + '<td>' + smsStatusBadge(a) + '</td>'
+        + '<td class="c-num">' + (a.completed_jobs||0) + '</td>'
+        + '<td class="c-num">' + (a.rating ? Number(a.rating).toFixed(1) : '—') + '</td>'
+        + '<td class="c-muted c-nowrap">' + formatDate(a.created_at) + '</td>'
+        + '<td class="c-actions-col"><span class="c-actions">' + quickActions + '</span></td>'
         + '</tr>';
     }).join('');
   }
@@ -13398,17 +13396,17 @@ window.intelQuick = intelQuick;
     }).join(''); }
 
     var missingHtml = (r.requirementsMissingItems || []).length
-      ? '<div style="margin-top:0.7rem;padding:0.65rem 0.75rem;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px">'
-        + '<div style="font-size:0.72rem;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:0.35rem">Missing Job Requirements</div>'
+      ? '<div class="v2-note is-warn asm-missing">'
+        + '<div class="asm-sec">Missing job requirements</div>'
         + (r.requirementsMissingItems || []).map(function(item) {
-          return '<div style="font-size:0.79rem;color:#9a3412;line-height:1.45">- ' + esc(item) + '</div>';
+          return '<div>- ' + esc(item) + '</div>';
         }).join('')
         + '</div>'
       : '';
 
     container.innerHTML =
       '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.5rem">'
-        + '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted)">Job requirements</div>'
+        + '<div class="asm-sec">Job requirements</div>'
         + '<span style="display:inline-block;background:' + statusBg + ';color:' + statusFg + ';font-size:0.7rem;font-weight:800;padding:4px 10px;border-radius:999px;letter-spacing:0.05em">' + requirementsLabel + '</span>'
       + '</div>'
       + '<p style="font-size:0.8rem;color:var(--muted);margin:0.5rem 0">' + esc(presentation.hint) + '</p>'
@@ -13549,7 +13547,7 @@ window.intelQuick = intelQuick;
         : all.total === 0 ? 'No jobs offered yet'
         : all.accepted + ' of ' + all.total + ' accepted';
       dispatchChecklist = '<div style="background:#fafafa;border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin-bottom:0.5rem">'
-        + '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:6px">Work activity</div>'
+        + '<div class="asm-sec">Work activity</div>'
         + '<div style="font-size:0.78rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:4px 1rem">'
         + '<div><strong>Open jobs:</strong> ' + esc(openJobsText) + '</div>'
         + '<div><strong>Jobs today:</strong> ' + esc(wa.jobsToday == null ? 'Unavailable' : String(wa.jobsToday)) + '</div>'
@@ -13574,19 +13572,19 @@ window.intelQuick = intelQuick;
         : ''),
       // Status chips row
       '<div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem">'
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Account Status</div>' + statusBadge(a.status) + '</div>'
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Tier</div>' + tierBadge(a.tier) + '</div>'
+        + '<div><div class="asm-sec">Account status</div>' + statusBadge(a.status) + '</div>'
+        + '<div><div class="asm-sec">Tier</div>' + tierBadge(a.tier) + '</div>'
         + (a.tier_grace_started_at ? '<div style="font-size:0.75rem;color:var(--muted);max-width:300px">Tier grace started ' + esc(formatDate(a.tier_grace_started_at)) + '. The stored tier remains in effect while the performance program allows recovery.</div>' : '')
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">ID Verification</div>' + idVerificationBadge(a)
+        + '<div><div class="asm-sec">ID verification</div>' + idVerificationBadge(a)
           + (a.identityStep ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:4px;max-width:300px">' + (a.identityStep.sentence ? [a.identityStep.sentence] : []).concat(identityStepLines(a.identityStep)).map(esc).join('<br>') + '</div>' : '')
           + '</div>'
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Connect Status</div>' + connectBadge(a) + '</div>'
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">' + (asmConnectRequired ? 'Payouts Enabled' : 'Payout Mode') + '</div>' + payoutCapabilityBadge(a) + '</div>'
-        + (a.has_membership ? '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">Membership</div><span style="background:#00BFFF;color:#fff;font-size:0.7rem;font-weight:700;padding:2px 8px;border-radius:999px">Active</span></div>' : '')
-        + '<div><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:3px">New job offers</div>' + dispatchChip + '</div>'
+        + '<div><div class="asm-sec">Connect status</div>' + connectBadge(a) + '</div>'
+        + '<div><div class="asm-sec">' + (asmConnectRequired ? 'Payouts enabled' : 'Payout mode') + '</div>' + payoutCapabilityBadge(a) + '</div>'
+        + (a.has_membership ? '<div><div class="asm-sec">Membership</div><span style="background:#00BFFF;color:#fff;font-size:0.7rem;font-weight:700;padding:2px 8px;border-radius:999px">Active</span></div>' : '')
+        + '<div><div class="asm-sec">New job offers</div>' + dispatchChip + '</div>'
         + '</div>',
       // Contact section
-      '<div style="margin-bottom:0.75rem"><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Contact</div>'
+      '<div style="margin-bottom:0.75rem"><div class="asm-sec">Contact</div>'
         + '<strong>Email:</strong> <a href="mailto:' + esc(a.email) + '" style="color:var(--accent)">' + esc(a.email) + '</a><br>'
         + '<strong>Phone:</strong> ' + (hasValidUsPhone(a.phone) ? phoneWithCall(a.phone, 'easer', a.id) + textEaserControl(a) : '<span style="color:var(--red)">Valid phone required — cannot be dispatched</span>') + '<br>'
         + '<strong>Location:</strong> ' + esc(a.city||'—') + (a.zip ? ', ' + esc(a.zip) : '') + '<br>'
@@ -13606,7 +13604,7 @@ window.intelQuick = intelQuick;
       // Inactivity: reasons, the 14-day notice, then Deactivate (agreement 12.4)
       '<div id="asm-inactivity-panel" style="margin-bottom:0.75rem"></div>',
       // Tax-document tracking. Raw W-9/TIN data must remain in an approved secure system.
-      '<div style="margin-bottom:0.75rem"><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">W-9 Compliance</div>'
+      '<div style="margin-bottom:0.75rem"><div class="asm-sec">W-9 compliance</div>'
         + '<div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">'
         + '<select id="asm-w9-status" class="modal-input" style="width:auto;margin:0">'
         + ['not_requested','requested','received','validated','not_required'].map(function(status) {
@@ -13618,23 +13616,23 @@ window.intelQuick = intelQuick;
         + '<div style="font-size:0.72rem;color:var(--muted);margin-top:5px">Do not enter a Social Security number, EIN, or raw W-9 contents here.</div>'
         + '</div>',
       // Payout setup section
-      '<div style="margin-bottom:0.75rem"><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Payout Setup</div>'
+      '<div style="margin-bottom:0.75rem"><div class="asm-sec">Payout setup</div>'
         + (!asmConnectRequired
           ? '<strong>Launch mode:</strong> Manual external payouts<br><strong>Preferred method:</strong> ' + esc(({ach:'ACH / bank transfer',zelle:'Zelle',paypal:'PayPal',check:'Check'})[a.payout_method_preference] || 'Not selected') + '<br><span style="font-size:0.72rem;color:var(--muted)">Send funds outside the dashboard, then record the confirmation in Financials. Do not store bank credentials here.</span>'
           : '<strong>Stripe account:</strong> ' + (a.stripe_connect_account_id ? esc(a.stripe_connect_account_id) : 'Not started') + '<br><strong>Details submitted:</strong> ' + (a.stripe_connect_details_submitted ? 'Yes' : 'No') + ' &nbsp;&bull;&nbsp; <strong>Charges:</strong> ' + (a.stripe_connect_charges_enabled ? 'Enabled' : 'Disabled') + ' &nbsp;&bull;&nbsp; <strong>Payouts:</strong> ' + (a.stripe_connect_payouts_enabled ? 'Enabled' : 'Disabled') + '<br><strong>Last synced:</strong> ' + (a.stripe_connect_updated_at ? formatDate(a.stripe_connect_updated_at) : 'Never'))
         + '</div>',
       // Performance section
-      '<div style="margin-bottom:0.75rem"><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Performance</div>'
+      '<div style="margin-bottom:0.75rem"><div class="asm-sec">Performance</div>'
         + '<strong>Jobs Completed:</strong> ' + (a.completed_jobs||0) + ' &nbsp;&bull;&nbsp; <strong>Rating:</strong> ' + (a.rating ? Number(a.rating).toFixed(1) + ' (' + (a.review_count||0) + ' reviews)' : 'No reviews') + '<br>'
         + '<strong>Total Earned:</strong> ' + (a.total_earned != null ? fmt$(a.total_earned) : '—')
         + '</div>',
       // Service setup section
-      '<div style="margin-bottom:0.75rem"><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Service Setup</div>'
+      '<div style="margin-bottom:0.75rem"><div class="asm-sec">Service setup</div>'
         + '<strong>Services:</strong> ' + esc((a.services_offered||[]).join(', ')||'—') + '<br>'
         + '<strong>Experience:</strong> ' + (a.years_experience||0) + ' yr(s) &nbsp;&bull;&nbsp; <strong>Tools:</strong> ' + (a.has_tools ? 'Yes' : 'No') + ' &nbsp;&bull;&nbsp; <strong>Transport:</strong> ' + (a.has_transport ? 'Yes' : 'No')
         + '</div>',
       // Application section
-      '<div style="margin-bottom:0.5rem"><div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Application</div>'
+      '<div style="margin-bottom:0.5rem"><div class="asm-sec">Application</div>'
         + '<strong>Fee:</strong> ' + ((a.application_fee_refunded || a.application_fee_refund_id)
           ? '<span style="color:#c2410c">Refunded</span>'
             + (a.application_fee_refunded_at ? ' on ' + formatDate(a.application_fee_refunded_at) : '')
@@ -13642,9 +13640,9 @@ window.intelQuick = intelQuick;
           : a.fee_waived_by_owner
           ? '<span style="color:#00BFFF">Waived by owner</span>'
           : a.application_fee_waived
-            ? '<span style="color:#00BFFF">Founding waiver' + (a.founding_easer_number ? ' #' + Number(a.founding_easer_number) : '') + '</span>'
+            ? '<span class="c-brand-text">Founding waiver' + (a.founding_easer_number ? ' #' + Number(a.founding_easer_number) : '') + '</span>'
             : a.application_fee_paid
-              ? '<span style="color:#1d9e75">Paid</span>'
+              ? '<span class="c-ok-text">Paid</span>'
               : '<span style="color:var(--red)">Not confirmed — reconcile before onboarding</span>') + '<br>'
         + '<strong>Applied:</strong> ' + formatDate(a.created_at)
         + (a.approved_at ? '<br><strong>Approved:</strong> ' + formatDate(a.approved_at) : '')
@@ -13653,8 +13651,8 @@ window.intelQuick = intelQuick;
         + '</div>',
       // Actions
       '<div style="margin-top:0.75rem;padding-top:0.85rem;border-top:1px solid var(--border)">'
-        + (actionBtns ? '<div style="display:flex;gap:0.5rem;flex-wrap:wrap">' + actionBtns + '</div>' : '')
-        + (dangerBtns ? '<div style="margin-top:' + (actionBtns ? '0.9rem' : '0') + ';padding-top:0.75rem;border-top:1px dashed #f1c9c9"><div style="font-size:0.64rem;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#b91c1c;margin-bottom:0.55rem">Sensitive actions</div><div style="display:flex;gap:0.5rem;flex-wrap:wrap">' + dangerBtns + '</div></div>' : '')
+        + (actionBtns ? '<div class="v2-actions">' + actionBtns + '</div>' : '')
+        + (dangerBtns ? '<div class="asm-danger' + (actionBtns ? '' : ' is-first') + '"><div class="asm-sec">Sensitive actions</div><div class="v2-actions">' + dangerBtns + '</div></div>' : '')
         + '</div>',
     ].filter(Boolean).join('');
     document.getElementById('asm-detail-modal').classList.add('open');
@@ -13686,7 +13684,7 @@ window.intelQuick = intelQuick;
     if (!box || !info) return;
     var n = info.notice;
     var reasons = info.reasons || [];
-    var html = '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Inactivity</div>';
+    var html = '<div class="asm-sec">Inactivity</div>';
     if (n && n.status === 'open') {
       html += '<div style="font-size:0.8rem;color:#b45309">Notice sent ' + esc(fmtChicagoDate(n.sentAt)) + '. If nothing changes, the account can be closed after ' + esc(fmtChicagoDate(n.deadline)) + '.</div>';
     } else if (n && n.status === 'ended') {
@@ -13761,7 +13759,7 @@ window.intelQuick = intelQuick;
     if (!box || !asmServiceNames.length) return;
     var blocked = Array.isArray(a.owner_blocked_services) ? a.owner_blocked_services : [];
     var chosen = Array.isArray(a.work_services) && a.work_services.length ? a.work_services.join(', ') : 'every service';
-    box.innerHTML = '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Services</div>'
+    box.innerHTML = '<div class="asm-sec">Services</div>'
       + '<div style="font-size:0.78rem;color:var(--soft);margin-bottom:6px">Takes (their choice): ' + esc(chosen) + '. Check a service to keep them off it; they get no offers that include it.</div>'
       + '<div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-bottom:6px">'
       + asmServiceNames.map(function(name) {
@@ -13795,10 +13793,10 @@ window.intelQuick = intelQuick;
   // Lost bookings this Easer is named in, decided on the server
   // (api/booking/_loss-cause.js). The heading count is the list's length.
   function easerLostJobsHtml(data) {
-    var head = '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin:12px 0 4px">Lost jobs, last ' + esc(data.windowDays) + ' days</div>';
+    var head = '<div class="asm-sec">Lost jobs, last ' + esc(data.windowDays) + ' days</div>';
     if (data.lostJobs == null) return head + '<div style="font-size:0.78rem;color:var(--muted)">Lost jobs could not be read. This is not a count of zero.</div>';
     if (!data.lostJobs.length) return head + '<div style="font-size:0.78rem;color:var(--muted)">None.</div>';
-    return head + '<div style="font-weight:700;color:#b45309">' + data.lostJobs.length + ' lost job' + (data.lostJobs.length === 1 ? '' : 's') + '</div>'
+    return head + '<div class="asm-strikes is-warn">' + data.lostJobs.length + ' lost job' + (data.lostJobs.length === 1 ? '' : 's') + '</div>'
       + data.lostJobs.map(function(j) {
         var when = j.date ? formatDate(j.date) : '';
         return '<div style="padding:6px 0;border-top:1px solid var(--border)">'
@@ -13821,20 +13819,22 @@ window.intelQuick = intelQuick;
         var label = RELIABILITY_KIND_LABEL[e.kind] || e.kind || 'Cancellation';
         var strikeText = e.excused ? 'Excused' : (e.strikes + ' strike' + (e.strikes === 1 ? '' : 's'));
         var action = (!e.excused && e.strikes > 0)
-          ? '<button class="btn" style="padding:2px 10px;font-size:0.72rem" onclick="excuseEaserCancellation(\'' + esc(e.logId) + '\', \'' + esc(easerId) + '\')">Excuse</button>'
+          ? '<button class="btn c-sm" onclick="excuseEaserCancellation(\'' + esc(e.logId) + '\', \'' + esc(easerId) + '\')">Excuse</button>'
           : '';
         return '<div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:center;padding:6px 0;border-top:1px solid var(--border)">'
           + '<div><div style="font-weight:600;color:var(--ink)">' + esc(label) + ' · ' + esc(strikeText) + '</div>'
           + '<div style="font-size:0.72rem;color:var(--muted)">' + esc(when) + (e.reason ? ' · ' + esc(e.reason) : '') + '</div></div>'
           + action + '</div>';
       }).join('');
-      box.innerHTML = '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px">Reliability</div>'
-        + '<div style="font-weight:700;color:' + (data.strikes >= data.pauseAtStrikes ? '#b91c1c' : data.strikes > 0 ? '#b45309' : 'var(--ink)') + '">'
-        + data.strikes + ' strike' + (data.strikes === 1 ? '' : 's') + ' in the last ' + data.windowDays + ' days (pause at ' + data.pauseAtStrikes + ')</div>'
+      // The strikes line states the server's three numbers, or nothing.
+      var strikesKnown = [data.strikes, data.windowDays, data.pauseAtStrikes].every(function(v) { return v != null && Number.isFinite(Number(v)); });
+      box.innerHTML = '<div class="asm-sec">Reliability</div>'
+        + (strikesKnown ? '<div class="asm-strikes ' + (data.strikes >= data.pauseAtStrikes ? 'is-bad' : data.strikes > 0 ? 'is-warn' : '') + '">'
+        + data.strikes + ' strike' + (data.strikes === 1 ? '' : 's') + ' in the last ' + data.windowDays + ' days (pause at ' + data.pauseAtStrikes + ')</div>' : '')
         + (rows || '<div style="font-size:0.78rem;color:var(--muted)">No strikes in this window.</div>')
         + easerLostJobsHtml(data);
     } catch (err) {
-      box.innerHTML = '<div style="font-size:0.78rem;color:#b91c1c">' + esc(err.message || 'Reliability could not be loaded.') + '</div>';
+      box.innerHTML = '<div class="v2-note is-bad">' + esc(err.message || 'Reliability could not be loaded.') + '</div>';
     }
   }
   async function excuseEaserCancellation(logId, easerId) {

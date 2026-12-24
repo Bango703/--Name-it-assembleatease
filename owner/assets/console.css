@@ -382,6 +382,45 @@ body { background: var(--c-bg); color: var(--c-text); }
    column pinned. */
 .v2-card #cust-table, .v2-card #asm-table, .v2-card #wl-table { width: 100%; table-layout: fixed; box-shadow: none; border-radius: 0; }
 #cust-table { min-width: 1000px; }
+/* Easers: fixed column plan; Connect columns drop out when Connect is off.
+   Below the table's width the card scrolls sideways with Actions pinned. */
+#asm-table { min-width: 1440px; }
+#asm-table.connect-disabled { min-width: 1200px; }
+#asm-table .asm-c-status { width: 136px; }
+#asm-table .asm-c-tier { width: 116px; }
+#asm-table .asm-c-id { width: 132px; }
+#asm-table .asm-c-connect { width: 124px; }
+#asm-table .asm-c-payouts { width: 116px; }
+#asm-table .asm-c-sms { width: 100px; }
+#asm-table .asm-c-jobs { width: 100px; }
+#asm-table .asm-c-rating { width: 76px; }
+#asm-table .asm-c-applied { width: 120px; }
+#asm-table .asm-c-actions { width: 184px; }
+#asm-table .c-actions { flex-wrap: wrap; }
+/* Waitlist: fixed column plan, actions pinned. */
+#wl-table { min-width: 1200px; }
+#wl-table .c-actions { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.wl-act-note { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); }
+.wl-add-msg { margin-top: 12px; }
+.v2-note.is-ok { border-left-color: var(--c-ok); background: var(--c-ok-wash); }
+.c-sub.c-bad, .v2-empty.c-bad { color: var(--c-bad); }
+.asm-referrals { margin: 0; }
+.asm-referrals .v2-card-head h3 { font-size: var(--c-fs-md); }
+.asm-ref-meta { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); }
+.asm-ref-row { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--c-line); font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); }
+.v2-card-head + .asm-ref-row { border-top: 0; }
+/* The Easer record: section labels 13/600 in sentence case. */
+.asm-record { font-size: var(--c-fs-sm); line-height: 1.6; color: var(--c-soft); }
+.asm-sec { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); margin: 0 0 4px; text-transform: none; letter-spacing: 0; }
+.asm-strikes { font-weight: 700; color: var(--c-text); }
+.asm-strikes.is-warn, .c-warn-text { color: var(--c-warn); }
+.asm-strikes.is-bad { color: var(--c-bad); }
+.c-brand-text { color: var(--c-brand-ink); }
+.c-ok-text { color: var(--c-ok); }
+.asm-missing { margin-top: 12px; }
+.asm-danger { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--c-line-strong); }
+.asm-danger.is-first { margin-top: 0; }
+.asm-danger .asm-sec { color: var(--c-bad); }
 /* Each Financials group has as many columns as tiles, so no row ends early. */
 
 /* Status badges inside record fields keep badge size (a field rule sized every span). */

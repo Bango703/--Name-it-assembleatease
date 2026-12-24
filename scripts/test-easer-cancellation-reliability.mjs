@@ -149,6 +149,19 @@ assert.match(easerPage, /The job is today\. Cancelling counts as/);
 const ownerPage = read('owner/index.html');
 assert.match(ownerPage, /id="asm-reliability-panel"/);
 assert.match(ownerPage, /\/api\/owner\/easer-reliability/);
+// Article 16: the strikes line states the server's three numbers or is not drawn.
+const reliabilityUi = ownerPage.slice(ownerPage.indexOf('async function loadEaserReliability('), ownerPage.indexOf('async function excuseEaserCancellation('));
+assert.ok(reliabilityUi.length > 500, 'the reliability panel renderer is found');
+assert.match(reliabilityUi, /var strikesKnown = \[data\.strikes, data\.windowDays, data\.pauseAtStrikes\]\.every\(function\(v\) \{ return v != null && Number\.isFinite\(Number\(v\)\); \}\);/);
+assert.match(reliabilityUi, /\+ \(strikesKnown \? '<div class="asm-strikes /, 'the strikes line is drawn only when all three numbers came back');
+{
+  // Run the panel's own gate on a reply that is missing a number.
+  const gate = new Function('data', reliabilityUi.match(/var strikesKnown = \[[^\]]+\]\.every\(function\(v\) \{[^}]+\}\);/)[0] + ' return strikesKnown;');
+  assert.equal(gate({ strikes: 1, windowDays: 90, pauseAtStrikes: 3 }), true);
+  assert.equal(gate({ strikes: 1, windowDays: 90 }), false, 'no pause limit from the server: no strikes line');
+  assert.equal(gate({ windowDays: 90, pauseAtStrikes: 3 }), false, 'no strike count from the server: no strikes line');
+  assert.equal(gate({ strikes: 0, windowDays: null, pauseAtStrikes: 3 }), false);
+}
 
 // Confirmed no-show (owner action; an automatic flag alone never counts)
 assert.equal(P.noShowStrikes, 3);
