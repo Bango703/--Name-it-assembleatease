@@ -4162,7 +4162,7 @@ window.intelQuick = intelQuick;
   ];
   // The fields are built with Title Case labels; the record shows them in
   // sentence case. Names and acronyms keep their capitals.
-  var LABEL_KEEP = /^(Easer|Easers|Stripe|AssembleAtEase|AssembleCash|Texas|Houston|Thumbtack)$/;
+  var LABEL_KEEP = /^(Easer|Easers|Stripe|AssembleAtEase|AssembleCash|Texas|Houston)$/;
   function sentenceLabel(text) {
     return String(text || '').split(' ').map(function(word, i) {
       var bare = word.replace(/[^A-Za-z]/g, '');
