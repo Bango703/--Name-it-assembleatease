@@ -1144,7 +1144,12 @@ button.md-figure:hover { border-color: var(--c-brand); }
 .md-switch-detail { flex: 1 1 180px; font-size: 12.5px; color: var(--c-soft); }
 .md-switch-confirm { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-bg); }
 .md-switch-confirm p { margin: 0 0 8px; font-size: 12.5px; color: var(--c-text); }
+/* Map beside the panel down to 900px, like every list-beside-record screen;
+   below that the window lock is off and they stack. */
 @media (max-width: 1199px) {
+  .md-map-layout { grid-template-columns: minmax(0, 1fr) 340px; }
+}
+@media (max-width: 900px) {
   .md-map-layout { grid-template-columns: minmax(0, 1fr); }
   .md-map-card { min-height: 440px; }
   .md-panel-body { max-height: none; }
