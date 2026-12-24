@@ -395,8 +395,6 @@ body{font-family:'DM Sans', 'DM Sans Fallback',sans-serif;background:var(--bg);c
 #asm-table.connect-disabled th:nth-child(5),#asm-table.connect-disabled td:nth-child(5),
 #asm-table.connect-disabled th:nth-child(6),#asm-table.connect-disabled td:nth-child(6){display:none}
 #asm-table.connect-disabled{min-width:900px}
-#an-expansion-summary { grid-template-columns:repeat(auto-fit,minmax(155px,1fr)) !important;gap:0.7rem; }
-#an-expansion-summary .stat-value { white-space:normal;overflow-wrap:anywhere; }
 @media(max-width:700px){
   #analytics-stats-row { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
   #analytics-stats-row .stat { padding:0.85rem; }
