@@ -16,7 +16,16 @@
  * the owner's Hide/Show recalculates through it (api/owner/reviews.js). Before
  * 2026-12-20 three formulas disagreed: hiding a review dropped it from the
  * Easer's list while their header and dispatch kept the old average.
+ *
+ * Who a review credits (2026-12-24, two-pro playsets): every pro who worked the
+ * job, the lead (bookings.assembler_id) and each helper on booking_crew that
+ * was not removed and whose pay was not voided (crewRowCreditsReview). The
+ * rating, the Easer's own Reviews list, the owner's Reviews panel and the push
+ * on a new review all read it from here (reviewCreditedEasers,
+ * loadReviewCredits, loadCreditedBookingIds). A single-Easer job credits its
+ * lead alone, exactly as before.
  */
+import { loadCrew } from './booking/_crew.js';
 
 // Dispatch ranks by a Bayesian average: every Easer starts at RATING_PRIOR as if
 // they had RATING_PRIOR_WEIGHT reviews at that value. An unrated Easer ranks
@@ -129,19 +138,116 @@ export function meetsTierRating(profile = {}, threshold) {
   return Number(profile.rating || 0) >= threshold;
 }
 
+// ── Who a review credits ──────────────────────────────────────────────────
+
+function missingCrewTable(error) {
+  const text = String(error?.message || '');
+  return error?.code === '42P01' || error?.code === 'PGRST205'
+    || (/booking_crew/.test(text) && /does not exist|schema cache/.test(text));
+}
+
+/** loadCrew (strict) a hundred bookings at a time. */
+async function loadCrewInChunks(sb, bookingIds) {
+  const all = new Map();
+  for (const chunk of chunks([...new Set(bookingIds.filter(Boolean))], 100)) {
+    for (const [id, rows] of await loadCrew(chunk, { sb, strict: true })) all.set(id, rows);
+  }
+  return all;
+}
+
+/** Whether a booking_crew row's Easer is credited with the job's review: a helper still on the job, pay not voided. */
+export function crewRowCreditsReview(row) {
+  return Boolean(row && row.easer_id)
+    && row.role === 'helper'
+    && !row.removed_at
+    && row.payout_status !== 'void';
+}
+
+/**
+ * The Easers a review on this booking credits, lead first, each once:
+ * [{ easerId, role: 'lead'|'helper' }]. crewRows: the booking's booking_crew rows.
+ */
+export function reviewCreditedEasers(booking, crewRows = []) {
+  const out = [];
+  const seen = new Set();
+  if (booking?.assembler_id) {
+    out.push({ easerId: booking.assembler_id, role: 'lead' });
+    seen.add(booking.assembler_id);
+  }
+  for (const row of crewRows || []) {
+    if (!crewRowCreditsReview(row) || seen.has(row.easer_id)) continue;
+    seen.add(row.easer_id);
+    out.push({ easerId: row.easer_id, role: 'helper' });
+  }
+  return out;
+}
+
+/**
+ * Per booking, the Easers its review credits (reviewCreditedEasers), with
+ * names. Crew is read strictly: a failed read throws rather than leaving a
+ * helper out. Returns Map(bookingId -> [{ easerId, role, name }]).
+ */
+export async function loadReviewCredits(sb, bookings = []) {
+  const list = (bookings || []).filter(b => b?.id);
+  const crew = await loadCrewInChunks(sb, list.map(b => b.id));
+  const credits = new Map(list.map(b => [b.id, reviewCreditedEasers(b, crew.get(b.id) || [])]));
+  const helperIds = [...new Set([...credits.values()].flat().filter(c => c.role === 'helper').map(c => c.easerId))];
+  const names = new Map();
+  for (const chunk of chunks(helperIds, 100)) {
+    const { data, error } = await sb.from('profiles').select('id, full_name').in('id', chunk);
+    if (error) throw new Error(`Easer lookup failed: ${error.message || error}`);
+    for (const p of data || []) names.set(p.id, p.full_name || null);
+  }
+  for (const b of list) {
+    credits.set(b.id, credits.get(b.id).map(c => ({
+      ...c,
+      name: c.role === 'lead' ? (b.assembler_name || names.get(c.easerId) || null) : (names.get(c.easerId) || null),
+    })));
+  }
+  return credits;
+}
+
+/**
+ * The bookings whose review counts toward this Easer: the ones they led and the
+ * ones they worked as a helper (crewRowCreditsReview). A failed crew read
+ * throws; a missing booking_crew table means no helper jobs.
+ * Returns Map(bookingId -> { id, is_test_booking, status, assembler_id }).
+ */
+export async function loadCreditedBookingIds(sb, easerId, { completedOnly = false } = {}) {
+  const byId = new Map();
+  if (!easerId) return byId;
+  let led = sb.from('bookings').select('id, is_test_booking, status, assembler_id').eq('assembler_id', easerId);
+  if (completedOnly) led = led.eq('status', 'completed');
+  const { data: ledRows, error: ledError } = await led;
+  if (ledError) throw new Error('Booking lookup failed: ' + (ledError.message || ledError));
+  for (const b of ledRows || []) byId.set(b.id, b);
+
+  const { data: crewRows, error: crewError } = await sb.from('booking_crew')
+    .select('booking_id, easer_id, role, payout_status, removed_at')
+    .eq('easer_id', easerId)
+    .eq('role', 'helper')
+    .is('removed_at', null);
+  if (crewError && !missingCrewTable(crewError)) throw new Error('Crew lookup failed: ' + (crewError.message || crewError));
+  const helped = [...new Set((crewError ? [] : crewRows || []).filter(crewRowCreditsReview).map(r => r.booking_id).filter(id => id && !byId.has(id)))];
+  for (const chunk of chunks(helped, 100)) {
+    let query = sb.from('bookings').select('id, is_test_booking, status, assembler_id').in('id', chunk);
+    if (completedOnly) query = query.eq('status', 'completed');
+    const { data, error } = await query;
+    if (error) throw new Error('Booking lookup failed: ' + (error.message || error));
+    for (const b of data || []) byId.set(b.id, b);
+  }
+  return byId;
+}
+
 /**
  * Recalculate and store an Easer's rating and review count from the counted
- * reviews on the bookings they led. No counted review leaves 0 / 0, so hiding
- * the last review takes the rating with it. Returns { rating, reviewCount }.
+ * reviews on the bookings they worked (led, or helped on as crew). No counted
+ * review leaves 0 / 0, so hiding the last review takes the rating with it.
+ * Returns { rating, reviewCount }.
  */
 export async function recalcEaserRating(sb, easerId) {
   if (!easerId) return null;
-  const { data: easerBookings, error: bErr } = await sb
-    .from('bookings')
-    .select('id, is_test_booking, status')
-    .eq('assembler_id', easerId);
-  if (bErr) throw new Error('Booking lookup failed: ' + (bErr.message || bErr));
-  const bookingById = new Map((easerBookings || []).map(b => [b.id, b]));
+  const bookingById = await loadCreditedBookingIds(sb, easerId);
   const reviews = [];
   for (const chunk of chunks([...bookingById.keys()], 100)) {
     const { data, error: rErr } = await sb
@@ -195,13 +301,22 @@ export async function healEaserRatings(sb) {
     if (error) throw new Error(`review bookings lookup failed: ${error.message || error}`);
     for (const b of data || []) bookingById.set(b.id, b);
   }
+  // Every pro the review credits, lead and helpers (crew read strictly).
+  let crew;
+  try {
+    crew = await loadCrewInChunks(sb, [...bookingById.keys()]);
+  } catch (error) {
+    throw new Error(`review crew lookup failed: ${error?.message || error}`);
+  }
   const byEaser = new Map();
   for (const review of reviews) {
     const booking = bookingById.get(review.booking_id);
-    if (!booking?.assembler_id) continue;
-    const list = byEaser.get(booking.assembler_id) || [];
-    list.push({ ...review, is_test: booking.is_test_booking === true, booking_status: booking.status || null });
-    byEaser.set(booking.assembler_id, list);
+    if (!booking) continue;
+    for (const { easerId } of reviewCreditedEasers(booking, crew.get(booking.id) || [])) {
+      const list = byEaser.get(easerId) || [];
+      list.push({ ...review, is_test: booking.is_test_booking === true, booking_status: booking.status || null });
+      byEaser.set(easerId, list);
+    }
   }
 
   const profiles = new Map();

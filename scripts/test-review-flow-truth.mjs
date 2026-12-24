@@ -31,6 +31,9 @@ import { deservedTier } from '../api/cron/tier-check.js';
 import { ratingLine } from '../api/assembler/tier-status.js';
 import { reviewVisibilityMessage } from '../api/owner/reviews.js';
 import { loadReviewsLeft, reviewsSummaryHtml } from '../api/cron/daily-summary.js';
+import { refuseReview, recordReviewRefusal, withinBudget } from '../api/_review-attempts.js';
+import { reviewTokenFailure } from '../api/_review-token.js';
+import { loadReviewCredits } from '../api/_reviews-truth.js';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const DAY = 86400000;
@@ -589,6 +592,7 @@ const booking = (overrides = {}) => ({
       rewardEmailSent,
       handleReviewAlerts: async (_db, input) => { alerts.push(input); return { level: reviewAlertLevel(input.rating) }; },
       annotateReviews, countsTowardRating, recalcEaserRating,
+      refuseReview, recordReviewRefusal, withinBudget, reviewTokenFailure, loadReviewCredits,
       recordOperationalEvents: async (_db, list) => { events.push(...list); },
     });
     const res = response();
@@ -1036,7 +1040,7 @@ const booking = (overrides = {}) => ({
   await check('REV-L2-1-MARK-TEST-NO-RECALC: marking a booking test or real recalculates the Easer\'s rating', async () => {
     const markHandler = async sb => (await loadHandler('api/owner/mark-test-booking.js', {
       getSupabase: () => sb, verifyOwner: () => true, logActivity: async () => ({ ok: true }), isDemoEaser: async () => false,
-      recalcEaserRating: truth.recalcEaserRating, recordOperationalEvents: async () => {},
+      recalcEaserRating: truth.recalcEaserRating, loadReviewCredits: truth.loadReviewCredits, recordOperationalEvents: async () => {},
     })).handler;
     const ID = '11111111-1111-4111-8111-111111111111';
     const toReal = database({
@@ -1068,7 +1072,7 @@ const booking = (overrides = {}) => ({
     const events = [];
     const failingHandler = (await loadHandler('api/owner/mark-test-booking.js', {
       getSupabase: () => failing, verifyOwner: () => true, logActivity: async () => ({ ok: true }), isDemoEaser: async () => false,
-      recalcEaserRating: truth.recalcEaserRating, recordOperationalEvents: async (_db, list) => { events.push(...list); return { ok: true }; },
+      recalcEaserRating: truth.recalcEaserRating, loadReviewCredits: truth.loadReviewCredits, recordOperationalEvents: async (_db, list) => { events.push(...list); return { ok: true }; },
     })).handler;
     const failRes = response();
     await failingHandler({ method: 'POST', headers: {}, body: { bookingId: ID, isTest: false } }, failRes);
@@ -1091,6 +1095,7 @@ const booking = (overrides = {}) => ({
       maskCustomerNameForEaser, ensureReviewReward: (db, b) => ensureReviewReward(db, b, { waitMs: 0 }), reviewRewardTerms,
       sendReviewRewardEmail: async () => ({ ok: true }), rewardEmailSent, handleReviewAlerts: async () => ({ level: 'case' }),
       annotateReviews, countsTowardRating, recalcEaserRating,
+      refuseReview, recordReviewRefusal, withinBudget, reviewTokenFailure, loadReviewCredits,
       recordOperationalEvents: async (_db, list) => { events.push(...list); },
     });
     const res = response();

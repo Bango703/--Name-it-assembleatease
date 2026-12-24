@@ -1,0 +1,6 @@
+/* Owner Reviews panel (owner/assets/reviews.js). Built on the console
+   primitives in owner/assets/console.css; only what they do not cover. */
+#reviews-view .v2-item-side .c-sub { white-space: normal; text-align: right; max-width: 260px; margin-top: 0; }
+#reviews-view .v2-item-sub.review-job { color: var(--c-soft); }
+#reviews-view #reviews-tools[hidden] { display: none !important; }
+#reviews-view #reviews-tools select { min-width: 200px; }

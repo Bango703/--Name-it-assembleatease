@@ -741,19 +741,49 @@ async function submitReview() {
 
   btn.disabled = true;
   btn.textContent = 'Submitting…';
+  saveReviewDraft();
+
+  // One POST to /api/review. retry: the failure was ours (a 5xx, or no answer
+  // at all), so one more try is safe: a second save of the same review is
+  // refused as already saved.
+  async function postReview(payload) {
+    try {
+      var r = await fetch('/api/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      var d = await r.json().catch(function () { return {}; });
+      return { ok: r.ok, status: r.status, data: d, retry: !r.ok && r.status >= 500 };
+    } catch (e) {
+      return { ok: false, status: 0, data: {}, retry: true, offline: true };
+    }
+  }
 
   try {
-    var resp = await fetch('/api/review', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ref: ref, email: email, rating: selectedRating, body: body, token: reviewToken })
-    });
-    var data = await resp.json();
+    // When the failure is ours (the server could not save it, or the request
+    // never arrived), the page tries once more on its own before saying so.
+    var answer = await postReview({ ref: ref, email: email, rating: selectedRating, body: body, token: reviewToken });
+    if (answer.retry) {
+      await new Promise(function (resolve) { setTimeout(resolve, 1200); });
+      var second = await postReview({ ref: ref, email: email, rating: selectedRating, body: body, token: reviewToken });
+      // The first try saved after all: the second finds the review. Carry on
+      // exactly as a save would, so the tip the customer chose still runs.
+      if (second.status === 409 && second.data && second.data.code === 'REVIEW_EXISTS') {
+        second = { ok: true, status: 200, data: {}, savedEarlier: true };
+      }
+      answer = second;
+    }
+    var resp = answer;
+    var data = answer.data || {};
     if (!resp.ok) {
-      showErr(data.error || 'Something went wrong. Please try again.');
+      showErr(data.error || (answer.offline
+        ? 'We could not reach AssembleAtEase. Check your connection and try again.'
+        : 'We could not save your review just now. Please try again in a few minutes.'));
       btn.disabled = false; btn.textContent = 'Submit Review';
       return;
     }
+    clearReviewDraft();
     TIP.reward = data.reward || null;
     // The review is saved. Anything below can fail without costing it.
     showReviewReward(data.reward, data.rewardPending);
@@ -765,10 +795,42 @@ async function submitReview() {
     }
     showThankYou(null);
   } catch(e) {
-    showErr('Something went wrong. Please try again.');
+    showErr('We could not save your review just now. Please try again in a few minutes.');
     btn.disabled = false; btn.textContent = 'Submit Review';
   }
 }
+
+// The stars and words the customer chose, kept in this tab until the review
+// saves, so a reload or a failed save never loses them.
+var REVIEW_DRAFT_KEY = 'aae-review-draft';
+function saveReviewDraft() {
+  try {
+    sessionStorage.setItem(REVIEW_DRAFT_KEY, JSON.stringify({
+      ref: (document.getElementById('r-ref').value || '').trim().toUpperCase(),
+      rating: selectedRating,
+      body: document.getElementById('r-body').value || ''
+    }));
+  } catch (e) {}
+}
+function clearReviewDraft() {
+  try { sessionStorage.removeItem(REVIEW_DRAFT_KEY); } catch (e) {}
+}
+(function restoreReviewDraft() {
+  try {
+    var draft = JSON.parse(sessionStorage.getItem(REVIEW_DRAFT_KEY) || 'null');
+    var ref = (document.getElementById('r-ref').value || '').trim().toUpperCase();
+    if (!draft || !draft.ref || draft.ref !== ref) return;
+    if (draft.rating >= 1 && draft.rating <= 5 && !selectedRating) selectRating(draft.rating);
+    var box = document.getElementById('r-body');
+    if (draft.body && !box.value) box.value = draft.body;
+  } catch (e) {}
+})();
+document.addEventListener('input', function (e) {
+  if (e.target && e.target.id === 'r-body') saveReviewDraft();
+});
+document.addEventListener('click', function (e) {
+  if (e.target && e.target.closest && e.target.closest('#star-row button')) saveReviewDraft();
+});
 
 function showErr(msg) {
   var el = document.getElementById('r-err');

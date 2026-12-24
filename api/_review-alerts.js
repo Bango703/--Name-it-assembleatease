@@ -146,11 +146,11 @@ export async function loadOwnerProfileIds(sb) {
  * failure is reported in the result so the caller can log it.
  * Returns { level, caseRef, caseError, ownerEmail, ownerPush, easerPush }.
  */
-export async function handleReviewAlerts(sb, { booking, rating, body, easerName }, deps = {}) {
+export async function handleReviewAlerts(sb, { booking, rating, body, easerName, easerIds = null }, deps = {}) {
   const sendEmail = deps.sendEmail || defaultSendEmail;
   const sendPushToUser = deps.sendPushToUser || defaultSendPush;
   const level = reviewAlertLevel(rating);
-  const result = { level, caseRef: null, caseError: null, ownerEmail: null, ownerPush: null, easerPush: null };
+  const result = { level, caseRef: null, caseError: null, ownerEmail: null, ownerPush: null, easerPush: null, easerPushes: [] };
   const isTest = booking.is_test_booking === true;
 
   if (!isTest && level === 'case') {
@@ -191,12 +191,22 @@ export async function handleReviewAlerts(sb, { booking, rating, body, easerName 
     }).catch(error => { result.ownerPush = error?.message || 'not sent'; }));
   }
 
-  if (booking.assembler_id && !isTest) {
+  // Every pro the review credits hears about it, each once (the lead and any
+  // crew helper, api/_reviews-truth.js reviewCreditedEasers). Without a list,
+  // the lead alone, as before.
+  const recipients = [...new Set((Array.isArray(easerIds) ? easerIds : [booking.assembler_id]).filter(Boolean))];
+  if (recipients.length && !isTest) {
     const payload = easerReviewPush({ rating, ref: booking.ref, body, service: booking.service });
-    tasks.push(sendPushToUser(booking.assembler_id, { ...payload, jobId: booking.id },
-      { bookingId: booking.id, notificationType: 'customer_review', recipientType: 'easer' })
-      .then(r => { result.easerPush = r?.ok ? 'sent' : (r?.reason || r?.error || 'not delivered'); })
-      .catch(error => { result.easerPush = error?.message || 'not sent'; }));
+    for (const easerId of recipients) {
+      tasks.push(sendPushToUser(easerId, { ...payload, jobId: booking.id },
+        { bookingId: booking.id, notificationType: 'customer_review', recipientType: 'easer' })
+        .then(r => r?.ok ? 'sent' : (r?.reason || r?.error || 'not delivered'))
+        .catch(error => error?.message || 'not sent')
+        .then(outcome => {
+          result.easerPushes.push({ easerId, outcome });
+          if (easerId === recipients[0]) result.easerPush = outcome;
+        }));
+    }
   }
 
   await Promise.all(tasks);

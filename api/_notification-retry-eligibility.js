@@ -129,7 +129,7 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
       const completedMs = new Date(current.completed_at).getTime();
       const ageDays = (nowMs - completedMs) / 86400000;
       const windowDays = (nowMs - Math.max(completedMs, lastClosedAt || 0)) / 86400000;
-      if (!Number.isFinite(ageDays) || ageDays < (isReview ? REVIEW_ASK_RULES.FIRST_DELAY_DAYS : 21)
+      if (!Number.isFinite(ageDays) || ageDays < (isReview ? REVIEW_ASK_RULES.FIRST_DELAY_DAYS - REVIEW_ASK_RULES.RUN_TOLERANCE_MS / 86400000 : 21)
           || (isReview ? windowDays > REVIEW_ASK_RULES.MAX_AGE_DAYS : ageDays > 35)) {
         return { ok: false, reason: 'postjob_window_ended' };
       }

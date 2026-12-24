@@ -506,7 +506,7 @@ const draft = over => ({ action: 'save', subject: 'Holiday hours', body: 'We are
   assert.match(html, /id="easer-custom-notice"/, 'the composer has its place on the Easer Notices screen');
   assert.match(html, /id="easer-notices-history"/, 'and the sent notices list');
   const pkg = JSON.parse(await read('package.json'));
-  assert.match(pkg.scripts['test:launch:recent'], /node scripts\/test-easer-custom-notice\.mjs$/, 'wired at the end of test:launch:recent');
+  assert.match(pkg.scripts['test:launch:recent'], /(?:^| && )node scripts\/test-easer-custom-notice\.mjs(?: && |$)/, 'wired in test:launch:recent');
   console.log('PASS wiring: migration 154, inventory, function time limit, one send engine, panel renders server verdicts');
 }
 

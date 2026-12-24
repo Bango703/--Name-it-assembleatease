@@ -7,6 +7,7 @@ import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { computeShortfallCents, loadEaserPayInStripe, money, readPlatformBalance } from '../_easer-pay-in-stripe.js';
 import { buildLeadQueue, householdHintLine } from '../_lead-queue.js';
 import { runLoggedCron } from './_cron-logger.js';
+import { loadReviewCredits } from '../_reviews-truth.js';
 import { loadOpenOpsIssues } from './ops-alert.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
@@ -159,18 +160,28 @@ export async function loadReviewsLeft(sb, since, until) {
     const byId = new Map();
     if (ids.length) {
       const { data: bookings, error: bookingError } = await sb.from('bookings')
-        .select('id, ref, assembler_name, is_test_booking').eq('is_test_booking', false)
+        .select('id, ref, assembler_id, assembler_name, is_test_booking').eq('is_test_booking', false)
         .in('id', ids);
       if (bookingError) throw bookingError;
       for (const b of bookings || []) byId.set(b.id, b);
     }
+    // Every pro the review credits, the lead and any crew helper
+    // (api/_reviews-truth.js). Unreadable crew names the lead alone.
+    let credits = new Map();
+    try { credits = await loadReviewCredits(sb, [...byId.values()]); } catch (creditError) {
+      console.warn('[daily-summary] review crew not read:', creditError?.message || creditError);
+    }
+    const easerOf = booking => {
+      const names = (credits.get(booking?.id) || []).map(c => c.name).filter(Boolean);
+      return names.length ? names.join(' and ') : (booking?.assembler_name || null);
+    };
     const rows = (data || [])
       .filter(r => byId.has(r.booking_id))
       .map(r => ({
         ref: byId.get(r.booking_id)?.ref || 'Unknown booking',
         rating: Number(r.rating),
         comment: String(r.body || '').trim(),
-        easer: byId.get(r.booking_id)?.assembler_name || null,
+        easer: easerOf(byId.get(r.booking_id)),
       }));
     return { rows, error: null };
   } catch (error) {

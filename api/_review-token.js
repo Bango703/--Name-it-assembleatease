@@ -96,3 +96,21 @@ export function verifyReviewToken(token, {
     return false;
   }
 }
+
+/**
+ * Why a review link was refused, for the owner's record only (never an
+ * authority): 'expired' when the link is genuinely ours for this booking and
+ * past its date, 'invalid' for anything else, null when it verifies.
+ */
+export function reviewTokenFailure(token, { bookingId, ref, email, nowMs = Date.now() } = {}) {
+  if (verifyReviewToken(token, { bookingId, ref, email, nowMs })) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(String(token || '').split('.')[0] || '', 'base64url').toString('utf8'));
+    if (!Number.isInteger(payload?.exp) || payload.exp > nowMs) return 'invalid';
+    // Signed for this booking and only out of date: checked as if it were still in date.
+    const stillValid = verifyReviewToken(token, { bookingId, ref, email, nowMs: payload.exp - 1 });
+    return stillValid ? 'expired' : 'invalid';
+  } catch (_) {
+    return 'invalid';
+  }
+}

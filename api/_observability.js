@@ -235,7 +235,7 @@ async function reportRefusedInsert(reason, eventTypes) {
  *
  * Returns { ok, error }. Never throws.
  */
-export async function recordOperationalEvents(sb, rows, { logger = console } = {}) {
+export async function recordOperationalEvents(sb, rows, { logger = console, ignoreDuplicates = false } = {}) {
   const list = (Array.isArray(rows) ? rows : [rows]).filter(r => r && typeof r === 'object');
   if (!sb || !list.length) return { ok: false, error: 'nothing to record' };
   const filled = list.map(r => ({ ...r, request_id: r.request_id || buildRequestId() }));
@@ -244,7 +244,12 @@ export async function recordOperationalEvents(sb, rows, { logger = console } = {
   }
   const types = [...new Set(filled.map(r => r.event_type))].join(',');
   try {
-    const { error } = await sb.from(OPERATIONAL_EVENTS_TABLE).insert(filled);
+    // ignoreDuplicates: a row whose (request_id, event_type) is already on
+    // record is skipped, not refused, so a caller that chooses a stable
+    // request_id records each fact once (api/_review-attempts.js).
+    const { error } = ignoreDuplicates
+      ? await sb.from(OPERATIONAL_EVENTS_TABLE).upsert(filled, { onConflict: 'request_id,event_type', ignoreDuplicates: true })
+      : await sb.from(OPERATIONAL_EVENTS_TABLE).insert(filled);
     if (error) {
       logger.error('[operational-events] insert refused:', error.message || error, types);
       await reportRefusedInsert(error.message || error, types);

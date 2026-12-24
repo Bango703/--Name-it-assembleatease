@@ -2,7 +2,7 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { logActivity } from '../booking/_activity.js';
 import { isDemoEaser } from '../_demo-accounts.js';
-import { recalcEaserRating } from '../_reviews-truth.js';
+import { recalcEaserRating, loadReviewCredits } from '../_reviews-truth.js';
 import { recordOperationalEvents } from '../_observability.js';
 
 /**
@@ -56,7 +56,7 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: booking, error: loadError } = await sb
     .from('bookings')
-    .select('id, ref, customer_name, status, is_test_booking, assembler_id, amount_charged, payout_amount, paid_out_at, stripe_transfer_id')
+    .select('id, ref, customer_name, status, is_test_booking, assembler_id, assembler_name, amount_charged, payout_amount, paid_out_at, stripe_transfer_id')
     .eq('id', bookingId)
     .maybeSingle();
 
@@ -124,6 +124,28 @@ export default async function handler(req, res) {
         payload: { booking_id: bookingId, booking_ref: booking.ref, easer_id: booking.assembler_id },
       }]).catch(() => {});
     }
+  }
+
+  // Crew helpers on the job are credited with its review too
+  // (api/_reviews-truth.js reviewCreditedEasers): their ratings move with the
+  // flag. A failure is on record and left to the daily review run.
+  try {
+    const helpers = ((await loadReviewCredits(sb, [booking])).get(booking.id) || []).filter(c => c.role === 'helper');
+    for (const helper of helpers) await recalcEaserRating(sb, helper.easerId);
+  } catch (helperFailure) {
+    const detail = helperFailure?.message || 'reason unknown';
+    console.error('mark-test-booking helper rating recalc failed:', booking.ref, detail);
+    await recordOperationalEvents(sb, [{
+      event_type: 'rating_recalc_failed',
+      route: '/api/owner/mark-test-booking',
+      method: 'POST',
+      actor_role: 'owner',
+      stage: 'rating',
+      reason_code: 'rating_recalc_failed',
+      reason_detail: `crew helper: ${detail}`,
+      mutation_result: 'deferred_to_heal',
+      payload: { booking_id: bookingId, booking_ref: booking.ref },
+    }]).catch(() => {});
   }
 
   await logActivity(sb, {

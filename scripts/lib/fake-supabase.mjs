@@ -1,8 +1,9 @@
 // A small in-memory stand-in for the Supabase query builder, for tests that
 // drive server modules without a database. Supports the chain the payout code
-// uses: select / insert / update / upsert(onConflict) with eq, neq, is,
+// uses: select / insert / update / upsert(onConflict, ignoreDuplicates) with eq, neq, is,
 // not(col,'is',null), in, gte, lt, lte, like / ilike (% wildcards),
-// or('col.eq.val,col.is.null,col.gte.val'), order, limit, single, maybeSingle.
+// or('col.eq.val,col.is.null,col.gte.val,col.gt.n,col.lt.n'), order, limit,
+// range, single, maybeSingle.
 // Records every write in `log`.
 //
 // Options:
@@ -56,7 +57,7 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
         return q;
       },
       insert(payload) { state.op = 'insert'; state.payload = payload; return q; },
-      upsert(payload, { onConflict = 'id' } = {}) { state.op = 'upsert'; state.payload = payload; state.onConflict = String(onConflict).split(',').map(c => c.trim()); return q; },
+      upsert(payload, { onConflict = 'id', ignoreDuplicates = false } = {}) { state.op = 'upsert'; state.payload = payload; state.onConflict = String(onConflict).split(',').map(c => c.trim()); state.ignoreDuplicates = ignoreDuplicates; return q; },
       update(patch) { state.op = 'update'; state.payload = patch; return q; },
       delete() { state.op = 'delete'; return q; },
       eq(col, val) { state.filters.push(r => r[col] === val); return q; },
@@ -79,6 +80,8 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
           if (op === 'eq') return r => r[col] != null && String(r[col]) === val;
           if (op === 'is' && val === 'null') return r => r[col] == null;
           if (op === 'gte') return r => r[col] != null && String(r[col]) >= val;
+          if (op === 'gt') return r => r[col] != null && Number(r[col]) > Number(val);
+          if (op === 'lt') return r => r[col] != null && Number(r[col]) < Number(val);
           throw new Error(`fake-supabase: or term not supported: ${term}`);
         });
         state.filters.push(r => terms.some(f => f(r)));
@@ -89,6 +92,7 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
       lte(col, val) { state.filters.push(r => r[col] != null && String(r[col]) <= String(val)); return q; },
       order(col, { ascending = true } = {}) { state.orders.push({ col, ascending }); return q; },
       limit(n) { state.limit = n; return q; },
+      range(from, to) { state.offset = from; state.limit = to - from + 1; return q; },
       single() { state.single = 'single'; return q; },
       maybeSingle() { state.single = 'maybe'; return q; },
       then(resolve, reject) { return Promise.resolve().then(run).then(resolve, reject); },
@@ -121,7 +125,7 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
             return (av < bv ? -1 : av > bv ? 1 : 0) * (ascending ? 1 : -1);
           });
         }
-        if (state.limit != null) out = out.slice(0, state.limit);
+        if (state.limit != null) out = out.slice(state.offset || 0, (state.offset || 0) + state.limit);
         log.push({ table, op: 'select', columns: state.columns });
         return shape(out.map(r => ({ ...r })));
       }
@@ -158,6 +162,7 @@ export function createFakeSupabase({ tables = {}, unique = {}, missingColumns = 
         const out = [];
         for (const item of list) {
           const hit = rows.find(r => state.onConflict.every(c => r[c] === item[c]));
+          if (hit && state.ignoreDuplicates) continue;
           if (hit) { Object.assign(hit, item); out.push(hit); }
           else { const row = { id: newId(), created_at: new Date().toISOString(), ...item }; rows.push(row); out.push(row); }
         }
