@@ -6,6 +6,9 @@
 // A "button" is an <a> whose own style gives it a box: padding plus a
 // background, or padding plus display:block / inline-block (the bulletproof
 // pattern puts the fill on the <td> around it). Text links carry no padding.
+// Not scanned: a button whose padding and fill both sit on the <td>, with a
+// plain <a> inside. None exists in api/ today; a new one must carry padding on
+// the <a> (as button() in api/_email-layout.js does) so this scan sees it.
 //
 // Centring is read from the nearest markup around the anchor, inside the same
 // template literal (the walk stops at a backtick):
