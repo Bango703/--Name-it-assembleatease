@@ -10,7 +10,8 @@
  * after 72 hours. This module decides, from the profile and Stripe's own session
  * status, who is waiting on the ID step, when the next reminder is due, how many
  * went out, and what the owner sees. It never changes verification state: only
- * Stripe's verified webhook does that.
+ * Stripe's verified webhook does that, and the re-check of a held check
+ * (api/_identity-recheck.js), which runs the webhook's rule on Stripe's result.
  *
  * Owner, 2026-12-21: the reminder counter never counted. notification_log keeps
  * sha256(channel:recipient:key) (api/_notification-policy.js), and the counter
@@ -30,8 +31,9 @@ import {
   identityRetryReason,
   identityStageOwnerWords,
   isFinalIdentityCode,
+  USE_ID_NAME_REASONS,
 } from './_identity-copy.js';
-import { readStripeHoldReason } from './_identity-outcome.js';
+import { identityRestrictedStripe, loadIdentityHold, readStripeHoldReason } from './_identity-outcome.js';
 
 /** Reminders go out this many days after the applicant's last ID activity. */
 export const IDENTITY_FOLLOWUP_DAYS = Object.freeze([1, 3, 7]);
@@ -308,6 +310,9 @@ export function identityFollowupVerdict({ profile = {}, stage, session = null, i
     label: words.label,
     sentence: hold ? hold.sentence : words.sentence,
     holdReason: hold ? hold.reason : null,
+    // The owner's Use the name on the ID (api/_identity-recheck.js): only
+    // where the name on the ID was read and the person may be the account holder.
+    canUseIdName: !!hold && USE_ID_NAME_REASONS.includes(hold.reason),
     startedAt: session && Number.isFinite(session.created) ? new Date(session.created * 1000).toISOString() : null,
     retryReason: stage === 'check_failed' || stage === 'under_age' ? identityRetryReason(session?.last_error?.code) : null,
     // The applicant has something to do and is reminded (not when we are checking).
@@ -333,7 +338,7 @@ function firstName(fullName) {
  * read-only, a few at a time, and a failed read is the 'unknown' stage, never
  * a guess. The reminder history comes from the same counter the cron uses.
  */
-export async function loadIdentitySteps(sb, profiles = [], { stripe = null, retrieveInquiry = retrievePersonaInquiry, readHoldReason = readStripeHoldReason, nowMs = Date.now(), concurrency = 6 } = {}) {
+export async function loadIdentitySteps(sb, profiles = [], { stripe = null, restrictedStripe = identityRestrictedStripe(), retrieveInquiry = retrievePersonaInquiry, readHoldReason = readStripeHoldReason, nowMs = Date.now(), concurrency = 6 } = {}) {
   const waiting = (profiles || []).filter(isAwaitingIdentity);
   const steps = new Map();
   if (!waiting.length) return steps;
@@ -358,7 +363,7 @@ export async function loadIdentitySteps(sb, profiles = [], { stripe = null, retr
         inquiry: check.inquiry,
         // null (the read failed) or { unreadable } is said, not shown as zero.
         followups: followups ? followups.get(profile.id) || null : null,
-        holdReason: await heldCheckReason(check, profile, { stripe, readHoldReason }),
+        holdReason: await heldCheckReason(check, profile, { sb, stripe, restrictedStripe, readHoldReason }),
         nowMs,
       });
       steps.set(profile.id, verdict);
@@ -370,14 +375,20 @@ export async function loadIdentitySteps(sb, profiles = [], { stripe = null, retr
 
 /**
  * Why a held Stripe check is held, read again from Stripe the way the webhook
- * read it (api/_identity-outcome.js readStripeHoldReason; only the reason
- * leaves). null for a check that is not held, a Persona check, or a read that
+ * read it against the current account name (api/_identity-outcome.js
+ * readStripeHoldReason; only the reason leaves), with the hold's own record
+ * (an ID held as under the minimum age stays that). 'name_now_matches' when
+ * the name was corrected since. restrictedStripe is the key the daily re-check
+ * reads the date of birth with, so "now matches" (and its promise that the
+ * re-check clears it) is never said of an ID that re-check would hold for its
+ * age. null for a check that is not held, a Persona check, or a read that
  * failed: the owner then gets neutral words, never a guessed reason.
  */
-async function heldCheckReason(check, profile, { stripe, readHoldReason }) {
+async function heldCheckReason(check, profile, { sb, stripe, restrictedStripe = null, readHoldReason }) {
   if (check?.stage !== 'held_for_review' || !check.session?.id || !stripe) return null;
   try {
-    return await readHoldReason(stripe, check.session.id, profile.full_name);
+    const recordedHold = sb ? await loadIdentityHold(sb, profile.id) : undefined;
+    return await readHoldReason(stripe, check.session.id, profile.full_name, { recordedHold, restrictedStripe });
   } catch {
     return null;
   }
@@ -395,7 +406,7 @@ export const IDENTITY_HELD_ALERT_MS = 24 * 60 * 60 * 1000;
  * did not pass is the applicant's to retry and is reminded, not alerted.
  * Returns { ok, alerts } or { ok: false, error }.
  */
-export async function loadHeldIdentityAlerts(sb, { stripe = null, retrieveInquiry = retrievePersonaInquiry, readHoldReason = readStripeHoldReason, nowMs = Date.now() } = {}) {
+export async function loadHeldIdentityAlerts(sb, { stripe = null, restrictedStripe = identityRestrictedStripe(), retrieveInquiry = retrievePersonaInquiry, readHoldReason = readStripeHoldReason, nowMs = Date.now() } = {}) {
   const { data, error } = await sb.from('profiles')
     .select('id, role, full_name, status, application_status, account_closure_status, contractor_agreement_signed_at, identity_verified, id_verification_status, stripe_identity_session_id, stripe_verification_id')
     .eq('role', 'assembler')
@@ -421,7 +432,7 @@ export async function loadHeldIdentityAlerts(sb, { stripe = null, retrieveInquir
       : '';
     // Worded by the reason it is held: an ID under the minimum age is rejected,
     // never offered Mark ID Verified; an unread reason gets neutral words.
-    const words = identityHoldOwnerWords(await heldCheckReason(check, profile, { stripe, readHoldReason }));
+    const words = identityHoldOwnerWords(await heldCheckReason(check, profile, { sb, stripe, restrictedStripe, readHoldReason }));
     alerts.push({
       type: 'identity_held',
       severity: 'high',

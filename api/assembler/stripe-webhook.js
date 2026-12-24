@@ -15,7 +15,7 @@ import { CANCELLATION_POLICY } from '../_source-of-truth.js';
 import { customerCancellationTerms } from '../booking/_cancellation-fee-summary.js';
 import { customerConfirmationPaymentLine } from '../booking/_customer-payment-summary.js';
 import { PRO_NAME_PROMISE } from '../booking/_customer-status.js';
-import { identityDocumentCheck, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
+import { evaluateStripeIdentity, identityRestrictedStripe, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
 import {
   EASER_APPLICATION_FEE_CENTS,
   EASER_APPLICATION_FEE_DISPLAY,
@@ -205,9 +205,12 @@ export default async function handler(req, res) {
         // Stripe proves the ID is genuine and the selfie matches it, not that it is
         // this account holder: read what it saw on the ID and check it first. If
         // the read fails this throws, Stripe retries, and nobody is verified on hope.
-        const read = await stripe.identity.verificationSessions.retrieve(session.id, { expand: ['verified_outputs'] });
-        const outputs = read?.verified_outputs || {};
-        const check = identityDocumentCheck(profile.full_name, { firstName: outputs.first_name, lastName: outputs.last_name, dob: outputs.dob });
+        // The date of birth is read with the restricted key when it is set
+        // (api/_identity-outcome.js readStripeIdentityDocument); without it our
+        // 18+ rule sees none, Stripe's own age-of-majority refusal still stands,
+        // and the owner's record says so. The re-check of a held check runs
+        // this same function.
+        const { check, ageRead } = await evaluateStripeIdentity(stripe, session.id, profile.full_name, { restrictedStripe: identityRestrictedStripe() });
         if (!check.ok) {
           webhookMetadata = { ...webhookMetadata, identityHeld: check.reason, sessionId: session.id };
           await recordIdentityHeldForReview(sb, {
@@ -218,15 +221,18 @@ export default async function handler(req, res) {
             documentName: check.documentName,
             context: 'Stripe Identity held for review',
             notificationKey: `identity-held:${session.id}`,
+            audit: { provider: 'stripe', sessionId: session.id },
           });
           break;
         }
 
+        webhookMetadata = { ...webhookMetadata, sessionId: session.id, ageRead };
         await recordIdentityVerified(sb, {
           userId,
           profile,
           referenceUpdates: { stripe_identity_session_id: session.id },
           context: 'Stripe Identity verified state',
+          audit: { provider: 'stripe', via: 'webhook', sessionId: session.id, ageConfirmed: check.ageChecked, ageRead },
         });
         break;
       }

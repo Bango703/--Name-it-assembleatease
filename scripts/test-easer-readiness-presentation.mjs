@@ -11,6 +11,7 @@ import { hasEffectiveEaserMembership } from '../api/_easer-membership.js';
 import { inspectApplicationText } from '../api/booking/_relay-contact-guard.js';
 import { workActivityFor } from '../api/_easer-work-activity.js';
 import { describeEaserServiceArea } from '../api/_market-area.js';
+import { identityRecordVerdict } from '../api/_identity-outcome.js';
 
 const baseProfile = {
   ...Object.fromEntries(EASER_READINESS_FIELDS.map(field => [field, null])),
@@ -197,6 +198,9 @@ async function callHandler(kind, profiles, options = {}) {
     inactivityNoticeState: () => null,
     // An applicant's ID step is covered by scripts/test-applicant-id-step.mjs.
     loadIdentitySteps: async () => new Map(),
+    // How each verified ID was verified is covered by scripts/test-identity-name-recheck.mjs.
+    loadIdentityRecords: async () => new Map(),
+    identityRecordVerdict,
   });
   const res = {
     status(code) { this.statusCode = code; return this; },

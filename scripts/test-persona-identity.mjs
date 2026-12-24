@@ -239,10 +239,12 @@ await check('our own write failure answers 503 so Persona retries', async () => 
 // ── 6. One truth, honest copy ───────────────────────────────────────────────
 await check('Stripe and Persona share one outcome module; nothing else marks an Easer verified', () => {
   const stripeHook = read('api/assembler/stripe-webhook.js');
-  assert.match(stripeHook, /import \{ identityDocumentCheck, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified \} from '\.\.\/_identity-outcome\.js';/);
+  assert.match(stripeHook, /import \{ evaluateStripeIdentity, identityRestrictedStripe, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified \} from '\.\.\/_identity-outcome\.js';/);
   // Both providers run the same name and age rule before marking anyone verified.
-  assert.match(stripeHook, /expand: \['verified_outputs'\][\s\S]{0,400}identityDocumentCheck\(profile\.full_name[\s\S]{0,900}recordIdentityVerified\(/, 'Stripe checks the ID name before verifying');
-  assert.match(read('api/webhook/persona.js'), /identityDocumentCheck\(profile\.full_name, personaDocumentOutputs\([\s\S]{0,500}await record\(/, 'Persona checks the ID name before verifying');
+  // The shared read (api/_identity-outcome.js evaluateStripeIdentity) runs identityDocumentCheck; the re-check uses it too.
+  assert.match(stripeHook, /evaluateStripeIdentity\(stripe, session\.id, profile\.full_name[\s\S]{0,400}if \(!check\.ok\)[\s\S]{0,1200}recordIdentityVerified\(/, 'Stripe checks the ID name before verifying');
+  assert.match(read('api/_identity-outcome.js'), /export async function evaluateStripeIdentity[\s\S]{0,300}check: identityDocumentCheck\(accountName, read\.document, now\)/, 'the shared read runs the one rule');
+  assert.match(read('api/webhook/persona.js'), /identityDocumentCheck\(profile\.full_name, personaDocumentOutputs\([\s\S]{0,700}await record\(/, 'Persona checks the ID name before verifying');
   assert.doesNotMatch(stripeHook, /function buildApplicantVerifiedEmail/, 'the email builders live in one place');
   const outcome = read('api/_identity-outcome.js');
   assert.match(outcome, /identity_verified: true,/);
