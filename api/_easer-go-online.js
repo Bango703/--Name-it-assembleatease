@@ -75,7 +75,7 @@ function buildGoOnlineEmailHtml(firstName, job) {
     <div style="padding:24px">
       <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 12px"><strong>${esc(job.service)}</strong>${job.city ? ` in ${esc(job.city)}` : ''} on ${esc(job.day)}${job.time ? `, ${esc(job.time)}` : ''}.</p>
       <p style="font-size:14px;line-height:1.7;color:#334155;margin:0 0 4px">You are offline, so it cannot be sent to you yet. Open the app and go <strong>Online</strong>, and AssembleAtEase can send it to you to accept.</p>
-      <p style="margin:22px 0 4px"><a href="${SITE}/assembler/" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 24px;border-radius:999px">Open the app &amp; go Online</a></p>
+      <p style="margin:22px 0 4px;text-align:center"><a href="${SITE}/assembler/" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 24px;border-radius:999px">Open the app &amp; go Online</a></p>
       <p style="font-size:13px;line-height:1.6;color:#64748b;margin:14px 0 0">Can't take it? Reply to this email so AssembleAtEase can offer it to someone else.</p>
       ${EMAIL_SIGN_OFF_SLOT}
     </div>

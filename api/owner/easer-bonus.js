@@ -194,7 +194,7 @@ async function tellOpenOffers(sb, booking, totalCents) {
         html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:2rem;color:#1a1a1a">
           <h2 style="color:#00BFFF;margin:0 0 10px;font-size:22px">Pay went up on this offer, ${first}.</h2>
           <p style="font-size:15px;color:#52525b;line-height:1.7">${esc(service)}${booking.service_city ? ' in ' + esc(booking.service_city) : ''}${when ? ', ' + esc(when) : ''} (${esc(booking.ref)}) now pays <strong>${esc(money(totalCents))}</strong>.</p>
-          <p style="margin:22px 0"><a href="${url}" style="display:inline-block;background:#00BFFF;color:#0b1f33;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px">Review the offer</a></p>
+          <p style="margin:22px 0;text-align:center"><a href="${url}" style="display:inline-block;background:#00BFFF;color:#0b1f33;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px">Review the offer</a></p>
         </div>`,
         replyTo: ownerEmail(),
         meta: {

@@ -552,7 +552,7 @@ export default async function handler(req, res) {
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px"><tr><td style="padding:16px 18px">
       <p style="margin:0;font-size:14px;color:#1a1a1a;line-height:1.7">${sBody}</p>
     </td></tr></table>
-    <p style="margin:22px 0 0"><a href="${esc(customerReplyUrl)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;font-size:14px;text-decoration:none;padding:12px 20px;border-radius:8px">Reply to ${esc(relayFirstName)}</a></p>
+    <p style="margin:22px 0 0;text-align:center"><a href="${esc(customerReplyUrl)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;font-size:14px;text-decoration:none;padding:12px 20px;border-radius:8px">Reply to ${esc(relayFirstName)}</a></p>
     <p style="margin:12px 0 0;font-size:12px;color:#71717a">Your reply goes to ${esc(relayFirstName)} from your booking page. Replies to this email do not reach your pro.</p>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:16px 24px;text-align:center;font-size:11px;color:#a1a1aa">
@@ -717,7 +717,7 @@ export default async function handler(req, res) {
           const easerNotice = await sendEmail({
             to: easerProfile.email,
             subject: 'Customer message — ' + booking.ref,
-            html: `<p style="font-family:Arial,sans-serif;color:#1a1a1a">A customer sent a message about booking <strong>${esc(booking.ref)}</strong>.</p><p style="font-family:Arial,sans-serif;color:#1a1a1a;line-height:1.6">${sBody}</p><p style="margin:18px 0 0"><a href="${esc(easerJobUrl)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;font-size:14px;text-decoration:none;padding:12px 20px;border-radius:8px;font-family:Arial,sans-serif">Open the job to reply</a></p><p style="font-family:Arial,sans-serif;color:#71717a;font-size:12px">Replies to this email do not reach the customer.</p>`,
+            html: `<p style="font-family:Arial,sans-serif;color:#1a1a1a">A customer sent a message about booking <strong>${esc(booking.ref)}</strong>.</p><p style="font-family:Arial,sans-serif;color:#1a1a1a;line-height:1.6">${sBody}</p><p style="margin:18px 0 0;text-align:center"><a href="${esc(easerJobUrl)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;font-size:14px;text-decoration:none;padding:12px 20px;border-radius:8px;font-family:Arial,sans-serif">Open the job to reply</a></p><p style="font-family:Arial,sans-serif;color:#71717a;font-size:12px">Replies to this email do not reach the customer.</p>`,
             replyTo: ownerEmail(),
             meta: {
               bookingId: booking.id,

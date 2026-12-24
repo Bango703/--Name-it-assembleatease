@@ -48,7 +48,7 @@ function buildWorkAvailableNudge(firstName) {
     <div style="padding:24px">
       <p style="font-size:15px;line-height:1.6;color:#334155;margin:0 0 12px">You didn’t get this one because your account isn’t set to receive offers yet — but jobs like it are coming into your area. Get ready and you’ll be matched automatically.</p>
       <p style="font-size:14px;line-height:1.7;color:#334155;margin:0 0 4px"><strong>To start receiving offers:</strong> open the app, come <strong>Online</strong>, and finish any remaining setup (like accepting the current agreement).</p>
-      <p style="margin:22px 0 4px"><a href="${SITE}/assembler/" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 24px;border-radius:999px">Open the app &amp; go Online</a></p>
+      <p style="margin:22px 0 4px;text-align:center"><a href="${SITE}/assembler/" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 24px;border-radius:999px">Open the app &amp; go Online</a></p>
       ${EMAIL_SIGN_OFF_SLOT}
     </div>
   </div>

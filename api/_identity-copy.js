@@ -183,7 +183,7 @@ export function identityHoldOwnerWords(reason) {
 
 /** The sky-blue button every applicant email uses (seat 13: #00BFFF fill, ink text). */
 export function identityButtonHtml(url, esc, label = IDENTITY_BUTTON_LABEL) {
-  return `<table cellpadding="0" cellspacing="0" style="margin:0 0 18px"><tr><td style="background:#00BFFF;border-radius:8px">
+  return `<table align="center" cellpadding="0" cellspacing="0" style="margin:0 auto 18px"><tr><td style="background:#00BFFF;border-radius:8px">
       <a href="${esc(url)}" style="display:inline-block;padding:13px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none;border-radius:8px">${esc(label)}</a>
     </td></tr></table>`;
 }

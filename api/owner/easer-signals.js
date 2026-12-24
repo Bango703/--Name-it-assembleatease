@@ -118,7 +118,7 @@ function easerReviewEmail({ firstName, ref, service, decision, strikes }) {
   return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:2rem;color:#1a1a1a">
     <p style="font-size:15px;line-height:1.7">Hi ${esc(firstName)},</p>
     <p style="font-size:15px;line-height:1.7">We checked your size report for ${esc(service || 'your job')} (${esc(ref)}). ${lines.map(esc).join(' ')}</p>
-    <p style="margin:22px 0"><a href="${SITE}/assembler/my-assignments" style="display:inline-block;background:#00BFFF;color:#0b1f33;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px">Open your jobs</a></p>
+    <p style="margin:22px 0;text-align:center"><a href="${SITE}/assembler/my-assignments" style="display:inline-block;background:#00BFFF;color:#0b1f33;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px">Open your jobs</a></p>
   </div>`;
 }
 

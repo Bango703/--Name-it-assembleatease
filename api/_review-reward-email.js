@@ -39,7 +39,7 @@ export function buildReviewRewardEmail({ customerName, service, code, expiresAt 
   <p style="margin:0 0 10px;font-size:18px;font-weight:700;letter-spacing:0.04em;color:#1a1a1a">${esc(code)}</p>
   <p style="margin:0;font-size:14px;line-height:1.6;color:#3f3f46">${esc(reviewRewardTerms(expiresAt))}</p>
 </td></tr></table>
-<p style="margin:0 0 6px"><a href="${reviewRewardBookUrl(code)}" style="display:inline-block;background:#00BFFF;color:#0d1b2a;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:6px">Book with this code</a></p>
+<p style="margin:0 0 6px;text-align:center"><a href="${reviewRewardBookUrl(code)}" style="display:inline-block;background:#00BFFF;color:#0d1b2a;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:6px">Book with this code</a></p>
 ${EMAIL_SIGN_OFF_SLOT}`;
   return {
     subject: 'Your $10 thank-you code',

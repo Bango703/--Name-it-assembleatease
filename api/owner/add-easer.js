@@ -136,11 +136,11 @@ export default async function handler(req, res) {
     <p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.7">You've been added to the AssembleAtEase Easer team. Complete the two steps below.</p>
 
     <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#1a1a1a">Step 1: Set your password</p>
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(passwordSetUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">Set my password</a></td></tr></table>
+    <table align="center" cellpadding="0" cellspacing="0" style="margin:0 auto 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(passwordSetUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">Set my password</a></td></tr></table>
 
     <p style="margin:0 0 8px;font-size:14px;font-weight:700;color:#1a1a1a">Step 2: Sign the agreement and verify your ID</p>
     <p style="margin:0 0 12px;font-size:13px;color:#52525b;line-height:1.6">${esc(identityNeedsLine())}</p>
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(verificationResumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">${esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
+    <table align="center" cellpadding="0" cellspacing="0" style="margin:0 auto 20px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(verificationResumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px">${esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
 
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px"><tr><td style="padding:16px 18px">
       <p style="margin:0 0 4px;font-size:14px;font-weight:700;color:#1a1a1a">What happens next</p>

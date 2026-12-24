@@ -134,7 +134,7 @@ async function alertOwner(sb, booking, minutes) {
       </table>
     </td></tr></table>
     <p style="margin:0 0 4px;font-size:13px;color:#52525b;line-height:1.7"><strong>What to do:</strong> Call the Easer and ask them to tap Start Job.</p>
-    <a href="https://www.assembleatease.com/owner/" style="display:inline-block;margin-top:12px;background:#00BFFF;color:#fff;padding:11px 26px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:700">Open Dashboard</a>
+    <p style="margin:0;text-align:center"><a href="https://www.assembleatease.com/owner/" style="display:inline-block;margin-top:12px;background:#00BFFF;color:#fff;padding:11px 26px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:700">Open Dashboard</a></p>
   </td></tr></table>
 </div></body></html>`,
     replyTo: ownerEmail(),

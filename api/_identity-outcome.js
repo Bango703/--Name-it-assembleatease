@@ -616,7 +616,7 @@ export function buildAssemblerFailEmail(firstName, errorCode, resumeUrl, expires
     <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a">Hi ${esc(firstName || 'there')},</p>
     <p style="margin:0 0 12px;font-size:15px;color:#1a1a1a;line-height:1.6">Your ID check did not go through. ${esc(identityRetryReason(errorCode))}</p>
     <p style="margin:0 0 16px;font-size:14px;color:#52525b;line-height:1.6">${esc(identityNeedsLine({ steps: false }))} Use the button below to try again.</p>
-    <table cellpadding="0" cellspacing="0" style="margin:0 0 16px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(resumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none;border-radius:8px">${esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
+    <table align="center" cellpadding="0" cellspacing="0" style="margin:0 auto 16px"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(resumeUrl)}" style="display:inline-block;padding:12px 28px;color:#001f2b;font-size:14px;font-weight:800;text-decoration:none;border-radius:8px">${esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
     ${expiry ? `<p style="margin:0 0 12px;font-size:13px;color:#52525b;line-height:1.6">${esc(expiry)}</p>` : ''}
     <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Questions? Reply to this email or write to <a href="mailto:service@assembleatease.com" style="color:#0077a8">service@assembleatease.com</a>.</p>
   </td></tr></table>

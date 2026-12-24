@@ -2652,7 +2652,7 @@ function buildOwnerPaymentFailEmail(booking, reason) {
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;margin-top:20px"><tr><td style="padding:14px 18px">
       <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#1e40af">What to do next</p>
       <p style="margin:0 0 12px;font-size:13px;color:#1e3a8a;line-height:1.6">This customer <strong>wanted to book</strong> but their bank declined the card. Reach out and help them finish with a different card, or send them a secure payment link from the dashboard.</p>
-      <a href="https://www.assembleatease.com/owner/" style="display:inline-block;background:#00BFFF;color:#fff;font-weight:700;text-decoration:none;padding:10px 22px;border-radius:8px;font-size:13px">Open Dashboard</a>
+      <p style="margin:0;text-align:center"><a href="https://www.assembleatease.com/owner/" style="display:inline-block;background:#00BFFF;color:#fff;font-weight:700;text-decoration:none;padding:10px 22px;border-radius:8px;font-size:13px">Open Dashboard</a></p>
     </td></tr></table>
   </td></tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:14px 24px;text-align:center;font-size:11px;color:#a1a1aa">

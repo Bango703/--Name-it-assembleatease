@@ -163,12 +163,14 @@ export function callout({ title, body, tone = 'info' }) {
   </td></tr></table>`;
 }
 
-/** Bulletproof button: VML roundrect for Outlook, padded link everywhere else. */
+/** Bulletproof button: VML roundrect for Outlook, padded link everywhere else. Centred (api/_email-layout.js). */
 export function button(label, href, { width = 280, top = 8, bottom = 8 } = {}) {
   const safeHref = esc(href);
-  return `<table ${pres} class="btn-table" style="margin:${top}px 0 ${bottom}px"><tr><td align="center" bgcolor="${T.sky}" style="border-radius:6px;background:${T.sky}">
+  return `<table ${pres} width="100%" style="margin:${top}px 0 ${bottom}px"><tr><td align="center" style="text-align:center">
+<table ${pres} align="center" class="btn-table" style="margin:0 auto"><tr><td align="center" bgcolor="${T.sky}" style="border-radius:6px;background:${T.sky}">
 <!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${safeHref}" style="height:48px;v-text-anchor:middle;width:${width}px;" arcsize="13%" stroke="f" fillcolor="${T.sky}"><w:anchorlock/><center style="color:${T.onSky};font-family:Arial,sans-serif;font-size:16px;font-weight:bold;">${esc(label)}</center></v:roundrect><![endif]-->
 <!--[if !mso]><!--><a href="${safeHref}" class="btn-a" style="display:inline-block;padding:14px 28px;font-family:${SANS};font-size:16px;line-height:20px;font-weight:600;color:${T.onSky};text-decoration:none;border-radius:6px;background:${T.sky};mso-hide:all">${esc(label)}</a><!--<![endif]-->
+</td></tr></table>
 </td></tr></table>`;
 }
 
