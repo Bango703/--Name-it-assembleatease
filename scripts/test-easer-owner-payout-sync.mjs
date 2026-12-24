@@ -21,7 +21,7 @@ const onlineDue = computeBookingSplitFromSnapshot({ amountChargedCents: 15000, t
 const connectBonus = 2500;
 
 // ── Mock Supabase: the exact query chains loadLedgerFirstFinanceRows uses ──────
-function mockSb({ bookings, ledger }) {
+function mockSb({ bookings, ledger, crew = [] }) {
   const build = (name) => {
     const filters = [];
     const b = {
@@ -29,10 +29,12 @@ function mockSb({ bookings, ledger }) {
       order: () => b,
       in(col, vals) { filters.push(['in', col, vals]); return b; },
       eq(col, val) { filters.push(['eq', col, val]); return b; },
+      // The payout route hold reads booking_crew with .is('removed_at', null).
+      is(col, val) { filters.push(['is', col, val]); return b; },
       then(resolve) {
-        const src = name === 'bookings' ? bookings : name === 'payout_ledger' ? ledger : [];
+        const src = name === 'bookings' ? bookings : name === 'payout_ledger' ? ledger : name === 'booking_crew' ? crew : [];
         const data = src.filter(row => filters.every(([op, col, v]) =>
-          op === 'in' ? v.includes(row[col]) : row[col] === v));
+          op === 'in' ? v.includes(row[col]) : op === 'is' ? (row[col] ?? null) === v : row[col] === v));
         resolve({ data, error: null });
       },
     };
@@ -168,6 +170,69 @@ assert.match(ownerUi, /job\.disposition === 'transferred'/,
   'the owner row must render Connect processing without a Review action');
 assert.match(ownerUi, /Processing bank payout/,
   'the owner must see what happens next while no action is required');
+
+// ── A crew job is paid one pro at a time (record_crew_payout) ─────────────────
+// Each row is the lead's earning; each helper's pay rides beside it. Recording
+// one pro must never show the job as paid, hand the lead the helper's amount,
+// drop the unpaid share from the owner's totals, or raise a false alarm.
+const HID = 'easer-2';
+const crewPool = computeBookingSplitFromSnapshot({ amountChargedCents: 28000, taxCents: 2134, feePct: 30 }).assemblerDueCents;
+const helperDue = 9000;
+const leadDue = crewPool - helperDue;
+const crewBase = (id, over) => base({ id, source: 'online', status: 'completed', payment_status: 'captured',
+  total_price: 28000, amount_charged: 28000, tax_amount: 2134, stripe_fee: 842, assembler_due: leadDue, ...over });
+const crewLedgerRow = (bookingId, assemblerId, amount, platformRevenue) => (
+  { booking_id: bookingId, assembler_id: assemblerId, payout_amount: amount, platform_revenue: platformRevenue, amount_charged: 28000, recorded_at: NOW });
+const crewRevenue = 28000 - 2134 - 842 - (leadDue + helperDue);
+const crewSb = mockSb({
+  bookings: [
+    // K: the helper was recorded first; the lead is still owed.
+    crewBase('K', { payout_status: 'partial' }),
+    // L: both recorded; the booking's totals are the sums (migration 150).
+    crewBase('L', { payout_status: 'paid', payout_amount: leadDue + helperDue, platform_revenue: crewRevenue, paid_out_at: NOW }),
+    // M: the lead was recorded first; the helper is still owed.
+    crewBase('M', { payout_status: 'partial' }),
+  ],
+  ledger: [
+    crewLedgerRow('K', HID, helperDue, 0),
+    crewLedgerRow('L', HID, helperDue, 0),
+    crewLedgerRow('L', EID, leadDue, crewRevenue),
+    crewLedgerRow('M', EID, leadDue, crewRevenue),
+  ],
+  crew: [
+    { booking_id: 'K', easer_id: EID, role: 'lead', due_cents: leadDue, payout_status: 'owed', removed_at: null },
+    { booking_id: 'K', easer_id: HID, role: 'helper', due_cents: helperDue, payout_status: 'paid', removed_at: null },
+    { booking_id: 'L', easer_id: EID, role: 'lead', due_cents: leadDue, payout_status: 'paid', removed_at: null },
+    { booking_id: 'L', easer_id: HID, role: 'helper', due_cents: helperDue, payout_status: 'paid', removed_at: null },
+    { booking_id: 'M', easer_id: EID, role: 'lead', due_cents: leadDue, payout_status: 'paid', removed_at: null },
+    { booking_id: 'M', easer_id: HID, role: 'helper', due_cents: helperDue, payout_status: 'owed', removed_at: null },
+  ],
+});
+const crewFinance = await loadLedgerFirstFinanceRows(crewSb, {});
+const crewByRef = new Map(crewFinance.rows.map(r => [r.ref, r]));
+const K = crewByRef.get('K');
+assert.equal(K.paidOut, false, 'K: the helper being recorded does not make the lead paid');
+assert.equal(K.owed, leadDue, 'K: the lead is owed their own share, never the helper\'s');
+assert.equal(K.crewHelperPaidCents, helperDue);
+assert.equal(K.crewHelperOwedCents, 0);
+assert.equal(K.payoutDisposition, 'on_hold', 'K: the lead waits on "Pay each pro separately"');
+assert.ok(K.payoutHoldCodes.includes('crew_payout_route_pending'));
+assert.ok(!K.payoutHoldCodes.includes('payout_state_reconciliation'), 'K: partial is a crew job mid-payment, not a state to reconcile');
+assert.equal(K.platformRevenue, crewRevenue, 'K: the Easer cost is the whole crew');
+const L = crewByRef.get('L');
+assert.equal(L.paidOut, true);
+assert.equal(L.payoutAmount, leadDue, 'L: the lead row shows the lead\'s own payout');
+assert.equal(L.platformRevenue, crewRevenue, 'L: the same platform revenue once everyone is paid');
+const M = crewByRef.get('M');
+assert.equal(M.paidOut, true, 'M: the lead was recorded');
+assert.equal(M.crewHelperOwedCents, helperDue, 'M: the helper\'s unpaid share is carried beside it');
+assert.equal(crewFinance.reconciliation.mismatchedCount, 0, 'no false reconciliation alarm for a crew job: ' + crewFinance.reconciliation.mismatchedRefs.join(', '));
+assert.equal(crewFinance.reconciliation.duplicateLedgerBookingCount, 0, 'one ledger row per pro is not a duplicate');
+const crewSummary = summarizeFinanceRows(crewFinance.rows);
+assert.equal(crewSummary.totalPaidOut, helperDue + (leadDue + helperDue) + leadDue, 'every pro recorded is counted paid');
+assert.equal(crewSummary.pendingPayouts, leadDue + helperDue, 'K\'s lead and M\'s helper are still owed');
+const crewEaser = (await loadLedgerFirstFinanceRows(crewSb, { assemblerId: EID })).rows.map(toEaserEarningDto);
+assert.ok(crewEaser.every(d => d.amount_cents === leadDue), 'the lead never sees the helper\'s pay as theirs');
 
 // ── Desync SAFETY NET: a ledger-paid job whose booking columns went stale must
 // be flagged, so the owner is warned instead of the two views silently drifting.

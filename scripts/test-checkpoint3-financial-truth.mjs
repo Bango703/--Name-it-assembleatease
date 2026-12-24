@@ -285,4 +285,116 @@ assert.ok(
   'stale-decline notifications must happen only after the exact CAS succeeds',
 );
 
+// ── PR-0a design constraint: byte-identical without extra work or a helper ──
+// Change-order tax, the crew lead share, the change-order pool and the payout
+// route holds take effect only when a booking has an authorized or captured
+// change order, or an active helper. Every other booking must produce exactly
+// the numbers it did before. The reference functions below are the completion,
+// pool and estimate code as it stood before that change, copied verbatim.
+{
+  const { computeBookingSplitFromSnapshot: splitOf, sameDaySplitParts: sameDayOf } = await import('../api/_source-of-truth.js');
+  const { computeCompletionSplit, completionTaxPatch, bookingForReceipt } = await import('../api/booking/_completion-split.js');
+  const { laborPoolCents } = await import('../api/booking/_crew.js');
+  const { changeOrderSplitAddition } = await import('../api/booking/_change-orders.js');
+  const { buildEaserFeeSnapshot } = await import('../api/booking/_easer-fee-snapshot.js');
+  const { payoutRouteHolds } = await import('../api/booking/_payout-route-hold.js');
+  const { deriveManualPayoutReadiness } = await import('../api/owner/_finance-ledger.js');
+
+  const oldEaserCompletion = (booking, finalAmount, feePct) => {
+    const sameDay = sameDayOf(booking);
+    const split = splitOf({
+      amountChargedCents: finalAmount - sameDay.grossCents,
+      taxCents: (booking.tax_amount || 0) - sameDay.taxCents,
+      feePct,
+      assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
+      reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
+      giftCardAppliedCents: booking.gift_card_applied_cents || 0,
+    });
+    split.platformFeeCents += sameDay.platformExtra;
+    split.assemblerDueCents += sameDay.bonusCents;
+    return split;
+  };
+  const oldOwnerCompletion = (booking, finalAmount, feePct) => splitOf({
+    amountChargedCents: finalAmount,
+    taxCents: booking.tax_amount || 0,
+    feePct,
+    assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
+    reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
+    giftCardAppliedCents: booking.gift_card_applied_cents || 0,
+  });
+  const oldPool = booking => Math.max(0, splitOf({
+    amountChargedCents: booking.amount_charged ?? null,
+    totalPriceCents: booking.total_price ?? null,
+    taxCents: booking.tax_amount || 0,
+    feePct: booking.easer_fee_pct_snapshot ?? null,
+    assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
+    reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
+    giftCardAppliedCents: booking.gift_card_applied_cents || 0,
+  }).assemblerDueCents || 0);
+
+  let seed = 20261224;
+  const rand = (lo, hi) => { seed = (seed * 1103515245 + 12345) % 2147483648; return lo + (seed % (hi - lo + 1)); };
+  const notBillable = ['pending_customer_approval', 'declined', 'voided', 'refunded'];
+  for (let i = 0; i < 600; i += 1) {
+    const total = rand(5000, 400000);
+    const sameDayFee = rand(0, 3) === 0 ? 6900 : 0;
+    const booking = {
+      id: `bk-${i}`, status: ['confirmed', 'in_progress', 'completed'][rand(0, 2)],
+      total_price: total,
+      tax_amount: rand(0, 5) === 0 ? null : Math.round(total * 0.0825 / 1.0825),
+      amount_charged: rand(0, 1) ? null : total + sameDayFee,
+      easer_fee_pct_snapshot: rand(0, 4) === 0 ? null : rand(10, 30),
+      assemblecash_redeemed_cents: rand(0, 3) === 0 ? rand(0, 2000) : 0,
+      review_reward_discount_cents: rand(0, 4) === 0 ? 1000 : 0,
+      gift_card_applied_cents: rand(0, 5) === 0 ? rand(0, 5000) : 0,
+      same_day_fee_cents: sameDayFee,
+      same_day_easer_bonus_cents: sameDayFee ? 3000 : 0,
+      assembler_id: 'easer-1', assembler_due: rand(0, 1) ? rand(1000, 90000) : null,
+      payout_status: 'pending', payout_mode_snapshot: ['manual', 'stripe_connect'][rand(0, 1)], payment_status: 'captured',
+    };
+    const feePct = rand(10, 30);
+    const charged = total + sameDayFee;
+    const leadOnly = [{ easer_id: 'easer-1', role: 'lead', due_cents: 100, payout_status: 'owed', removed_at: null }];
+    const pendingExtra = [{ status: notBillable[rand(0, notBillable.length - 1)], subtotal_cents: 5000, tax_cents: 413, total_cents: 5413 }];
+
+    for (const crew of [[], leadOnly]) {
+      for (const capturedChangeOrderRows of [[], undefined]) {
+        const easer = computeCompletionSplit({ booking, amountChargedCents: charged, feePct, capturedChangeOrderRows, crew, applySameDay: true });
+        const old = oldEaserCompletion(booking, charged, feePct);
+        assert.equal(easer.assemblerDueCents, old.assemblerDueCents, `Easer completion due changed for ${booking.id}`);
+        assert.equal(easer.platformFeeCents, old.platformFeeCents, `Easer completion fee changed for ${booking.id}`);
+        assert.equal(easer.feePct, old.feePct);
+        assert.equal(easer.poolCents > 0, old.assemblerDueCents > 0, 'the payout_status decision is unchanged');
+        assert.deepEqual(completionTaxPatch(easer), {}, 'no tax_amount key in the completion update');
+        assert.equal(bookingForReceipt(booking, easer), booking, 'the receipt reads the same booking object');
+
+        const owner = computeCompletionSplit({ booking, amountChargedCents: charged, feePct, capturedChangeOrderRows, crew });
+        const oldOwner = oldOwnerCompletion(booking, charged, feePct);
+        assert.equal(owner.assemblerDueCents, oldOwner.assemblerDueCents, `owner completion due changed for ${booking.id}`);
+        assert.equal(owner.platformFeeCents, oldOwner.platformFeeCents, `owner completion fee changed for ${booking.id}`);
+        assert.deepEqual(completionTaxPatch(owner), {});
+      }
+    }
+
+    for (const rows of [undefined, null, [], pendingExtra]) {
+      assert.equal(laborPoolCents(booking, rows), oldPool(booking), `the pool changed for ${booking.id}`);
+      assert.deepEqual(changeOrderSplitAddition(booking, rows), { subtotalCents: 0, taxCents: 0, totalCents: 0, count: 0 });
+    }
+
+    const at = '2026-12-24T00:00:00.000Z';
+    const before = buildEaserFeeSnapshot(booking, { id: 'easer-1', has_membership: false }, { snapshottedAt: at });
+    for (const changeOrderRows of [[], pendingExtra]) {
+      assert.deepEqual(buildEaserFeeSnapshot(booking, { id: 'easer-1', has_membership: false }, { snapshottedAt: at, changeOrderRows }), before,
+        `the earnings snapshot changed for ${booking.id}`);
+    }
+
+    const done = { ...booking, status: 'completed' };
+    assert.deepEqual(payoutRouteHolds(done, { helperCount: 0, changeOrderCapturedCents: 0, unchecked: false }), [], 'no hold without a helper or extra work');
+    const readiness = deriveManualPayoutReadiness(done, { owed: 5000, hasCurrentCompletionEvidence: true });
+    assert.deepEqual(deriveManualPayoutReadiness(done, { owed: 5000, hasCurrentCompletionEvidence: true, routeHolds: [] }), readiness,
+      'payout readiness is unchanged');
+  }
+  console.log('PASS 600 bookings with no extra work and no helper: completion, pool, snapshot and payout holds are byte-identical');
+}
+
 console.log('checkpoint3 financial truth tests: PASS');

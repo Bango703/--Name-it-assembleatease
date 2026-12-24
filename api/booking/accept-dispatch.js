@@ -9,7 +9,7 @@ import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, isBookingPaymentReadyForStaffing
 import { buildRequestId, hashIdentifier, getDeploymentMetadata, normalizeReasonCode, redactString } from '../_observability.js';
 import { getEaserReadiness, publicReadinessError, publicMissingItems } from '../_easer-readiness.js';
 import { isLegacyAssignmentTokenFresh } from './_dispatch-safety.js';
-import { buildEaserFeeSnapshot } from './_easer-fee-snapshot.js';
+import { buildEaserFeeSnapshot, loadSnapshotChangeOrders } from './_easer-fee-snapshot.js';
 import { hasEffectiveEaserMembership } from '../_easer-membership.js';
 import { isOfflineLiveFlow } from '../_owner-easer.js';
 import { demoBookingBlock, isDemoEaser } from '../_demo-accounts.js';
@@ -298,7 +298,7 @@ export default async function handler(req, res) {
     }
     let feeSnapshot;
     try {
-      feeSnapshot = buildEaserFeeSnapshot(booking, easer, { snapshottedAt: now });
+      feeSnapshot = buildEaserFeeSnapshot(booking, easer, { changeOrderRows: await loadSnapshotChangeOrders(sb, booking.id), snapshottedAt: now });
     } catch (snapshotError) {
       console.error('accept-dispatch Easer fee snapshot error:', snapshotError);
       return res.status(503).json({ error: 'Easer membership status could not be verified. The job was not accepted.' });
@@ -447,7 +447,7 @@ export default async function handler(req, res) {
   }
   let feeSnapshot;
   try {
-    feeSnapshot = buildEaserFeeSnapshot(booking, easer, { snapshottedAt: now });
+    feeSnapshot = buildEaserFeeSnapshot(booking, easer, { changeOrderRows: await loadSnapshotChangeOrders(sb, booking.id), snapshottedAt: now });
   } catch (snapshotError) {
     console.error('accept-dispatch legacy Easer fee snapshot error:', snapshotError);
     return res.status(503).json({ error: 'Easer membership status could not be verified. The job was not accepted.' });

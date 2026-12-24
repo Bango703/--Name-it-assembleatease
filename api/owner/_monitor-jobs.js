@@ -12,7 +12,16 @@ const validCents = value => value != null && Number.isFinite(Number(value)) && N
 export function bookingFinanceContext(booking, row = null) {
   let estimate = null;
   if (validCents(booking.total_price) && bookingHasCurrentEaserFeeSnapshot(booking)) {
+    // Completion adds captured extra work to amount_charged and its tax to
+    // tax_amount, never to total_price (api/booking/_completion-split.js). A
+    // completed job charged more than its price is figured on the charge, so
+    // the extra work's tax is not taken out of the base subtotal.
+    const chargedAbovePrice = booking.status === 'completed'
+      && validCents(booking.amount_charged)
+      && Number(booking.amount_charged) > Number(booking.total_price);
     const split = computeBookingSplitFromSnapshot({
+      // null is the split's own default: it then reads total_price.
+      amountChargedCents: chargedAbovePrice ? Number(booking.amount_charged) : null,
       totalPriceCents: booking.total_price,
       taxCents: booking.tax_amount || 0,
       feePct: booking.easer_fee_pct_snapshot,

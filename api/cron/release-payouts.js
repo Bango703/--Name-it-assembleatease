@@ -6,6 +6,7 @@ import { writeFinancialAudit } from '../_financial-audit.js';
 import { isStripeConnectEnabled, getAssemblerConnectAccount } from '../_stripe-connect.js';
 import { logCron } from './_cron-logger.js';
 import { PAYOUT_HOLD_HOURS, easerPayoutDueCents } from '../_source-of-truth.js';
+import { loadPayoutRouteHolds } from '../booking/_payout-route-hold.js';
 import {
   releaseBookingFinancialOperation,
   reserveBookingFinancialOperation,
@@ -129,7 +130,7 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Query failed' });
   }
 
-  const due = (pendingRows || []).filter((booking) => {
+  const eligible = (pendingRows || []).filter((booking) => {
     const cancellation = booking.status === 'cancelled';
     const dueCents = easerPayoutDueCents(booking);
     const eventAt = cancellation ? booking.cancelled_at : booking.completed_at;
@@ -142,7 +143,16 @@ export default async function handler(req, res) {
       && booking.damage_review_status !== 'review_required'
       && eventAt
       && eventAt < cutoff;
-  }).slice(0, 25);
+  });
+
+  // A job with a helper, or pay larger than the charge it would be drawn on,
+  // cannot go out as one transfer to the lead (api/booking/_payout-route-hold.js).
+  // Held before any reservation, so nothing is locked or sent; the owner sees
+  // the reason on the payout.
+  const routeHolds = await loadPayoutRouteHolds(sb, eligible);
+  const held = eligible.filter(b => routeHolds.has(b.id))
+    .map(b => `${b.ref} (${routeHolds.get(b.id).map(h => h.reason).join('; ')})`);
+  const due = eligible.filter(b => !routeHolds.has(b.id)).slice(0, 25);
 
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -156,7 +166,7 @@ export default async function handler(req, res) {
     runBalance = null;
   }
 
-  const run = { runBalance, fundingFeatures, released: [], waited: [], waitedUnmarked: [], failed: [], skipped: [] };
+  const run = { runBalance, fundingFeatures, released: [], waited: [], waitedUnmarked: [], failed: [], skipped: [], held };
   for (const b of due) {
     try {
       await releaseOneConnectPayout({ sb, stripe, booking: b, run });
@@ -176,7 +186,7 @@ export default async function handler(req, res) {
     errorText: note,
     duration: Date.now() - t,
   });
-  return res.status(200).json({ released: released.length, refs: released, waiting: waited, waitingUnmarked: run.waitedUnmarked, failed, skipped });
+  return res.status(200).json({ released: released.length, refs: released, waiting: waited, waitingUnmarked: run.waitedUnmarked, failed, skipped, held });
 }
 
 /**
@@ -197,12 +207,14 @@ export function releaseRunLog(run = {}) {
   const unmarked = list('waitedUnmarked');
   const failed = list('failed');
   const skipped = list('skipped');
+  const held = list('held');
   const shown = waited.filter(ref => !unmarked.includes(ref));
   const note = [
     shown.length ? `waiting for Stripe funds (shown in Live Ops): ${shown.join(', ')}` : '',
     unmarked.length ? `waiting for Stripe funds, not marked for Live Ops: ${unmarked.join(', ')}` : '',
     failed.length ? `failed: ${failed.join(', ')}` : '',
     skipped.length ? `Easer Stripe account not ready: ${skipped.join(', ')}` : '',
+    held.length ? `held for the owner: ${held.join(', ')}` : '',
   ].filter(Boolean).join('; ') || null;
   return { status: (failed.length || skipped.length || unmarked.length) ? 'partial' : 'ok', note };
 }

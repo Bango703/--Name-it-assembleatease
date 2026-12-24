@@ -23,7 +23,8 @@ import {
   easerDeclineReason,
 } from '../_source-of-truth.js';
 import { isOwnerManualLiveFlow } from '../_owner-easer.js';
-import { loadCrew } from './_crew.js';
+import { loadCrew, CREW_ROLE } from './_crew.js';
+import { loadChangeOrders, changeOrderSplitAddition } from './_change-orders.js';
 import { evaluateEaserAppointmentGate } from './_appointment-gates.js';
 import { evaluateCustomerContactRelease, maskCustomerNameForEaser } from './_customer-contact-release.js';
 import { loadEaserJobExtras, applyEaserJobExtras } from './_easer-job-extras.js';
@@ -419,22 +420,38 @@ export default async function handler(req, res) {
   // What THIS Easer is owed on each job, and how many people are on it. Read
   // through the one crew loader so the Easer view and the owner view can never
   // disagree about a split.
+  // crewSize counts the lead and the helpers. A lead row exists only once a
+  // helper joined (migration 150), so the lead is counted whether or not it has
+  // a row; a lone lead row from an old backfill is still a one-person job.
   const crewShareByBooking = new Map();
   if (bookingIds.length) {
     try {
       const crewByBooking = await loadCrew(bookingIds, { sb });
       for (const [bookingId, rows] of crewByBooking) {
+        const helpers = rows.filter(r => r.role === CREW_ROLE.HELPER && r.payout_status !== 'void');
         const mine = rows.find(r => r.easer_id === user.id);
-        if (!mine) continue;
+        if (!mine && !helpers.length) continue;
         crewShareByBooking.set(bookingId, {
-          dueCents: Number(mine.due_cents || 0),
-          role: mine.role,
-          crewSize: rows.length,
+          dueCents: Number(mine?.due_cents || 0),
+          role: mine?.role || CREW_ROLE.LEAD,
+          crewSize: 1 + helpers.length,
+          helperDueCents: helpers.reduce((sum, r) => sum + Number(r.due_cents || 0), 0),
         });
       }
     } catch (crewErr) {
       // Degrades to the single-Easer estimate rather than showing nothing.
       console.error('[my-assignments] crew share load failed:', crewErr?.message || crewErr);
+    }
+  }
+
+  // Approved extra work is paid with the job, so the estimate includes its pay
+  // (never its tax). A failed read estimates the base booking.
+  let changeOrdersByBooking = new Map();
+  if (bookingIds.length) {
+    try {
+      changeOrdersByBooking = await loadChangeOrders(bookingIds, { sb });
+    } catch (changeOrderErr) {
+      console.error('[my-assignments] change orders unavailable; estimating the base booking:', changeOrderErr?.message || changeOrderErr);
     }
   }
 
@@ -525,10 +542,11 @@ export default async function handler(req, res) {
       const sdBonus = Math.min(sdFee, Math.max(0, Number(b.same_day_easer_bonus_cents || 0)));
       const sdTax = Math.round(sdFee * SALES_TAX_RATE);
       const rawCharged = b.amount_charged != null ? Number(b.amount_charged) : Number(b.total_price || 0);
+      const extra = changeOrderSplitAddition(b, changeOrdersByBooking.get(b.id));
       // Canonical split (tax excluded) — must match the completion payout exactly.
       const split = computeBookingSplitFromSnapshot({
-        amountChargedCents: rawCharged - (sdFee + sdTax),
-        taxCents: (b.tax_amount || 0) - sdTax,
+        amountChargedCents: rawCharged + extra.totalCents - (sdFee + sdTax),
+        taxCents: (b.tax_amount || 0) + extra.taxCents - sdTax,
         isMember: easerIsMember,
         feePct: b.easer_fee_snapshot_easer_id === user.id
           ? b.easer_fee_pct_snapshot
@@ -548,12 +566,22 @@ export default async function handler(req, res) {
       // number, and every job today is single-Easer. Showing an Easer the whole
       // pool when two people are splitting it would promise pay we will not send
       // (Rule 10).
+      //
+      // A helper is shown their row. The lead is shown what completion pays
+      // them: the pool less the helpers' rows, plus the job boost, which is the
+      // lead's (a boost cannot be set once a helper is on the job).
       const myShare = crewShareByBooking.get(b.id);
       if (myShare && myShare.crewSize > 1) {
-        b._pay_estimate_lo = myShare.dueCents + jobBonus;
-        b._pay_estimate_hi = myShare.dueCents + jobBonus;
+        // No row of my own means I am the lead: a helper always has a row.
+        const isLead = myShare.role === CREW_ROLE.LEAD;
+        const myDue = isLead
+          ? Math.max(0, split.assemblerDueCents + sdBonus - myShare.helperDueCents) + jobBonus
+          : myShare.dueCents;
+        b._pay_estimate_lo = myDue;
+        b._pay_estimate_hi = myDue;
         b._crew_size = myShare.crewSize;
         b._crew_role = myShare.role;
+        if (!isLead) { delete b._bonus_cents; delete b._same_day_bonus_cents; }
       }
     } else if (b.total_price === 0 || b.total_price === null) {
       b._custom_quote = true; // signal to UI: price TBD

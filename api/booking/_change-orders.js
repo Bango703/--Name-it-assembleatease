@@ -176,6 +176,44 @@ export function effectiveBookingTotals(booking, changeOrderRows) {
   };
 }
 
+/**
+ * What approved change orders add to the amount the Easer split is figured on,
+ * BEFORE completion. The split takes the gross and the tax separately, so both
+ * are returned: tax is a pass-through and never reaches Easer pay or the fee.
+ *
+ * Returns zeros once the booking is completed: completion adds the captured
+ * change orders to amount_charged and their tax to tax_amount, so the stored
+ * booking already carries them and adding them again would count them twice.
+ */
+export function changeOrderSplitAddition(booking, changeOrderRows) {
+  const none = { subtotalCents: 0, taxCents: 0, totalCents: 0, count: 0 };
+  if (!booking || booking.status === BOOKING_STATUS.COMPLETED) return none;
+  // The one reader of what "extra" means (effectiveBookingTotals).
+  const { summary } = effectiveBookingTotals(booking, changeOrderRows);
+  const count = summary.rows.filter(r => CHANGE_ORDER_BILLABLE_STATUSES.includes(r.status)).length;
+  if (!count) return none;
+  return {
+    subtotalCents: summary.billableSubtotalCents,
+    taxCents: summary.billableTaxCents,
+    totalCents: summary.billableTotalCents,
+    count,
+  };
+}
+
+/**
+ * The tax on a change order that was just captured. Captures are for the full
+ * approved amount (the capture refuses any other), so this is the row's tax;
+ * the proportional branch exists only so a short capture can never claim more
+ * tax than the money taken.
+ */
+export function capturedChangeOrderTaxCents(row) {
+  const total = Math.max(0, Math.round(Number(row?.total_cents) || 0));
+  const tax = Math.max(0, Math.round(Number(row?.tax_cents) || 0));
+  const captured = row?.captured_amount_cents == null ? total : Math.max(0, Math.round(Number(row.captured_amount_cents) || 0));
+  if (total <= 0 || captured >= total) return tax;
+  return Math.round(tax * captured / total);
+}
+
 export function isBookingActiveForChangeOrders(booking) {
   return ACTIVE_BOOKING_STATUSES.includes(booking?.status);
 }

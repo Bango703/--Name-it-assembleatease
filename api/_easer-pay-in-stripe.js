@@ -45,6 +45,7 @@ import Stripe from 'stripe';
 import { isStripeConnectEnabled, normalizeStripeConnectAccountId } from './_stripe-connect.js';
 import { writeFinancialAudit } from './_financial-audit.js';
 import { evidenceHoldActive } from './booking/_completion-evidence.js';
+import { loadPayoutRouteHolds } from './booking/_payout-route-hold.js';
 import {
   isSchemaMissingError, classifyTopupRefusal, isBankPullReason, topupIdempotencyKey, topupKeyPaymentMethod,
   TOPUP_PAYMENT_METHOD_API_VERSION, readTopupFundingSource, recordTopupSourceRefusal, sourceUsable,
@@ -132,7 +133,7 @@ export const CONNECT_NOT_READY_TEXT = 'Easer Stripe account not ready';
 export const OWED_REASONS = Object.freeze([
   'paused', 'waiting_funds', 'review', 'dispute', 'damage', 'evidence',
   'reconciliation', 'transfer_in_flight', 'operation_in_progress',
-  'connect_not_ready', 'in_hold_window',
+  'connect_not_ready', 'in_hold_window', 'route_hold',
 ]);
 
 const DISPUTE_CLOSED_FOR_PAYOUT = ['won', 'warning_closed', 'prevented'];
@@ -148,6 +149,9 @@ export const EASER_PAY_IN_STRIPE_SELECT = [
   'payout_paused_at', 'stripe_payment_intent_id', 'stripe_transfer_id',
   'stripe_source_charge_id', 'stripe_funds_available_at',
   'connect_transfer_waiting_since', 'connect_transfer_last_error',
+  // The payout-route hold (api/booking/_payout-route-hold.js) compares the pay
+  // with the booking's own card charge.
+  'amount_charged', 'stripe_balance_payment_intent_id', 'stripe_balance_amount_captured',
 ].join(', ');
 
 // ── Env (read at call time) ────────────────────────────────────────────────
@@ -375,6 +379,17 @@ function owedReason(b, { connectReady, evidence } = {}) {
   return 'in_hold_window';
 }
 
+// Reasons the release would otherwise send through. A route hold replaces
+// them; a pause, review or dispute the owner already sees stays first.
+const ROUTE_HOLD_REPLACES = Object.freeze(['in_hold_window', 'waiting_funds', 'connect_not_ready']);
+
+/** The owed reason, with the payout-route hold (if any) in the hold's own words. */
+function owedReasonWithRoute(reason, holds) {
+  const list = Array.isArray(holds) ? holds.filter(h => h?.code) : [];
+  if (!list.length || !ROUTE_HOLD_REPLACES.includes(reason)) return { reason, routeHoldReason: null };
+  return { reason: 'route_hold', routeHoldReason: list.map(h => h.reason).join('. ') };
+}
+
 /**
  * The one completion-photo verdict (evidenceHoldActive) for each booking that
  * has a photo request; others need none. Map bookingId -> { held, reason,
@@ -438,6 +453,16 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
 
   const readiness = await loadConnectReadiness(sb, [...new Set(candidates.map(b => b.assembler_id).filter(Boolean))]);
   const evidence = await loadEvidenceVerdicts(sb, candidates);
+  // The hourly release holds a payout whose route it cannot take (a helper on
+  // the job, pay larger than its card charge, or a crew that could not be
+  // read), so the owner is told that, never "Sends automatically". It still
+  // counts toward the floor: the owner pays it from the Stripe balance.
+  let routeHolds = new Map();
+  try {
+    routeHolds = await loadPayoutRouteHolds(sb, candidates);
+  } catch (err) {
+    console.warn('[easer-pay-in-stripe] payout-route holds unreadable:', err?.message || err);
+  }
 
   const rows = [];
   let resolved = 0;
@@ -460,7 +485,10 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
       easerName: b.assembler_name || null,
       dueCents: easerPayoutDueCents(b),
       settlesAt: settlement.availableAt ? settlement.availableAt.toISOString() : null,
-      reason: owedReason(b, { connectReady: readiness.has(b.assembler_id) ? readiness.get(b.assembler_id) : null, evidence: evidence.get(b.id) }),
+      ...owedReasonWithRoute(
+        owedReason(b, { connectReady: readiness.has(b.assembler_id) ? readiness.get(b.assembler_id) : null, evidence: evidence.get(b.id) }),
+        routeHolds.get(b.id),
+      ),
       evidenceUnchecked: Boolean(evidence.get(b.id)?.error),
       waitingSince: b.connect_transfer_waiting_since || null,
     });
@@ -3548,6 +3576,8 @@ export const OWED_REASON_LABELS = Object.freeze({
   operation_in_progress: 'Another payment change is in progress',
   connect_not_ready: "Easer's Stripe account not ready",
   in_hold_window: 'Sends automatically',
+  // Shown with the hold's own reason (api/booking/_payout-route-hold.js).
+  route_hold: 'Held for you to pay',
 });
 
 /** What each bank transfer (top-up) state is called on the owner's screens. */
@@ -3676,7 +3706,9 @@ export async function loadOwnerEaserPaySummary(sb, stripe, { now } = {}) {
     const rows = owed.rows.map(r => ({
       ...r,
       // A photo check that failed holds and says so.
-      reasonLabel: r.reason === 'evidence' && r.evidenceUnchecked ? EVIDENCE_UNREADABLE_LABEL : (OWED_REASON_LABELS[r.reason] || r.reason),
+      reasonLabel: r.reason === 'evidence' && r.evidenceUnchecked
+        ? EVIDENCE_UNREADABLE_LABEL
+        : (r.reason === 'route_hold' && r.routeHoldReason ? r.routeHoldReason : (OWED_REASON_LABELS[r.reason] || r.reason)),
       // The rows the shortfall is counted from: their money is (or may be)
       // settled, so the transfer draws on the available balance.
       drawsOnAvailable: drawsOnAvailable(r, { now: nowMs }),

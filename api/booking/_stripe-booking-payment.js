@@ -236,12 +236,12 @@ async function recoverCapturedPayment({ stripe, booking }) {
  * capture is not.
  */
 async function captureApprovedChangeOrders({ stripe, sb, booking, eventSource }) {
-  const result = { capturedCents: 0, capturedCount: 0, failed: [], feeCents: 0 };
+  const result = { capturedCents: 0, capturedCount: 0, failed: [], feeCents: 0, capturedRows: [] };
   let pending;
   try {
     const { data, error } = await sb
       .from('booking_change_orders')
-      .select('id, total_cents, stripe_payment_intent_id, status')
+      .select('id, subtotal_cents, tax_cents, total_cents, stripe_payment_intent_id, status')
       .eq('booking_id', booking.id)
       .eq('status', 'authorized')
       .not('stripe_payment_intent_id', 'is', null);
@@ -297,6 +297,16 @@ async function captureApprovedChangeOrders({ stripe, sb, booking, eventSource })
       result.capturedCents += amount;
       result.feeCents += Number(fee || 0);
       result.capturedCount += 1;
+      // What completion needs to keep this capture's tax out of Easer pay and
+      // the platform fee (api/booking/_completion-split.js).
+      result.capturedRows.push({
+        id: order.id,
+        status: 'captured',
+        subtotal_cents: order.subtotal_cents,
+        tax_cents: order.tax_cents,
+        total_cents: order.total_cents,
+        captured_amount_cents: amount,
+      });
 
       await writeFinancialAudit(sb, {
         eventType: 'change_order_capture',
@@ -335,6 +345,7 @@ export async function captureOrRecoverBookingPayment({ stripe, sb, booking, even
     actualStripeFee: Number(primary.actualStripeFee || 0) + changeOrders.feeCents,
     changeOrderCapturedCents: changeOrders.capturedCents,
     changeOrderCapturedCount: changeOrders.capturedCount,
+    changeOrderCapturedRows: changeOrders.capturedRows,
     changeOrderFailures: changeOrders.failed,
   };
 }

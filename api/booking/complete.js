@@ -6,7 +6,7 @@ import { updateDealStage } from '../_hubspot.js';
 import { logActivity } from './_activity.js';
 import { adjustActiveJobs } from './_active-jobs.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
-import { BOOKING_STATUS, ACTIVE_BOOKING_STATUSES, computeBookingSplitFromSnapshot, PAYOUT_HOLD_HOURS } from '../_source-of-truth.js';
+import { BOOKING_STATUS, ACTIVE_BOOKING_STATUSES, PAYOUT_HOLD_HOURS } from '../_source-of-truth.js';
 import { getTransitionError } from './_workflow-engine.js';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { evaluateEaserAppointmentGate } from './_appointment-gates.js';
@@ -15,6 +15,7 @@ import { releaseBookingFinancialOperation, reserveBookingFinancialOperation } fr
 import { finalizeCompletionRewards, surfaceCompletionRewardHold } from './_completion-rewards.js';
 import { resolveOrCreateEaserFeeSnapshot } from './_easer-fee-snapshot.js';
 import { captureOrRecoverBookingPayment } from './_stripe-booking-payment.js';
+import { computeCompletionSplit, completionTaxPatch, bookingForReceipt, loadCompletionCrew, recordCrewCompletion } from './_completion-split.js';
 import { usesOwnerCreatedStripePayment } from '../_owner-easer.js';
 
 export default async function handler(req, res) {
@@ -168,8 +169,23 @@ export default async function handler(req, res) {
     });
   }
 
+  // Who is on the job, read under the reservation and before any money moves.
+  // A failed read stops here: "no crew" would pay the lead the helpers' share.
+  let crew;
+  try {
+    crew = await loadCompletionCrew(sb, booking.id);
+  } catch (crewError) {
+    console.error('Owner completion crew read error:', crewError?.message || crewError);
+    await releaseBookingFinancialOperation(sb, { bookingId: booking.id, operationKey }).catch(() => {});
+    return res.status(503).json({
+      error: 'The crew on this job could not be read, so it was not marked complete and nothing was charged. Try again in a minute.',
+      code: 'CREW_UNAVAILABLE',
+    });
+  }
+
   let amountCharged = 0;
   let actualStripeFee = null;
+  let changeOrderCapturedRows = [];
   let balancePaymentIntentId = booking.stripe_balance_payment_intent_id || null;
   let balanceAmountCaptured = booking.stripe_balance_amount_captured ?? null;
   if (process.env.STRIPE_SECRET_KEY) {
@@ -182,6 +198,7 @@ export default async function handler(req, res) {
       });
       amountCharged = paymentResult.amountCharged;
       actualStripeFee = paymentResult.actualStripeFee;
+      changeOrderCapturedRows = paymentResult.changeOrderCapturedRows || [];
       balancePaymentIntentId = paymentResult.balancePaymentIntentId;
       balanceAmountCaptured = paymentResult.balanceAmountCaptured;
     } catch (stripeErr) {
@@ -274,20 +291,20 @@ export default async function handler(req, res) {
   }
 
   // Canonical money split — tax is a pass-through liability and is EXCLUDED from
-  // the fee/payout base. AssembleCash is funded by platform margin, so it must
-  // never reduce the Easer's payout basis.
-  const split = computeBookingSplitFromSnapshot({
+  // the fee/payout base, change-order tax included. AssembleCash is funded by
+  // platform margin, so it must never reduce the Easer's payout basis. On a crew
+  // job assembler_due is the lead's share: the pool minus the helpers' rows.
+  const completion = computeCompletionSplit({
+    booking,
     amountChargedCents: finalAmountCharged,
-    taxCents: booking.tax_amount || 0,
     feePct: feeSnapshot.feePct,
-    assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
-    reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
-    giftCardAppliedCents: booking.gift_card_applied_cents || 0,
+    capturedChangeOrderRows: changeOrderCapturedRows,
+    crew,
   });
-  const PLATFORM_FEE_PCT = split.feePct;
-  const platformFee      = split.platformFeeCents;
-  const assemblerDue     = split.assemblerDueCents;
-  const payoutStatus     = booking.assembler_id && assemblerDue > 0 ? 'pending' : null;
+  const PLATFORM_FEE_PCT = completion.feePct;
+  const platformFee      = completion.platformFeeCents;
+  const assemblerDue     = completion.assemblerDueCents;
+  const payoutStatus     = booking.assembler_id && completion.poolCents > 0 ? 'pending' : null;
   let connectPayout = { status: 'disabled' };
 
   // Atomic guard: only update if not already completed or captured.
@@ -302,6 +319,7 @@ export default async function handler(req, res) {
       platform_fee_pct: PLATFORM_FEE_PCT,
       platform_fee: platformFee,
       assembler_due: assemblerDue,
+      ...completionTaxPatch(completion),
       payout_status: payoutStatus,
       payout_mode_snapshot: payoutStatus
         ? (isStripeConnectEnabled() ? 'stripe_connect' : 'manual')
@@ -401,6 +419,8 @@ export default async function handler(req, res) {
     });
   }
 
+  await recordCrewCompletion(sb, booking, completion, { actorType: 'owner' });
+
   // Keep the profile display cache aligned with canonical booking earnings.
   if (booking.assembler_id) {
     try {
@@ -436,7 +456,7 @@ export default async function handler(req, res) {
       console.error('Owner completion photo signed-url error:', photoError?.message || photoError);
     }
     // One receipt for every completion path (api/booking/_receipt.js).
-    const receiptBlock = await buildReceiptHtml(sb, booking, { amountChargedCents: finalAmountCharged });
+    const receiptBlock = await buildReceiptHtml(sb, bookingForReceipt(booking, completion), { amountChargedCents: finalAmountCharged });
 
     const html = buildStatusEmail({
       customerName: booking.customer_name,

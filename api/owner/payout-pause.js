@@ -12,6 +12,7 @@ import {
 } from '../_payout-pause.js';
 import { notifyEaserOfPayoutPause } from '../_payout-pause-notice.js';
 import { deriveManualPayoutReadiness } from './_finance-ledger.js';
+import { loadPayoutRouteHolds } from '../booking/_payout-route-hold.js';
 import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
 import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { previewReleaseFunding } from '../_easer-pay-in-stripe.js';
@@ -59,6 +60,7 @@ export default async function handler(req, res) {
       const readiness = deriveManualPayoutReadiness(booking, {
         owed: easerPayoutDueCents(booking),
         hasCurrentCompletionEvidence: await hasCurrentCompletionEvidence(sb, booking),
+        routeHolds: (await loadPayoutRouteHolds(sb, [booking])).get(booking.id) || [],
       });
       return readiness.holdCodes.flatMap((code, i) => (
         ['stripe_connect_path', 'owner_payout_paused'].includes(code) ? [] : [readiness.holdReasons[i]]

@@ -4,6 +4,7 @@ import { logActivity } from '../booking/_activity.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
 import { sendPushToUser } from '../_push.js';
 import { EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents } from '../_source-of-truth.js';
+import { loadCrew, CREW_ROLE } from '../booking/_crew.js';
 
 /**
  * POST /api/owner/easer-bonus — the owner pays an Easer more than the split.
@@ -72,6 +73,24 @@ function bonusBlock(booking) {
   return null;
 }
 
+/**
+ * A boost is paid to the lead with the job (assembler_id). With a helper on
+ * the job, pay is divided by crew row and a boost would reach one pro only, so
+ * none can be set. Removing an existing boost stays allowed. A failed crew read
+ * refuses rather than guesses.
+ */
+async function crewBoostBlock(sb, booking) {
+  try {
+    const crew = (await loadCrew([booking.id], { sb, strict: true })).get(booking.id) || [];
+    const helpers = crew.filter(r => r.role === CREW_ROLE.HELPER && r.payout_status !== 'void');
+    if (!helpers.length) return null;
+    return { error: 'This job has a helper on it, so a boost cannot be set.', code: 'CREW_BOOST_NOT_AVAILABLE', status: 409 };
+  } catch (crewError) {
+    console.error('[easer-bonus] crew read failed:', crewError?.message || crewError);
+    return { error: 'The crew on this job could not be read, so the boost was not changed. Try again in a minute.', code: 'CREW_UNAVAILABLE', status: 503 };
+  }
+}
+
 /** The Easer's pay before any bonus. Before assignment the job has no recorded split yet; this is the one it pays. */
 function baseDueCents(booking) {
   return Number(booking.assembler_due || 0) > 0
@@ -112,10 +131,11 @@ async function quote(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
   const bookingId = String(req.query?.bookingId || '').trim();
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
-  const { data: booking, error } = await getSupabase()
+  const sb = getSupabase();
+  const { data: booking, error } = await sb
     .from('bookings').select(BOOKING_COLUMNS).eq('id', bookingId).maybeSingle();
   if (error || !booking) return res.status(404).json({ error: 'Booking not found' });
-  const block = bonusBlock(booking);
+  const block = bonusBlock(booking) || await crewBoostBlock(sb, booking);
   const bonus = Number(booking.easer_bonus_cents || 0);
   const base = baseDueCents(booking);
   const maxCents = block ? null : maxEaserBonusCents(booking);
@@ -229,6 +249,10 @@ export default async function handler(req, res) {
 
   const block = bonusBlock(booking);
   if (block) return res.status(409).json(block);
+  if (amount > 0) {
+    const crewBlock = await crewBoostBlock(sb, booking);
+    if (crewBlock) return res.status(crewBlock.status).json({ error: crewBlock.error, code: crewBlock.code });
+  }
   const maxCents = maxEaserBonusCents(booking);
   if (amount > maxCents) {
     return res.status(409).json({

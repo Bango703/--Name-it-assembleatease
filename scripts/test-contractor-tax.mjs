@@ -25,6 +25,9 @@ const sb = fakeSb({
     { assembler_id: 'travis', assembler_name: 'Travis', payout_amount: 41557, reimbursement_cents: 0, recorded_at: '2026-09-01T00:00:00Z' },
     { assembler_id: 'phil', assembler_name: 'Phil', payout_amount: 20000, reimbursement_cents: 5000, recorded_at: '2026-05-01T00:00:00Z' },
     { assembler_id: 'phil', assembler_name: 'Phil', payout_amount: 99999, reimbursement_cents: 0, recorded_at: '2025-12-31T23:00:00Z' },
+    // A transfer the owner sent from the Stripe Dashboard and recorded per pro
+    // (api/owner/_crew-payout.js): Stripe pay, never manual pay.
+    { assembler_id: 'dash', assembler_name: 'Dash', payout_amount: 30000, reimbursement_cents: 2000, payout_method: 'stripe_dashboard', recorded_at: '2026-12-24T00:00:00Z' },
   ],
   bookings: [
     { id: 'b1', status: 'completed', assembler_id: 'phil', assembler_name: 'Phil', payout_amount: 97710, easer_reimbursement_cents: 3000, stripe_destination_account_id: 'acct_PHIL', stripe_transfer_id: 'tr_1', stripe_transfer_created_at: '2026-10-20T00:00:21Z' },
@@ -43,6 +46,9 @@ assert.equal(by.phil.ytdReimbursedCents, 3000 + 5000);
 assert.equal(by.phil.needs1099, by.phil.ytdPaidCents >= NEC_THRESHOLD_CENTS);
 assert.equal(by.trap.stripePaidCents, 4000, 'a cancellation payout carries no reimbursement');
 assert.equal(by.test, undefined, 'test bookings never count');
+assert.equal(by.dash.stripePaidCents, 28000, 'a Stripe Dashboard transfer is Stripe pay, reimbursement left out');
+assert.equal(by.dash.manualPaidCents, 0, 'and never manual pay');
+assert.equal(by.dash.ytdReimbursedCents, 2000);
 console.log('PASS 1099 totals: both rails, this year only, reimbursements left out, test bookings excluded');
 
 const csv = stripeAdjustmentCsv(tax.easers);

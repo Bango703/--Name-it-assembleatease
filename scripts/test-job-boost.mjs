@@ -42,7 +42,7 @@ async function loadHandler(deps) {
     .replace('export default async function handler', 'async function handler');
   return vm.runInNewContext(`${source}\nhandler`, { ...deps, console: { error() {} } }, { filename: 'easer-bonus.js' });
 }
-async function call(booking, body, { method = 'POST', query = {}, offers = [], timeline = [] } = {}) {
+async function call(booking, body, { method = 'POST', query = {}, offers = [], timeline = [], crew = [], crewError = null } = {}) {
   const updates = [];
   const emails = [];
   const audits = [];
@@ -88,6 +88,12 @@ async function call(booking, body, { method = 'POST', query = {}, offers = [], t
     writeFinancialAudit: async (_sb, args) => { audits.push(args); },
     sendPushToUser: async (userId, payload, meta) => { pushes.push({ userId, payload, meta }); return { ok: true }; },
     EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents,
+    CREW_ROLE: { LEAD: 'lead', HELPER: 'helper' },
+    loadCrew: async (ids, opts) => {
+      assert.equal(opts?.strict, true, 'the boost reads the crew strictly');
+      if (crewError) throw crewError;
+      return new Map(ids.map(id => [id, crew]));
+    },
   });
   const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
   await handler({ method, headers: {}, body, query }, res);
@@ -236,4 +242,18 @@ await check('the owner can set it on any confirmed job, and the customer price i
   assert.match(api, /if \(req\.method === 'GET'\) return quote\(req, res\);/);
 });
 
+await check('a job with a helper takes no boost, and a failed crew read refuses rather than guesses', async () => {
+  const held = { ...houston, assembler_id: 'lead-1' };
+  const helper = [{ easer_id: 'lead-1', role: 'lead', payout_status: 'owed' }, { easer_id: 'helper-1', role: 'helper', payout_status: 'owed' }];
+  const refused = await call(held, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill', reasonKind: 'price' }, { crew: helper });
+  assert.equal(refused.res.statusCode, 409);
+  assert.equal(refused.res.body.code, 'CREW_BOOST_NOT_AVAILABLE');
+  assert.equal(refused.updates.length, 0, 'nothing is written');
+  const unread = await call(held, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill', reasonKind: 'price' }, { crewError: new Error('db down') });
+  assert.equal(unread.res.statusCode, 503);
+  assert.equal(unread.res.body.code, 'CREW_UNAVAILABLE');
+  assert.equal(unread.updates.length, 0);
+  const solo = await call(held, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill', reasonKind: 'price' }, { crew: [{ easer_id: 'lead-1', role: 'lead', payout_status: 'owed' }] });
+  assert.equal(solo.res.statusCode, 200, 'a lead row alone is not a crew');
+});
 console.log(`job boost: ${passed} checks passed`);

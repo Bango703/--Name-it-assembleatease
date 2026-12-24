@@ -1,0 +1,221 @@
+import { computeBookingSplitFromSnapshot, sameDaySplitParts, easerPayoutDueCents } from '../_source-of-truth.js';
+import { capturedChangeOrderTaxCents } from './_change-orders.js';
+import { loadCrew, laborPoolCents, CREW_ROLE, CREW_PAYOUT_STATUS } from './_crew.js';
+import { logActivity } from './_activity.js';
+
+/**
+ * THE completion split. Both completion paths (the Easer's,
+ * api/booking/assembler-complete.js, and the owner's, api/booking/complete.js)
+ * divide the captured money here, so the two can never disagree about what the
+ * lead is owed.
+ *
+ * Two facts the split did not know before:
+ *
+ * 1. Change-order tax. A change order is its own PaymentIntent, captured with
+ *    the job and added to amount_charged, but its tax was never added to the
+ *    tax the split subtracts. The split then treated the change order's sales
+ *    tax as revenue: 70% of it went to Easer pay and 30% to the platform fee,
+ *    and the tax report under-stated what is owed to the state. The tax from
+ *    the change orders captured in this pass is added to the booking's tax
+ *    here, and written to bookings.tax_amount so every reader after completion
+ *    (tax report, finance ledger, receipt, payment summary) sees the real tax.
+ *
+ * 2. Helpers. On a crew job the split's Easer share is the WHOLE labor pool.
+ *    assembler_due is the lead's payout, so it is the pool minus what the
+ *    helpers are owed, and the lead's crew row is written to match.
+ *
+ * A booking with no captured change order and no helper produces exactly the
+ * numbers it always did (scripts/test-checkpoint3-financial-truth.mjs).
+ *
+ * @param {object}  args
+ * @param {object}  args.booking                  The booking as loaded before completion.
+ * @param {number}  args.amountChargedCents       Everything captured, change orders included.
+ * @param {number}  args.feePct                   The Easer fee snapshot.
+ * @param {Array}   [args.capturedChangeOrderRows] Rows captured in this pass (captureOrRecoverBookingPayment).
+ * @param {Array}   [args.crew]                   Active crew rows (loadCompletionCrew).
+ * @param {boolean} [args.applySameDay]           The Easer path applies the same-day layer; the owner path never has.
+ */
+export function computeCompletionSplit({
+  booking,
+  amountChargedCents,
+  feePct,
+  capturedChangeOrderRows = [],
+  crew = [],
+  applySameDay = false,
+} = {}) {
+  const baseTaxCents = Number(booking?.tax_amount || 0);
+  const changeOrderTaxCents = (Array.isArray(capturedChangeOrderRows) ? capturedChangeOrderRows : [])
+    .reduce((sum, row) => sum + capturedChangeOrderTaxCents(row), 0);
+  const effectiveTaxCents = baseTaxCents + changeOrderTaxCents;
+
+  const sameDay = applySameDay ? sameDaySplitParts(booking) : null;
+  const split = computeBookingSplitFromSnapshot({
+    amountChargedCents: sameDay ? amountChargedCents - sameDay.grossCents : amountChargedCents,
+    taxCents: sameDay ? (booking.tax_amount || 0) + changeOrderTaxCents - sameDay.taxCents : (booking.tax_amount || 0) + changeOrderTaxCents,
+    feePct,
+    assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
+    reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
+    giftCardAppliedCents: booking.gift_card_applied_cents || 0,
+  });
+  if (sameDay) {
+    // The same-day fee rides on top of the standard split (additive layer).
+    split.platformFeeCents += sameDay.platformExtra;
+    split.assemblerDueCents += sameDay.bonusCents;
+  }
+
+  const helpers = activeHelpers(crew);
+  const helperDueCents = helpers.reduce((sum, row) => sum + Math.max(0, Number(row.due_cents) || 0), 0);
+  const poolCents = split.assemblerDueCents;
+  const leadDueCents = helpers.length ? Math.max(0, poolCents - helperDueCents) : poolCents;
+
+  return {
+    split,
+    sameDay,
+    feePct: split.feePct,
+    platformFeeCents: split.platformFeeCents,
+    poolCents,
+    assemblerDueCents: leadDueCents,
+    helperDueCents,
+    helperCount: helpers.length,
+    // Helpers promised more than the job's pool. Never negative pay: the lead
+    // is owed 0 and the shortfall is surfaced for the owner to resolve.
+    helperOverPoolCents: Math.max(0, helperDueCents - poolCents),
+    baseTaxCents,
+    changeOrderTaxCents,
+    effectiveTaxCents,
+  };
+}
+
+/**
+ * Fields completion adds to its booking update. Empty unless a change order
+ * was captured, so every other booking's update is exactly what it was.
+ */
+export function completionTaxPatch(result) {
+  return result?.changeOrderTaxCents > 0 ? { tax_amount: result.effectiveTaxCents } : {};
+}
+
+/** The booking as the receipt must see it: with the tax actually charged. */
+export function bookingForReceipt(booking, result) {
+  return result?.changeOrderTaxCents > 0 ? { ...booking, tax_amount: result.effectiveTaxCents } : booking;
+}
+
+export function activeHelpers(crew) {
+  return (Array.isArray(crew) ? crew : []).filter(row => row
+    && row.role === CREW_ROLE.HELPER
+    && !row.removed_at
+    && row.payout_status !== CREW_PAYOUT_STATUS.VOID);
+}
+
+/**
+ * What each pro on a completed job is paid: the one answer read by the owner's
+ * crew panel (api/booking/list.js) and "Record payout for this pro"
+ * (api/owner/_crew-payout.js), so the amount on the row is the amount recorded.
+ *
+ * A helper is paid their crew row. The lead is paid their share plus the job
+ * boost and any approved reimbursement (easerPayoutDueCents). The share is
+ * bookings.assembler_due, which completion writes as the pool less the
+ * helpers. A job completed before that rule, whose lead has no crew row, still
+ * carries the whole pool in assembler_due; its share is capped at the pool
+ * less the helpers, so the lead and the helpers together never exceed it.
+ *
+ * Returns { lead, helpers, leadRowMissing, shareCapped } where lead and each
+ * helper are { easerId, role, row, shareCents, payableCents, paid }.
+ */
+export function crewPayable(booking, crew) {
+  const rows = (Array.isArray(crew) ? crew : []).filter(r => r && !r.removed_at && r.payout_status !== CREW_PAYOUT_STATUS.VOID);
+  const helpers = activeHelpers(rows);
+  const helperDueCents = helpers.reduce((sum, r) => sum + Math.max(0, Number(r.due_cents) || 0), 0);
+  const leadId = booking?.assembler_id || null;
+  const leadRow = leadId ? rows.find(r => r.easer_id === leadId && r.role === CREW_ROLE.LEAD) || null : null;
+  const recordedShare = Math.max(0, Math.round(Number(booking?.assembler_due) || 0));
+  let shareCents = recordedShare;
+  let shareCapped = false;
+  if (!leadRow && helpers.length) {
+    const ceiling = Math.max(0, laborPoolCents(booking) - helperDueCents);
+    if (ceiling < recordedShare) { shareCents = ceiling; shareCapped = true; }
+  }
+  const leadExtraCents = Math.max(0, easerPayoutDueCents(booking) - recordedShare);
+  const lead = leadId ? {
+    easerId: leadId,
+    role: CREW_ROLE.LEAD,
+    row: leadRow,
+    shareCents,
+    payableCents: shareCents + leadExtraCents,
+    paid: leadRow?.payout_status === CREW_PAYOUT_STATUS.PAID,
+  } : null;
+  return {
+    lead,
+    helpers: helpers.map(r => ({
+      easerId: r.easer_id,
+      role: CREW_ROLE.HELPER,
+      row: r,
+      shareCents: Math.max(0, Number(r.due_cents) || 0),
+      payableCents: Math.max(0, Number(r.due_cents) || 0),
+      paid: r.payout_status === CREW_PAYOUT_STATUS.PAID,
+    })),
+    leadRowMissing: Boolean(leadId && !leadRow),
+    shareCapped,
+  };
+}
+
+/**
+ * The crew completion divides the pool by. Strict: a failed read throws,
+ * because "no crew" would pay the lead the helpers' share as well. A missing
+ * booking_crew table still answers "no crew" (there can be none).
+ */
+export async function loadCompletionCrew(sb, bookingId) {
+  const byBooking = await loadCrew([bookingId], { sb, strict: true });
+  return byBooking.get(bookingId) || [];
+}
+
+/**
+ * Write the lead's crew row to the due completion computed. Only on a crew job,
+ * only an unpaid active lead row. A failure leaves bookings.assembler_due (what
+ * the lead is actually paid from) correct and is returned for the caller to log.
+ */
+export async function syncLeadCrewDue(sb, { booking, result }) {
+  if (!result?.helperCount || !booking?.assembler_id) return { ok: true, skipped: true };
+  try {
+    const { error } = await sb.from('booking_crew')
+      .update({ due_cents: result.assemblerDueCents })
+      .eq('booking_id', booking.id)
+      .eq('easer_id', booking.assembler_id)
+      .eq('role', CREW_ROLE.LEAD)
+      .is('removed_at', null)
+      .eq('payout_status', CREW_PAYOUT_STATUS.OWED);
+    if (error) return { ok: false, error: error.message || String(error) };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * After the completion update lands: write the lead's crew row and leave the
+ * owner a timeline entry for anything that needs a person. Never throws; the
+ * job is complete and assembler_due is already right.
+ */
+export async function recordCrewCompletion(sb, booking, result, { actorType = 'system', actorId = null } = {}) {
+  if (!result?.helperCount) return { ok: true, skipped: true };
+  const sync = await syncLeadCrewDue(sb, { booking, result });
+  const money = cents => `$${(Number(cents || 0) / 100).toFixed(2)}`;
+  const parts = [`Crew job completed. Lead paid ${money(result.assemblerDueCents)}; helpers owed ${money(result.helperDueCents)} from a pool of ${money(result.poolCents)}.`];
+  if (result.helperOverPoolCents > 0) parts.push(`Helpers are owed ${money(result.helperOverPoolCents)} more than the pool. The lead is owed $0.00 until this is resolved.`);
+  if (!sync.ok) parts.push(`The lead's crew row could not be updated (${sync.error}). The lead is paid from the booking.`);
+  await logActivity(sb, {
+    bookingId: booking.id,
+    eventType: result.helperOverPoolCents > 0 || !sync.ok ? 'crew_completion_needs_review' : 'crew_completion_split',
+    actorType,
+    actorId,
+    description: parts.join(' '),
+    metadata: {
+      poolCents: result.poolCents,
+      leadDueCents: result.assemblerDueCents,
+      helperDueCents: result.helperDueCents,
+      helperCount: result.helperCount,
+      helperOverPoolCents: result.helperOverPoolCents,
+      leadRowSynced: sync.ok,
+    },
+  }).catch(() => {});
+  return sync;
+}

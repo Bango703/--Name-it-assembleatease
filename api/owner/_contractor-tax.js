@@ -114,9 +114,9 @@ export async function loadContractorTaxYear(sb, year = defaultTaxYear()) {
   const empty = { year, thresholdCents, available: false, easers: [], countNeeding1099: 0 };
   try {
     const ledgerQuery = columns => sb.from('payout_ledger').select(columns).gte('recorded_at', start).lt('recorded_at', end);
-    let { data: ledger, error } = await ledgerQuery('assembler_id, assembler_name, payout_amount, reimbursement_cents, recorded_at');
+    let { data: ledger, error } = await ledgerQuery('assembler_id, assembler_name, payout_amount, reimbursement_cents, payout_method, recorded_at');
     if (error && /reimbursement_cents|42703|PGRST204/i.test(String(error.message || error.code || ''))) {
-      ({ data: ledger, error } = await ledgerQuery('assembler_id, assembler_name, payout_amount, recorded_at'));
+      ({ data: ledger, error } = await ledgerQuery('assembler_id, assembler_name, payout_amount, payout_method, recorded_at'));
     }
     if (error) {
       console.warn('Contractor tax payout_ledger unavailable:', error.message || error);
@@ -154,7 +154,15 @@ export async function loadContractorTaxYear(sb, year = defaultTaxYear()) {
       const e = easer(row.assembler_id, row.assembler_name);
       const reimbursed = Math.max(0, Number(row.reimbursement_cents || 0));
       const pay = Math.max(0, Number(row.payout_amount || 0) - reimbursed);
-      e.manualPaidCents += pay;
+      // A transfer the owner sent from the Stripe Dashboard and recorded here
+      // (api/owner/_crew-payout.js) reached the Easer's Stripe account, so it
+      // is Stripe pay, as a transfer from the hourly release is.
+      if (String(row.payout_method || '').toLowerCase() === 'stripe_dashboard') {
+        e.stripePaidCents += pay;
+        e.stripeReimbursedCents += reimbursed;
+      } else {
+        e.manualPaidCents += pay;
+      }
       e.ytdPaidCents += pay;
       e.ytdReimbursedCents += reimbursed;
       e.payoutCount += 1;
