@@ -45,7 +45,7 @@ assert.deepEqual(labels, ['Run the day', 'Inbox', 'Easers', 'Money', 'Growth', '
 // share one fixed four-column rule, so each column sits at the same x.
 assert.match(css, /\.bk-list-head, \.bk-row\.c-brow \{[^}]*grid-template-columns: minmax\(0, 1fr\) 128px 118px 96px/, 'header and booking rows share fixed columns');
 assert.match(html, /'<div class="booking-card c-brow bk-row'/, 'the list renders console rows');
-assert.match(html, /<div class="bk-list-head" aria-hidden="true"><span>Customer \/ Service<\/span><span>Date &amp; Time<\/span><span>Status<\/span><span>Amount<\/span><\/div>/, 'one header row names the four columns');
+assert.match(html, /<div class="bk-list-head" aria-hidden="true"><span>Customer and service<\/span><span>Date and time<\/span><span>Status<\/span><span>Amount<\/span><\/div>/, 'one header row names the four columns');
 
 // Booking record: notices are one Notes box, not a stack of colored boxes.
 assert.match(html, /var blocks = notices\.length \? \['<div class="c-notes">'/, 'notices render as one Notes box');

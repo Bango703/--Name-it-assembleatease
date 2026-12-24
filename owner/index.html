@@ -528,20 +528,20 @@
         </div>
       </div>
 
-      <div id="bookings-view" style="display:none">
+      <div id="bookings-view" class="v2-screen v2-fixed" style="display:none">
         <div class="kpi-row" id="stats-row">
           <button type="button" class="kpi stat" id="stat-pending" data-tab="pending" aria-label="Pending: open the list"><span class="kpi-icon kpi-warn"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Pending</span><span class="kpi-sub">Awaiting action</span></span></button>
           <button type="button" class="kpi stat" id="stat-confirmed" data-tab="confirmed" aria-label="Confirmed: open the list"><span class="kpi-icon kpi-ok"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Confirmed</span><span class="kpi-sub">On schedule</span></span></button>
           <button type="button" class="kpi stat" id="stat-completed" data-tab="completed" aria-label="Completed: open the list"><span class="kpi-icon kpi-brand"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Completed</span><span class="kpi-sub">Work done</span></span></button>
           <button type="button" class="kpi stat" id="stat-cancelled" data-tab="cancelled" aria-label="Cancelled: open the list"><span class="kpi-icon kpi-bad"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Cancelled</span><span class="kpi-sub">Called off</span></span></button>
           <button type="button" class="kpi stat" id="stat-declined" data-tab="declined" aria-label="Declined: open the list"><span class="kpi-icon kpi-info"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Declined</span><span class="kpi-sub">Not accepted</span></span></button>
-          <button type="button" class="kpi stat" id="stat-total" data-tab="all" aria-label="Total Bookings: open the list"><span class="kpi-icon kpi-brand"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Total Bookings</span><span class="kpi-sub">Tests excluded</span></span></button>
-          <button type="button" class="kpi stat" id="stat-revenue" data-open-view="analytics" aria-label="Platform gross: open Financials"><span class="kpi-icon kpi-ok"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Platform Gross</span><span class="kpi-sub">All time</span></span></button>
+          <button type="button" class="kpi stat" id="stat-total" data-tab="all" aria-label="Total bookings: open the list"><span class="kpi-icon kpi-brand"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Total bookings</span><span class="kpi-sub">Tests excluded</span></span></button>
+          <button type="button" class="kpi stat" id="stat-revenue" data-open-view="analytics" aria-label="Platform gross: open Financials"><span class="kpi-icon kpi-ok"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="kpi-body"><span class="kpi-value stat-value">&mdash;</span><span class="kpi-label stat-label">Platform gross</span><span class="kpi-sub">All time</span></span></button>
         </div>
 
-        <div class="bk-toolbar">
+        <div class="bk-toolbar v2-toolbar">
           <div class="tabs bk-tabs" id="tabs">
-            <button class="tab" data-status="all">All Bookings</button>
+            <button class="tab" data-status="all">All bookings</button>
             <button class="tab active" data-status="active">Active</button>
             <button class="tab" data-status="pending">Pending</button>
             <button class="tab" data-status="confirmed">Confirmed</button>
@@ -550,7 +550,7 @@
             <button class="tab" data-status="declined">Declined</button>
             <button class="tab" data-status="test">Test</button>
           </div>
-          <div class="bk-filters">
+          <div class="bk-filters v2-tools">
             <label class="bk-filter"><span class="sr-only">Date</span>
               <select id="bk-filter-time" aria-label="Date">
                 <option value="all">All time</option>
@@ -569,34 +569,35 @@
           </div>
         </div>
 
-        <div class="content-grid bk-split">
+        <div class="bk-split v2-split v2-fill">
           <div class="bk-list-card">
-            <div class="bk-list-head" aria-hidden="true"><span>Customer / Service</span><span>Date &amp; Time</span><span>Status</span><span>Amount</span></div>
-            <div id="bookings-list" class="bk-list"></div>
+            <div class="bk-list-head" aria-hidden="true"><span>Customer and service</span><span>Date and time</span><span>Status</span><span>Amount</span></div>
+            <div id="bookings-list" class="bk-list v2-scroll"></div>
             <div class="bk-pager" id="bookings-pager"></div>
           </div>
-          <div>
+          <div class="bk-record">
             <div class="detail-panel" id="detail-panel">
               <div class="detail-header">
                 <div class="dp-head-left"><h2 id="detail-ref">—</h2><div class="dp-head-meta" id="dp-head-meta"></div></div>
                 <button class="detail-close" id="detail-close">&times;</button>
               </div>
               <!-- Tabs -->
-              <div class="detail-tabs" style="display:flex;gap:0;border-bottom:1px solid var(--border);margin-bottom:1rem">
-                <button class="detail-tab active" data-tab="overview" onclick="switchDetailTab('overview',this)" style="padding:0.5rem 1rem;border:none;background:none;font-family:inherit;font-size:0.82rem;font-weight:600;color:var(--teal);border-bottom:2px solid var(--teal);cursor:pointer;margin-bottom:-1px">Overview</button>
-                <button class="detail-tab" data-tab="messages" onclick="switchDetailTab('messages',this)" style="padding:0.5rem 1rem;border:none;background:none;font-family:inherit;font-size:0.82rem;font-weight:600;color:var(--teal);border-bottom:2px solid var(--teal);cursor:pointer;margin-bottom:-1px">Messages</button>
-                <button class="detail-tab" id="detail-dispatch-tab" data-tab="dispatch" onclick="switchDetailTab('dispatch',this)" style="padding:0.5rem 1rem;border:none;background:none;font-family:inherit;font-size:0.82rem;color:var(--muted);cursor:pointer;margin-bottom:-1px">Dispatch</button>
-                <button class="detail-tab" data-tab="timeline" onclick="switchDetailTab('timeline',this)" style="padding:0.5rem 1rem;border:none;background:none;font-family:inherit;font-size:0.82rem;color:var(--muted);cursor:pointer;margin-bottom:-1px">Timeline</button>
-                <button class="detail-tab" data-tab="notes" onclick="switchDetailTab('notes',this)" style="padding:0.5rem 1rem;border:none;background:none;font-family:inherit;font-size:0.82rem;color:var(--muted);cursor:pointer;margin-bottom:-1px">Notes</button>
-                <button class="detail-tab" data-tab="evidence" onclick="switchDetailTab('evidence',this)" style="padding:0.5rem 1rem;border:none;background:none;font-family:inherit;font-size:0.82rem;color:var(--muted);cursor:pointer;margin-bottom:-1px">Evidence<span id="evidence-tab-count" style="margin-left:3px;font-size:0.72rem;opacity:0.9"></span></button>
+              <div class="detail-tabs c-subtabs" role="tablist">
+                <button type="button" class="detail-tab c-subtab active" data-tab="overview" onclick="switchDetailTab('overview',this)">Overview</button>
+                <button type="button" class="detail-tab c-subtab" data-tab="messages" onclick="switchDetailTab('messages',this)">Messages</button>
+                <button type="button" class="detail-tab c-subtab" id="detail-dispatch-tab" data-tab="dispatch" onclick="switchDetailTab('dispatch',this)">Dispatch</button>
+                <button type="button" class="detail-tab c-subtab" data-tab="timeline" onclick="switchDetailTab('timeline',this)">Timeline</button>
+                <button type="button" class="detail-tab c-subtab" data-tab="notes" onclick="switchDetailTab('notes',this)">Notes</button>
+                <button type="button" class="detail-tab c-subtab" data-tab="evidence" onclick="switchDetailTab('evidence',this)">Evidence<span id="evidence-tab-count" class="c-subtab-count"></span></button>
               </div>
 
-              <div id="tab-overview">
+              <div id="tab-overview" class="v2-scroll v2-pad">
                 <div class="dp-stepper" id="dp-stepper"></div>
+                <div class="detail-actions" id="detail-actions"></div>
               <div class="detail-grid" id="detail-grid"></div>
-              <div id="evidence-warning-bar" style="display:none;margin-bottom:1rem;padding:0.65rem 0.875rem;background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;font-size:0.8rem;color:#92400e"></div>
+              <div id="evidence-warning-bar" class="v2-note is-warn" style="display:none"></div>
               <div id="assign-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
-                <div class="detail-section-title">Easer Assignment</div>
+                <div class="detail-section-title">Easer assignment</div>
                 <div id="assign-status" style="font-size:0.85rem;color:var(--soft);margin-bottom:0.75rem"></div>
                 <!-- Easer pay and the bonus, where the job is staffed (renderAssignPay). -->
                 <div id="assign-pay" style="display:none;margin-bottom:0.75rem"></div>
@@ -617,39 +618,41 @@
               <!-- Owner-confirmed problems on the job (api/owner/easer-reliability.js
                    confirm_issue). Shown only where the server would accept one. -->
               <div id="easer-issue-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
-                <div class="detail-section-title">Easer Accountability</div>
+                <div class="detail-section-title">Easer accountability</div>
                 <div id="easer-issue-body" style="font-size:0.82rem;color:var(--soft)"></div>
               </div>
               <!-- Pause one Easer payout (api/owner/payout-pause.js). Shown while
                    pay is owed and not yet sent, or while it is paused. -->
               <div id="payout-pause-section" style="display:none;margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border)">
-                <div class="detail-section-title">Easer Payout</div>
-                <div id="payout-funding-line" role="status" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.55rem 0.75rem;color:#1e3a8a;font-size:0.82rem;line-height:1.5;margin-bottom:0.6rem"></div>
+                <div class="detail-section-title">Easer payout</div>
+                <div id="payout-funding-line" class="v2-note" role="status" style="display:none"></div>
                 <div id="payout-pause-body" style="font-size:0.82rem;color:var(--soft)"></div>
               </div>
-              <div class="detail-actions" id="detail-actions"></div>
               </div>
 
 
-              <!-- Messages tab -->
-              <div id="tab-messages">
-                <div class="msg-thread" id="msg-thread"></div>
-                <div id="msg-target-row" style="display:none;align-items:center;gap:8px;margin-bottom:0.5rem;font-size:0.8rem">
-                  <span style="color:var(--muted)">Send to:</span>
-                  <button id="msg-target-customer" onclick="setMsgTarget('customer')" style="min-height:44px;padding:8px 12px;border-radius:99px;border:1.5px solid var(--teal);background:var(--teal);color:#fff;font-size:0.76rem;font-weight:600;cursor:pointer;touch-action:manipulation">Customer</button>
-                  <button id="msg-target-assembler" onclick="setMsgTarget('assembler')" style="min-height:44px;padding:8px 12px;border-radius:99px;border:1.5px solid #7c3aed;background:none;color:#7c3aed;font-size:0.76rem;font-weight:600;cursor:pointer;touch-action:manipulation">Easer</button>
+              <!-- Messages tab: one scroll body (the thread, then the AI suggestion), the compose pinned under it. -->
+              <div id="tab-messages" class="bk-msg-tab" style="display:none">
+                <div class="v2-scroll v2-pad" id="msg-scroll">
+                  <div class="msg-thread" id="msg-thread"></div>
+                  <!-- AI suggested reply (owner/assets/ai-assist.js). "Use this reply" only fills the box below. -->
+                  <div id="msg-ai" hidden></div>
                 </div>
-                <p id="msg-route-help" style="margin:0 0 0.65rem;font-size:0.78rem;line-height:1.5;color:var(--muted)">Messages sent here are saved in this booking. Customers are notified by email; Easers can also receive push notifications. Tracking-page replies appear here. Direct email replies go to the owner mailbox. Customer read status is not shown.</p>
-                <!-- AI suggested reply (owner/assets/ai-assist.js). "Use this reply" only fills the box below. -->
-                <div id="msg-ai" hidden></div>
-                <div class="msg-compose">
-                  <textarea class="msg-input" id="msg-input" placeholder="Message customer..." aria-describedby="msg-route-help" rows="4" style="border-color:var(--teal)"></textarea>
-                  <button class="btn" id="msg-send" style="background:var(--teal);border-color:var(--teal);color:#fff;font-weight:600;white-space:nowrap">Send to Customer</button>
+                <div class="v2-compose bk-msg-compose">
+                  <div id="msg-target-row" class="bk-msg-target" style="display:none">
+                    <span class="bk-msg-target-label">Send to</span>
+                    <button type="button" id="msg-target-customer" class="bk-target is-active" onclick="setMsgTarget('customer')">Customer</button>
+                    <button type="button" id="msg-target-assembler" class="bk-target is-easer" onclick="setMsgTarget('assembler')">Easer</button>
+                  </div>
+                  <div class="msg-compose">
+                    <textarea class="msg-input" id="msg-input" placeholder="Message customer..." rows="2"></textarea>
+                    <button type="button" class="btn btn-teal" id="msg-send">Send to customer</button>
+                  </div>
                 </div>
               </div>
 
               <!-- Dispatch tab -->
-              <div id="tab-dispatch" style="display:none">
+              <div id="tab-dispatch" class="v2-scroll v2-pad" style="display:none">
                 <!-- Dispatch controls bar -->
                 <div id="dispatch-controls-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:1rem"></div>
                 <!-- Offer log table -->
@@ -657,19 +660,19 @@
               </div>
 
               <!-- Timeline tab -->
-              <div id="tab-timeline" style="display:none">
+              <div id="tab-timeline" class="v2-scroll v2-pad" style="display:none">
                 <div id="timeline-content" style="font-size:0.85rem">Loading…</div>
               </div>
 
               <!-- Notes tab -->
-              <div id="tab-notes" style="display:none">
+              <div id="tab-notes" class="v2-scroll v2-pad" style="display:none">
                 <div id="notes-content" style="margin-bottom:0.75rem;font-size:0.85rem">Loading…</div>
                 <textarea id="new-note-input" placeholder="Add internal note (only visible to you)..." style="width:100%;min-height:60px;padding:0.6rem 0.75rem;background:var(--elevated);border:1px solid var(--border-md);border-radius:8px;color:var(--text);font-family:inherit;font-size:0.85rem;resize:vertical;outline:none;box-sizing:border-box"></textarea>
                 <button id="save-note-btn" class="btn btn-teal" style="margin-top:0.5rem;width:100%" onclick="saveNote()">Save Note</button>
               </div>
 
               <!-- Evidence tab -->
-              <div id="tab-evidence" style="display:none">
+              <div id="tab-evidence" class="v2-scroll v2-pad" style="display:none">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.75rem">
                   <div class="detail-section-title" style="margin:0">Completion Evidence</div>
                   <button id="evidence-refresh-btn" onclick="window.loadEvidence&&window.loadEvidence(window._ownerSelectedId, true)" style="font-size:0.75rem;color:var(--muted);background:none;border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-family:inherit">Refresh</button>
@@ -684,11 +687,7 @@
                 </div>
               </div>
             </div>
-            <div class="empty-state" id="detail-placeholder" style="margin-top:0">
-              <div class="empty-state-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div>
-              <div class="empty-state-title">No booking selected</div>
-              <div class="empty-state-desc">Select a booking from the list to view details, take action, or review the timeline.</div>
-            </div>
+            <div class="v2-placeholder" id="detail-placeholder">Choose a booking to see its record.</div>
           </div>
         </div>
       </div><!-- /bookings-view -->
@@ -3191,6 +3190,12 @@ window.intelQuick = intelQuick;
     }
   };
   window.callCustomerViaBusinessLine = function (bookingId, btn) { return window.callViaBusinessLine("booking", bookingId, btn); };
+  // An email breaks only after the @ (never mid-name) when its box is narrow.
+  function emailBreak(email) {
+    var at = String(email || '').lastIndexOf('@');
+    if (at <= 0) return esc(email);
+    return esc(String(email).slice(0, at)) + '@<wbr>' + esc(String(email).slice(at + 1));
+  }
   // A phone number shown as text with a Call button, never a tel: link: a tel:
   // link dials from the owner's own phone and hands over the personal number.
   function businessCallButton(type, id, label) {
@@ -3498,7 +3503,7 @@ window.intelQuick = intelQuick;
     var revenueLabel = document.querySelector('#stat-revenue .stat-label');
     if (!revenueEl) return;
     var d = await loadAllTimeFinance(false);
-    if (revenueLabel) revenueLabel.textContent = 'Platform Gross';
+    if (revenueLabel) revenueLabel.textContent = 'Platform gross';
     if (!d || !d.summary) {
       revenueEl.textContent = '—';
       revenueEl.title = 'Financials could not be loaded, so this is unknown, not zero.';
@@ -3966,13 +3971,11 @@ window.intelQuick = intelQuick;
     $detailGrid.classList.remove('dg-grouped');
     $detailGrid.innerHTML = quoteStage ? renderQuoteDetailGrid(b, quoteStage, customerAgreement) : [
       field('Customer', esc(b.customer_name || '—')),
-      field('Email', b.customer_email ? '<a href="mailto:'+esc(b.customer_email)+'" style="color:var(--teal);text-decoration:none">'+esc(b.customer_email)+'</a>' : '—'),
-      field('Phone', hasValidUsPhone(b.customer_phone) ? '<span style="font-weight:600">'+esc(formatUsPhone(b.customer_phone))+'</span>' : '<span style="color:var(--red)">Valid phone required</span>'),
-      hasValidUsPhone(b.customer_phone)
-        ? '<div style="grid-column:1/-1;margin:0.1rem 0 0.5rem">'
-          + '<button type="button" onclick="callCustomerViaBusinessLine(\'' + esc(b.id) + '\', this)" style="background:#00BFFF;color:#04222c;border:none;border-radius:8px;padding:0.45rem 0.9rem;font-size:0.8rem;font-weight:800;cursor:pointer">Call via business line</button>'
-          + '<div style="font-size:0.72rem;color:#64748b;margin-top:0.25rem">Rings your phone first, then connects them. They see the AssembleAtEase number.</div></div>'
-        : '',
+      field('Email', b.customer_email ? '<a class="c-email" href="mailto:'+esc(b.customer_email)+'">'+emailBreak(b.customer_email)+'</a>' : '—'),
+      field('Phone', hasValidUsPhone(b.customer_phone)
+        ? '<span class="c-phone"><span class="c-phone-num">' + esc(formatUsPhone(b.customer_phone)) + '</span>'
+          + '<button type="button" class="btn c-sm c-phone-call" onclick="callCustomerViaBusinessLine(\'' + esc(b.id) + '\', this)">Call via business line</button></span>'
+        : '<span class="c-phone"><span class="c-pill c-pill--bad">Valid phone required</span></span>'),
       field('Service', esc(b.service || '—')),
       field('Service Subtotal', b.total_price != null ? fmt$(bookedSubtotal) : '—'),
       field('Sales Tax', b.tax_amount != null ? fmt$(bookedTax) : '—'),
@@ -4144,6 +4147,8 @@ window.intelQuick = intelQuick;
       if (label) last = key;
       // A wide field (items, change orders) reads as a block: label above, value below.
       if (el.style && el.style.gridColumn) el.classList.add('dg-wide');
+      // Long values (email, street address, job notes) read label above value.
+      if (label === 'Email' || label === 'Address' || label === 'Details' || label === 'Easer Feedback on Customer' || label === 'Decline Reason') el.classList.add('dg-stack');
       bodies[key].push(el);
     });
     grid.innerHTML = '';
@@ -4206,16 +4211,16 @@ window.intelQuick = intelQuick;
           + (st.arrival.detail ? '<span class="dp-step-date">' + esc(st.arrival.detail) + '</span>' : '')
         : '';
       return '<li class="dp-step ' + cls + '"><span class="dp-dot" aria-hidden="true">' + (st.stop ? '&times;' : (st.done ? '&#10003;' : '')) + '</span>'
-        + '<span class="dp-step-label">' + esc(st.label) + '</span><span class="dp-step-date">' + esc(date) + '</span>' + verdict + '</li>';
+        + '<span class="dp-step-label">' + esc(st.label) + '</span><span class="dp-step-date">' + esc(date).replace(/^([A-Z][a-z]{2}) (\d)/, '$1&nbsp;$2').replace(/ (AM|PM)\b/g, '&nbsp;$1') + '</span>' + verdict + '</li>';
     }).join('') + '</ol>';
   }
 
   function switchDetailTab(tab, el) {
     document.querySelectorAll('.detail-tab').forEach(function(t) {
-      t.style.color = 'var(--muted)';
-      t.style.borderBottom = 'none';
+      var on = t.getAttribute('data-tab') === tab;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    if (el) { el.style.color = 'var(--teal)'; el.style.borderBottom = '2px solid var(--teal)'; }
     document.getElementById('tab-overview').style.display = tab === 'overview' ? '' : 'none';
     document.getElementById('tab-messages').style.display = tab === 'messages' ? '' : 'none';
     document.getElementById('tab-dispatch').style.display = tab === 'dispatch' ? '' : 'none';
@@ -7944,7 +7949,8 @@ window.intelQuick = intelQuick;
         + '<div class="msg-time">' + senderLabel + ' &bull; ' + formatDateTime(m.created_at) + '</div>'
         + '</div>';
     }).join('');
-    $msgThread.scrollTop = $msgThread.scrollHeight;
+    var msgScroll = document.getElementById('msg-scroll');
+    if (msgScroll) msgScroll.scrollTop = msgScroll.scrollHeight;
   }
 
   document.getElementById('msg-send').addEventListener('click', sendMessage);
@@ -7960,24 +7966,21 @@ window.intelQuick = intelQuick;
   function applyMsgTarget(t) {
     _msgTarget = t;
     // Distinct color per recipient so the two are never confused at a glance:
-    // Customer = teal (brand), Easer = violet. The Send button names the recipient
-    // and matches the color, so you can't misfire to the wrong person on autopilot.
-    var EASER_COLOR = '#7c3aed';
-    var color = t === 'assembler' ? EASER_COLOR : 'var(--teal)';
+    // Customer = sky blue (brand), Easer = slate (console.css .is-easer). The
+    // Send button names the recipient and matches the color, so you can't
+    // misfire to the wrong person on autopilot.
+    var easer = t === 'assembler';
     var cBtn = document.getElementById('msg-target-customer');
     var aBtn = document.getElementById('msg-target-assembler');
-    cBtn.style.background = t === 'customer' ? 'var(--teal)' : 'none';
-    cBtn.style.color      = t === 'customer' ? '#fff' : 'var(--teal)';
-    aBtn.style.background = t === 'assembler' ? EASER_COLOR : 'none';
-    aBtn.style.color      = t === 'assembler' ? '#fff' : EASER_COLOR;
+    cBtn.classList.toggle('is-active', !easer);
+    aBtn.classList.toggle('is-active', easer);
     var input = document.getElementById('msg-input');
-    input.placeholder = t === 'assembler' ? 'Message Easer...' : 'Message customer...';
-    input.style.borderColor = color;
+    input.placeholder = easer ? 'Message Easer...' : 'Message customer...';
+    input.classList.toggle('is-easer', easer);
     var send = document.getElementById('msg-send');
-    send.textContent = t === 'assembler' ? 'Send to Easer' : 'Send to Customer';
-    send.style.background = color;
-    send.style.borderColor = color;
-    send.style.color = '#fff';
+    send.textContent = easer ? 'Send to Easer' : 'Send to customer';
+    send.classList.toggle('btn-teal', !easer);
+    send.classList.toggle('is-easer', easer);
     // Show only the newly-selected party's conversation.
     renderMessageThread();
   }

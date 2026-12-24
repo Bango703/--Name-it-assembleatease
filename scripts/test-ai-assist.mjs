@@ -274,7 +274,8 @@ console.log('PASS automatic replies: on unless switched off; routine replies to 
   const dash = read('owner/index.html');
   assert.match(dash, /<script src="\/owner\/assets\/ai-assist\.js" defer><\/script>\n  <script src="\/owner\/assets\/messages\.js" defer><\/script>/);
   assert.match(dash, /<link rel="stylesheet" href="\/owner\/assets\/ai-assist\.css" \/>/);
-  assert.match(dash, /<div id="msg-ai" hidden><\/div>\n\s+<div class="msg-compose">/);
+  // The suggestion is the last block of the thread's scroll body, directly above the pinned compose.
+  assert.match(dash, /<div id="msg-ai" hidden><\/div>\n\s+<\/div>\n\s+<div class="v2-compose bk-msg-compose">/);
   assert.match(dash, /<div id="sms-ai" hidden><\/div>\n\s+<div class="msg-compose">/);
   assert.match(dash, /applyMsgTarget\(suggestion\.audience === 'assembler' \? 'assembler' : 'customer'\);\n\s+\$msgInput\.value = suggestion\.draft;/);
   assert.match(read('owner/assets/messages.js'), /input\.value = suggestion\.draft;/);
