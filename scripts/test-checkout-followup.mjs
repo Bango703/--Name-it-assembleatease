@@ -22,7 +22,7 @@ const NOW = Date.parse('2026-12-03T21:20:00Z');
 const minutesAgo = (m) => new Date(NOW - m * 60000).toISOString();
 const checkout = (patch = {}) => ({
   id: 'b1', ref: 'AAE-SAMPLE0001', status: 'pending', payment_status: 'pending', stripe_payment_intent_id: 'pi_1',
-  customer_email: 'customer@example.com', external_platform: null, is_test_booking: false, date: '2026-12-04',
+  customer_email: 'customer@example.com', is_test_booking: false, date: '2026-12-04',
   created_at: minutesAgo(22), ...patch,
 });
 
@@ -38,7 +38,6 @@ assert.equal(needsCheckoutFollowUp(checkout(), { now: NOW }), true, 'unfinished 
 assert.equal(needsCheckoutFollowUp(checkout({ created_at: minutesAgo(FOLLOW_UP_AFTER_MINUTES - 5) }), { now: NOW }), false, 'still inside the checkout window');
 assert.equal(needsCheckoutFollowUp(checkout(), { now: NOW, alreadySent: true }), false, 'once per booking, owner or automatic');
 assert.equal(needsCheckoutFollowUp(checkout({ is_test_booking: true }), { now: NOW }), false, 'never a test booking');
-assert.equal(needsCheckoutFollowUp(checkout({ external_platform: 'thumbtack' }), { now: NOW }), false, 'Thumbtack stays in Thumbtack');
 assert.equal(needsCheckoutFollowUp(checkout({ payment_status: 'authorized' }), { now: NOW }), false, 'paid');
 assert.equal(needsCheckoutFollowUp(checkout({ status: 'cancelled' }), { now: NOW }), false);
 assert.equal(needsCheckoutFollowUp(checkout({ customer_email: '' }), { now: NOW }), false);
@@ -149,7 +148,7 @@ assert.match(recovery, /Continue with Klarna/);
 assert.match(recovery, /Pay by card instead/);
 assert.match(recovery, /confirmKlarnaPayment\(startData\.clientSecret/);
 assert.match(recovery, /query\.has\('payment_intent'\)/, 'a return from Klarna is recognised by what Stripe appends, not one parameter');
-assert.match(recovery, /else if\(returned&&returned!=='failed'\)\{[\s\S]{0,120}finishConfirmation\(\)\.catch\(function\(\)\{start\(\);\}\)/, 'coming back from Klarna confirms the booking, or shows the options again');
+assert.match(recovery, /\}if\(returned&&returned!=='failed'\)\{[\s\S]{0,120}finishConfirmation\(\)\.catch\(function\(\)\{start\(\);\}\)/, 'coming back from Klarna confirms the booking, or shows the options again');
 assert.match(recovery, /payment_method_type: BOOKING_PAYMENT_METHOD\.CARD/, 'a switch to card records a card booking');
 assert.match(recovery, /klarnaDeclined: intent\.last_payment_error\?\.code === 'payment_method_provider_decline'/, 'a decline is named only when Stripe recorded one');
 assert.match(recovery, /msg\.textContent=startData\.klarnaDeclined\?'Klarna did not approve this payment/, 'the page states the server verdict, not a guess from the URL');

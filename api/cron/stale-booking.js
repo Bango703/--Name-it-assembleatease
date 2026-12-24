@@ -13,8 +13,8 @@ const ACCEPT_HOURS = 24;    // auto-cancel assigned bookings not accepted within
 
 // The payment line of the reassignment email, by what the booking actually
 // has: a Klarna payment in place, a card saved for a later visit (no hold
-// yet), or a card hold in place. Anything else (an owner-recorded cash, Zelle
-// or Thumbtack job, a hold that has not gone through, a failed one) has no
+// yet), or a card hold in place. Anything else (an owner-recorded cash or
+// Zelle job, a hold that has not gone through, a failed one) has no
 // payment this email can vouch for, so the line is left out ('').
 export function reassignmentPaymentLine(booking = {}) {
   const method = normalizeBookingPaymentMethod(booking.payment_method_type);

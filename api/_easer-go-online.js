@@ -30,19 +30,14 @@ export function onlyOfflineBlocks(readiness) {
 
 /**
  * Whether another Easer can take this job. Mirrors the owner dashboard: an
- * owner-created job is the owner-Easer's own unless it is a verified Thumbtack
- * job, and a job in the past is not worth asking anyone online for.
+ * owner-created job is the owner-Easer's own, and a job in the past is not
+ * worth asking anyone online for.
  */
 export function bookingTakesAskedEaser(booking, { todayIso = chicagoDateIso() } = {}) {
   if (!booking || booking.status !== 'confirmed') return false;
   if (booking.is_test_booking === true) return false;
   if (String(booking.date || '').slice(0, 10) < todayIso) return false;
-  if (booking.source === 'owner_manual') {
-    return booking.payment_method === 'thumbtack'
-      && booking.external_platform === 'thumbtack'
-      && booking.payment_status === 'offline_recorded'
-      && Boolean(booking.external_agreement_verified_at);
-  }
+  if (booking.source === 'owner_manual') return false;
   return true;
 }
 
@@ -97,7 +92,7 @@ export async function requestEaserGoOnline(sb, { easerId, bookingId, nowMs = Dat
   const fail = (status, code, error) => ({ ok: false, status, code, error });
 
   const { data: booking, error: bookingError } = await sb.from('bookings')
-    .select('id, ref, service, service_city, date, time, status, source, payment_method, payment_status, external_platform, external_agreement_verified_at, is_test_booking, assembler_id')
+    .select('id, ref, service, service_city, date, time, status, source, is_test_booking, assembler_id')
     .eq('id', bookingId)
     .maybeSingle();
   if (bookingError) return fail(503, 'BOOKING_READ_FAILED', 'The job could not be read. Nothing was sent.');

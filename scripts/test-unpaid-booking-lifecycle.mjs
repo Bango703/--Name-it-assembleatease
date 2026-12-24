@@ -256,7 +256,7 @@ assert.match(owner, /var notAJobStages = \['payment_unfinished', 'quote_open'\];
 {
   const webhook = read('api/assembler/stripe-webhook.js');
   const handler = webhook.slice(webhook.indexOf("case 'payment_intent.amount_capturable_updated': {"), webhook.indexOf("case 'payment_intent.payment_failed': {"));
-  const lateAt = handler.indexOf("if (existing.status === 'pending' && existing.external_platform !== 'thumbtack' && appointmentHasStarted(existing)) {");
+  const lateAt = handler.indexOf("if (existing.status === 'pending' && appointmentHasStarted(existing)) {");
   assert.ok(lateAt > handler.indexOf('const paymentValidation = validateBookingPaymentIntent(existing, liveAuthorization);'), 'only a verified Stripe authorization is acted on');
   assert.ok(lateAt < handler.indexOf("status: 'confirmed',"), 'released before anything is confirmed');
   assert.ok(lateAt < handler.indexOf('await dispatchBooking(bookingId);', lateAt), 'and before any dispatch');

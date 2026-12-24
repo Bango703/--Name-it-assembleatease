@@ -45,15 +45,13 @@ const PAID_INTENT_STATUSES = new Set(['requires_capture', 'succeeded', 'processi
  * can lapse before the work (AAE-DVSNHXE4OO). The booking becomes a confirmed
  * saved-card booking and the scheduled-payment job places the hold
  * SCHEDULED_AUTHORIZATION_LEAD_DAYS before the visit, exactly as a booking made
- * that far ahead on /book. A confirmed booking keeps its own payment path, and
- * a Thumbtack job keeps its agreed card hold.
+ * that far ahead on /book. A confirmed booking keeps its own payment path.
  *
  * One answer for the secure page (api/booking/payment-recovery.js) and the
  * link that sends people there (api/owner/send-payment-continuation.js).
  */
 export function savesCardForRecovery(booking = {}, now = new Date()) {
   return booking.status === 'pending'
-    && booking.external_platform !== 'thumbtack'
     && needsScheduledAuthorization(booking.date, now);
 }
 

@@ -35,7 +35,7 @@ const app = Object.values(customer).join('\n');
   // Instacart/Shopper, Taskrabbit/Tasker). "AssembleAtEase" was cut off under the icon.
   assert.match(read('mobile/ios/Customer/Support/Info.plist'), /<key>CFBundleDisplayName<\/key>\s*<string>Assemble<\/string>/);
   assert.match(read('mobile/ios/App/App/Info.plist'), /<key>CFBundleDisplayName<\/key>\s*<string>Easer<\/string>/);
-  // Same AAE monogram, two backdrops (Thumbtack and Thumbtack Pro): the customer icon is the
+  // Same AAE monogram, two backdrops (a customer app and a pro app): the customer icon is the
   // brand's, the Easer icon the dark one. The monogram file itself is untouched.
   assert.match(project, /ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon/);
   const easerProject = read('mobile/ios/App/App.xcodeproj/project.pbxproj');

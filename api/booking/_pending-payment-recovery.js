@@ -82,16 +82,6 @@ export function paymentClosedReason(booking = {}, { nowMs = Date.now() } = {}) {
   return null;
 }
 
-export function isThumbtackStripeRecoveryBooking(booking = {}) {
-  return booking?.source === 'owner_manual'
-    && booking?.external_platform === 'thumbtack'
-    && !!booking?.external_agreement_verified_at
-    && booking?.payment_method == null
-    && booking?.status === 'confirmed'
-    && STANDARD_RECOVERY_PAYMENT_STATUSES.includes(String(booking?.payment_status || ''))
-    && !!booking?.stripe_payment_intent_id;
-}
-
 /**
  * A job already under way whose payment still needs fixing.
  *
@@ -127,8 +117,7 @@ export function isActivePaymentRecoveryBooking(booking = {}) {
  */
 export function canRecoverPaymentNow(booking = {}, { nowMs = Date.now() } = {}) {
   return isStandardRecoveryBooking(booking, { nowMs })
-    || isActivePaymentRecoveryBooking(booking)
-    || isThumbtackStripeRecoveryBooking(booking);
+    || isActivePaymentRecoveryBooking(booking);
 }
 
 export function hasValidGuestPaymentToken(booking = {}, token) {

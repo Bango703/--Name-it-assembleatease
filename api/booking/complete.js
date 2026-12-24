@@ -15,7 +15,7 @@ import { releaseBookingFinancialOperation, reserveBookingFinancialOperation } fr
 import { finalizeCompletionRewards, surfaceCompletionRewardHold } from './_completion-rewards.js';
 import { resolveOrCreateEaserFeeSnapshot } from './_easer-fee-snapshot.js';
 import { captureOrRecoverBookingPayment } from './_stripe-booking-payment.js';
-import { usesThumbtackStripePayment } from '../_owner-easer.js';
+import { usesOwnerCreatedStripePayment } from '../_owner-easer.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -33,9 +33,10 @@ export default async function handler(req, res) {
 
   if (fetchErr || !booking) return res.status(404).json({ error: 'Booking not found' });
 
-  // Truly offline owner-created bookings are record-only. Thumbtack bookings
-  // linked to AAE Stripe stay on the regular evidence, capture, and payout path.
-  if (booking.source === 'owner_manual' && !usesThumbtackStripePayment(booking)) {
+  // Truly offline owner-created bookings are record-only. An owner-created job
+  // whose money is on our Stripe stays on the regular evidence, capture, and
+  // payout path, like any card booking.
+  if (booking.source === 'owner_manual' && !usesOwnerCreatedStripePayment(booking)) {
     return completeOwnerManualBooking(sb, res, booking);
   }
 
@@ -137,9 +138,7 @@ export default async function handler(req, res) {
   }
 
   let feeSnapshot;
-  let completionNotification = booking.external_platform === 'thumbtack'
-    ? { ok: false, skipped: true, reason: 'Thumbtack completion is confirmed through its existing customer conversation; Stripe sends the payment receipt.' }
-    : { ok: false, error: 'Completion email was not attempted.' };
+  let completionNotification = { ok: false, error: 'Completion email was not attempted.' };
   try {
     feeSnapshot = await resolveOrCreateEaserFeeSnapshot(sb, booking, booking.assembler_id);
   } catch (feeError) {
@@ -416,7 +415,7 @@ export default async function handler(req, res) {
     // Job is done — release the Easer's daily slot
     adjustActiveJobs(sb, booking.assembler_id, -1).catch(() => {});
   }
-  if (booking.external_platform !== 'thumbtack') try {
+  try {
     // The completion gate above still requires a photo. This is the separate
     // question of whether the CUSTOMER may see one — only a photo deliberately
     // promoted to customer-facing qualifies. No approved photo simply means the
@@ -499,9 +498,8 @@ export default async function handler(req, res) {
     booking: { id: booking.id, ref: booking.ref, status: BOOKING_STATUS.COMPLETED },
     payout: connectPayout,
     reconciliationRequired: !rewardResult.ok,
-    notificationDelivered: completionNotification?.ok === true && !completionNotification?.skipped,
-    notificationSkipped: completionNotification?.skipped === true,
-    notificationError: completionNotification?.ok || completionNotification?.skipped ? null : (completionNotification?.error || completionNotification?.reason || 'Delivery failed'),
+    notificationDelivered: completionNotification?.ok === true,
+    notificationError: completionNotification?.ok ? null : (completionNotification?.error || completionNotification?.reason || 'Delivery failed'),
     code: rewardResult.ok ? undefined : rewardResult.code,
   });
 }

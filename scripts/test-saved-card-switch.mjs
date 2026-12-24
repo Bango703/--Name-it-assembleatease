@@ -265,7 +265,7 @@ console.log('PASS paid already: a Klarna payment that went through is kept; the 
   const recovery = await read('api/booking/payment-recovery.js');
   assert.match(recovery, /if \(switched\.alreadyPaid\) \{\s*return res\.status\(200\)\.json\(\{ alreadyAuthorized: true, bookingId: booking\.id, bookingRef: booking\.ref \}\);/);
   assert.match(recovery, /if\(data\.alreadyAuthorized\)\{msg\.textContent='Your payment is already in place\. Checking the booking\.\.\.';await finishConfirmation\(\);return;\}/);
-  assert.match(recovery, /async function finishConfirmation\(\)\{const body=\{bookingId\};body\[thumbtack\?'paymentRecoveryToken':'guestMutationToken'\]=token;const response=await fetch\('\/api\/booking-confirmed'/);
+  assert.match(recovery, /async function finishConfirmation\(\)\{const body=\{bookingId,guestMutationToken:token\};const response=await fetch\('\/api\/booking-confirmed'/);
 }
 console.log('PASS race: a payment that goes through while the card retry holds the booking is confirmed through /api/booking-confirmed (id and guest token in the 409), as the secure page does');
 
@@ -448,7 +448,6 @@ console.log('PASS strict reuse: a card retry takes the unfinished booking over o
   assert.equal(savesCardForRecovery(at(3)), true, '+3: saved');
   assert.equal(savesCardForRecovery(at(2)), false, '+2: held now, as before');
   assert.equal(savesCardForRecovery(at(1)), false, '+1: held now');
-  assert.equal(savesCardForRecovery(at(5, { external_platform: 'thumbtack' })), false, 'a Thumbtack job keeps its agreed card hold');
   assert.equal(savesCardForRecovery(at(5, { status: 'confirmed', dispatch_status: 'payment_hold' })), false, 'a confirmed booking keeps its payment path');
   assert.equal(getKlarnaEligibility({ enabled: true, date: addIsoDays(today, 8), amountCents: 18_900 }).reason, 'future_booking', '+8: Klarna is past its window');
   assert.equal(klarnaDateEligible(addIsoDays(today, 5)), true, '+5: Klarna is still offered too');
@@ -540,14 +539,12 @@ console.log('PASS secure link: past the card window, card saves the card (SetupI
   assert.equal(recoveryLinkTokenAccepted(booking, guest), true, 'the checkout guest token still opens it after the follow-up email');
   assert.equal(recoveryLinkTokenAccepted(booking, 'wrong'), false);
   assert.equal(recoveryLinkTokenAccepted(booking, ''), false);
-  assert.equal(recoveryLinkTokenAccepted({ ...booking, external_platform: 'thumbtack' }, guest), false, 'a Thumbtack job opens only with its own link');
-  assert.equal(recoveryLinkTokenAccepted({ ...booking, external_platform: 'thumbtack' }, rotatedLink), true);
   const recovery = await read('api/booking/payment-recovery.js');
   const load = section(recovery, 'async function loadRecoveryState(', 'if (hasActiveFinancialOperation(booking)) {', 'the secure page token check');
   assert.match(load, /if \(booking\.payment_recovery_token_hash\) \{\s*if \(!recoveryLinkTokenAccepted\(booking, token\)\) return \{ ok: false, status: 410 \};/);
   assert.match(await read('book.html'), /window\.location\.replace\('\/api\/booking\/payment-recovery\?bookingId=' \+ encodeURIComponent\(recovery\.bookingId\) \+ '&token=' \+ encodeURIComponent\(recovery\.guestMutationToken\)\)/, '/book returns with the guest token');
 }
-console.log('PASS return: the checkout guest token opens the secure page after the follow-up email replaced its link token (not on Thumbtack jobs)');
+console.log('PASS return: the checkout guest token opens the secure page after the follow-up email replaced its link token');
 
 // ── 7. The owner's payment link: a card payment is a card booking ─────────
 {

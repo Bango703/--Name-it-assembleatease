@@ -3973,14 +3973,12 @@ window.intelQuick = intelQuick;
       secure_tracking_confirmation: 'Customer secure confirmation',
       owner_attested_customer_agreement: 'Owner attestation of customer agreement',
     };
-    var customerAgreement = b.external_platform === 'thumbtack' && b.external_agreement_verified_at
-      ? '<span style="color:#065f46;font-weight:600">Verified in Thumbtack</span> &bull; ' + esc(formatDateTime(b.external_agreement_verified_at)) + '<br><span style="font-size:0.72rem;color:var(--muted)">External booking agreement; AAE Terms were not attested</span>'
-      : (b.customer_terms_accepted_at
-        ? '<span style="color:#065f46;font-weight:600">Recorded</span> &bull; '
-          + esc(consentMethodLabels[b.customer_terms_acceptance_method] || String(b.customer_terms_acceptance_method || 'Recorded acceptance'))
-          + ' &bull; ' + esc(formatDateTime(b.customer_terms_accepted_at))
-          + (b.customer_terms_version ? '<br><span style="font-size:0.72rem;color:var(--muted)">Terms ' + esc(b.customer_terms_version) + (b.customer_privacy_notice_version ? ' &bull; Privacy ' + esc(b.customer_privacy_notice_version) : '') + '</span>' : '')
-        : '<span style="color:var(--amber)">No versioned acceptance record for this historical booking</span>');
+    var customerAgreement = b.customer_terms_accepted_at
+      ? '<span style="color:#065f46;font-weight:600">Recorded</span> &bull; '
+        + esc(consentMethodLabels[b.customer_terms_acceptance_method] || String(b.customer_terms_acceptance_method || 'Recorded acceptance'))
+        + ' &bull; ' + esc(formatDateTime(b.customer_terms_accepted_at))
+        + (b.customer_terms_version ? '<br><span style="font-size:0.72rem;color:var(--muted)">Terms ' + esc(b.customer_terms_version) + (b.customer_privacy_notice_version ? ' &bull; Privacy ' + esc(b.customer_privacy_notice_version) : '') + '</span>' : '')
+      : '<span style="color:var(--amber)">No versioned acceptance record for this historical booking</span>';
     var quoteStage = quoteLane(b);
     $detailGrid.classList.remove('dg-grouped');
     $detailGrid.innerHTML = quoteStage ? renderQuoteDetailGrid(b, quoteStage, customerAgreement) : [
@@ -4073,7 +4071,7 @@ window.intelQuick = intelQuick;
       field('Status', bookingBadge(b) + (b.payment_status ? ' ' + paymentBadge(isQuoteAwaitingCard(b) ? 'quote_no_card' : b.payment_status) : '')),
       field('Payment', paymentStatusLabel(b)),
       field('Payment Method', paymentMethodLabel(b)),
-      field('Lead Source', b.external_platform === 'thumbtack' ? 'Thumbtack' : (b.source === 'owner_manual' ? 'Owner-recorded' : 'Website booking')),
+      field('Lead Source', b.source === 'owner_manual' ? 'Owner-recorded' : 'Website booking'),
       field('Easer Payout', b.payout_status === 'transferred'
         ? 'Transferred to Stripe balance; bank payout not yet verified'
         : b.payout_status === 'paid'
@@ -4264,12 +4262,7 @@ window.intelQuick = intelQuick;
       && booking.source === 'owner_manual'
       && booking.payment_status === 'offline_recorded';
     if (booking && booking.status === 'confirmed' && !booking.assembler_id && ownerManualOffline) {
-      var verifiedThumbtackBooking = booking.payment_method === 'thumbtack'
-        && booking.external_platform === 'thumbtack'
-        && !!booking.external_agreement_verified_at;
-      ctrls = verifiedThumbtackBooking
-        ? '<div style="font-size:0.78rem;color:#9a3412;line-height:1.5"><strong>Thumbtack booking.</strong> Automatic marketplace dispatch is disabled. Assign a ready Easer from the Assignment section; record the Thumbtack deposit before paying the Easer.</div>'
-        : '<div style="font-size:0.78rem;color:#9a3412;line-height:1.5"><strong>Owner-created offline booking.</strong> Automatic marketplace dispatch is intentionally disabled. Use the Assignment section on the booking record to assign the configured owner-Easer, or complete the job through the documented owner path.</div>';
+      ctrls = '<div style="font-size:0.78rem;color:#9a3412;line-height:1.5"><strong>Owner-created offline booking.</strong> Automatic marketplace dispatch is intentionally disabled. Use the Assignment section on the booking record to assign the configured owner-Easer, or complete the job through the documented owner path.</div>';
     } else if (booking && booking.status === 'confirmed' && !booking.assembler_id) {
       ctrls += '<button class="btn btn-teal" onclick="dispatchWithConfirm(\'' + bookingId + '\')" style="font-size:0.78rem">Dispatch Now</button>';
       ctrls += '<button class="btn" onclick="dispatchControl(\'' + bookingId + '\',\'dry_run\')" style="font-size:0.78rem">Preview Scoring</button>';
@@ -5396,8 +5389,6 @@ window.intelQuick = intelQuick;
   }
 
   // The confirmation email is not offered for a job created as already done.
-  // (Thumbtack bookings had their own mode here until 2026-11-16, when the owner
-  // stopped using Thumbtack; past Thumbtack bookings keep their record handling.)
   function updateOwnerCreateAgreementMode() {
     var confirmation = document.getElementById('ocb-send-confirmation');
     if (confirmation) confirmation.disabled = !!document.getElementById('ocb-already-completed').checked;
@@ -5920,7 +5911,7 @@ window.intelQuick = intelQuick;
   function renderActions(b) {
     function renderOwnerActionCollection(notices, btns) {
       var actionPriority = [
-        'manual-refund-recovery', 'refund-recovery', 'stripe-dispute-review', 'create-thumbtack-payment',
+        'manual-refund-recovery', 'refund-recovery', 'stripe-dispute-review',
         'damage-review', 'retry-authorization', 'reconcile-payment', 'send-payment', 'quote',
         'record-manual-payment', 'collect-payment', 'complete-return-visit',
         'complete', 'dispatch', 'payout-review', 'payout',
@@ -5930,7 +5921,6 @@ window.intelQuick = intelQuick;
         'manual-refund-recovery': 'Continue the existing refund recovery. The server will recheck Stripe and the ledger before changing money state.',
         'refund-recovery': 'Continue the existing refund recovery. The server will recheck aggregate Stripe truth before changing money state.',
         'stripe-dispute-review': 'Refresh Stripe dispute truth before any refund, dispatch, or Easer payment decision.',
-        'create-thumbtack-payment': 'Email the customer a secure AAE card-authorization link. Nothing is charged now. Continue only if Thumbtack payment has not started and its checkout is not required for this booking.',
         'damage-review': 'Review the saved evidence and record the outcome before releasing any Easer payment.',
         'retry-authorization': 'Finish the card hold this booking already has on file. Nothing is captured, and the customer is not asked for anything.',
         'reconcile-payment': 'Verify the linked Stripe authorization before confirming or dispatching this booking.',
@@ -6019,8 +6009,11 @@ window.intelQuick = intelQuick;
     function openReturnVisitNotice() {
       return '<div style="flex-basis:100%;background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:0.65rem 0.8rem;color:#3730a3;font-size:0.78rem;line-height:1.5"><strong>Open return visit:</strong> ' + esc(formatDate(b.return_visit_date)) + (b.return_visit_time ? ' at ' + esc(b.return_visit_time) : '') + '. Remaining: ' + esc(b.return_visit_remaining_scope || 'documented work') + '. The payment is taken when the Easer completes the job.</div>';
     }
-    var thumbtackStripeFlow = b.external_platform === 'thumbtack' && !!b.stripe_payment_intent_id;
-    var isOwnerManual = (b.source === 'owner_manual' || b.source === 'manual') && !thumbtackStripeFlow;
+    // An owner-created job whose money went through our Stripe is worked like
+    // any card booking. The server decides it (usesOwnerCreatedStripePayment,
+    // sent as owner_created_stripe_payment by api/booking/list.js).
+    var ownerCreatedStripeFlow = b.owner_created_stripe_payment === true;
+    var isOwnerManual = (b.source === 'owner_manual' || b.source === 'manual') && !ownerCreatedStripeFlow;
 
     if (isOwnerManual) {
       var manualCollectedCents = Number(b.amount_collected_cents || 0);
@@ -6031,10 +6024,6 @@ window.intelQuick = intelQuick;
         ? b.remaining_balance_cents
         : Math.max(0, Number(b.total_price || 0) - manualCollectedCents));
       notices.push('<div style="flex-basis:100%;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.65rem 0.8rem;color:#1e40af;font-size:0.78rem;line-height:1.5"><strong>Owner-created payment workflow:</strong> this booking does not use the website checkout authorization. Customer payments and Easer payout remain separate audited records.</div>');
-      if (b.external_platform === 'thumbtack' && b.payment_status === 'offline_recorded' && !b.stripe_payment_intent_id) {
-        notices[notices.length - 1] = '<div style="flex-basis:100%;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.65rem 0.8rem;color:#1e40af;font-size:0.78rem;line-height:1.5"><strong>Thumbtack booking:</strong> email the customer a secure AAE authorization link for the agreed total. The card is not charged when authorized; the agreed total is captured after the job is completed. Easer payout remains separate.</div>';
-        btns.push('<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Email Stripe Authorization Link</button>');
-      }
       if (manualGrossPaidCents > 0 && manualBalanceCents > 0) {
         notices.push('<div style="flex-basis:100%;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;font-size:0.78rem;line-height:1.5"><strong>Partial payment:</strong> ' + fmt$(manualGrossPaidCents) + ' paid toward the invoice and ' + fmt$(manualBalanceCents) + ' remaining. The booking is not fully paid and payout stays blocked.</div>');
       }
@@ -6056,7 +6045,7 @@ window.intelQuick = intelQuick;
         renderOwnerActionCollection(notices, btns);
         return;
       }
-      if (b.external_platform !== 'thumbtack' && !b.stripe_payment_intent_id && !b.payment_collected
+      if (!b.stripe_payment_intent_id && !b.payment_collected
           && manualBalanceCents > 0
           && ['confirmed','en_route','arrived','in_progress','completed'].includes(b.status)) {
         btns.push('<button class="btn btn-teal" data-action="record-manual-payment" data-id="' + b.id + '">Record Customer Payment</button>');
@@ -6252,15 +6241,10 @@ window.intelQuick = intelQuick;
       // healthy and simply unpaid; calling that "expired" sends the owner
       // hunting a problem in Stripe that is not there.
       notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Payment not authorized:</strong> the Easer must not start or complete this job until the customer authorizes the AAE Stripe card hold.</div>');
-      btns.push(b.external_platform === 'thumbtack'
-        ? '<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Create Stripe Authorization Link</button>'
-        : paymentLinkButton('btn-teal'));
+      btns.push(paymentLinkButton('btn-teal'));
     }
     if (b.status === 'confirmed') {
-      if (b.external_platform === 'thumbtack' && ['pending', 'failed'].includes(b.payment_status)) {
-        notices.push('<div style="flex-basis:100%;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;font-size:0.78rem;line-height:1.5"><strong>Card authorization required:</strong> the customer must approve the temporary AAE Stripe hold before the Easer starts work. A secure email is sent if a customer email is on file; no Thumbtack message is sent.</div>');
-        btns.push('<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Create Stripe Authorization Link</button>');
-      } else if (b.payment_status === 'card_saved') {
+      if (b.payment_status === 'card_saved') {
         // A future booking with a saved card is intentionally confirmed but
         // remains dispatch-paused until the scheduled authorization succeeds.
       } else if (b.payment_status === 'pending' && b.dispatch_status === 'payment_hold'
@@ -6274,9 +6258,7 @@ window.intelQuick = intelQuick;
         btns.push(paymentLinkButton(''));
       } else if (b.payment_status !== 'authorized') {
         notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Confirmed/payment mismatch:</strong> do not dispatch. Verify the linked Stripe authorization and repair both states together.</div>');
-        if (b.external_platform === 'thumbtack' && ['pending', 'failed'].includes(b.payment_status)) {
-          btns.push('<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Create Stripe Authorization Link</button>');
-        } else if (b.stripe_payment_intent_id && ['pending', 'failed'].includes(b.payment_status) && b.dispatch_status === 'payment_hold') {
+        if (b.stripe_payment_intent_id && ['pending', 'failed'].includes(b.payment_status) && b.dispatch_status === 'payment_hold') {
           btns.push(paymentLinkButton('btn-teal'));
         } else if (b.stripe_payment_intent_id && b.payment_status === 'authorized') {
           btns.push('<button class="btn btn-amber" data-action="reconcile-payment" data-id="' + b.id + '">Reconcile Stripe Authorization</button>');
@@ -6833,44 +6815,6 @@ window.intelQuick = intelQuick;
       } finally {
         btn.disabled = false;
         btn.textContent = originalRebookPaymentText;
-      }
-    } else if (action === 'create-thumbtack-payment') {
-      var thumbtackBooking = allBookings.find(function(item){ return item.id == id; });
-      if (!thumbtackBooking || thumbtackBooking.external_platform !== 'thumbtack') {
-        toast('This is not a verified Thumbtack booking.', 'error');
-        return;
-      }
-      var thumbtackEmail = String(thumbtackBooking.customer_email || '').trim();
-      var emailDestination = thumbtackEmail ? ' It will be emailed to ' + thumbtackEmail + '.' : ' No customer email is on file, so you will be shown a copyable link instead.';
-      var checkedForThumbtackPayment = confirm('Before continuing, confirm that the customer has NOT started or scheduled payment through Thumbtack, and that Thumbtack does not require checkout through its payment flow.\n\nThis creates an AAE Stripe card authorization request for ' + fmt$(thumbtackBooking.total_price) + '.' + emailDestination + ' The customer is not charged when authorizing; a temporary card hold may appear, and the agreed total is captured after the job is completed. Continue?');
-      if (!checkedForThumbtackPayment) return;
-      btn.disabled = true;
-      var originalThumbtackPaymentText = btn.textContent;
-      btn.textContent = 'Preparing secure link...';
-      try {
-        var thumbtackPaymentResponse = await fetch('/api/owner/create-thumbtack-payment-link', {
-          method: 'POST',
-          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
-          body: JSON.stringify({ bookingId: id }),
-        });
-        var thumbtackPaymentData = await thumbtackPaymentResponse.json().catch(function(){ return {}; });
-        if (!thumbtackPaymentResponse.ok || !thumbtackPaymentData.paymentUrl) {
-          throw new Error(thumbtackPaymentData.error || 'The authorization link could not be created.');
-        }
-        if (thumbtackPaymentData.emailAccepted) {
-          toast('Secure authorization email accepted for ' + thumbtackEmail + '. Nothing was charged.', 'success');
-        } else {
-          window.prompt('The email was not accepted. Copy this secure link and use the customer channel agreed for this booking.', thumbtackPaymentData.paymentUrl);
-          toast('Secure link created, but the email was not accepted. Copy the link to continue.', 'error');
-        }
-        await loadBookings(true);
-        if (selectedId) selectBooking(selectedId);
-        loadTimeline(id);
-      } catch (thumbtackPaymentError) {
-        toast(thumbtackPaymentError.message || 'The authorization link could not be created.', 'error');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = originalThumbtackPaymentText;
       }
     } else if (action === 'send-payment') {
       var recoveryBooking = allBookings.find(function(item){ return item.id == id; });
@@ -8880,15 +8824,8 @@ window.intelQuick = intelQuick;
     var assignButton = document.getElementById('assign-btn');
     renderOfflineAsk(null); // cleared here; only the unassigned branch fills it
     var allowOwnerManualCompleted = b.source === 'owner_manual' && b.status === 'completed';
-    var thumbtackLiveAssignment = b.source === 'owner_manual'
-      && b.status === 'confirmed'
-      && b.payment_status === 'offline_recorded'
-      && b.payment_method === 'thumbtack'
-      && b.external_platform === 'thumbtack'
-      && !!b.external_agreement_verified_at;
     var allowOwnerManualLive = b.source === 'owner_manual'
-      && b.status === 'confirmed'
-      && !thumbtackLiveAssignment;
+      && b.status === 'confirmed';
     var ownerEaserOnly = allowOwnerManualLive || allowOwnerManualCompleted;
     var completedAttributionReady = allowOwnerManualCompleted
       && b.return_visit_required !== true
@@ -8954,7 +8891,6 @@ window.intelQuick = intelQuick;
       var assignmentChoices = allowOwnerManualCompleted
         ? (ownerEaserProfile ? [ownerEaserProfile] : [])
         : (allowOwnerManualLive ? readyOwnerChoices : eligibleAssemblers.filter(function(a) {
-            if (thumbtackLiveAssignment) return a.is_owner !== true && a.is_demo_account !== true;
             return a.is_demo_account !== true || b.is_test_booking === true;
           }));
       var ownerMissingItems = ownerEaserProfile && Array.isArray(ownerEaserProfile.missing_items)

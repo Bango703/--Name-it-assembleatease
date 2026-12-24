@@ -314,8 +314,8 @@ console.log('PASS move: an unfinished Klarna checkout stays in the Klarna window
   // record drew that button only for en_route/arrived/in_progress, so neither
   // the date nor the return date could be changed from the dashboard.
   const reassigned = { ...held, payment_method: 'card', assembler_id: 'e2', return_visit_required: true };
-  const thumbtackStripe = { ...reassigned, source: 'owner_manual', external_platform: 'thumbtack', stripe_payment_intent_id: 'pi_tt' };
-  for (const [label, booking] of [['website', reassigned], ['Thumbtack Stripe', thumbtackStripe]]) {
+  const ownerCreatedStripe = { ...reassigned, source: 'owner_manual', stripe_payment_intent_id: 'pi_owner_created' };
+  for (const [label, booking] of [['website', reassigned], ['owner-created Stripe', ownerCreatedStripe]]) {
     assert.equal(ownerCanUpdateReturnVisit(booking), true, `${label}: Update Return Visit is offered`);
     assert.equal(ownerScheduleEditLock(booking).code, 'PAID_BOOKING_USE_RETURN_VISIT', `${label}: the lock names it`);
     for (const status of ['en_route', 'arrived', 'in_progress']) {
@@ -391,7 +391,7 @@ console.log('PASS move: an unfinished Klarna checkout stays in the Klarna window
   // The Move button is drawn from the server's verdict, for EVERY kind of
   // booking the lock can name it on. Reviewer repro (2026-12-18): the button
   // sat only inside the owner-created branch (`if (isOwnerManual) { ...
-  // return; }`), so a held website or Thumbtack Stripe booking was told to use
+  // return; }`), so a held website or owner-created Stripe booking was told to use
   // a button its record never showed, and its date could not be changed at all.
   const owner = await read('owner/index.html');
   assert.equal(ownerCanMoveAppointment({ status: 'confirmed' }), true);
@@ -434,10 +434,10 @@ console.log('PASS move: an unfinished Klarna checkout stays in the Klarna window
   const quote = blockAt('if (pendingQuoteStage) {', pending.start);
   const confirmed = blockAt("if (b.status === 'confirmed') {", manual.end);
   assert.equal(draws.filter(at => inside(at, manual)).length, 1, 'owner-created bookings');
-  assert.equal(draws.filter(at => inside(at, pending) && !inside(at, quote)).length, 1, 'website and Thumbtack Stripe bookings waiting on payment (not quote requests)');
-  assert.equal(draws.filter(at => inside(at, confirmed)).length, 1, 'confirmed website and Thumbtack Stripe bookings, the ones a held payment locks');
+  assert.equal(draws.filter(at => inside(at, pending) && !inside(at, quote)).length, 1, 'website and owner-created Stripe bookings waiting on payment (not quote requests)');
+  assert.equal(draws.filter(at => inside(at, confirmed)).length, 1, 'confirmed website and owner-created Stripe bookings, the ones a held payment locks');
   assert.equal(rvDraws.filter(at => inside(at, manual)).length, 1, 'Update Return Visit on owner-created bookings');
-  assert.equal(rvDraws.filter(at => inside(at, confirmed)).length, 1, 'Update Return Visit on a confirmed website or Thumbtack Stripe booking');
+  assert.equal(rvDraws.filter(at => inside(at, confirmed)).length, 1, 'Update Return Visit on a confirmed website or owner-created Stripe booking');
   // The lock is decided for the same rows the button is: a held website
   // booking is named Move, and its record draws Move.
   const heldWebsite = { source: 'online', status: 'confirmed', payment_status: 'authorized', payment_method_type: 'klarna' };
@@ -510,12 +510,13 @@ console.log('PASS owner edit: a booking with a payment hold changes date or time
   assert.equal(reassignmentPaymentLine({ payment_method_type: 'card', payment_status: 'authorized' }), 'The hold on your card is unchanged. You are charged after the work is done.');
   assert.equal(reassignmentPaymentLine({ payment_status: 'authorized' }), 'The hold on your card is unchanged. You are charged after the work is done.', 'an older card booking with no method recorded');
   // Reviewer repro (2026-12-18): every other state was told about a card hold
-  // it does not have. An owner-recorded cash, Zelle or Thumbtack job, and a
-  // hold that has not gone through or failed, get no payment line at all.
+  // it does not have. An owner-recorded cash or Zelle job (or one with no
+  // method recorded), and a hold that has not gone through or failed, get no
+  // payment line at all.
   for (const booking of [
     { source: 'owner_manual', payment_status: 'offline_recorded', payment_method: 'cash' },
     { source: 'owner_manual', payment_status: 'offline_recorded', payment_method: 'zelle' },
-    { source: 'owner_manual', external_platform: 'thumbtack', payment_status: 'offline_recorded' },
+    { source: 'owner_manual', payment_status: 'offline_recorded' },
     { payment_method_type: 'card', payment_status: 'failed', dispatch_status: 'payment_hold' },
     { payment_method_type: 'card', payment_status: 'pending', dispatch_status: 'payment_hold' },
     { payment_method_type: 'card', payment_status: 'pending' },

@@ -7,12 +7,20 @@ import {
   hasVerifiedOfflineOwnerPayment,
 } from '../api/owner/_finance-ledger.js';
 import { isCurrentCompletionEvidence } from '../api/booking/_completion-evidence.js';
-import { normalizeOwnerOfflinePaymentMethod } from '../api/owner/_offline-payment.js';
 import {
+  normalizeOwnerOfflinePaymentMethod,
+  OWNER_OFFLINE_PAYMENT_METHODS,
+  OFFLINE_METHOD_FEE_RULES,
+} from '../api/owner/_offline-payment.js';
+import {
+  isOfflineLiveFlow,
   isOwnerEaserProfile,
   isOwnerManualLiveFlow,
   isOwnerManualOfflineBooking,
+  usesOwnerCreatedStripePayment,
 } from '../api/_owner-easer.js';
+import { returnVisitPaymentLane, ownerScheduleEditLock } from '../api/owner/_schedule-edit-lock.js';
+import { bookingFinanceContext } from '../api/owner/_monitor-jobs.js';
 
 const ownerOfflineBooking = {
   source: 'owner_manual',
@@ -35,6 +43,77 @@ for (const [unsafeBooking, unsafeProfile] of [
     'the live offline exception must require exact owner source, payment truth, role, and boolean identity',
   );
 }
+// Only the owner-Easer and a demo Easer on a test booking work an offline
+// owner job; a regular Easer never does, whatever the job carries.
+assert.equal(
+  await isOfflineLiveFlow(null, {
+    ...ownerOfflineBooking,
+    payment_method: 'invoice',
+    external_agreement_verified_at: '2026-10-29T20:00:00.000Z',
+  }, { id: 'e1', role: 'assembler', is_owner: false, is_demo_account: false }),
+  false,
+  'a regular Easer never works an offline owner job',
+);
+
+// An owner-created job whose money went through our Stripe is counted from
+// Stripe like any card booking (Rule 5). The two owner-created jobs that ever
+// carried a PaymentIntent have these shapes: one completed and captured, one
+// cancelled with its hold released. Whatever lead source they record does not
+// change the lane.
+const ownerCreatedStripeCompleted = {
+  source: 'owner_manual',
+  status: 'completed',
+  payment_method: null,
+  payment_status: 'captured',
+  stripe_payment_intent_id: 'pi_owner_created',
+};
+const ownerCreatedStripeCancelled = {
+  ...ownerCreatedStripeCompleted,
+  status: 'cancelled',
+  payment_status: 'authorization_released',
+};
+for (const external_platform of [undefined, null, 'lead-marketplace']) {
+  assert.equal(usesOwnerCreatedStripePayment({ ...ownerCreatedStripeCompleted, external_platform }), true,
+    'a completed owner-created job captured on our Stripe counts from Stripe');
+  assert.equal(usesOwnerCreatedStripePayment({ ...ownerCreatedStripeCancelled, external_platform }), true,
+    'a cancelled owner-created job whose hold was released stays on the Stripe path');
+}
+assert.equal(usesOwnerCreatedStripePayment({ ...ownerCreatedStripeCompleted, payment_status: 'offline_recorded' }), false,
+  'an offline-recorded owner job stays offline even with a PaymentIntent id on it');
+assert.equal(usesOwnerCreatedStripePayment({ ...ownerOfflineBooking, payment_method: 'cash' }), false,
+  'an offline owner job with no PaymentIntent');
+assert.equal(usesOwnerCreatedStripePayment({ ...ownerCreatedStripeCompleted, stripe_payment_intent_id: null }), false,
+  'no PaymentIntent, no Stripe lane');
+assert.equal(usesOwnerCreatedStripePayment({ ...ownerCreatedStripeCompleted, source: 'online' }), false,
+  'website bookings are not owner-created');
+assert.equal(usesOwnerCreatedStripePayment({}), false);
+assert.equal(usesOwnerCreatedStripePayment(null), false);
+
+// The readers of that lane agree on both past jobs.
+assert.equal(returnVisitPaymentLane(ownerCreatedStripeCompleted), null, 'a finished job has no return-visit lane');
+assert.equal(returnVisitPaymentLane(ownerCreatedStripeCancelled), null);
+assert.equal(ownerScheduleEditLock(ownerCreatedStripeCompleted), null, 'nothing is held, so nothing is locked');
+assert.equal(ownerScheduleEditLock(ownerCreatedStripeCancelled), null);
+assert.equal(returnVisitPaymentLane({ ...ownerCreatedStripeCompleted, status: 'confirmed', payment_status: 'authorized' }), 'card_hold',
+  'an owner-created job held on our Stripe is a held card booking');
+const feeSnapshot = {
+  total_price: 16238,
+  tax_amount: 1238,
+  assembler_id: 'e1',
+  easer_fee_snapshot_easer_id: 'e1',
+  easer_fee_pct_snapshot: 30,
+  easer_estimated_due_snapshot: 10500,
+  easer_fee_snapshot_at: '2026-10-26T15:00:00.000Z',
+};
+assert.equal(bookingFinanceContext({ ...ownerCreatedStripeCompleted, ...feeSnapshot }).estimate.processingFeeBasis,
+  'standard_card_fee_estimate', 'the owner monitor estimates the card fee for an owner-created Stripe job');
+assert.equal(bookingFinanceContext({ ...ownerOfflineBooking, payment_method: null, ...feeSnapshot }).estimate.processingFeeBasis,
+  'unknown_payment_method', 'an offline owner job with no recorded method has no fee estimate');
+
+// The owner records only these offline methods, each with exactly one fee rule.
+assert.deepEqual([...OWNER_OFFLINE_PAYMENT_METHODS], ['stripe_manual', 'cash', 'zelle', 'cashapp', 'card_on_site', 'invoice']);
+assert.deepEqual(Object.keys(OFFLINE_METHOD_FEE_RULES).sort(), [...OWNER_OFFLINE_PAYMENT_METHODS].sort(),
+  'no fee rule outlives its method');
 
 const baseBooking = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -58,6 +137,11 @@ assert.deepEqual(
   deriveManualPayoutReadiness(baseBooking, { owed: 7113 }),
   { disposition: 'pending', holdReasons: [], holdCodes: [] },
   'a captured, manual, pending earning must be recordable',
+);
+assert.deepEqual(
+  deriveManualPayoutReadiness({ ...baseBooking, ...ownerCreatedStripeCompleted }, { owed: 7113 }),
+  { disposition: 'pending', holdReasons: [], holdCodes: [] },
+  'an owner-created job captured on our Stripe pays out on the captured-job path',
 );
 
 const verifiedOfflineOwnerBooking = {
@@ -84,6 +168,7 @@ for (const unsafeOfflineBooking of [
   { ...verifiedOfflineOwnerBooking, payment_collected_at: null },
   { ...verifiedOfflineOwnerBooking, payment_collected_by: null },
   { ...verifiedOfflineOwnerBooking, payment_method: null },
+  { ...verifiedOfflineOwnerBooking, payment_method: 'lead_marketplace' },
   { ...verifiedOfflineOwnerBooking, amount_charged: 0, total_price: 0 },
   { ...verifiedOfflineOwnerBooking, source: 'online' },
 ]) {
@@ -284,10 +369,10 @@ assert.match(
 assert.match(ownerEaserMigrationSource, /assignment_token, status, source, payment_status ON public\.bookings/);
 assert.match(ownerEaserMigrationSource, /v_readiness_guard_required[\s\S]*Assigned Easer is not ready and eligible for jobs/);
 assert.match(assignSource, /ownerEaserManual = isOwnerManualLiveFlow\(booking, assembler\)/);
-// Thumbtack adds a separately verified external-payment lane; owner and demo
-// exceptions remain unchanged, and the Thumbtack path is independently narrow.
-assert.match(assignSource, /ownerEaserLiveManual = ownerManualConfirmed\s*&& \(ownerEaserManual \|\| thumbtackManual \|\| await isDemoTestLiveFlow\(sb, booking, assemblerId\)\)/);
-assert.match(assignSource, /thumbtackManual = isThumbtackLiveFlow\(booking, assembler\)/);
+// Exactly two lanes skip the customer-card gate on an offline owner job: the
+// owner-Easer and a demo Easer on a test booking.
+assert.match(assignSource, /ownerEaserLiveManual = ownerManualConfirmed\s*&& \(ownerEaserManual \|\| await isDemoTestLiveFlow\(sb, booking, assemblerId\)\)/);
+assert.match(assignSource, /import \{ isOwnerManualLiveFlow, isDemoTestLiveFlow \} from '\.\.\/_owner-easer\.js';/);
 assert.match(assignSource, /\.select\('id, role,[^']*is_owner/);
 assert.match(assignSource, /recordOnlyOwnerManualCompleted && !ownerEaserManual/);
 assert.match(assignSource, /code: 'OWNER_EASER_REQUIRED'/);
@@ -298,9 +383,76 @@ assert.match(assignSource, /!recordOnlyOwnerManualCompleted && !ownerEaserLiveMa
 assert.match(assignSource, /const paymentBlock = describeStaffingPaymentBlock\(booking[^)]*\);[\s\S]{0,200}?res\.status\(409\)/);
 assert.match(acceptSource, /ownerEaserLiveManual = await isOfflineLiveFlow\(sb, booking, actorProfile\)/);
 assert.match(statusSource, /ownerEaserLiveManual = await isOfflineLiveFlow\(sb, booking, profile\)/);
-assert.match(await fs.readFile(new URL('../api/_owner-easer.js', import.meta.url), 'utf8'),
-  /export async function isOfflineLiveFlow\(sb, booking, profile\) \{\s*if \(isOwnerManualLiveFlow\(booking, profile\) \|\| isThumbtackLiveFlow\(booking, profile\)\) return true;/,
-  'the shared live-flow rule includes only the owner and explicitly verified Thumbtack lanes');
+assert.match(ownerEaserHelperSource.replace(/\r\n/g, '\n'),
+  /export async function isOfflineLiveFlow\(sb, booking, profile\) \{\n  if \(isOwnerManualLiveFlow\(booking, profile\)\) return true;\n  return isDemoTestLiveFlow\(sb, booking, profile\?\.id\);\n\}/,
+  'the shared live-flow rule is the owner-Easer and demo-test lanes only');
+
+// One predicate decides whether an owner-created job's money is on our Stripe,
+// and every reader of that lane imports it rather than deciding for itself.
+const readSource = async rel => (await fs.readFile(new URL(`../${rel}`, import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+const predicateBody = ownerEaserHelperSource.replace(/\r\n/g, '\n')
+  .match(/export function usesOwnerCreatedStripePayment\(booking = \{\}\) \{\n([\s\S]*?)\n\}/)?.[1] || '';
+assert.equal(predicateBody.trim(), [
+  'return isOwnerManualBooking(booking)',
+  "    && Boolean(booking?.stripe_payment_intent_id)",
+  "    && String(booking?.payment_status || '') !== 'offline_recorded';",
+].join('\n'), 'the lane is the source, the PaymentIntent and the offline flag, nothing else');
+const laneReaders = {
+  'api/booking/complete.js': [
+    /if \(booking\.source === 'owner_manual' && !usesOwnerCreatedStripePayment\(booking\)\) \{\n    return completeOwnerManualBooking\(sb, res, booking\);/,
+  ],
+  'api/owner/_finance-ledger.js': [
+    /\.filter\(booking => booking\.source === 'owner_manual' && !usesOwnerCreatedStripePayment\(booking\)\)/,
+    /const ownerManualOffline = b\.source === 'owner_manual' && !usesOwnerCreatedStripePayment\(b\);/,
+    /\.from\('bookings'\)\n    \.select\('id, ref, is_test_booking, source,[^']*\bstripe_payment_intent_id\b[^']*\bpayment_status\b/,
+  ],
+  'api/owner/tax-report.js': [
+    /bookings\.filter\(booking => booking\.source === 'owner_manual'\n    && !usesOwnerCreatedStripePayment\(booking\)\)/,
+    /if \(b\.source === 'owner_manual' && !usesOwnerCreatedStripePayment\(b\)\) \{/,
+    /\.select\('id, ref, source, stripe_payment_intent_id,[^']*\bpayment_status\b/,
+  ],
+  'api/owner/_monitor-jobs.js': [
+    /const ownerCreatedStripePayment = usesOwnerCreatedStripePayment\(booking\);/,
+  ],
+  'api/owner/_schedule-edit-lock.js': [
+    /booking\.source !== 'owner_manual' \|\| usesOwnerCreatedStripePayment\(booking\)/,
+  ],
+};
+for (const [rel, patterns] of Object.entries(laneReaders)) {
+  const source = await readSource(rel);
+  assert.match(source, /import \{ usesOwnerCreatedStripePayment \} from '\.\.\/_owner-easer\.js';/, `${rel} imports the shared predicate`);
+  for (const pattern of patterns) assert.match(source, pattern, `${rel}: ${pattern}`);
+  assert.doesNotMatch(source, /external_platform|external_payment_reference/, `${rel} never decides money by lead source`);
+}
+
+// The owner record renders the server's verdict on the same predicate and never
+// keeps its own copy (Articles 1, 4): api/booking/list.js sends it on every row.
+const listSource = await readSource('api/booking/list.js');
+assert.match(listSource, /import \{ usesOwnerCreatedStripePayment \} from '\.\.\/_owner-easer\.js';/, 'the booking list imports the shared predicate');
+assert.match(listSource, /booking\.owner_created_stripe_payment = usesOwnerCreatedStripePayment\(booking\);/, 'the booking list sends the verdict on every booking');
+const ownerPage = ownerSource.replace(/\r\n/g, '\n');
+assert.match(ownerPage, /var ownerCreatedStripeFlow = b\.owner_created_stripe_payment === true;/, 'the owner record reads the server verdict');
+assert.match(ownerPage, /var isOwnerManual = \(b\.source === 'owner_manual' \|\| b\.source === 'manual'\) && !ownerCreatedStripeFlow;/);
+assert.doesNotMatch(ownerPage, /owner_manual'\s*&&\s*!!b\.stripe_payment_intent_id/, 'the owner record does not rebuild the predicate');
+
+// The owner's completion receipt and the offline completion email and app
+// notice go to every customer on file; no lead source skips them.
+const ownerCompletionSource = await readSource('api/booking/complete.js');
+assert.match(ownerCompletionSource, /let completionNotification = \{ ok: false, error: 'Completion email was not attempted\.' \};/);
+assert.match(ownerCompletionSource, /\n  try \{\n    \/\/ The completion gate above still requires a photo\./);
+const offlineNoticeSource = completionSource.replace(/\r\n/g, '\n');
+assert.match(offlineNoticeSource, /const offlineOwnerEaserLiveFlow = isOwnerManualLiveFlow\(booking, profile\) \|\| demoTestJob;/);
+assert.match(offlineNoticeSource, /\n    if \(booking\.customer_email\) \{\n      let photoBlock = '';/);
+assert.match(offlineNoticeSource, /\/\/ The customer app, when installed: a notification, and the tracker ends\.\n  await notifyCustomerApp\(sb, booking\.id, 'completed'\);/);
+for (const rel of ['api/booking/assembler-complete.js', 'api/booking/assign.js']) {
+  assert.doesNotMatch(await readSource(rel), /external_platform/, `${rel} has no lead-source branch`);
+}
+
+// Offline collection takes a method and the exact total; nothing else.
+for (const rel of ['api/owner/mark-payment-collected.js', 'api/owner/_manual-payment-truth.js', 'api/owner/record-manual-payment.js']) {
+  assert.doesNotMatch(await readSource(rel), /external_platform|external_payment_reference|externalPaymentReference/,
+    `${rel} records no external payment reference`);
+}
 
 // Completion must never capture Stripe for this lane, must serialize the money
 // write, must pin mutable collection inputs, and must remain a manual payout.

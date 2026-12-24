@@ -31,10 +31,14 @@ const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').
   assert.equal(bookingTakesAskedEaser({ ...web, date: '2026-10-28' }, { todayIso }), false, 'a past job');
   assert.equal(bookingTakesAskedEaser({ ...web, status: 'pending' }, { todayIso }), false, 'not confirmed');
   assert.equal(bookingTakesAskedEaser({ ...web, is_test_booking: true }, { todayIso }), false, 'test booking');
-  const thumbtack = { status: 'confirmed', source: 'owner_manual', date: '2026-10-30', payment_method: 'thumbtack', external_platform: 'thumbtack', payment_status: 'offline_recorded', external_agreement_verified_at: '2026-10-29T20:00:00Z' };
-  assert.equal(bookingTakesAskedEaser(thumbtack, { todayIso }), true, 'a verified Thumbtack job takes any Easer');
-  assert.equal(bookingTakesAskedEaser({ ...thumbtack, external_agreement_verified_at: null }, { todayIso }), false, 'unverified Thumbtack job');
-  assert.equal(bookingTakesAskedEaser({ ...thumbtack, payment_method: 'cash', external_platform: null }, { todayIso }), false, 'an offline owner job is the owner-Easer\'s');
+  const ownerJob = { status: 'confirmed', source: 'owner_manual', date: '2026-10-30', payment_status: 'offline_recorded' };
+  for (const payment_method of ['cash', 'zelle', 'invoice', null]) {
+    assert.equal(bookingTakesAskedEaser({ ...ownerJob, payment_method }, { todayIso }), false, `an offline owner job (${payment_method}) is the owner-Easer's`);
+  }
+  assert.equal(bookingTakesAskedEaser({ ...ownerJob, external_agreement_verified_at: '2026-10-29T20:00:00Z' }, { todayIso }), false,
+    'no recorded outside agreement opens an owner job to other Easers');
+  assert.equal(bookingTakesAskedEaser({ ...ownerJob, payment_status: 'authorized', stripe_payment_intent_id: 'pi_1' }, { todayIso }), false,
+    'an owner-created job held on our Stripe is still the owner\'s to staff');
   console.log('PASS confirmed future jobs only; owner offline jobs stay with the owner-Easer');
 }
 
@@ -76,6 +80,9 @@ const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').
   assert.match(fn, /if \(!channels\.text && !channels\.email\) \{\n\s+return fail\(502, 'GO_ONLINE_NOT_SENT'/, 'nothing recorded when nothing went out');
   assert.ok(fn.indexOf("eventType: 'easer_go_online_requested'") > fn.indexOf("'GO_ONLINE_NOT_SENT'"), 'the request is logged after the send');
   assert.match(fn, /sms_consent_at: rawProfile\.sms_consent_at, sms_opted_out_at: rawProfile\.sms_opted_out_at/, 'texts respect job-text consent and STOP');
+  assert.match(fn, /\.select\('id, ref, service, service_city, date, time, status, source, is_test_booking, assembler_id'\)/,
+    'the job read carries only what the decision and the text use');
+  assert.match(src, /if \(booking\.source === 'owner_manual'\) return false;/, 'an owner-created job is always the owner-Easer\'s');
   assert.ok(NOTIFICATION_COPY.easer_go_online_request, 'the app notice has copy');
   assert.ok(NOTIFICATION_COPY.owner_sms_easer, 'an owner text has copy');
 
