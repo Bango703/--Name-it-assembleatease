@@ -13182,9 +13182,9 @@ window.intelQuick = intelQuick;
           // A narrow roster drops Applied, Rating, Completed jobs and Tier into these lines (console.css, #asm-table).
           + '<div class="c-sub c-narrow-only asm-more-sub"><span class="asm-jobs-sub">' + (a.completed_jobs||0) + ((a.completed_jobs||0) === 1 ? ' completed job' : ' completed jobs') + ' &middot; </span>' + (a.rating ? 'Rating ' + Number(a.rating).toFixed(1) + ' &middot; ' : '') + 'Applied ' + formatDate(a.created_at) + '</div>'
           + '</td>'
-        + '<td>' + statusBadge(a.status) + (a.status === 'active' ? '<div class="c-sub">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '') + inactivityTag(a)
+        + '<td>' + statusBadge(a.status) + (a.status === 'active' ? '<div class="c-sub">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '')
           + '<div class="c-narrow-only asm-tier-sub">' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div class="c-sub">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</div>'
-          + '</td>'
+          + inactivityTag(a) + '</td>'
         + '<td>' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div class="c-sub">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</td>'
         + '<td>' + idVerificationBadge(a)
           + identityStepLines(a.identityStep).map(function (line) { return '<div class="c-sub">' + esc(line) + '</div>'; }).join('')
