@@ -4,7 +4,7 @@
 //   - an unstaffed confirmed job shows the Easer's pay in the Assign section,
 //     next to the Easer picker, with an Add bonus button;
 //   - the editor shows the server's base pay and limit before anything is
-//     saved, refuses more than the job can carry, and needs a reason;
+//     saved, refuses more than the job can carry, and needs a reason and a kind;
 //   - saving sends exactly what was typed and reports who was told.
 // No request leaves this machine: /api/* is answered here.
 import { test, expect } from '@playwright/test';
@@ -17,7 +17,8 @@ const JOB = {
   needs_manual_dispatch: true, easer_bonus_cents: 0, created_at: '2026-12-09T12:00:00Z',
 };
 // What GET /api/owner/easer-bonus answers for this job: the split it pays and the cap.
-const QUOTE = { ok: true, canSet: true, blockedReason: null, baseDueCents: 25487, bonusCents: 0, totalDueCents: 25487, reason: null, maxBonusCents: 9750, platformNetAfterCents: 9750, hasEaser: false, accepted: false };
+const QUOTE = { ok: true, canSet: true, blockedReason: null, baseDueCents: 25487, bonusCents: 0, totalDueCents: 25487, reason: null, maxBonusCents: 9750, platformNetAfterCents: 9750, hasEaser: false, accepted: false,
+  reasonKinds: [{ code: 'timing', label: 'Timing: short notice or a holiday' }, { code: 'price', label: 'Price: the job pays too little for the work' }] };
 
 function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -81,7 +82,12 @@ test('The editor previews the offer, refuses more than the job carries, and save
 
   await page.fill('#bonus-reason', 'Large dual-stack machine, long drive');
   await save.click();
+  await expect(preview).toContainText('Choose whether this bonus is for timing or for price.');
+  expect(sent).toHaveLength(0);
+
+  await page.selectOption('#bonus-kind', 'price');
+  await save.click();
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]).toEqual({ bookingId: JOB.id, amountCents: 9750, reason: 'Large dual-stack machine, long drive' });
+  expect(sent[0]).toEqual({ bookingId: JOB.id, amountCents: 9750, reason: 'Large dual-stack machine, long drive', reasonKind: 'price' });
   await expect(page.locator('body')).toContainText('It shows on the offer to whoever takes the job. 1 Easer holding the offer was sent the new pay.');
 });

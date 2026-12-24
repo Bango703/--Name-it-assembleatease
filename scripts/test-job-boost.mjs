@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {
-  EASER_BONUS_POLICY, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, easerBonusCents, easerPayoutDueCents, maxEaserBonusCents,
+  EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, easerBonusCents, easerPayoutDueCents, maxEaserBonusCents,
 } from '../api/_source-of-truth.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -42,7 +42,7 @@ async function loadHandler(deps) {
     .replace('export default async function handler', 'async function handler');
   return vm.runInNewContext(`${source}\nhandler`, { ...deps, console: { error() {} } }, { filename: 'easer-bonus.js' });
 }
-async function call(booking, body, { method = 'POST', query = {}, offers = [] } = {}) {
+async function call(booking, body, { method = 'POST', query = {}, offers = [], timeline = [] } = {}) {
   const updates = [];
   const emails = [];
   const audits = [];
@@ -55,6 +55,11 @@ async function call(booking, body, { method = 'POST', query = {}, offers = [] } 
           eq: () => ({ maybeSingle: async () => ({ data: { email: 'phil@example.com', full_name: 'Phil Hawkins' }, error: null }) }),
           in: async (_col, ids) => ({ data: ids.map(id => ({ id, email: `${id}@example.com`, full_name: `Easer ${id}` })), error: null }),
         }) };
+      }
+      if (table === 'activity_logs') {
+        // The newest easer_bonus_set event, as the quote reads it.
+        const q = { select() { return q; }, eq() { return q; }, order() { return q; }, limit: async () => ({ data: timeline.slice(0, 1), error: null }) };
+        return q;
       }
       if (table === 'dispatch_offers') {
         const q = {
@@ -82,7 +87,7 @@ async function call(booking, body, { method = 'POST', query = {}, offers = [] } 
     logActivity: async () => {},
     writeFinancialAudit: async (_sb, args) => { audits.push(args); },
     sendPushToUser: async (userId, payload, meta) => { pushes.push({ userId, payload, meta }); return { ok: true }; },
-    EASER_BONUS_POLICY, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents,
+    EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents,
   });
   const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
   await handler({ method, headers: {}, body, query }, res);
@@ -90,7 +95,7 @@ async function call(booking, body, { method = 'POST', query = {}, offers = [] } 
 }
 
 await check('a bonus can be set on a confirmed job nobody has accepted, and no Easer is emailed', async () => {
-  const { res, updates, emails, audits } = await call(houston, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill playset job' });
+  const { res, updates, emails, audits } = await call(houston, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill playset job', reasonKind: 'price' });
   assert.equal(res.statusCode, 200);
   assert.equal(updates[0].easer_bonus_cents, 4000);
   assert.equal(res.body.baseDueCents, 24780, 'the split the job pays, before anyone is assigned');
@@ -103,7 +108,7 @@ await check('a bonus can be set on a confirmed job nobody has accepted, and no E
   assert.equal(audits[0].metadata.stage, 'before_acceptance');
 });
 await check('more than the job can carry is refused with the real limit', async () => {
-  const { res, updates } = await call(houston, { bookingId: 'b1', amountCents: 9500, reason: 'too much' });
+  const { res, updates } = await call(houston, { bookingId: 'b1', amountCents: 9500, reason: 'too much', reasonKind: 'price' });
   assert.equal(res.statusCode, 409);
   assert.equal(res.body.code, 'BONUS_ABOVE_MARGIN');
   assert.equal(res.body.maxBonusCents, 9479);
@@ -111,22 +116,49 @@ await check('more than the job can carry is refused with the real limit', async 
   assert.equal(updates.length, 0);
 });
 await check('an assigned Easer is told; a paid payout, an unpaid booking or a cancelled job are refused', async () => {
-  let r = await call({ ...houston, assembler_id: 'e1', assembler_name: 'Phil Hawkins', assembler_due: 24780 }, { bookingId: 'b1', amountCents: 3000, reason: 'Thanks for taking it' });
+  let r = await call({ ...houston, assembler_id: 'e1', assembler_name: 'Phil Hawkins', assembler_due: 24780 }, { bookingId: 'b1', amountCents: 3000, reason: 'Thanks for taking it', reasonKind: 'price' });
   assert.equal(r.res.statusCode, 200);
   assert.equal(r.emails.length, 1);
   assert.equal(r.emails[0].meta.notificationType, 'easer_bonus_added');
-  r = await call({ ...houston, status: 'completed', assembler_id: 'e1', payout_status: 'paid' }, { bookingId: 'b1', amountCents: 3000, reason: 'late' });
+  r = await call({ ...houston, status: 'completed', assembler_id: 'e1', payout_status: 'paid' }, { bookingId: 'b1', amountCents: 3000, reason: 'late', reasonKind: 'price' });
   assert.equal(r.res.body.code, 'PAYOUT_ALREADY_SENT');
   for (const status of ['pending', 'cancelled', 'declined', 'refunded']) {
-    r = await call({ ...houston, status }, { bookingId: 'b1', amountCents: 3000, reason: 'nope' });
+    r = await call({ ...houston, status }, { bookingId: 'b1', amountCents: 3000, reason: 'nope', reasonKind: 'price' });
     assert.equal(r.res.body.code, 'NOT_ELIGIBLE', status);
   }
-  r = await call({ ...houston, status: 'completed', assembler_id: null }, { bookingId: 'b1', amountCents: 3000, reason: 'nobody' });
+  r = await call({ ...houston, status: 'completed', assembler_id: null }, { bookingId: 'b1', amountCents: 3000, reason: 'nobody', reasonKind: 'price' });
   assert.equal(r.res.body.code, 'NO_EASER');
   r = await call(houston, { bookingId: 'b1', amountCents: 3000, reason: '' });
   assert.equal(r.res.body.code, 'BONUS_REASON_REQUIRED');
 });
 
+await check('a bonus records its kind, timing or price, from the source of truth', async () => {
+  assert.deepEqual(EASER_BONUS_REASON_KINDS.map(k => k.code), ['timing', 'price']);
+  let r = await call(houston, { bookingId: 'b1', amountCents: 3000, reason: 'Short notice' });
+  assert.equal(r.res.statusCode, 400);
+  assert.equal(r.res.body.code, 'BONUS_KIND_REQUIRED');
+  assert.equal(r.updates.length, 0, 'nothing is written without a kind');
+  r = await call(houston, { bookingId: 'b1', amountCents: 3000, reason: 'Short notice', reasonKind: 'hourly' });
+  assert.equal(r.res.body.code, 'BONUS_KIND_REQUIRED', 'only a listed kind is accepted');
+  r = await call(houston, { bookingId: 'b1', amountCents: 3000, reason: 'Short notice', reasonKind: 'timing' });
+  assert.equal(r.res.statusCode, 200);
+  assert.equal(r.audits[0].metadata.boostKind, 'timing', 'the kind is in the financial audit');
+  assert.equal(r.res.body.boostKind, 'timing');
+  r = await call({ ...houston, easer_bonus_cents: 3000 }, { bookingId: 'b1', amountCents: 0, reason: '' });
+  assert.equal(r.res.statusCode, 200, 'removing a bonus needs no kind');
+  assert.equal(r.audits[0].metadata.boostKind, null);
+  r = await call(houston, null, { method: 'GET', query: { bookingId: 'b1' } });
+  assert.deepEqual(r.res.body.reasonKinds.map(k => k.code), ['timing', 'price'], 'the editor reads the kinds from the server');
+  assert.equal(r.res.body.boostKind, null, 'no bonus: no kind');
+  r = await call({ ...houston, easer_bonus_cents: 3000 }, null, { method: 'GET', query: { bookingId: 'b1' }, timeline: [{ metadata: { boostKind: 'price' } }] });
+  assert.equal(r.res.body.boostKind, 'price', 'an existing bonus comes back with the kind it was saved with');
+  r = await call({ ...houston, easer_bonus_cents: 3000 }, null, { method: 'GET', query: { bookingId: 'b1' }, timeline: [{ metadata: { boostKind: 'hourly' } }] });
+  assert.equal(r.res.body.boostKind, null, 'an unknown stored kind is not echoed');
+  const owner = read('owner/index.html');
+  assert.match(owner, /\(q\.reasonKinds \|\| \[\]\)\.map\(/, 'the dashboard renders the server list');
+  assert.match(owner, /q\.boostKind === k\.code \? ' selected' : ''/, 'editing a bonus preselects its saved kind');
+  assert.match(owner, /reasonKind: c > 0 \? kindEl\.value : null/);
+});
 await check('the dashboard can read the numbers before saving anything', async () => {
   let r = await call({ ...houston, easer_bonus_cents: 2000, easer_bonus_reason: 'Long drive' }, null, { method: 'GET', query: { bookingId: 'b1' } });
   assert.equal(r.res.statusCode, 200);
@@ -148,7 +180,7 @@ await check('the dashboard can read the numbers before saving anything', async (
 });
 await check('a raise reaches every Easer holding an open offer, with the new pay', async () => {
   const offers = [{ easer_id: 'e7', expires_at: '2099-01-01' }, { easer_id: 'e8', expires_at: '2099-01-01' }, { easer_id: 'e7', expires_at: '2099-01-01' }];
-  const r = await call({ ...houston, date: '2026-12-11', time: '8:00 AM', service_city: 'Crawford' }, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill job' }, { offers });
+  const r = await call({ ...houston, date: '2026-12-11', time: '8:00 AM', service_city: 'Crawford' }, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill job', reasonKind: 'price' }, { offers });
   assert.equal(r.res.statusCode, 200);
   assert.equal(r.res.body.offerHoldersNotified, 2, 'one notice per Easer, not per offer row');
   assert.deepEqual(r.pushes.map(p => p.userId), ['e7', 'e8']);
@@ -163,10 +195,10 @@ await check('a raise reaches every Easer holding an open offer, with the new pay
 });
 await check('a lower bonus, or a job someone already holds, sends no offer notice', async () => {
   const offers = [{ easer_id: 'e7', expires_at: '2099-01-01' }];
-  let r = await call({ ...houston, easer_bonus_cents: 5000 }, { bookingId: 'b1', amountCents: 3000, reason: 'Trimmed' }, { offers });
+  let r = await call({ ...houston, easer_bonus_cents: 5000 }, { bookingId: 'b1', amountCents: 3000, reason: 'Trimmed', reasonKind: 'price' }, { offers });
   assert.equal(r.res.body.offerHoldersNotified, 0);
   assert.equal(r.pushes.length, 0);
-  r = await call({ ...houston, assembler_id: 'e1', assembler_name: 'Phil Hawkins', assembler_due: 24780 }, { bookingId: 'b1', amountCents: 3000, reason: 'Thanks' }, { offers });
+  r = await call({ ...houston, assembler_id: 'e1', assembler_name: 'Phil Hawkins', assembler_due: 24780 }, { bookingId: 'b1', amountCents: 3000, reason: 'Thanks', reasonKind: 'price' }, { offers });
   assert.equal(r.res.body.offerHoldersNotified, 0);
   assert.equal(r.pushes.length, 0);
   assert.equal(r.emails.length, 1, 'only the assigned Easer');

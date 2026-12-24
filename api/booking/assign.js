@@ -19,6 +19,7 @@ import { isOwnerManualLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
 import { demoBookingBlock, isDemoEaser } from '../_demo-accounts.js';
 import { ARRIVAL_FIX_RESET } from '../_geocode.js';
 import { endEnRouteLocation } from '../_en-route-location.js';
+import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from './_dispatch-exclusions.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -511,6 +512,15 @@ export default async function handler(req, res) {
   const previousEaserTold = didReassign
     ? await tellEaserOffJob(booking, prevEaserId, 'reassigned', { sb }).catch(() => ({ told: false }))
     : null;
+  // The owner took the job off them: never offered this booking again by any
+  // path, on any date (api/booking/_dispatch-exclusions.js). The owner can
+  // clear it from the booking (Allow again).
+  if (didReassign) {
+    await writeDispatchExclusion(sb, {
+      bookingId: booking.id, easerId: prevEaserId, reason: DISPATCH_EXCLUSION_REASONS.OWNER_REMOVED,
+      appliesToDate: null, createdBy: 'owner',
+    });
+  }
   await logActivity(sb, {
     bookingId: booking.id,
     eventType: didReassign ? 'reassigned' : 'assigned',

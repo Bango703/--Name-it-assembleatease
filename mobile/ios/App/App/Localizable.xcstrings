@@ -2465,6 +2465,17 @@
         }
       }
     },
+    "Needs two people" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se necesitan dos personas"
+          }
+        }
+      }
+    },
     "New" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2549,6 +2560,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nuevo horario que propusiste"
+          }
+        }
+      }
+    },
+    "No cancellation strike." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar no cuenta como falta."
           }
         }
       }
@@ -2978,6 +3000,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "El pago se confirma con la cotización"
+          }
+        }
+      }
+    },
+    "Pay is too low for this job" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El pago es muy bajo para este trabajo"
           }
         }
       }

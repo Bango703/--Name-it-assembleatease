@@ -323,6 +323,116 @@ await check('engine: the owner\'s own buttons dispatch in a switched-off area; a
   assert.deepEqual(ownerRequestedCallers.sort(), ['api/booking/dispatch-control.js', 'api/booking/dispatch.js'], 'no automatic path claims to be the owner');
 });
 
+// ── 5b. A dropped job keeps the owner's hold (owner, 2026-12-23) ───────────
+// The real drop-job handler. A job the owner was holding goes back to the
+// owner, not out to other Easers: the owner's own pause on it, an area where
+// automatic dispatch is off (by default or switched off), or an open size
+// report. A job in an automatic area with nothing held goes out again, as
+// before, and so does one the owner assigned: every assignment sets
+// dispatch_paused, which on its own is not the owner holding the job.
+const { default: dropJob } = await import('../api/booking/drop-job.js');
+async function runDrop(job, { switches = [], openReport = null, timeline = [] } = {}) {
+  const booking = {
+    ...JOB, assembler_id: 'dropper', assembler_name: 'Drew Dropper', assembler_accepted_at: new Date(Date.now() - 3 * 86400000).toISOString(),
+    date: '2027-03-12', time: '9:00 AM', source: 'online', financial_operation_key: null, ...job,
+  };
+  const seen = { bookingWrites: [], tables: [] };
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const original = { fetch: globalThis.fetch, log: console.log, warn: console.warn, error: console.error };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (url.host !== 'db.test') throw new Error(`unexpected request to ${url.host}`);
+    if (url.pathname.endsWith('/auth/v1/user')) return json({ id: 'dropper', aud: 'authenticated', role: 'authenticated' });
+    const table = url.pathname.split('/').pop();
+    const method = String(init.method || 'GET').toUpperCase();
+    const single = String(new Headers(init.headers).get('accept') || '').includes('vnd.pgrst.object');
+    seen.tables.push(`${method} ${table}`);
+    if (table === 'dispatch_area_switches') return json(switches);
+    if (table === 'activity_logs' && method === 'POST') return json(single ? { id: 'log-1' } : [{ id: 'log-1' }], 201);
+    if (table === 'activity_logs' && method === 'GET') {
+      // The newest of the events asked for, as PostgREST would answer.
+      const wanted = String(url.searchParams.get('event_type') || '').replace(/^in\.\(|\)$/g, '').split(',').map(s => s.replace(/"/g, ''));
+      return json(timeline.filter(e => wanted.includes(e.event_type)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 1));
+    }
+    if (table === 'easer_scope_reports') return json(openReport ? [openReport] : []);
+    if (table === 'profiles' && method === 'GET') {
+      if (url.searchParams.get('select')?.includes('contractor_agreement_version')) return json([]);
+      const me = { id: 'dropper', role: 'assembler', full_name: 'Drew Dropper', is_owner: false };
+      return json(single ? me : [me]);
+    }
+    if (table === 'bookings' && method === 'GET') return json(single ? booking : [booking]);
+    if (table === 'bookings' && method === 'PATCH') {
+      const patch = JSON.parse(init.body); seen.bookingWrites.push(patch);
+      if (patch.assembler_id === null) Object.assign(booking, patch);
+      return json([{ id: booking.id }]);
+    }
+    return json(single ? null : []);
+  };
+  console.log = console.warn = console.error = () => {};
+  const res = { status(v) { this.code = v; return this; }, json(v) { this.body = v; return this; }, setHeader() {} };
+  try {
+    await dropJob({ method: 'POST', headers: { authorization: 'Bearer easer-jwt' }, body: { bookingId: booking.id, reason: 'Vehicle issue' } }, res);
+  } finally { globalThis.fetch = original.fetch; console.log = original.log; console.warn = original.warn; console.error = original.error; }
+  const release = seen.bookingWrites.find(p => p.assembler_id === null) || {};
+  return { res, release, redispatched: seen.tables.filter(t => t === 'GET bookings').length > 1, seen };
+}
+
+await check('drop: a Houston job with nothing held is offered again, exactly as before', async () => {
+  const { res, release, redispatched } = await runDrop({});
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.equal(release.needs_manual_dispatch, false);
+  assert.equal(release.dispatch_paused, false);
+  assert.equal(redispatched, true, 'dispatch ran for the other Easers');
+});
+
+for (const [label, job, config] of [
+  ['Dallas, automatic dispatch off by default', DALLAS, {}],
+  ['Dallas, switched off by the owner', DALLAS, { switches: [{ market: 'dallas_fort_worth', automatic_dispatch: false }] }],
+  ['Houston, switched off by the owner', {}, { switches: HOUSTON_OFF }],
+  ['Houston, the owner paused dispatch on the job', { dispatch_paused: true }, { timeline: [{ event_type: 'dispatch_paused', created_at: '2026-12-20T10:00:00Z' }] }],
+  ['Houston, the owner marked it for manual dispatch, then assigned it', { dispatch_paused: true }, { timeline: [{ event_type: 'dispatch_marked_manual', created_at: '2026-12-20T10:00:00Z' }, { event_type: 'assigned', created_at: '2026-12-20T11:00:00Z' }] }],
+  ['Houston, a size report open on the job', {}, { openReport: { id: 'r1', booking_id: JOB.id, reporter_id: 'someone-else', status: 'open' } }],
+]) {
+  await check(`drop: ${label} goes back to the owner, not out to other Easers`, async () => {
+    const { res, release, redispatched } = await runDrop(job, config);
+    assert.equal(res.code, 200, JSON.stringify(res.body));
+    assert.equal(release.needs_manual_dispatch, true, 'waits for the owner');
+    assert.equal(release.dispatch_paused, true, 'and cannot be accepted from a stale offer');
+    assert.equal(redispatched, false, 'no round ran');
+  });
+}
+
+for (const [label, timeline] of [
+  ['assigned by the owner (the pause every assignment sets)', [{ event_type: 'assigned', created_at: '2026-12-20T11:00:00Z' }]],
+  ['paused by the owner, then resumed', [{ event_type: 'dispatch_paused', created_at: '2026-12-20T10:00:00Z' }, { event_type: 'dispatch_unpaused', created_at: '2026-12-20T10:30:00Z' }]],
+  ['paused by the owner, then sent out with Dispatch', [{ event_type: 'dispatch_paused', created_at: '2026-12-20T10:00:00Z' }, { event_type: 'dispatched', created_at: '2026-12-20T10:30:00Z' }]],
+]) {
+  await check(`drop: a Houston job ${label} is offered again, exactly as before`, async () => {
+    const { res, release, redispatched } = await runDrop({ dispatch_paused: true }, { timeline });
+    assert.equal(res.code, 200, JSON.stringify(res.body));
+    assert.equal(release.needs_manual_dispatch, false);
+    assert.equal(release.dispatch_paused, false);
+    assert.equal(redispatched, true, 'dispatch ran for the other Easers');
+  });
+}
+
+await check('drop: the owner-pause signal is the owner\'s own event, not the column assign.js sets', () => {
+  const src = read('api/booking/drop-job.js');
+  assert.doesNotMatch(src, /if \(booking\.dispatch_paused === true\) holdReasons\.push/, 'the column alone never holds the job');
+  assert.match(src, /OWNER_PAUSE_EVENTS = \['dispatch_paused', 'dispatch_marked_manual'\]/);
+  for (const ended of ['dispatch_unpaused', 'dispatched', 'dispatch_retried', 'assignment_released', 'assignment_declined']) {
+    assert.ok(src.includes(`'${ended}'`), `${ended} ends the owner's pause`);
+  }
+  for (const [file, event] of [['api/booking/dispatch-control.js', 'dispatch_paused'], ['api/booking/dispatch-control.js', 'dispatch_unpaused'], ['api/booking/dispatch-control.js', 'dispatch_marked_manual'], ['api/booking/dispatch-control.js', 'dispatch_retried'], ['api/booking/dispatch.js', 'dispatched'], ['api/booking/release-assignment.js', 'assignment_released'], ['api/booking/decline-dispatch.js', 'assignment_declined']]) {
+    assert.ok(read(file).includes(`eventType: '${event}'`), `${file} still logs ${event}`);
+  }
+});
+
+await check('drop: automaticRoundRefusal is unchanged by the hold', () => {
+  assert.equal(automaticRoundRefusal({ zip: '75201', offeredAt: null, rows: [] }), null, 'an area off by default is not refused by the engine');
+  assert.equal(automaticRoundRefusal({ zip: '77018', offeredAt: null, rows: HOUSTON_OFF }).code, AREA_AUTOMATIC_DISPATCH_OFF);
+});
+
 await check('wording: no owner surface says a waiting job is outside the dispatch ZIPs, which the switch made false', () => {
   for (const file of ['api/_stranded-bookings-core.js', 'api/cron/ops-alert.js', 'api/owner/dispatch-all.js', 'api/owner/waitlist.js', 'api/booking-confirmed.js', 'owner/index.html', 'owner/assets/market-demand-map.js']) {
     const text = read(file).replace(/^\s*\/\/.*$/gm, '');

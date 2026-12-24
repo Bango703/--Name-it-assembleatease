@@ -113,10 +113,50 @@ export async function recordEaserCancellation(sb, { booking, easerId, easerName,
       reason,
       note,
       ref: booking.ref || null,
+      // A release after the Easer's own size report: what it would have cost,
+      // so the owner can apply it if the report does not hold up.
+      ...(classification.kind === 'scope_release'
+        ? { waivedKind: classification.waivedKind || null, waivedStrikes: Number(classification.waivedStrikes || 0) }
+        : {}),
     },
   }).select('id').single();
   if (error) return { ok: false, error: error.message };
   return { ok: true, logId: data.id };
+}
+
+// The owner found a size report does not hold up and applies the strike the
+// release after it would have carried (owner's choice; the default is none).
+// Reads the release from the timeline; one application per release.
+// Returns { ok, applied, strikes, status?, error? }.
+export async function applyWaivedScopeStrike(sb, { bookingId, easerId, easerName, scopeReportId, note = null }) {
+  const { data: releases, error } = await sb.from('activity_logs')
+    .select('id, metadata, created_at')
+    .eq('booking_id', bookingId)
+    .eq('event_type', 'easer_cancelled')
+    .contains('metadata', { easerId, kind: 'scope_release' })
+    .order('created_at', { ascending: false })
+    .limit(1);
+  if (error) return { ok: false, applied: false, status: 503, error: 'The cancellation history could not be read.' };
+  const release = (releases || [])[0];
+  if (!release) return { ok: true, applied: false, strikes: 0, reason: 'no_release' };
+  const strikes = Number(release.metadata?.waivedStrikes || 0);
+  if (strikes <= 0) return { ok: true, applied: false, strikes: 0, reason: 'nothing_waived' };
+  const { data: prior } = await sb.from('activity_logs')
+    .select('id')
+    .eq('event_type', 'easer_strike')
+    .contains('metadata', { waivedLogId: release.id })
+    .limit(1);
+  if (prior?.length) return { ok: true, applied: false, strikes, reason: 'already_applied' };
+  const { error: insertError } = await sb.from('activity_logs').insert({
+    booking_id: bookingId,
+    event_type: 'easer_strike',
+    actor_type: 'owner',
+    actor_name: 'Owner',
+    description: `Owner applied ${strikes} reliability strike${strikes === 1 ? '' : 's'} to ${easerName || 'the Easer'}: the size report did not hold up`,
+    metadata: { easerId, kind: release.metadata?.waivedKind || 'late', strikes, waivedLogId: release.id, scopeReportId, note },
+  });
+  if (insertError) return { ok: false, applied: false, status: 503, error: 'The strike could not be saved.' };
+  return { ok: true, applied: true, strikes };
 }
 
 // Pause an Easer who has reached the strike limit. Compare-and-set on

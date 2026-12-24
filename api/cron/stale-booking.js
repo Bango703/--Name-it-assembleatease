@@ -7,6 +7,7 @@ import { classifyPendingExpiry } from '../booking/_pending-payment-recovery.js';
 import { expirePendingBooking, STALE_DAYS } from '../booking/_pending-expiry.js';
 import { chicagoTodayIso, formatAppointmentDate } from '../booking/_appt-date.js';
 import { BOOKING_PAYMENT_METHOD, normalizeBookingPaymentMethod } from '../booking/_payment-method.js';
+import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from '../booking/_dispatch-exclusions.js';
 
 // STALE_DAYS (7): a pending request still waiting a week after it was made closes.
 const ACCEPT_HOURS = 24;    // auto-cancel assigned bookings not accepted within 24 hours
@@ -110,6 +111,15 @@ export default async function handler(req, res) {
         metadata: { previousEaserId: b.assembler_id || null, assignedAt: b.assigned_at || null },
       });
       if (!activityResult.ok) console.error(`Auto-requeue timeline failed for ${b.ref}:`, activityResult.error);
+      // The Easer did not take the owner's assignment: the job is not offered
+      // to them again by any path (api/booking/_dispatch-exclusions.js). The
+      // owner can allow them again from the booking. Never blocks the requeue.
+      if (b.assembler_id) {
+        await writeDispatchExclusion(sb, {
+          bookingId: b.id, easerId: b.assembler_id, reason: DISPATCH_EXCLUSION_REASONS.DECLINED_ASSIGNMENT,
+          createdBy: 'system', note: `No answer within ${ACCEPT_HOURS} hours`,
+        });
+      }
 
       // Notify owner to reassign
       await sendEmail({

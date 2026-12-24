@@ -166,7 +166,8 @@ assert.match(messageApi, /supportType && resolvedSender !== 'assembler'/,
 assert.match(messageApi, /createOperationCase\(sb,[\s\S]*sourceRef: `easer-support-message:\$\{message\.id\}`/);
 assert.match(messageApi, /operationCaseId: operationCase\?\.id \|\| null/,
   'Owner notification attempts must link back to the operations case when available.');
-assert.match(dropApi, /const DROP_REASONS = new Set/);
+// The reasons are one list in api/_source-of-truth.js (EASER_DROP_REASONS).
+assert.match(dropApi, /const dropReason = reason \? easerDropReason\(reason\) : null;\n\s*if \(reason && !dropReason\) return res\.status\(400\)/);
 assert.match(dropApi, /reason: reason \|\| null,[\s\S]*note: note \|\| null/,
   'A valid self-drop reason must remain in the booking audit trail.');
 

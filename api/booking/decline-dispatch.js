@@ -3,20 +3,16 @@ import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { dispatchBooking } from './_dispatch-internal.js';
 import { logActivity } from './_activity.js';
-import { DISPATCH_OFFER_STATUS } from '../_source-of-truth.js';
+import { DISPATCH_OFFER_STATUS, easerDeclineReason } from '../_source-of-truth.js';
 import { declineDispatchOffer, finalizeDispatchRound, holdDispatchForPaymentReconciliation, notifyOwnerManualDispatch } from './_dispatch-safety.js';
+import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from './_dispatch-exclusions.js';
+import { loadOpenScopeReport } from './_scope-reports.js';
 
-// The reason codes the Easer app and website send (my-assignments decline sheet).
-const DECLINE_REASON_LABELS = {
-  scheduling_conflict: 'Scheduling conflict',
-  too_far: 'Location too far',
-  not_my_skill: 'Outside service scope',
-  unavailable: 'Currently unavailable',
-  other: 'Other',
-};
-
+// The reason codes are EASER_DECLINE_REASONS in api/_source-of-truth.js; the
+// web Easer app renders that list from the my-assignments answer. An older app
+// build may still send its own words, which are kept as written (free text).
 function declineReasonLabel(reason) {
-  return DECLINE_REASON_LABELS[reason] || String(reason).slice(0, 300);
+  return easerDeclineReason(reason)?.ownerLabel || String(reason).slice(0, 300);
 }
 
 /**
@@ -25,7 +21,7 @@ function declineReasonLabel(reason) {
  * Requires Easer JWT auth.
  * Body: { bookingId, token, reason? }
  *
- * Reason values: scheduling_conflict | too_far | not_my_skill | unavailable | other
+ * reason: a code from EASER_DECLINE_REASONS, or an older app's own words.
  */
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -37,8 +33,11 @@ export default async function handler(req, res) {
   const { data: { user }, error: authErr } = await userClient.auth.getUser(auth.replace('Bearer ', ''));
   if (authErr || !user) return res.status(401).json({ error: 'Invalid token' });
 
-  const { bookingId, token, reason } = req.body;
+  const { bookingId, token, reason: rawReason } = req.body;
   if (!bookingId) return res.status(400).json({ error: 'bookingId is required' });
+  if (rawReason != null && typeof rawReason !== 'string') return res.status(400).json({ error: 'Choose a reason from the list.' });
+  const reason = String(rawReason || '').trim().slice(0, 300) || null;
+  const reasonCode = easerDeclineReason(reason) ? reason : null;
 
   const sb = getSupabase();
   const now = new Date().toISOString();
@@ -117,10 +116,15 @@ export default async function handler(req, res) {
       actorType: 'easer',
       actorId: user.id,
       actorName: assigned.assembler_name || null,
-      metadata: { decision: 'owner_assignment' },
+      metadata: { decision: 'owner_assignment', reason: reason || null, reasonCode },
       description: `${assigned.assembler_name || 'Easer'} declined an owner-assigned job`
         + (reason ? ` — ${declineReasonLabel(reason)}` : ''),
     }).catch(() => {});
+
+    // Never offered this booking again automatically (api/booking/_dispatch-exclusions.js).
+    await writeDispatchExclusion(sb, {
+      bookingId: assigned.id, easerId: user.id, reason: DISPATCH_EXCLUSION_REASONS.DECLINED_ASSIGNMENT, createdBy: 'easer',
+    });
 
     // The owner assigned this by hand, so the owner must be told by hand — there
     // is no dispatch retry behind it to pick the job back up.
@@ -235,9 +239,15 @@ export default async function handler(req, res) {
     .eq('id', bookingId)
     .single();
 
+  // A size report holds this job for the owner, who was told when it was sent
+  // (api/booking/scope-report.js): no new round, and no second owner email
+  // when the report is this Easer's own.
+  const sizeHold = booking ? await loadOpenScopeReport(sb, bookingId) : { report: null };
+  const reportedByThisEaser = sizeHold.report?.reporter_id === user.id;
+
   // Notify owner of the individual decline. Notification failure never changes
   // the successfully persisted offer state.
-  const declineEmail = await sendEmail({
+  const declineEmail = reportedByThisEaser ? { ok: false, skipped: 'scope_report_sent' } : await sendEmail({
     to:   ownerEmail(),
     subject: `Offer Declined — ${esc(booking?.ref || bookingId)}`,
     html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:2rem">
@@ -255,6 +265,8 @@ export default async function handler(req, res) {
   if (bookingLookupError || !booking) {
     dispatchOutcome.warning = 'Offer declined. It may take a moment for this job to leave your offers.';
     console.error('decline-dispatch booking lookup error:', bookingLookupError);
+  } else if (sizeHold.report) {
+    dispatchOutcome.action = 'scope_report_hold';
   } else {
     try {
       if (declineResolution.action === 'retry') {
@@ -320,9 +332,12 @@ export default async function handler(req, res) {
     description: `${easerName} declined dispatch offer${booking?.ref ? ` for ${booking.ref}` : ''}`,
     metadata: {
       reason: reason || 'no_reason',
+      reasonCode,
       dispatchAction: dispatchOutcome.action,
       attempt: booking?.dispatch_attempt || null,
       ownerEmailDelivered: Boolean(declineEmail?.ok),
+      // Not sent: the owner already has this Easer's size report for the job.
+      ownerEmailSkipped: declineEmail?.skipped || null,
     },
   });
 

@@ -7,6 +7,7 @@ import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { computeShortfallCents, loadEaserPayInStripe, money, readPlatformBalance } from '../_easer-pay-in-stripe.js';
 import { buildLeadQueue, householdHintLine } from '../_lead-queue.js';
 import { runLoggedCron } from './_cron-logger.js';
+import { loadOpenOpsIssues } from './ops-alert.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 
@@ -102,6 +103,10 @@ async function sendDailySummary(req, res) {
 
     // Requests owed a reply: the same queue as the Leads board and the alarms.
     const leadQueue = await buildLeadQueue(sb, { now }).catch(error => ({ error }));
+    // Booking issues still open. ops-alert emails each one twice at most
+    // (first seen, then its deadline); after that this list is where it lives.
+    const openIssues = await loadOpenOpsIssues(sb, { now: now.getTime() })
+      .catch(error => ({ rows: [], error }));
 
     const html = buildDailySummaryEmail({
       date: yesterdayLabel,
@@ -117,6 +122,7 @@ async function sendDailySummary(req, res) {
       leads: dailyLeadSummary(leadQueue),
       easerPayInStripe,
       reviews,
+      openIssues,
     });
 
     const mail = await sendEmail({
@@ -300,6 +306,28 @@ export async function easerPayInStripeLine(sb, { stripe = null, now } = {}) {
   }
 }
 
+/**
+ * The booking issues ops-alert watches that are still open, worst first. The
+ * heading's count is the list's length. An unreadable list says so.
+ */
+export function openIssuesSummaryHtml(result = { rows: [], error: null }) {
+  if (result?.error) {
+    return `<table width="100%" cellpadding="0" cellspacing="0" style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px;margin-bottom:14px"><tr><td style="padding:10px 16px">
+      <p style="margin:0;font-size:12px;color:#991b1b">Open booking issues could not be read: ${esc(result.error?.message || String(result.error))}. Open Live Ops in the dashboard.</p>
+    </td></tr></table>`;
+  }
+  const order = { CRITICAL: 0, HIGH: 1, MEDIUM: 2 };
+  const rows = [...(result?.rows || [])].sort((a, b) => (order[a.sev] ?? 3) - (order[b.sev] ?? 3));
+  if (!rows.length) return '';
+  return `<p style="margin:0 0 10px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#71717a">Open Issues (${rows.length})</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e4e4e7;border-radius:6px;margin-bottom:24px">
+      ${rows.map(r => `<tr>
+        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;font-size:13px;font-weight:600;white-space:nowrap;vertical-align:top">${esc(r.b?.ref || '')}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;font-size:13px;vertical-align:top">${esc(r.label)}</td>
+      </tr>`).join('')}
+    </table>`;
+}
+
 export function reviewsSummaryHtml(reviews = { rows: [], error: null }) {
   if (reviews.error) {
     return `<table width="100%" cellpadding="0" cellspacing="0" style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px;margin-bottom:14px"><tr><td style="padding:10px 16px">
@@ -317,7 +345,7 @@ export function reviewsSummaryHtml(reviews = { rows: [], error: null }) {
     </table>`;
 }
 
-function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null, leads = null, reviews = { rows: [], error: null } }) {
+function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCount, notConfirmed = { total: 0, stages: [] }, newApps, activeAssemblerCount, revenue, owed = [], owedTotalCents = 0, easerPayInStripe = null, leads = null, reviews = { rows: [], error: null }, openIssues = { rows: [], error: null } }) {
   const bookingRows = newBookings.length
     ? newBookings.map(b => `
       <tr>
@@ -392,6 +420,7 @@ function buildDailySummaryEmail({ date, newBookings, completedCount, cancelledCo
       <p style="margin:0;font-size:12px;color:#9a3412">${esc(easerPayInStripe)}</p>
     </td></tr></table>` : ''}
 
+    ${openIssuesSummaryHtml(openIssues)}
     ${leadSummaryHtml(leads)}
     ${reviewsSummaryHtml(reviews)}
 

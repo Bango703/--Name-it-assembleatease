@@ -486,8 +486,11 @@ assert.match(ownerSource, /Complete from Easer Dashboard/);
 assert.match(ownerSource, /b\.status === 'en_route' \|\| b\.status === 'arrived'/);
 // A released offline job goes back to the owner, never back out to dispatch.
 assert.match(dropSource, /const returnToOwner = isOwnerManualOfflineBooking\(booking\)/);
-assert.match(dropSource, /if \(!offerCleanupError && !returnToOwner\) \{\s*try \{\s*redispatch = await dispatchBooking/);
-assert.match(dropSource, /needs_manual_dispatch: returnToOwner,/);
+// An offline job is one of the owner holds (drop-job.js holdReasons); a held job is never redispatched.
+assert.match(dropSource, /if \(returnToOwner\) holdReasons\.push\('owner_offline'\);/);
+assert.match(dropSource, /const keepOwnerHold = holdReasons\.length > 0;/);
+assert.match(dropSource, /if \(!offerCleanupError && !keepOwnerHold\) \{\s*try \{\s*redispatch = await dispatchBooking/);
+assert.match(dropSource, /needs_manual_dispatch: keepOwnerHold,/);
 assert.match(dropSource, /if \(returnToOwner && easerProfile\.is_owner === true\)/, 'the owner reassigns their own job from the dashboard');
 assert.match(assignmentsSource, /_can_self_drop = !isOwnerManualLiveFlow\(booking, easerProfile\)/);
 
