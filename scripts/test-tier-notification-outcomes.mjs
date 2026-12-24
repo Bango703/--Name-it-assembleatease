@@ -46,8 +46,10 @@ function database(initial = {}) {
   return db;
 }
 const profile = overrides => ({ id: 'easer-1', full_name: 'Casey Test', email: 'casey@example.com', role: 'assembler', status: 'active',
-  tier: 'starter', completed_jobs: 4, rating: 4.9, identity_verified: true, acceptance_rate: 60,
-  tier_grace_started_at: null, coaching_email_at: null, acceptance_alert_at: null, reliability_alert_count: 0, ...overrides });
+  // A low acceptance rate on every fixture: since 2026-12-23 it changes no
+  // tier and sends no alert or Easer email.
+  tier: 'starter', completed_jobs: 4, rating: 4.9, identity_verified: true, acceptance_rate: 20,
+  tier_grace_started_at: null, reliability_alert_count: 0, ...overrides });
 const source = (await readFile(new URL('../api/cron/tier-check.js', import.meta.url), 'utf8'))
   .replace(/^import .*;\r?\n/gm, '').replace('export default async function', 'async function').replace(/export function/g, 'function');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -67,9 +69,7 @@ async function fixture(overrides = {}, noShows = 0, extraLogs = []) {
 }
 
 for (const test of [
-  { label: 'coaching', field: 'coaching_email_at', counter: 'coachingEmails', overrides: {}, noShows: 0, key: 'coaching:easer-1:initial' },
-  { label: 'chronic decline', field: 'acceptance_alert_at', counter: 'ownerAlerts', overrides: { acceptance_rate: 40 }, noShows: 0, key: 'reliability:easer-1:chronic_decline:initial' },
-  { label: 'repeat no-show', field: 'reliability_alert_count', counter: 'ownerAlerts', overrides: { acceptance_rate: 90 }, noShows: 2, key: 'reliability:easer-1:confirmed_no_show:2' },
+  { label: 'repeat no-show', field: 'reliability_alert_count', counter: 'ownerAlerts', overrides: {}, noShows: 2, key: 'reliability:easer-1:confirmed_no_show:2' },
 ]) {
   const f = await fixture(test.overrides, test.noShows);
   const before = f.sb.rows.profiles[0][test.field];
@@ -98,41 +98,42 @@ for (const test of [
   await f.run(); assert.equal(f.messages.length, calls, 'successful marker prevents another request during cooldown');
 }
 
-// A new cooldown period has a new event; a previous accepted delivery can
-// reconcile a lost marker write without replaying the previous provider send.
+// A new no-show is a new event; a previous accepted delivery can reconcile a
+// lost marker write without replaying the previous provider send.
 {
-  const f = await fixture({ coaching_email_at: ago(31) });
+  const f = await fixture({ reliability_alert_count: 2 }, 3);
   f.setOutcome({ ok: true });
-  f.sb.fail = (table, patch) => table === 'profiles' && Boolean(patch?.coaching_email_at);
+  f.sb.fail = (table, patch) => table === 'profiles' && patch?.reliability_alert_count != null;
   const failedMarker = await f.run();
   assert.equal(failedMarker.notificationsSent, 1); assert.equal(failedMarker.notificationMarkerFailures, 1);
-  assert.equal(failedMarker.coachingEmails, 0);
-  assert.equal(f.sb.rows.profiles[0].coaching_email_at, ago(31));
+  assert.equal(failedMarker.ownerAlerts, 0);
+  assert.equal(f.sb.rows.profiles[0].reliability_alert_count, 2);
   const key = f.messages.at(-1).meta.notificationKey;
+  assert.equal(key, 'reliability:easer-1:confirmed_no_show:3');
   f.sb.fail = null; f.setOutcome({ ok: true, suppressed: true, sentAt: NOW });
   const reconciled = await f.run();
   assert.equal(f.messages.at(-1).meta.notificationKey, key);
-  assert.equal(reconciled.coachingEmails, 1); assert.equal(f.sb.rows.profiles[0].coaching_email_at, NOW);
+  assert.equal(reconciled.ownerAlerts, 1); assert.equal(f.sb.rows.profiles[0].reliability_alert_count, 3);
 }
 {
-  const f = await fixture();
+  const f = await fixture({}, 2);
   f.setOutcome({ ok: true, suppressed: true, sentAt: ago(1) });
-  f.beforeSend(() => { f.sb.rows.profiles[0].coaching_email_at = NOW; });
+  f.beforeSend(() => { f.sb.rows.profiles[0].reliability_alert_count = 2; });
   const result = await f.run();
-  assert.equal(result.coachingEmails, 0, 'concurrent reconciliation must not overwrite or double-count the marker');
-  assert.equal(f.sb.rows.profiles[0].coaching_email_at, NOW);
+  assert.equal(result.ownerAlerts, 0, 'concurrent reconciliation must not overwrite or double-count the marker');
+  assert.equal(f.sb.rows.profiles[0].reliability_alert_count, 2);
 }
 {
-  const f = await fixture({ email: '' });
+  const f = await fixture({ email: '', completed_jobs: 10 });
   const result = await f.run();
-  assert.equal(result.notificationsFailed, 1); assert.equal(result.coachingEmails, 0); assert.equal(f.messages.length, 0);
+  assert.equal(result.promoted, 1); assert.equal(result.notificationsFailed, 1); assert.equal(f.messages.length, 0);
 }
 
 // Notification failure never rolls back or mislabels an actual tier transition.
 for (const test of [
-  { overrides: { completed_jobs: 30, acceptance_rate: 90 }, state: 'elite', count: 'promoted', kind: 'promoted' },
-  { overrides: { tier: 'elite', acceptance_rate: 75 }, state: 'elite', count: 'graceStarted', kind: 'grace' },
-  { overrides: { tier: 'elite', acceptance_rate: 75, tier_grace_started_at: ago(31) }, state: 'professional', count: 'demoted', kind: 'demoted' },
+  { overrides: { completed_jobs: 30 }, state: 'elite', count: 'promoted', kind: 'promoted' },
+  { overrides: { tier: 'elite', completed_jobs: 30, rating: 4.6, review_count: 6 }, state: 'elite', count: 'graceStarted', kind: 'grace' },
+  { overrides: { tier: 'elite', completed_jobs: 30, rating: 4.6, review_count: 6, tier_grace_started_at: ago(31) }, state: 'professional', count: 'demoted', kind: 'demoted' },
 ]) {
   for (const outcome of [{ ok: false, error: 'rejected' }, { ok: false, deferred: true }, { ok: true }]) {
     const f = await fixture(test.overrides); f.setOutcome(outcome);
@@ -144,14 +145,23 @@ for (const test of [
   }
 }
 {
-  const f = await fixture({ tier: 'professional', completed_jobs: 10, acceptance_rate: 80, tier_grace_started_at: ago(1) });
+  const f = await fixture({ tier: 'professional', completed_jobs: 10, tier_grace_started_at: ago(1) });
   const result = await f.run();
   assert.equal(result.graceCleared, 1); assert.equal(f.messages.length, 0);
-  assert.equal(f.deservedTier(profile({ completed_jobs: 30, acceptance_rate: 85, rating: 4.8, completion_rate: 95 })), 'elite');
-  assert.equal(f.deservedTier(profile({ completed_jobs: 30, acceptance_rate: 85, rating: 4.8, completion_rate: 94 })), 'professional');
-  assert.equal(f.deservedTier(profile({ completed_jobs: 10, acceptance_rate: 80, rating: 4.5, completion_rate: 90 })), 'professional');
-  assert.equal(f.deservedTier(profile({ completed_jobs: 10, acceptance_rate: null })), 'starter');
-  assert.equal(f.deservedTier(profile({ completed_jobs: 30, acceptance_rate: 90, identity_verified: false })), 'starter');
+  assert.equal(f.deservedTier(profile({ completed_jobs: 30, rating: 4.8, completion_rate: 95 })), 'elite');
+  assert.equal(f.deservedTier(profile({ completed_jobs: 30, rating: 4.8, completion_rate: 94 })), 'professional');
+  assert.equal(f.deservedTier(profile({ completed_jobs: 10, rating: 4.5, completion_rate: 90 })), 'professional');
+  assert.equal(f.deservedTier(profile({ completed_jobs: 10, acceptance_rate: null })), 'professional', 'no acceptance data no longer holds a tier back');
+  assert.equal(f.deservedTier(profile({ completed_jobs: 9 })), 'starter');
+  assert.equal(f.deservedTier(profile({ completed_jobs: 30, identity_verified: false })), 'starter');
+}
+// A low acceptance rate starts no grace window and sends nothing.
+{
+  const f = await fixture({ tier: 'elite', completed_jobs: 30, acceptance_rate: 5 });
+  f.setOutcome({ ok: true });
+  const result = await f.run();
+  assert.equal(result.graceStarted, 0); assert.equal(result.ownerAlerts, 0); assert.equal(f.messages.length, 0);
+  assert.equal(f.sb.rows.profiles[0].tier, 'elite');
 }
 
 // Reliability counts only no-shows the owner confirmed and did not excuse.
@@ -161,7 +171,7 @@ for (const test of [
 // reassign never count either: they write no reliability row at all.
 {
   const autoFlag = i => ({ id: `flag-${i}`, booking_id: `booking-${i}`, event_type: 'no_show_flagged', metadata: { assemblerId: 'easer-1', minsLate: 40 } });
-  const f = await fixture({ completed_jobs: 3, acceptance_rate: 90, no_show_count: 2, completion_rate: 60, reliability_alert_count: 2 }, 0, [autoFlag(1), autoFlag(2)]);
+  const f = await fixture({ completed_jobs: 3, no_show_count: 2, completion_rate: 60, reliability_alert_count: 2 }, 0, [autoFlag(1), autoFlag(2)]);
   f.setOutcome({ ok: true });
   await f.run();
   const p = f.sb.rows.profiles[0];
@@ -178,14 +188,14 @@ for (const test of [
   const tally = tallyConfirmedNoShows(rows);
   assert.equal(tally.get('easer-1'), 1, 'excused does not count; one booking counts once; late cancels and auto flags are not no-shows');
   assert.equal(tally.get('easer-2'), 1);
-  const f = await fixture({ completed_jobs: 8, acceptance_rate: 90 }, 0, rows);
+  const f = await fixture({ completed_jobs: 8 }, 0, rows);
   await f.run();
   assert.equal(f.sb.rows.profiles[0].no_show_count, 1);
   assert.equal(f.sb.rows.profiles[0].completion_rate, 88.89);
 }
 {
   // Two real confirmed no-shows still alert the owner, worded as confirmed.
-  const f = await fixture({ completed_jobs: 3, acceptance_rate: 90 }, 2);
+  const f = await fixture({ completed_jobs: 3 }, 2);
   f.setOutcome({ ok: true });
   await f.run();
   const alert = f.messages.find(m => m.meta.notificationType === 'easer_reliability_no_show');
@@ -196,7 +206,7 @@ for (const test of [
 }
 {
   // History unreadable: nothing is rewritten and nothing is alerted.
-  const f = await fixture({ completed_jobs: 3, acceptance_rate: 90, no_show_count: 2, completion_rate: 60, reliability_alert_count: 1 }, 2);
+  const f = await fixture({ completed_jobs: 3, no_show_count: 2, completion_rate: 60, reliability_alert_count: 1 }, 2);
   f.sb.fail = (table, patch) => table === 'activity_logs' && !patch;
   f.setOutcome({ ok: true });
   await f.run();
@@ -248,4 +258,4 @@ for (const test of [
   sb.fail = () => true; assert.equal((await check()).retryable, true);
 }
 
-console.log('Tier/coaching delivery truth and dispatch/access-code retry eligibility: PASS');
+console.log('Tier/no-show alert delivery truth and dispatch/access-code retry eligibility: PASS');

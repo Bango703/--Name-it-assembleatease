@@ -172,8 +172,8 @@ export default async function handler(req, res) {
     .in('offer_status', [DISPATCH_OFFER_STATUS.SENT, DISPATCH_OFFER_STATUS.ACCEPTED, DISPATCH_OFFER_STATUS.SUPERSEDED]);
 
   // Drop within the grace window carries no penalty — that's the point of the
-  // window. We do NOT set last_dispatch_declined_at. The dropper is simply
-  // excluded from this one re-dispatch via excludeEaserId.
+  // window. The dropper is simply excluded from this one re-dispatch via
+  // excludeEaserId.
   adjustActiveJobs(sb, user.id, -1).catch(() => {});
 
   // The strike is recorded and checked, then the pause applied if it reaches the limit.

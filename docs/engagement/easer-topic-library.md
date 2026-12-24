@@ -110,10 +110,10 @@ screens are the most common.
 
 ### Topic 6 · How ratings and tiers work
 **Subject:** How ratings and tiers work
-**Preheader:** The four measures in your agreement, and where to see yours.
+**Preheader:** What your tier is based on, and where to see yours.
 
-Your agreement (7.3) lists the measures we use for tiers and offer priority: average customer
-rating, job completion rate, acceptance rate and response time.
+Your tier is based on your completed jobs, your average customer rating and your job completion
+rate. Declining an offer does not affect your tier or the offers you get for other jobs.
 
 Your profile shows each of these for you, updated after every job. Customers rate each job from
 1 to 5 and can add a written review.
