@@ -5,6 +5,11 @@ this is the paste-ready copy for the parts an AI cannot do — the actual citati
 sign-ups, partner outreach, and review requests must be done by a human with the
 business's accounts. Nothing here changes the site; it's yours to execute.
 
+> **Superseded (2026-12-23).** The current listing pack, the free listings to create and the earned-link targets are in
+> [backlinks-plan-2026-12.md](backlinks-plan-2026-12.md). Use its descriptions and Templates A to C. The outreach
+> templates in section 3 below are retired: they were written as one person, and they offer a preferred rate and a
+> favor in return next to the link ask, which Google treats as exchanging value for links. Do not send them.
+
 ---
 
 ## 1. Canonical NAP (use this EXACT text everywhere)
@@ -47,15 +52,19 @@ Table-stakes listings. Same NAP on every one. Check off as done.
 - [ ] Nextdoor (business page)
 - [ ] Facebook (business page — already exists; confirm NAP matches)
 - [ ] Better Business Bureau
-- [ ] Local Chamber of Commerce (Austin / your city)
-- [ ] Angi profile (marketplace presence)
-- [ ] 2–3 reputable local or home-services directories
+- [ ] Local Chamber of Commerce: paid, not free (the Austin Chamber starts at $750 a year). Revisit once jobs are steady.
+- [ ] ~~Angi profile~~: dropped 2026-12-23. Angi profiles show no website link, and Angi is a competitor.
+- [ ] The 8 free listings in [backlinks-plan-2026-12.md](backlinks-plan-2026-12.md), section 2. Then stop adding directories.
 
 Quality over quantity — accurate and consistent beats dozens of junk directories.
 
 ---
 
 ## 3. Partner backlinks (the real needle-mover)
+
+> **Retired templates (2026-12-23).** The two outreach emails below are kept only as history. Use Templates B and C in
+> [backlinks-plan-2026-12.md](backlinks-plan-2026-12.md), or the outreach agents (Partners > Outreach). Never offer a
+> discount, a free job, a referral fee or a favor in exchange for a link.
 
 Earn a handful of genuine links from businesses whose customers need assembly. Track them below.
 

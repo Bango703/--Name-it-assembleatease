@@ -62,6 +62,8 @@ const ENTITY_PROFILES = [
   'https://www.facebook.com/people/Assembleatease/61572042722009/',
   'https://www.yelp.com/biz/assembleatease-austin',
   'https://local.yahoo.com/info-233982268-assembleatease-austin/',
+  'https://www.bbb.org/us/tx/pflugerville/profile/handyman/assembleatease-0825-1000263161',
+  'https://apps.apple.com/us/developer/assembleatease-llc/id6820654963',
 ];
 
 function listHtmlFiles(dir = ROOT) {
