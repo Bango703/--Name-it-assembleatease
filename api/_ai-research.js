@@ -567,7 +567,11 @@ async function matchCatalog(input = {}) {
   const found = result.structuredContent || {};
   return {
     match: found.match,
-    results: (found.results || []).map((r) => ({ service: r.service, group: r.group, item: r.item, price: r.price, add_on: r.addOn === true, no_fixed_price: r.customQuote === true })),
+    results: (found.results || []).map((r) => ({
+      service: r.service, group: r.group, item: r.item, price: r.price, add_on: r.addOn === true, no_fixed_price: r.customQuote === true,
+      ...(r.pros ? { pros: r.pros } : {}),
+      ...(r.hours ? { hours: r.hours } : {}),
+    })),
     more_results: found.moreResults || 0,
   };
 }

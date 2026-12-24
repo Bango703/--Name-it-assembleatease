@@ -4451,6 +4451,7 @@ window.intelQuick = intelQuick;
       var r = await fetch('/api/booking/dispatch-control', { method:'POST', headers:headers(), body:JSON.stringify({ bookingId: bookingId, action: action }) });
       var d = await r.json();
       if (d.error) { toast(d.error, 'error'); }
+      else if (d.code && !(Number(d.dispatched) > 0)) { toast(d.message, 'error'); }
       else {
         var msgs = { pause:'Auto-dispatch paused', unpause:'Auto-dispatch resumed', cancel:'Offers cancelled', retry:'Retrying dispatch…', mark_manual:'Flagged for manual assignment' };
         toast(msgs[action] || d.message || 'Done', 'success');

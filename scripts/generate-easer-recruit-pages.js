@@ -87,12 +87,14 @@ const CATALOG = loadCatalog();
 const PAY_EXAMPLES = [
   { label: 'TV mount, 56" to 65"', item: 'TV 56"–65" (standard wall)' },
   { label: 'Treadmill assembly', item: 'Treadmill assembly' },
-  { label: 'Backyard swing set', item: 'Swing set / backyard playset assembly' },
+  { label: 'Wooden swing set, one pro', item: 'Swing set or playset (manual says 4 to 8 hours)' },
 ].map(({ label, item }) => {
   const found = CATALOG.find((entry) => entry.name === item);
   if (!found) throw new Error(`Pay example item not in the catalog: ${item}`);
   const jobCents = Math.round(found.price * 100) + SERVICE_FEE_CENTS;
-  return { label, jobCents, earnCents: Math.round(jobCents * EASER_SHARE_PCT / 100) };
+  // Pay is per pro, per job: a job for a crew is shared between its pros.
+  const crew = Math.max(1, parseInt(found.crew, 10) || 1);
+  return { label, jobCents, earnCents: Math.floor(Math.round(jobCents * EASER_SHARE_PCT / 100) / crew) };
 });
 
 // ── Shared, LOCATION-NEUTRAL recruitment content (one source, never per-city duplicated) ──

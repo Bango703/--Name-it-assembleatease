@@ -19,8 +19,9 @@ Run from the repo root, with a ZIP from the target city:
 node .claude/skills/aae-easer-recruiting-post/scripts/pay_examples.mjs <zip>
 ```
 
-It prints the Easer share (from `getPlatformFeePct`), what an Easer earns on real
-catalog items (price plus the service fee, before tax, at that share), and the
+It prints the Easer share (from `getPlatformFeePct`), what one pro earns per job on
+real catalog items (price plus the service fee, before tax, at that share, shared
+between the pros on a crew job), and the
 live answer to "is there an application fee at this ZIP". Use those numbers
 exactly. Prices change; a stale figure in a public post is a broken promise.
 

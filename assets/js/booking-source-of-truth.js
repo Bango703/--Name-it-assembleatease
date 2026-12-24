@@ -151,7 +151,8 @@ window.AAE_BOOKING_SOURCE = {
     {
       slug: 'backyard-season', title: 'Backyard season', symbol: 'tree.fill', from: '03-01', to: '05-31',
       items: [
-        { service: 'Outdoor & Playsets', name: 'Swing set / backyard playset assembly' },
+        { service: 'Outdoor & Playsets', name: 'Swing set, playset or playhouse (manual says up to 3 hours)' },
+        { service: 'Outdoor & Playsets', name: 'Swing set or playset (manual says 4 to 8 hours)' },
         { service: 'Outdoor & Playsets', name: 'Trampoline assembly (up to 10 ft)' },
         { service: 'Outdoor & Playsets', name: 'Grill (gas / charcoal assembly)' },
         { service: 'Outdoor & Playsets', name: 'Outdoor dining set (table + 4 chairs)' },
@@ -191,7 +192,8 @@ window.AAE_BOOKING_SOURCE = {
     {
       slug: 'holiday-gifts', title: 'Holiday gifts, assembled', symbol: 'gift.fill', from: '11-15', to: '12-31',
       items: [
-        { service: 'Outdoor & Playsets', name: 'Swing set / backyard playset assembly' },
+        { service: 'Outdoor & Playsets', name: 'Swing set, playset or playhouse (manual says up to 3 hours)' },
+        { service: 'Outdoor & Playsets', name: 'Swing set or playset (manual says 4 to 8 hours)' },
         { service: 'Outdoor & Playsets', name: 'Trampoline assembly (up to 10 ft)' },
         { service: 'Outdoor & Playsets', name: 'Basketball hoop assembly (portable)' },
         { service: 'Fitness Equipment', name: 'Exercise bike / Peloton-style bike' },
@@ -387,19 +389,32 @@ window.AAE_BOOKING_SOURCE = {
       ]}
     ],
     'Outdoor & Playsets': [
+      // Playsets are sold by the assembly time printed on the manual (two-person
+      // hours), never as one flat line (2026-12-24, backlog PLAYSET-SIZE-TIERS:
+      // a $349 line was selling sets two pros take a full day to build).
+      // printedHours is the planning range for the size; laborFor() turns it into
+      // hours per pro at PRO_ASSEMBLY_PACE. A size in the 'playset' family is
+      // contiguous with the next by printed hours; 9 hours or more is two pros
+      // and a custom quote, never offered to one pro (bookings.required_crew_size,
+      // api/booking/_dispatch-internal.js). laborMinutes is on-site time for one
+      // pro on items without printed hours. outdoor: the daylight window rule
+      // applies (outdoorSlotFits). Guards: scripts/test-playset-size-tiers.mjs,
+      // scripts/test-catalog-labor-floor.mjs, scripts/test-long-job-windows.mjs.
       { group: 'Playsets & Backyard Structures', items: [
-        { name: 'Swing set / backyard playset assembly', price: 349, popular: true },
-        { name: 'Trampoline assembly (up to 10 ft)', price: 319 },
-        { name: 'Trampoline assembly (11–14 ft)', price: 389 },
-        { name: 'Trampoline assembly (15 ft+)', price: 449 },
+        { name: 'Swing set, playset or playhouse (manual says up to 3 hours)', price: 219, family: 'playset', printedHours: [2, 3], crew: 1, carryHours: 0.25, outdoor: true, blurb: 'A metal swing set, or a small wooden set or playhouse. Choose this size when the manual gives no time.' },
+        { name: 'Swing set or playset (manual says 4 to 8 hours)', price: 549, family: 'playset', printedHours: [4, 8], crew: 1, carryHours: 0.5, outdoor: true, blurb: 'A wooden swing set or playset.' },
+        { name: 'Playset, two pros (manual says 9 hours or more): custom quote', price: 0, customQuote: true, family: 'playset', printedHours: [9, 14], openEnded: true, crew: 2, carryHours: 0.5, outdoor: true, blurb: 'Two pros build it. We send you the price for your set to approve.' },
+        { name: 'Trampoline assembly (up to 10 ft)', price: 319, laborMinutes: [120, 210], crew: 1, outdoor: true },
+        { name: 'Trampoline assembly (11–14 ft)', price: 389, laborMinutes: [150, 300], crew: 1, outdoor: true },
+        { name: 'Trampoline assembly (15 ft+)', price: 449, laborMinutes: [180, 360], crew: 1, outdoor: true },
         { name: 'Trampoline relocation (disassembly, transport & reassembly) — custom quote', price: 0, customQuote: true },
         { name: 'Pergola / gazebo kit assembly — custom quote', price: 0, customQuote: true },
         { name: 'Storage shed assembly — custom quote', price: 0, customQuote: true },
-        { name: 'Monkey bars / climbing frame', price: 299 },
-        { name: 'Sandbox / outdoor playhouse', price: 199 }
+        { name: 'Monkey bars / climbing frame', price: 299, laborMinutes: [150, 270], crew: 1, outdoor: true },
+        { name: 'Sandbox or small playhouse (manual says up to 2 hours)', price: 199, family: 'sandbox', printedHours: [1, 2], crew: 1, carryHours: 0.25, outdoor: true, blurb: 'A sandbox or a small playhouse.' }
       ]},
       { group: 'Sports & Recreation', items: [
-        { name: 'Basketball hoop assembly (portable)', price: 249 },
+        { name: 'Basketball hoop assembly (portable)', price: 249, laborMinutes: [120, 210], crew: 1, outdoor: true },
         { name: 'In-ground basketball hoop (custom quote)', price: 0, customQuote: true },
         { name: 'Outdoor swing / glider set', price: 179 },
         { name: 'Patio swing / hanging chair', price: 159 },
@@ -421,7 +436,7 @@ window.AAE_BOOKING_SOURCE = {
         { name: 'Patio umbrella + base', price: 109 }
       ]},
       { group: 'Add-ons', items: [
-        { name: 'Anchoring / leveling / safety hardware', price: 119, addon: true, tags: ['safety'], appliesTo: ['playset','swing','trampoline','basketball','hoop','climbing','monkey','pergola','gazebo','shed','sandbox','playhouse'], recoLabel: 'Anchoring & leveling', recoWhy: 'Stable, level, safe install' },
+        { name: 'Anchoring (anchor kit not included)', price: 119, addon: true, laborMinutes: [30, 60], crew: 1, tags: ['safety'], appliesTo: ['playset','swing','trampoline','basketball','hoop','climbing','monkey','pergola','gazebo','shed','sandbox','playhouse'], recoLabel: 'Anchoring', recoWhy: 'Anchored with the kit you provide' },
         { name: 'Disassembly only (customer handles transport)', price: 149, addon: true },
         { name: 'Heavy-duty material haul-away', price: 139, addon: true, tags: ['convenience'], recoLabel: 'Haul away packaging', recoWhy: 'No boxes left behind' }
       ]}
@@ -490,3 +505,147 @@ window.AAE_BOOKING_SOURCE = {
     ]
   }
 };
+
+// Labor, hours and daylight for catalog items: one copy, read by /book (the
+// browser) and by the server (api/_pricing.js loads this file through vm).
+(function (src) {
+  // A generalist building a model for the first time, per person, against the
+  // two-person hours printed on the manual (spec 2026-12-24 section 3.1).
+  // Specialists run 0.25-0.4. Hours per pro = printed x 2 x pace / crew + carry.
+  src.PRO_ASSEMBLY_PACE = 0.5;
+
+  // Said with every outdoor structure size (book page, service pages, app).
+  src.outdoorSiteLine = 'Includes carrying the boxes to the build spot. Digging, concrete and removing an old set are not included.';
+
+  // Old names that still resolve to a current item, so an old link, a saved app
+  // cart or a past booking's line is read as the same thing. Same price.
+  src.itemAliases = [
+    { service: 'Outdoor & Playsets', from: 'Sandbox / outdoor playhouse', to: 'Sandbox or small playhouse (manual says up to 2 hours)' },
+    { service: 'Outdoor & Playsets', from: 'Anchoring / leveling / safety hardware', to: 'Anchoring (anchor kit not included)' }
+  ];
+
+  // Lines no longer sold. Past bookings keep the name; a new booking naming one
+  // is refused with `message` (code ITEM_RETIRED) and /book opens `chooseFrom`.
+  src.retiredItems = [
+    { service: 'Outdoor & Playsets', name: 'Swing set / backyard playset assembly', retiredOn: '2026-12-24', chooseFrom: 'Playsets & Backyard Structures', message: 'Choose your playset size by the hours printed on the manual.' }
+  ];
+
+  // The latest an outdoor job may be planned to finish, by month, on the
+  // America/Chicago clock: the earliest sunset of that month anywhere in Texas
+  // on Central time (Texarkana in winter, Orange in summer), less one minute,
+  // rounded down to the quarter hour. Computed with NOAA's General Solar
+  // Position Calculations; scripts/test-long-job-windows.mjs recomputes it.
+  src.outdoorLatestFinish = {
+    '01': '17:15', '02': '17:45', '03': '18:00', '04': '19:30', '05': '19:45', '06': '20:00',
+    '07': '20:00', '08': '19:30', '09': '19:00', '10': '18:15', '11': '17:00', '12': '17:00'
+  };
+
+  var CREW_WORDS = ['', 'One pro', 'Two pros', 'Three pros', 'Four pros'];
+
+  function quarterUp(hours) { return Math.ceil(hours * 4 - 1e-9) / 4; }
+  function clockMinutes(text) {
+    var m = String(text || '').match(/^(\d{1,2}):(\d{2})/);
+    return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+  }
+  function slotStartMinutes(slot) {
+    var m = String(slot || '').match(/^(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!m) return null;
+    var hour = parseInt(m[1], 10) % 12;
+    if (m[3].toUpperCase() === 'PM') hour += 12;
+    return hour * 60 + parseInt(m[2], 10);
+  }
+  function halfHours(value) {
+    var whole = Math.floor(value);
+    var half = value - whole >= 0.5;
+    if (!whole) return half ? '½' : '0';
+    return String(whole) + (half ? '½' : '');
+  }
+
+  /** Hours per pro on site and the crew, or null when the item has no labor data. */
+  src.laborFor = function (item) {
+    if (!item) return null;
+    var crew = Math.max(1, Math.min(4, parseInt(item.crew, 10) || 1));
+    if (Array.isArray(item.printedHours) && item.printedHours.length === 2) {
+      var carry = Number(item.carryHours) || 0;
+      var at = function (printed) { return quarterUp(Number(printed) * 2 * src.PRO_ASSEMBLY_PACE / crew + carry); };
+      return { crew: crew, lowHours: at(item.printedHours[0]), highHours: at(item.printedHours[1]), openEnded: item.openEnded === true };
+    }
+    if (Array.isArray(item.laborMinutes) && item.laborMinutes.length === 2) {
+      return { crew: crew, lowHours: Number(item.laborMinutes[0]) / 60, highHours: Number(item.laborMinutes[1]) / 60, openEnded: false };
+    }
+    return null;
+  };
+
+  /** "One pro, about 2 to 3½ hours": low rounded down and high rounded up to the half hour. */
+  src.hoursText = function (item) {
+    var labor = src.laborFor(item);
+    if (!labor) return '';
+    var who = CREW_WORDS[labor.crew] || (labor.crew + ' pros');
+    var low = Math.floor(labor.lowHours * 2) / 2;
+    var high = Math.ceil(labor.highHours * 2 - 1e-9) / 2;
+    var unit = function (value) { return value === 1 ? ' hour' : ' hours'; };
+    if (labor.openEnded) return who + ', about ' + halfHours(low) + unit(low) + ' or more';
+    if (low === high) return who + ', about ' + halfHours(low) + unit(low);
+    return who + ', about ' + halfHours(low) + ' to ' + halfHours(high) + unit(high);
+  };
+
+  /** The item's blurb, with the site line for a playset or sandbox size. */
+  src.blurbFor = function (item) {
+    if (!item || !item.blurb) return '';
+    return item.family ? item.blurb + ' ' + src.outdoorSiteLine : item.blurb;
+  };
+
+  function fitsHours(isoDate, slot, hours) {
+    if (!(hours > 0)) return true;
+    var finish = clockMinutes(src.outdoorLatestFinish[String(isoDate || '').slice(5, 7)]);
+    var start = slotStartMinutes(slot);
+    if (finish == null || start == null) return true;
+    return start + Math.ceil(hours * 60 - 1e-9) <= finish;
+  }
+  function outdoorLineHours(item, qty) {
+    if (!item || item.outdoor !== true) return 0;
+    var labor = src.laborFor(item);
+    if (!labor) return 0;
+    return labor.highHours * Math.max(1, Math.min(99, parseInt(qty, 10) || 1));
+  }
+
+  /**
+   * Whether an arrival window works for an item on a date: an outdoor item's
+   * window start plus its high hours per pro (times the quantity) must be at or
+   * before the month's latest finish. Items that are not outdoor, or have no
+   * labor data, fit every window.
+   */
+  src.outdoorSlotFits = function (isoDate, slot, item, qty) {
+    return fitsHours(isoDate, slot, outdoorLineHours(item, qty));
+  };
+
+  /**
+   * A cart's outdoor hours per pro: every outdoor line's high hours times its
+   * quantity, added up, because the same visit builds them one after another.
+   * `lines` is [{ item, qty }].
+   */
+  src.outdoorCartHours = function (lines) {
+    var total = 0;
+    (lines || []).forEach(function (line) { total += outdoorLineHours(line && line.item, line && line.qty); });
+    return total;
+  };
+
+  /** Whether a window works for the whole cart's outdoor hours on a date. */
+  src.outdoorCartFits = function (isoDate, slot, lines) {
+    return fitsHours(isoDate, slot, src.outdoorCartHours(lines));
+  };
+
+  /**
+   * Whether the cart's outdoor hours fit one visit on any day of the year,
+   * starting at `firstSlot` (the earliest arrival window). When they do not,
+   * no date shows a window and the customer is told `outdoorTooLongForOneVisit`.
+   */
+  src.outdoorCartFitsOneVisit = function (lines, firstSlot) {
+    var hours = src.outdoorCartHours(lines);
+    if (!(hours > 0)) return true;
+    return Object.keys(src.outdoorLatestFinish).some(function (month) {
+      return fitsHours('2000-' + month + '-01', firstSlot, hours);
+    });
+  };
+  src.outdoorTooLongForOneVisit = 'This much outdoor work does not fit in one visit. Book the outdoor items as separate visits.';
+})(window.AAE_BOOKING_SOURCE);

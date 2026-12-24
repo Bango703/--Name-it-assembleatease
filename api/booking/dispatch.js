@@ -117,5 +117,6 @@ export default async function handler(req, res) {
     offeredTo:  result.offeredTo || [],
     expiresAt:  result.expiresAt,
     attemptNumber: result.attemptNumber,
+    ...(result.code ? { code: result.code } : {}),
   });
 }

@@ -1,5 +1,6 @@
 import { appointmentTimestampMs, chicagoTodayIso } from './_appt-date.js';
 import { isSameDayAppointment, SAME_DAY_MIN_LEAD_MINUTES } from '../_source-of-truth.js';
+import { catalogItemFor, getBookingCatalog } from '../_pricing.js';
 
 /**
  * The appointment windows a new booking may choose, written exactly as
@@ -67,4 +68,54 @@ export function openBookingSlots(date, now = new Date()) {
 export function todayOpenBookingSlots(now = new Date()) {
   const today = chicagoTodayIso(now);
   return { today, slots: openBookingSlots(today, now) };
+}
+
+/**
+ * Outdoor structures are booked only in windows that finish in daylight
+ * (2026-12-24, backlog LONG-JOB-WINDOWS): a window's start plus the cart's
+ * outdoor hours per pro (each outdoor line's high hours times its quantity,
+ * added up) must be at or before the month's latest finish. A cart no single
+ * visit can hold is told to book separate visits. The
+ * rule and the table live once in assets/js/booking-source-of-truth.js
+ * (outdoorSlotFits, outdoorLatestFinish), which /book reads to show only those
+ * windows. This is the server's check for a new booking and the price check;
+ * an app build that offers every window gets this sentence, naming the
+ * windows that work. Applies to quote requests too: approval keeps the time.
+ * Returns null when the window works.
+ */
+export function outdoorWindowProblem({ pricing, date, time, now = new Date() } = {}) {
+  if (!date || !time || !pricing?.normalizedItems) return null;
+  const catalog = getBookingCatalog();
+  if (typeof catalog.outdoorCartFits !== 'function' || typeof catalog.laborFor !== 'function') return null;
+  const outdoor = [];
+  for (const [service, lines] of Object.entries(pricing.normalizedItems)) {
+    for (const line of lines || []) {
+      const item = catalogItemFor(service, line.name);
+      const labor = item?.outdoor === true ? catalog.laborFor(item) : null;
+      if (labor) outdoor.push({ item, qty: line.qty, highHours: labor.highHours * Math.max(1, Number(line.qty) || 1) });
+    }
+  }
+  if (!outdoor.length) return null;
+  // The whole cart's outdoor hours, quantity included: one visit builds them in turn.
+  const fits = (slot) => catalog.outdoorCartFits(date, slot, outdoor);
+  if (fits(time)) return null;
+  if (!catalog.outdoorCartFitsOneVisit(outdoor, BOOKING_TIME_SLOTS[0])) {
+    return { code: 'OUTDOOR_DAYLIGHT_WINDOW', error: catalog.outdoorTooLongForOneVisit, allowedWindows: [] };
+  }
+  const windows = openBookingSlots(date, now).filter(fits);
+  const longest = outdoor.reduce((a, b) => (b.highHours > a.highHours ? b : a));
+  return {
+    code: 'OUTDOOR_DAYLIGHT_WINDOW',
+    error: outdoorWindowMessage(longest.item.name, windows),
+    allowedWindows: windows,
+  };
+}
+
+/** The one sentence for OUTDOOR_DAYLIGHT_WINDOW, naming the windows that work. */
+export function outdoorWindowMessage(itemName, windows = []) {
+  if (!windows.length) return `For ${itemName}, choose another day.`;
+  const list = windows.length === 1
+    ? `the ${windows[0]} window`
+    : `${windows.slice(0, -1).join(', ')} or ${windows[windows.length - 1]}`;
+  return `For ${itemName}, choose ${list}, or another day.`;
 }

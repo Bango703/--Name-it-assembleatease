@@ -536,7 +536,8 @@ const dresserRange = moneyRange([
 ]);
 const paxPrice = moneyRange([catalogItem('Furniture Assembly', 'IKEA PAX wardrobe (single unit)')]);
 const tvStart = moneyRange([catalogItem('Mounting & Hanging', 'TV up to 40" (standard wall)')]);
-const playsetStart = moneyRange([catalogItem('Outdoor & Playsets', 'Swing set / backyard playset assembly')]).split('–')[0];
+// Playsets are sold by size: the page starts at the smallest one-pro playset size.
+const playsetStart = moneyRange([catalogItem('Outdoor & Playsets', 'Swing set, playset or playhouse (manual says up to 3 hours)')]).split('–')[0];
 const rackPrice = moneyRange([catalogItem('Fitness Equipment', 'Power rack / squat rack')]);
 
 for (const file of servicePages) {
@@ -564,7 +565,11 @@ for (const file of servicePages) {
     assert.ok(html.includes(paxPrice), `${file} must display catalog PAX pricing`);
   }
   if (file.startsWith('tv-mounting-')) assert.ok(html.includes(`From ${tvStart}`), `${file} must use the catalog TV start price`);
-  if (file.startsWith('playset-assembly-')) assert.ok(html.includes(`From ${playsetStart}`), `${file} must use the catalog playset start price`);
+  if (file.startsWith('playset-assembly-')) {
+    assert.ok(html.includes(`From ${playsetStart}`), `${file} must use the catalog playset start price`);
+    assert.ok(!html.includes('Swing Set / Backyard Playset'), `${file} must not sell the retired flat playset line`);
+    assert.ok(html.includes('Playset sizes'), `${file} must show the playset size table`);
+  }
   if (file.startsWith('fitness-equipment-assembly-')) {
     assert.ok(html.includes(rackPrice), `${file} must display catalog rack pricing`);
     assert.ok(!html.includes(`${rackPrice}+`), `${file} must not turn an exact catalog price into an open-ended price`);

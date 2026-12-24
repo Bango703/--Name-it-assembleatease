@@ -298,7 +298,7 @@ Spring is a good time to get the backyard ready. Here are three projects at set 
 
 | Service | Price |
 |---|---|
-| Swing set or backyard playset | $349 |
+| Swing set or playset, sized by the hours printed on the manual | From $219 |
 | Trampoline, up to 10 ft | $319 |
 | Deck box or outdoor storage bench | $109 |
 
@@ -417,7 +417,7 @@ holiday, at a set price.
 | Service | Price |
 |---|---|
 | Crib or toddler bed | $99 |
-| Swing set or backyard playset | $349 |
+| Swing set or playset, sized by the hours printed on the manual | From $219 |
 | Trampoline, up to 10 ft | $319 |
 
 Add a note at checkout if the work needs to stay out of sight of children. Prices are set before

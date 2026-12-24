@@ -9,6 +9,12 @@ import { catalogSearch } from '../_catalog-search.js';
  * same catalog api/_pricing.js prices against (assets/js/booking-source-of-truth.js).
  * Prices here are display only: api/booking.js re-prices every item by name.
  */
+function catalogCrew(catalog, item) {
+  const labor = typeof catalog.laborFor === 'function' ? catalog.laborFor(item) : null;
+  const crew = Number(labor?.crew ?? item.crew ?? 1);
+  return Number.isInteger(crew) && crew >= 1 ? crew : 1;
+}
+
 /**
  * One real AssembleAtEase job photo per service (images/real-*, the owner's own
  * completed work), each used once. The catch-all service has none.
@@ -42,6 +48,11 @@ export default function handler(req, res) {
         add_on: item.addon === true,
         custom_quote: item.customQuote === true,
         popular: item.popular === true,
+        // Pros the job needs and the time it takes, from the catalog's own
+        // labor rule (laborFor / hoursText). Null where the catalog has none.
+        crew: catalogCrew(catalog, item),
+        hours_text: typeof catalog.hoursText === 'function' ? (catalog.hoursText(item) || null) : null,
+        blurb: typeof catalog.blurbFor === 'function' ? (catalog.blurbFor(item) || null) : (item.blurb || null),
         // The words this item answers to in search (assets/js/catalog-search.js).
         search: search.searchText(name, group.group, item.name),
       })),

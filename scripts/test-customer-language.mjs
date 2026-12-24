@@ -659,6 +659,32 @@ for (const file of await jsFiles(join(ROOT, 'api'))) {
   }
 }
 
+// ── Playset sizes and outdoor windows (2026-12-24) ────────────────────
+// Built from catalog data, so no literal scan above reaches them: the size
+// names, blurbs, hours, the site line, the retired-line refusal and the
+// daylight-window refusal. Held to the same words, and to stating the fact.
+{
+  const { getBookingCatalog } = await import('../api/_pricing.js');
+  const { outdoorWindowMessage } = await import('../api/booking/_booking-slots.js');
+  const catalog = getBookingCatalog();
+  const outdoor = (catalog.subcategories['Outdoor & Playsets'] || []).flatMap(g => g.items || []);
+  const texts = [
+    catalog.outdoorSiteLine,
+    catalog.outdoorTooLongForOneVisit,
+    ...(catalog.retiredItems || []).map(r => r.message),
+    ...outdoor.filter(i => i.outdoor === true).flatMap(i => [i.name, catalog.hoursText(i), catalog.blurbFor(i)]),
+    outdoorWindowMessage('Swing set or playset (manual says 4 to 8 hours)', ['8:00 AM – 10:00 AM']),
+    outdoorWindowMessage('Swing set, playset or playhouse (manual says up to 3 hours)', ['8:00 AM – 10:00 AM', '10:00 AM – 12:00 PM']),
+    outdoorWindowMessage('Trampoline assembly (15 ft+)', []),
+  ].filter(Boolean);
+  assert.ok(texts.length >= 10, 'the playset copy is read');
+  for (const text of texts) {
+    for (const hit of findCustomerLanguageViolations(text)) failures.push(`playset copy "${text}" says "${hit.term}" — say ${hit.say}`);
+    for (const hit of findJustifyingCopy(text)) failures.push(`playset copy "${text}" explains itself ("${hit.phrase || hit}")`);
+    for (const hit of CUSTOMER_SUPPLY_TERMS.filter(r => r.pattern.test(text))) failures.push(`playset copy "${text}" talks about supply ("${hit.say}")`);
+  }
+}
+
 assert.deepEqual(failures, [], `internal vocabulary reached a customer:\n  ${failures.join('\n  ')}`);
 
 console.log(`PASS customer language: ${CUSTOMER_FORBIDDEN_TERMS.length} banned terms on customer surfaces, ${JUSTIFYING_PHRASES.length} self-justifying phrases on customer and Easer surfaces`);

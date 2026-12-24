@@ -1,6 +1,6 @@
 import { getSupabase } from '../_supabase.js';
 import { verifyOwner, ownerEmail, esc } from '../_email.js';
-import { dispatchBooking } from './_dispatch-internal.js';
+import { dispatchBooking, readBookingCrew, crewHoldFor } from './_dispatch-internal.js';
 import { logActivity } from './_activity.js';
 import { BOOKING_STATUS, DISPATCH_OFFER_STATUS, isBookingPaymentReadyForStaffing, describeStaffingPaymentBlock } from '../_source-of-truth.js';
 
@@ -166,6 +166,13 @@ export default async function handler(req, res) {
     }
     if (!isBookingPaymentReadyForStaffing(booking)) return paymentHoldResponse(booking);
 
+    // A job sold for two or more pros is refused before anything is reset, so a
+    // press never clears the owner hold or repeats its alert and timeline entry.
+    // select('*') so this works before and after migration 149.
+    const { data: crewRow } = await sb.from('bookings').select('*').eq('id', bookingId).maybeSingle();
+    const crewHold = crewHoldFor(await readBookingCrew(sb, crewRow || booking));
+    if (crewHold) return res.status(409).json({ error: crewHold.message, code: crewHold.code });
+
     // Cancel any open offers first
     // Reset dispatch state so the engine can re-run
     let retryQuery = sb.from('bookings').update({
@@ -229,6 +236,7 @@ export default async function handler(req, res) {
       message: result.message,
       offeredTo: result.offeredTo,
       expiresAt: result.expiresAt,
+      ...(result.code ? { code: result.code } : {}),
     });
   }
 

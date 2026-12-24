@@ -34,6 +34,13 @@ export default async function handler(req, res, deps = {}) {
   const sameDayFeeCents = appointmentDate ? sameDayFeeForAppointment(appointmentDate) : 0;
   const pricing = calculateBookingPricing({ services: serviceList, itemsByService: items, zip, sameDayFeeCents });
 
+  if (pricing.retiredItems?.length) {
+    return res.status(400).json({
+      error: pricing.retiredItems[0].message,
+      code: 'ITEM_RETIRED',
+      retiredItems: pricing.retiredItems,
+    });
+  }
   if (pricing.invalidItems.length) {
     return res.status(400).json({
       error: unavailableItemsMessage(pricing.invalidItems),

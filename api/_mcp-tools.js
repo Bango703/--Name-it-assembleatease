@@ -186,6 +186,10 @@ function sameText(a, b) {
 }
 
 function resultLine({ service, group, item }, source, toolName) {
+  const catalog = getBookingCatalog();
+  const labor = typeof catalog.laborFor === 'function' ? catalog.laborFor(item) : null;
+  const hours = typeof catalog.hoursText === 'function' ? catalog.hoursText(item) : '';
+  const blurb = typeof catalog.blurbFor === 'function' ? catalog.blurbFor(item) : '';
   return {
     service,
     group,
@@ -193,6 +197,10 @@ function resultLine({ service, group, item }, source, toolName) {
     price: itemPrice(item),
     addOn: item.addon === true,
     customQuote: item.customQuote === true,
+    // Pros and time from the catalog's labor rule, where it has one.
+    ...(labor ? { pros: labor.crew } : {}),
+    ...(hours ? { hours } : {}),
+    ...(blurb ? { about: blurb } : {}),
     bookingUrl: item.customQuote
       ? bookingUrl({ source, toolName, service: QUOTE_SERVICE })
       : bookingUrl({ source, toolName, service, item: item.name }),
