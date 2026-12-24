@@ -53,6 +53,7 @@ struct EaserRootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             store.appActive = phase == .active
+            if phase == .active { store.enRoute.recheckPermission() }
             if phase == .active && store.phase == .signedIn {
                 Task {
                     await store.refresh()
@@ -677,6 +678,7 @@ private struct JobCard: View {
     let job: EaserJob
     let emphasis: Bool
     @EnvironmentObject private var store: EaserStore
+    @ObservedObject private var enRoute = EnRouteSharer.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -711,6 +713,11 @@ private struct JobCard: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+            if enRoute.state == .sharing(job.id) {
+                Label("Sharing your location", systemImage: "location.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.skyDark)
+            }
             HStack {
                 Text(actionHint).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.skyDark)
                 Spacer()
@@ -846,6 +853,8 @@ struct JobDetailView: View {
     @State private var choosingMapsApp = false
     @State private var privateCallNote: String?
     @State private var placingPrivateCall = false
+    @State private var askingLocation = false
+    @ObservedObject private var enRoute = EnRouteSharer.shared
     @AppStorage(NavigationApp.storageKey) private var navigationApp = ""
 
     /// "Call customer" through the private line (api/booking/private-call.js).
@@ -891,6 +900,12 @@ struct JobDetailView: View {
 
                 if job.acceptedAt != nil && !job.isHelper {
                     DetailBlock(title: String(localized: "Progress")) { JobProgress(job: job) }
+                }
+
+                if let row = store.enRouteRow(for: job) {
+                    DetailBlock(title: String(localized: "Location")) {
+                        EnRouteSharingRow(job: job, row: row) { askingLocation = true }
+                    }
                 }
 
                 if job.photosRequested {
@@ -1196,6 +1211,7 @@ struct JobDetailView: View {
         .sheet(isPresented: $addingWork) { AddWorkSheet(job: job).environmentObject(store) }
         .sheet(isPresented: $proposingTime) { ProposeTimeSheet(job: job).environmentObject(store) }
         .sheet(isPresented: $ratingCustomer) { RateCustomerSheet(job: job).environmentObject(store) }
+        .sheet(isPresented: $askingLocation) { EnRouteSharingSheet(job: job).environmentObject(store) }
     }
 
     /// Customer photos are shown once the job is accepted, as on the website.
@@ -1227,7 +1243,12 @@ struct JobDetailView: View {
                             .buttonStyle(PrimaryButtonStyle(enabled: false))
                             .disabled(true)
                     } else if job.nextStep == .startTravel {
-                        Button("Start travel") { Task { await store.startTravel(job) } }
+                        Button("Start travel") {
+                            Task {
+                                // Asked once, after the stage is saved, while the Easer has not chosen.
+                                if await store.startTravel(job) { askingLocation = true }
+                            }
+                        }
                             .buttonStyle(PrimaryButtonStyle())
                     } else if job.nextStep == .arrived {
                         Button("I've arrived") { Task { await store.arrived(job) } }
@@ -1974,6 +1995,146 @@ private struct RequiredActionsCard: View {
         guard let raw, !raw.isEmpty else { return nil }
         if raw.hasPrefix("/") { return Site.page(raw) }
         return URL(string: raw)
+    }
+}
+
+// MARK: - Location on the way (owner, 2026-12-22)
+
+/// The job screen's line about sharing, for a job on the way. "Sharing" shows
+/// only after the server stored a point.
+private struct EnRouteSharingRow: View {
+    let job: EaserJob
+    let row: EaserStore.EnRouteRow
+    let ask: () -> Void
+    @EnvironmentObject private var store: EaserStore
+    @Environment(\.openURL) private var openURL
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch row {
+            case .sharing:
+                Label("Sharing your location", systemImage: "location.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.skyDark)
+                Text("Stops when you check in.").font(.subheadline).foregroundStyle(.secondary)
+                stopButton
+            case .starting:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Starting location sharing").font(.subheadline).foregroundStyle(.secondary)
+                }
+            case .startedNoPoint:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Starting location sharing").font(.subheadline).foregroundStyle(.secondary)
+                }
+                stopButton
+            case .stopFailed:
+                Text("Location sharing did not stop. Try again.").font(.subheadline)
+                stopButton
+            case .locationOff, .preciseOff:
+                Text(row == .locationOff ? String(localized: "Location is off for this app.") : String(localized: "Precise Location is off for this app."))
+                    .font(.subheadline)
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            case .timeLimit(let hours):
+                Text("Location sharing stopped after \(hours) hours.").font(.subheadline).foregroundStyle(.secondary)
+            case .canShare:
+                Button {
+                    if store.enRouteSharing?.choice == .on {
+                        // At the tap, while the app is on screen.
+                        store.enRoute.arm(for: job)
+                        working = true
+                        Task {
+                            await store.startEnRouteShare(job)
+                            working = false
+                        }
+                    } else {
+                        ask()
+                    }
+                } label: {
+                    if working { ProgressView() } else { Label("Share location", systemImage: "location") }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(working)
+            }
+        }
+    }
+
+    /// One Stop sharing, for a share open on the server and for a stop it has not confirmed.
+    private var stopButton: some View {
+        Button {
+            working = true
+            Task {
+                await store.stopEnRouteSharing()
+                working = false
+            }
+        } label: {
+            if working { ProgressView() } else { Text("Stop sharing") }
+        }
+        .buttonStyle(SecondaryButtonStyle())
+        .disabled(working)
+        .accessibilityLabel("Stop sharing your location")
+    }
+}
+
+/// Asked once, after Start travel, while the Easer has not chosen, and from the
+/// Account switch (job nil). The server records the answer; Account changes it later.
+private struct EnRouteSharingSheet: View {
+    let job: EaserJob?
+    @EnvironmentObject private var store: EaserStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var working = false
+    @State private var problem: String?
+
+    var body: some View {
+        let hours = store.enRouteHours
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Image(systemName: "location.circle.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(Brand.skyDark)
+                    .accessibilityHidden(true)
+                Text("Share your location on the way?").font(.title2.bold())
+                Text("We see where you are on a map, and the customer sees about how many minutes away you are.")
+                Text("Sharing stops when you check in, when you tap Stop sharing, or \(hours) hours after you start travel.")
+                Text("It is never used for ratings, job offers or pay.")
+                Text("Change this any time in Account.").font(.footnote).foregroundStyle(.secondary)
+                if let problem {
+                    Text(problem).font(.subheadline).foregroundStyle(Brand.attention)
+                }
+                VStack(spacing: 10) {
+                    Button { choose(true) } label: {
+                        if working { ProgressView() } else { Text("Share location") }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    Button("Don't share") { choose(false) }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+                .disabled(working)
+                .padding(.top, 6)
+            }
+            .padding(24)
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(working)
+    }
+
+    private func choose(_ on: Bool) {
+        working = true
+        problem = nil
+        Task {
+            let reason = await store.setEnRouteSharing(on, for: job, announce: false)
+            working = false
+            if reason == nil {
+                dismiss()
+            } else if let reason, !reason.isEmpty {
+                problem = reason
+            }
+        }
     }
 }
 
@@ -2825,6 +2986,7 @@ private struct AccountView: View {
     @AppStorage(NavigationApp.storageKey) private var navigationApp = ""
     @State private var confirmSignOut = false
     @State private var closing = false
+    @State private var askingEnRouteConsent = false
 
     var body: some View {
         NavigationStack {
@@ -2853,6 +3015,23 @@ private struct AccountView: View {
                         ForEach(NavigationApp.allCases) { app in Text(app.title).tag(app.rawValue) }
                     } label: {
                         Label("Directions app", systemImage: "arrow.triangle.turn.up.right.diamond")
+                    }
+                }
+
+                if let preference = store.enRouteSharing, preference.available {
+                    Section {
+                        // On shows the same sheet as Start travel; the choice is saved there.
+                        Toggle(isOn: Binding(
+                            get: { preference.choice == .on },
+                            set: { on in
+                                if on { askingEnRouteConsent = true } else { Task { await store.setEnRouteSharing(false) } }
+                            }
+                        )) {
+                            Label("Share location on the way", systemImage: "location")
+                        }
+                        .disabled(store.enRouteSharingBusy)
+                    } footer: {
+                        Text("Shared on the way to a job. Stops when you check in.")
                     }
                 }
 
@@ -2897,6 +3076,7 @@ private struct AccountView: View {
                 Text("Job alerts stop on this phone.")
             }
             .sheet(isPresented: $closing) { CloseAccountSheet().environmentObject(store) }
+            .sheet(isPresented: $askingEnRouteConsent) { EnRouteSharingSheet(job: nil).environmentObject(store) }
         }
     }
 }

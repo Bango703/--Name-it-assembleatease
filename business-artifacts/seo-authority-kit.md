@@ -48,7 +48,7 @@ Table-stakes listings. Same NAP on every one. Check off as done.
 - [ ] Facebook (business page — already exists; confirm NAP matches)
 - [ ] Better Business Bureau
 - [ ] Local Chamber of Commerce (Austin / your city)
-- [ ] Angi / Thumbtack profile (marketplace presence)
+- [ ] Angi profile (marketplace presence)
 - [ ] 2–3 reputable local or home-services directories
 
 Quality over quantity — accurate and consistent beats dozens of junk directories.

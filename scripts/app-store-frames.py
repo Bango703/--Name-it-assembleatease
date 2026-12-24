@@ -2,8 +2,8 @@
 """App Store screenshot frames for the iPhone apps (owner, 2026-11-06; v2 2026-11-21; v3 2026-12-03).
 
 v3 (owner: "i want the picture looks alive and vibrant. not just showing the dry
-screenshots but look at other competitors"). Built after reading the TaskRabbit,
-Thumbtack and Angi listings:
+screenshots but look at other competitors"). Built after reading the TaskRabbit
+and Angi listings:
   - a real job photo across the top, cut by a sweeping curve into the brand blue;
     the first two frames can share one photo as a panorama ("pano": [index, count])
   - the real screen in a tilted phone

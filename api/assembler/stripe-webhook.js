@@ -15,7 +15,7 @@ import { CANCELLATION_POLICY } from '../_source-of-truth.js';
 import { customerCancellationTerms } from '../booking/_cancellation-fee-summary.js';
 import { customerConfirmationPaymentLine } from '../booking/_customer-payment-summary.js';
 import { PRO_NAME_PROMISE } from '../booking/_customer-status.js';
-import { identityDocumentCheck, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
+import { evaluateStripeIdentity, identityRestrictedStripe, recordIdentityHeldForReview, recordIdentityRetry, recordIdentityVerified } from '../_identity-outcome.js';
 import {
   EASER_APPLICATION_FEE_CENTS,
   EASER_APPLICATION_FEE_DISPLAY,
@@ -33,7 +33,6 @@ import { finalizeEaserApplicationSubmission } from './apply.js';
 import { loadBookingStripeRefundTruth, refundPaymentStatus } from '../booking/_stripe-refund-truth.js';
 import { reconcileRefundAssembleCash } from '../booking/_refund-credits.js';
 import { normalizeBookingPaymentMethod } from '../booking/_payment-method.js';
-import { CUSTOMER_TERMS_VERSION, PRIVACY_NOTICE_VERSION } from '../_legal-consent.js';
 import { findTipByPaymentIntent, settleTip, syncTipDispute, syncTipRefund } from '../booking/_tips.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
@@ -205,9 +204,12 @@ export default async function handler(req, res) {
         // Stripe proves the ID is genuine and the selfie matches it, not that it is
         // this account holder: read what it saw on the ID and check it first. If
         // the read fails this throws, Stripe retries, and nobody is verified on hope.
-        const read = await stripe.identity.verificationSessions.retrieve(session.id, { expand: ['verified_outputs'] });
-        const outputs = read?.verified_outputs || {};
-        const check = identityDocumentCheck(profile.full_name, { firstName: outputs.first_name, lastName: outputs.last_name, dob: outputs.dob });
+        // The date of birth is read with the restricted key when it is set
+        // (api/_identity-outcome.js readStripeIdentityDocument); without it our
+        // 18+ rule sees none, Stripe's own age-of-majority refusal still stands,
+        // and the owner's record says so. The re-check of a held check runs
+        // this same function.
+        const { check, ageRead } = await evaluateStripeIdentity(stripe, session.id, profile.full_name, { restrictedStripe: identityRestrictedStripe() });
         if (!check.ok) {
           webhookMetadata = { ...webhookMetadata, identityHeld: check.reason, sessionId: session.id };
           await recordIdentityHeldForReview(sb, {
@@ -218,15 +220,18 @@ export default async function handler(req, res) {
             documentName: check.documentName,
             context: 'Stripe Identity held for review',
             notificationKey: `identity-held:${session.id}`,
+            audit: { provider: 'stripe', sessionId: session.id },
           });
           break;
         }
 
+        webhookMetadata = { ...webhookMetadata, sessionId: session.id, ageRead };
         await recordIdentityVerified(sb, {
           userId,
           profile,
           referenceUpdates: { stripe_identity_session_id: session.id },
           context: 'Stripe Identity verified state',
+          audit: { provider: 'stripe', via: 'webhook', sessionId: session.id, ageConfirmed: check.ageChecked, ageRead },
         });
         break;
       }
@@ -407,7 +412,7 @@ export default async function handler(req, res) {
         webhookPaymentIntentId = pi.id;
 
         const { data: existing, error: existingError } = await sb.from('bookings')
-          .select('id, ref, payment_status, payment_method_type, status, external_platform, customer_terms_version, customer_terms_accepted_at, customer_privacy_notice_version, payment_authorized_at, confirmed_at, confirmed_by, dispatch_status, dispatch_paused, needs_manual_dispatch, call_zone, service_zip, customer_name, customer_email, service, address, date, time, total_price, deposit_amount, is_deposit, assembler_id, stripe_payment_intent_id, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at, guest_mutation_token_hash')
+          .select('id, ref, payment_status, payment_method_type, status, payment_authorized_at, confirmed_at, confirmed_by, dispatch_status, dispatch_paused, needs_manual_dispatch, call_zone, service_zip, customer_name, customer_email, service, address, date, time, total_price, deposit_amount, is_deposit, assembler_id, stripe_payment_intent_id, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at, guest_mutation_token_hash')
           .eq('id', bookingId)
           .maybeSingle();
 
@@ -419,15 +424,6 @@ export default async function handler(req, res) {
         if (!existing) {
           webhookOutcome = 'ignored';
           webhookMetadata = { ...webhookMetadata, reason: 'booking-not-found', bookingId };
-          break;
-        }
-        if (existing.external_platform === 'thumbtack'
-            && (!existing.customer_terms_accepted_at
-              || existing.customer_terms_version !== CUSTOMER_TERMS_VERSION
-              || existing.customer_privacy_notice_version !== PRIVACY_NOTICE_VERSION)) {
-          webhookOutcome = 'failed';
-          webhookError = 'Thumbtack Stripe authorization is missing current recorded customer consent';
-          webhookMetadata = { ...webhookMetadata, reason: 'thumbtack-customer-consent-missing', bookingId };
           break;
         }
         if (existing.financial_operation_key || existing.financial_operation_type || existing.financial_operation_started_at
@@ -478,7 +474,7 @@ export default async function handler(req, res) {
         }
 
         if (existing.payment_status === 'authorized' && existing.status === 'confirmed') {
-          if (existing.external_platform !== 'thumbtack' && existing.status === 'confirmed' && !existing.assembler_id) {
+          if (existing.status === 'confirmed' && !existing.assembler_id) {
             try {
               const retry = await dispatchBooking(bookingId);
               webhookMetadata = { ...webhookMetadata, dispatchRetry: retry };
@@ -495,7 +491,7 @@ export default async function handler(req, res) {
         // A first payment closes at the appointment start (2026-12-04,
         // AAE-SWYEKDE7TW). A checkout finished after it is released and
         // closed, never confirmed and dispatched for a time already gone.
-        if (existing.status === 'pending' && existing.external_platform !== 'thumbtack' && appointmentHasStarted(existing)) {
+        if (existing.status === 'pending' && appointmentHasStarted(existing)) {
           const late = await releaseLateAuthorization(sb, { stripe, bookingId, paymentIntentId: pi.id, eventSource: 'stripe_webhook' });
           webhookOutcome = late.ok ? 'processed' : 'failed';
           webhookError = late.ok ? null : `Authorization arrived after the appointment started and was not fully closed: ${late.reason}`;
@@ -540,13 +536,7 @@ export default async function handler(req, res) {
         // same answer api/booking.js gave when the booking was created. The fee
         // zone (call_zone) is a price label and says nothing about dispatch.
         const requiresOwnerAssignment = !isAutomaticDispatchZip(existing.service_zip || '', await loadAutomaticDispatchMarkets(sb));
-        const authorizationUpdate = existing.external_platform === 'thumbtack' ? {
-          payment_status: 'authorized',
-          authorization_capture_before: captureBeforeFromIntent(liveAuthorization),
-          payment_method_type: paymentMethodType,
-          payment_authorized_at: existing.payment_authorized_at || authorizedAt,
-          stripe_payment_method_id: paymentMethodId,
-        } : {
+        const authorizationUpdate = {
           payment_status: 'authorized',
           authorization_capture_before: captureBeforeFromIntent(liveAuthorization),
           payment_method_type: paymentMethodType,
@@ -586,7 +576,7 @@ export default async function handler(req, res) {
           if (current?.status === 'confirmed'
               && current?.payment_status === 'authorized'
               && current?.stripe_payment_intent_id === pi.id) {
-            if (!current.assembler_id && existing.external_platform !== 'thumbtack') {
+            if (!current.assembler_id) {
               try {
                 const retry = await dispatchBooking(bookingId);
                 webhookMetadata = { ...webhookMetadata, dispatchRetry: retry };
@@ -605,20 +595,18 @@ export default async function handler(req, res) {
           break;
         }
 
-        if (existing.external_platform !== 'thumbtack') {
-          try {
-            const dispatchResult = await dispatchBooking(bookingId);
-            webhookMetadata = { ...webhookMetadata, dispatchResult };
-          } catch (err) {
-            console.error('webhook dispatch error:', err?.message || err);
-            webhookMetadata = { ...webhookMetadata, dispatchError: err?.message || String(err) };
-          }
+        try {
+          const dispatchResult = await dispatchBooking(bookingId);
+          webhookMetadata = { ...webhookMetadata, dispatchResult };
+        } catch (err) {
+          console.error('webhook dispatch error:', err?.message || err);
+          webhookMetadata = { ...webhookMetadata, dispatchError: err?.message || String(err) };
         }
 
         // Send customer confirmation email
         const bk = existing;
 
-        if (bk && existing.external_platform !== 'thumbtack') {
+        if (bk) {
           // Klarna is told Klarna's schedule, never "we charge the total": the
           // row's method first, then the payment's own.
           const paymentMethodType = bk.payment_method_type
@@ -684,7 +672,7 @@ export default async function handler(req, res) {
           webhookBookingId = bookingId;
 
           const { data: currentBooking, error: bookingLookupError } = await sb.from('bookings')
-            .select('id, payment_status, status, external_platform, customer_name, customer_email, customer_phone, ref, service, date, time, total_price, quote_amount_cents, stripe_payment_intent_id, financial_operation_key, financial_operation_type')
+            .select('id, payment_status, status, customer_name, customer_email, customer_phone, ref, service, date, time, total_price, quote_amount_cents, stripe_payment_intent_id, financial_operation_key, financial_operation_type')
             .eq('id', bookingId)
             .maybeSingle();
 
@@ -792,7 +780,7 @@ export default async function handler(req, res) {
 
           const reason = pi.last_payment_error?.message || 'Card could not be authorized.';
 
-          if (currentBooking.customer_email && currentBooking.external_platform !== 'thumbtack') {
+          if (currentBooking.customer_email) {
             // Notify customer
             try {
               await sendEmail({

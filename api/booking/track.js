@@ -27,6 +27,7 @@ import { paymentOperationInFlight } from '../owner/_schedule-edit-lock.js';
 import { privateLineConfig, privateLineOpen } from '../_private-line.js';
 import { BOOKING_WINDOW_DAYS } from './_booking-window.js';
 import { findReviewReward, reviewRewardTerms, REVIEW_INCENTIVE_DISCLOSURE } from '../_review-rewards.js';
+import { loadArrivalEstimates } from '../_en-route-location.js';
 
 /**
  * POST /api/booking/track
@@ -190,12 +191,20 @@ export default async function handler(req, res) {
     console.error('Track booking items unavailable:', itemsError?.message || itemsError);
   }
 
+  // About how far away the pro is, while they share their location on the
+  // way (api/_en-route-location.js). Words only, never a coordinate; with no
+  // fresh point, the feature off or migration 148 missing, there is no line.
+  const arrivalEstimate = booking.status === BOOKING_STATUS.EN_ROUTE
+    ? (await loadArrivalEstimates(sb, [booking], { nowMs: Date.now() })).get(booking.id) ?? null
+    : null;
+
   const safe = {
     id: booking.id,
     ref: booking.ref,
     status: booking.status,
     customer_status: customerStatus.label,
     customer_status_detail: customerStatus.detail,
+    arrival_estimate_text: arrivalEstimate,
     customer_progress: customerProgress(booking),
     service: booking.service,
     date: booking.date,

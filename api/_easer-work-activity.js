@@ -36,8 +36,10 @@ export async function loadOpenWork(sb, today = chicagoTodayIso()) {
   return byEaser;
 }
 
-// The 30-day acceptance is what tiers use; the all-time count sits beside it
-// so an Easer with few recent offers still shows their whole record.
+// The 30-day acceptance is the rate the nightly tier job stores; the all-time
+// count sits beside it so an Easer with few recent offers still shows their
+// whole record. Both are information for the owner: no tier, dispatch score or
+// alert reads them (owner, 2026-12-23).
 export function workActivityFor(easerId, workByEaser, tallies, allTimeTallies = null) {
   const empty = { accepted: 0, declined: 0, expired: 0, total: 0 };
   const work = workByEaser ? (workByEaser.get(easerId) || { openJobs: 0, awaitingAcceptance: 0, jobsToday: 0 }) : null;

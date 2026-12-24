@@ -998,11 +998,11 @@ export function isSameServiceMarket(bookingZip, easerZip) {
 
 // ── Service area: who may be offered a job ────────────────────────────────────
 // The way field-service and home-service platforms do it (Salesforce Field
-// Service "maximum travel from home", Thumbtack travel radius, Angi ZIP
-// coverage): every Easer has a home ZIP and a travel distance, and a job is
-// offered only to Easers whose home is within that distance of the job,
-// nearest first. Distance is straight-line between ZIP points from the Census
-// table in api/_texas-zip-locations.js. The 50-mile default is about an hour's
+// Service "maximum travel from home", Angi ZIP coverage): every Easer has a
+// home ZIP and a travel distance, and a job is offered only to Easers whose
+// home is within that distance of the job, nearest first. Distance is
+// straight-line between ZIP points from the Census table in
+// api/_texas-zip-locations.js. The 50-mile default is about an hour's
 // drive and holds every metro we serve together: downtown Houston to Galveston
 // is 47 miles, to Conroe 38; Pflugerville to San Marcos 45; Dallas to Denton
 // 41. Whitehouse to Houston (166) and Harker Heights to Austin (55) are out.

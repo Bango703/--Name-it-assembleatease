@@ -16,7 +16,7 @@
 // true. Under the dashboard's Financial hold (hasOpenPaymentAction) neither
 // button is offered and the lock says so.
 
-import { usesThumbtackStripePayment } from '../_owner-easer.js';
+import { usesOwnerCreatedStripePayment } from '../_owner-easer.js';
 
 export const OWNER_SCHEDULE_LOCK = Object.freeze({
   USE_MOVE: 'PAID_BOOKING_USE_MOVE',
@@ -63,13 +63,13 @@ export function openPaymentActionMessage(booking = {}) {
  *   owner-created, paid offline: no card involved.
  *   card booking: the card must be held (authorized); api/owner/schedule-return-visit.js
  *   then checks that the hold is still good when the return visit ends.
- *   Thumbtack jobs are owner-created but, once moved to an AAE Stripe hold, are
- *   card bookings on every other path (completion, ledger), so they count here too.
+ *   An owner-created job with its money on our Stripe (usesOwnerCreatedStripePayment)
+ *   is a card booking on every other path (completion, ledger), so it counts here too.
  */
 export function returnVisitPaymentLane(booking = {}) {
   if (booking.source === 'owner_manual' && booking.payment_status === 'offline_recorded') return 'offline';
   if (booking.payment_status === 'authorized'
-      && (booking.source !== 'owner_manual' || usesThumbtackStripePayment(booking))) return 'card_hold';
+      && (booking.source !== 'owner_manual' || usesOwnerCreatedStripePayment(booking))) return 'card_hold';
   return null;
 }
 

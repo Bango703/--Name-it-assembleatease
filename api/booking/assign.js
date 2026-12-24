@@ -15,9 +15,10 @@ import { normalizeAssemblerTier } from '../_assembler-state.js';
 import { buildEaserFeeSnapshot } from './_easer-fee-snapshot.js';
 import { offlineMethodFeeCents } from '../owner/_offline-payment.js';
 import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-payment-truth.js';
-import { isOwnerManualLiveFlow, isThumbtackLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
+import { isOwnerManualLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
 import { demoBookingBlock, isDemoEaser } from '../_demo-accounts.js';
 import { ARRIVAL_FIX_RESET } from '../_geocode.js';
+import { endEnRouteLocation } from '../_en-route-location.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -154,7 +155,6 @@ export default async function handler(req, res) {
   if (!assembler) return res.status(404).json({ error: 'Easer not found' });
 
   const ownerEaserManual = isOwnerManualLiveFlow(booking, assembler);
-  const thumbtackManual = isThumbtackLiveFlow(booking, assembler);
   if (recordOnlyOwnerManualCompleted && !ownerEaserManual) {
     return res.status(409).json({
       error: 'Only the configured owner-Easer account may be linked to an owner-created offline booking.',
@@ -168,7 +168,7 @@ export default async function handler(req, res) {
   // still requires verified payment before assignment.
   // The owner-Easer, or a demo (App Review) Easer on an offline TEST booking.
   const ownerEaserLiveManual = ownerManualConfirmed
-    && (ownerEaserManual || thumbtackManual || await isDemoTestLiveFlow(sb, booking, assemblerId));
+    && (ownerEaserManual || await isDemoTestLiveFlow(sb, booking, assemblerId));
   if (!recordOnlyOwnerManualCompleted && !ownerEaserLiveManual) {
     // Say WHICH payment and WHY. The old message named neither, and an owner
     // assigning a payout-ready pro read it as the PRO's payment setup.
@@ -397,6 +397,11 @@ export default async function handler(req, res) {
       },
     });
   }
+
+  // Handing an in-flight job to another Easer ends the previous Easer's
+  // on-the-way location share (api/_en-route-location.js). After the CAS, as
+  // its own statement, and fail-open.
+  if (activeReassign) await endEnRouteLocation(sb, { bookingId, reason: 'reassigned' });
 
   // Cancel open auto-dispatch offers only after the assignment CAS succeeds. If
   // the CAS loses, this owner request must not cancel the winning Easer's offer.

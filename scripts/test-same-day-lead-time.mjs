@@ -230,7 +230,7 @@ withFee(true, () => {
   assert.doesNotMatch(proposal, /meetsSameDayLeadTime|openBookingSlots/, 'an Easer proposal is not held to the booking lead time');
   assert.match(proposal, /Only "not started" here, not the same-day lead time of a new booking/, 'and the file says why');
   assert.match(proposal, /if \(startMs == null \|\| startMs <= Date\.now\(\)\) return res\.status\(400\)\.json\(\{ error: 'Choose a time that has not passed\.' \}\);/);
-  // Owner booking tools set a time deliberately (rebooks, Thumbtack, edits).
+  // Owner booking tools set a time deliberately (rebooks, owner-created jobs, edits).
   for (const file of ['api/owner/create-booking.js', 'api/owner/edit-booking.js']) {
     assert.doesNotMatch(read(file), /meetsSameDayLeadTime|openBookingSlots/, `${file}: the owner's time is the owner's call`);
   }

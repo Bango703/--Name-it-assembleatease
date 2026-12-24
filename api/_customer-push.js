@@ -7,7 +7,17 @@
 // so the lock screen, the app and the booking page say the same thing.
 
 import { sendFcmMessage } from './_native-push.js';
-import { customerProgress, customerStatusLabel } from './booking/_customer-status.js';
+import { BOOKING_STATUS } from './_source-of-truth.js';
+import { arrivalEstimateText, customerProgress, customerStatusLabel } from './booking/_customer-status.js';
+import {
+  EN_ROUTE_TABLE,
+  TRACKER_SHARE_FIELDS,
+  TRACKER_STALE_SECONDS,
+  arrivalMinutes,
+  arrivalTrackerDue,
+  enRouteLocationVerdict,
+  etaTrackerEnabled,
+} from './_en-route-location.js';
 
 const BOOKING_FIELDS = 'id, ref, service, status, date, time, customer_id, customer_email, assembler_id, assembler_name, assembler_accepted_at, easer_no_show_confirmed_at, payment_status, payment_method_type, payment_collected, return_visit_required, return_visit_date, return_visit_time';
 
@@ -54,8 +64,12 @@ export function customerPushCopy(event, booking, extra = {}) {
   }
 }
 
-/** What the lock-screen tracker shows. Keys match BookingActivityAttributes.ContentState. */
-export function liveActivityState(booking) {
+/**
+ * What the lock-screen tracker shows. Keys match BookingActivityAttributes.ContentState.
+ * arrivalEstimate is the app's and the booking page's own sentence, and null
+ * unless the tracker push below sends minutes; every status push clears it.
+ */
+export function liveActivityState(booking, { arrivalMinutes: minutes = null } = {}) {
   const progress = customerProgress(booking);
   return {
     status: customerStatusLabel(booking).label,
@@ -63,6 +77,7 @@ export function liveActivityState(booking) {
     stepCount: progress ? progress.steps.length : 5,
     proName: booking.assembler_accepted_at ? firstName(booking.assembler_name) : '',
     window: String(booking.time || ''),
+    arrivalEstimate: booking.status === BOOKING_STATUS.EN_ROUTE ? arrivalEstimateText(minutes) : null,
   };
 }
 
@@ -123,41 +138,80 @@ export async function notifyCustomerApp(sb, bookingId, event, extra = {}, deps =
 
 const ENDS_TRACKER = new Set(['completed', 'cancelled']);
 
-async function updateLiveActivities(sb, booking, event, copy, deps) {
-  if (['message', 'time_proposed', 'not_home', 'extra_work'].includes(event)) return;
+// estimate: { arrivalMinutes, nowMs } for the quiet arrival-estimate push
+// (refreshArrivalTracker): low priority, no alert, and a stale time.
+async function updateLiveActivities(sb, booking, event, copy, deps, estimate = null) {
+  if (['message', 'time_proposed', 'not_home', 'extra_work'].includes(event)) return 0;
   const { data: activities, error } = await sb.from('customer_live_activities')
     .select('id, fcm_token, activity_token')
     .eq('booking_id', booking.id)
     .is('ended_at', null);
   if (error) {
     if (!missingTable(error)) console.warn('[customer-push] trackers unreadable:', error.message);
-    return;
+    return 0;
   }
-  if (!activities?.length) return;
-  const now = Math.floor(Date.now() / 1000);
-  const ending = ENDS_TRACKER.has(event);
+  if (!activities?.length) return 0;
+  const now = Math.floor((estimate?.nowMs ?? Date.now()) / 1000);
+  const ending = !estimate && ENDS_TRACKER.has(event);
   const ended = [];
+  let sent = 0;
   for (const activity of activities) {
     const aps = {
       timestamp: now,
       event: ending ? 'end' : 'update',
-      'content-state': liveActivityState(booking),
+      'content-state': liveActivityState(booking, estimate ? { arrivalMinutes: estimate.arrivalMinutes } : {}),
       ...(ending ? { 'dismissal-date': now + 4 * 3600 } : {}),
-      ...(copy ? { alert: { title: copy.title, body: copy.body } } : {}),
+      ...(estimate ? { 'stale-date': now + TRACKER_STALE_SECONDS } : {}),
+      ...(copy && !estimate ? { alert: { title: copy.title, body: copy.body } } : {}),
     };
     const result = await sendFcmMessage({
       message: {
         token: activity.fcm_token,
         apns: {
           live_activity_token: activity.activity_token,
-          headers: { 'apns-priority': '10' },
+          headers: { 'apns-priority': estimate ? '5' : '10' },
           payload: { aps },
         },
       },
     }, deps);
+    if (result.ok) sent += 1;
     if (ending || result.gone) ended.push(activity.id);
   }
   if (ended.length) {
     await sb.from('customer_live_activities').update({ ended_at: new Date().toISOString() }).in('id', ended);
+  }
+  return sent;
+}
+
+const TRACKER_BOOKING_FIELDS = `${BOOKING_FIELDS}, en_route_at`;
+
+/**
+ * After a stored point on the way: moves the customer's lock-screen tracker to
+ * the current arrival estimate, when EN_ROUTE_ETA_TRACKER_ENABLED is on and the
+ * cadence rule (api/_en-route-location.js arrivalTrackerDue) says it is due.
+ * Records the push on the share. Never throws; a failure only skips the push.
+ */
+export async function refreshArrivalTracker(sb, bookingId, { nowMs = Date.now(), env = process.env, ...deps } = {}) {
+  try {
+    if (!sb || !bookingId || !etaTrackerEnabled(env)) return { sent: 0, due: false };
+    const { data: booking, error } = await sb.from('bookings').select(TRACKER_BOOKING_FIELDS).eq('id', bookingId).maybeSingle();
+    if (error || !booking || booking.status !== BOOKING_STATUS.EN_ROUTE) return { sent: 0, due: false };
+    const { data: share, error: shareError } = await sb.from(EN_ROUTE_TABLE)
+      .select(TRACKER_SHARE_FIELDS)
+      .eq('booking_id', bookingId)
+      .is('ended_at', null)
+      .maybeSingle();
+    if (shareError || !share) return { sent: 0, due: false };
+    const minutes = arrivalMinutes(enRouteLocationVerdict(booking, share, nowMs));
+    if (!arrivalTrackerDue(share, minutes, nowMs)) return { sent: 0, due: false };
+    const sent = await updateLiveActivities(sb, booking, 'arrival_estimate', null, { env, ...deps }, { arrivalMinutes: minutes, nowMs });
+    await sb.from(EN_ROUTE_TABLE)
+      .update({ tracker_minutes: Math.ceil(minutes), tracker_pushed_at: new Date(nowMs).toISOString() })
+      .eq('booking_id', bookingId)
+      .is('ended_at', null);
+    return { sent, due: true };
+  } catch (e) {
+    console.warn('[customer-push] arrival tracker skipped:', e?.message || e);
+    return { sent: 0, due: false };
   }
 }

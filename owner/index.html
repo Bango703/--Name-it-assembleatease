@@ -41,6 +41,7 @@
   <script src="/owner/assets/acquisition.js" defer></script>
   <script src="/owner/assets/vendor/leaflet/leaflet.js" defer></script>
   <script src="/owner/assets/market-demand-map.js" defer></script>
+  <script src="/owner/assets/en-route-map.js" defer></script>
   <script src="/owner/assets/partners.js" defer></script>
   <script src="/owner/assets/partner-outreach.js" defer></script>
   <script src="/owner/assets/gift-cards.js" defer></script>
@@ -259,6 +260,24 @@
               <button id="ops-orphan-refresh" class="btn c-sm">Recheck</button>
             </div>
             <div id="ops-orphans">—</div>
+          </div>
+
+          <!-- On the way: Easers who chose to share their location from On the
+               way until Arrived (api/_en-route-location.js buildEnRouteMap).
+               Drawn by owner/assets/en-route-map.js exactly as sent; the count
+               is the length of the two lists. Hidden while the feature is off. -->
+          <div class="ops-panel c-span-2" id="ops-enroute-panel" hidden>
+            <div class="ops-panel-header">
+              <div class="ops-panel-title">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                On the way
+              </div>
+              <small class="c-sub" id="ops-enroute-count" style="margin:0"></small>
+            </div>
+            <div class="er-map" id="ops-enroute-map"></div>
+            <div class="c-note er-note" id="ops-enroute-note" role="status" hidden></div>
+            <div id="ops-enroute-list"></div>
+            <div class="er-footnote" id="ops-enroute-footnote"></div>
           </div>
 
           <!-- Active jobs -->
@@ -3972,14 +3991,12 @@ window.intelQuick = intelQuick;
       secure_tracking_confirmation: 'Customer secure confirmation',
       owner_attested_customer_agreement: 'Owner attestation of customer agreement',
     };
-    var customerAgreement = b.external_platform === 'thumbtack' && b.external_agreement_verified_at
-      ? '<span style="color:#065f46;font-weight:600">Verified in Thumbtack</span> &bull; ' + esc(formatDateTime(b.external_agreement_verified_at)) + '<br><span style="font-size:0.72rem;color:var(--muted)">External booking agreement; AAE Terms were not attested</span>'
-      : (b.customer_terms_accepted_at
-        ? '<span style="color:#065f46;font-weight:600">Recorded</span> &bull; '
-          + esc(consentMethodLabels[b.customer_terms_acceptance_method] || String(b.customer_terms_acceptance_method || 'Recorded acceptance'))
-          + ' &bull; ' + esc(formatDateTime(b.customer_terms_accepted_at))
-          + (b.customer_terms_version ? '<br><span style="font-size:0.72rem;color:var(--muted)">Terms ' + esc(b.customer_terms_version) + (b.customer_privacy_notice_version ? ' &bull; Privacy ' + esc(b.customer_privacy_notice_version) : '') + '</span>' : '')
-        : '<span style="color:var(--amber)">No versioned acceptance record for this historical booking</span>');
+    var customerAgreement = b.customer_terms_accepted_at
+      ? '<span style="color:#065f46;font-weight:600">Recorded</span> &bull; '
+        + esc(consentMethodLabels[b.customer_terms_acceptance_method] || String(b.customer_terms_acceptance_method || 'Recorded acceptance'))
+        + ' &bull; ' + esc(formatDateTime(b.customer_terms_accepted_at))
+        + (b.customer_terms_version ? '<br><span style="font-size:0.72rem;color:var(--muted)">Terms ' + esc(b.customer_terms_version) + (b.customer_privacy_notice_version ? ' &bull; Privacy ' + esc(b.customer_privacy_notice_version) : '') + '</span>' : '')
+      : '<span style="color:var(--amber)">No versioned acceptance record for this historical booking</span>';
     var quoteStage = quoteLane(b);
     $detailGrid.classList.remove('dg-grouped');
     $detailGrid.innerHTML = quoteStage ? renderQuoteDetailGrid(b, quoteStage, customerAgreement) : [
@@ -4070,7 +4087,7 @@ window.intelQuick = intelQuick;
       field('Status', bookingBadge(b) + (b.payment_status ? ' ' + paymentBadge(isQuoteAwaitingCard(b) ? 'quote_no_card' : b.payment_status) : '')),
       field('Payment', paymentStatusLabel(b)),
       field('Payment Method', paymentMethodLabel(b)),
-      field('Lead Source', b.external_platform === 'thumbtack' ? 'Thumbtack' : (b.source === 'owner_manual' ? 'Owner-recorded' : 'Website booking')),
+      field('Lead Source', b.source === 'owner_manual' ? 'Owner-recorded' : 'Website booking'),
       field('Easer Payout', b.payout_status === 'transferred'
         ? 'Transferred to Stripe balance; bank payout not yet verified'
         : b.payout_status === 'paid'
@@ -4302,12 +4319,7 @@ window.intelQuick = intelQuick;
       && booking.source === 'owner_manual'
       && booking.payment_status === 'offline_recorded';
     if (booking && booking.status === 'confirmed' && !booking.assembler_id && ownerManualOffline) {
-      var verifiedThumbtackBooking = booking.payment_method === 'thumbtack'
-        && booking.external_platform === 'thumbtack'
-        && !!booking.external_agreement_verified_at;
-      ctrls = verifiedThumbtackBooking
-        ? '<div style="font-size:0.78rem;color:#9a3412;line-height:1.5"><strong>Thumbtack booking.</strong> Automatic marketplace dispatch is disabled. Assign a ready Easer from the Assignment section; record the Thumbtack deposit before paying the Easer.</div>'
-        : '<div style="font-size:0.78rem;color:#9a3412;line-height:1.5"><strong>Owner-created offline booking.</strong> Automatic marketplace dispatch is intentionally disabled. Use the Assignment section on the booking record to assign the configured owner-Easer, or complete the job through the documented owner path.</div>';
+      ctrls = '<div style="font-size:0.78rem;color:#9a3412;line-height:1.5"><strong>Owner-created offline booking.</strong> Automatic marketplace dispatch is intentionally disabled. Use the Assignment section on the booking record to assign the configured owner-Easer, or complete the job through the documented owner path.</div>';
     } else if (booking && booking.status === 'confirmed' && !booking.assembler_id) {
       ctrls += '<button class="btn btn-teal" onclick="dispatchWithConfirm(\'' + bookingId + '\')" style="font-size:0.78rem">Dispatch Now</button>';
       ctrls += '<button class="btn" onclick="dispatchControl(\'' + bookingId + '\',\'dry_run\')" style="font-size:0.78rem">Preview Scoring</button>';
@@ -5434,8 +5446,6 @@ window.intelQuick = intelQuick;
   }
 
   // The confirmation email is not offered for a job created as already done.
-  // (Thumbtack bookings had their own mode here until 2026-11-16, when the owner
-  // stopped using Thumbtack; past Thumbtack bookings keep their record handling.)
   function updateOwnerCreateAgreementMode() {
     var confirmation = document.getElementById('ocb-send-confirmation');
     if (confirmation) confirmation.disabled = !!document.getElementById('ocb-already-completed').checked;
@@ -5867,6 +5877,26 @@ window.intelQuick = intelQuick;
       + '</div>';
   }
 
+  // On the way, from the server's _en_route line (api/_en-route-location.js
+  // enRouteOwnerView): how recently the Easer's phone was heard from and the
+  // customer's estimate, or the one neutral "Location not shared". Never an
+  // alert and never a colour: sharing is optional for Easers.
+  function enRouteLine(b) {
+    var e = b && b._en_route;
+    if (!e) return '';
+    var parts = [];
+    if (e.hasPoint) {
+      if (e.lastSeenLabel) parts.push(e.lastSeenLabel);
+      if (e.etaText) parts.push(e.etaText);
+      if (e.accuracyLabel) parts.push(e.accuracyLabel);
+      if (e.note) parts.push(e.note);
+    } else if (e.label) {
+      parts.push(e.label);
+    }
+    if (!parts.length) return '';
+    return '<div style="font-size:0.72rem;color:var(--muted);margin-top:3px">' + parts.map(esc).join(' &middot; ') + '</div>';
+  }
+
   function easerHasAccepted(b) {
     if (!b) return false;
     return !!b.assembler_accepted_at || b.dispatch_status === 'accepted';
@@ -5938,7 +5968,7 @@ window.intelQuick = intelQuick;
   function renderActions(b) {
     function renderOwnerActionCollection(notices, btns) {
       var actionPriority = [
-        'manual-refund-recovery', 'refund-recovery', 'stripe-dispute-review', 'create-thumbtack-payment',
+        'manual-refund-recovery', 'refund-recovery', 'stripe-dispute-review',
         'damage-review', 'retry-authorization', 'reconcile-payment', 'send-payment', 'quote',
         'record-manual-payment', 'collect-payment', 'complete-return-visit',
         'complete', 'dispatch', 'payout-review', 'payout',
@@ -5948,7 +5978,6 @@ window.intelQuick = intelQuick;
         'manual-refund-recovery': 'Continue the existing refund recovery. The server will recheck Stripe and the ledger before changing money state.',
         'refund-recovery': 'Continue the existing refund recovery. The server will recheck aggregate Stripe truth before changing money state.',
         'stripe-dispute-review': 'Refresh Stripe dispute truth before any refund, dispatch, or Easer payment decision.',
-        'create-thumbtack-payment': 'Email the customer a secure AAE card-authorization link. Nothing is charged now. Continue only if Thumbtack payment has not started and its checkout is not required for this booking.',
         'damage-review': 'Review the saved evidence and record the outcome before releasing any Easer payment.',
         'retry-authorization': 'Finish the card hold this booking already has on file. Nothing is captured, and the customer is not asked for anything.',
         'reconcile-payment': 'Verify the linked Stripe authorization before confirming or dispatching this booking.',
@@ -6037,8 +6066,11 @@ window.intelQuick = intelQuick;
     function openReturnVisitNotice() {
       return '<div style="flex-basis:100%;background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:0.65rem 0.8rem;color:#3730a3;font-size:0.78rem;line-height:1.5"><strong>Open return visit:</strong> ' + esc(formatDate(b.return_visit_date)) + (b.return_visit_time ? ' at ' + esc(b.return_visit_time) : '') + '. Remaining: ' + esc(b.return_visit_remaining_scope || 'documented work') + '. The payment is taken when the Easer completes the job.</div>';
     }
-    var thumbtackStripeFlow = b.external_platform === 'thumbtack' && !!b.stripe_payment_intent_id;
-    var isOwnerManual = (b.source === 'owner_manual' || b.source === 'manual') && !thumbtackStripeFlow;
+    // An owner-created job whose money went through our Stripe is worked like
+    // any card booking. The server decides it (usesOwnerCreatedStripePayment,
+    // sent as owner_created_stripe_payment by api/booking/list.js).
+    var ownerCreatedStripeFlow = b.owner_created_stripe_payment === true;
+    var isOwnerManual = (b.source === 'owner_manual' || b.source === 'manual') && !ownerCreatedStripeFlow;
 
     if (isOwnerManual) {
       var manualCollectedCents = Number(b.amount_collected_cents || 0);
@@ -6049,10 +6081,6 @@ window.intelQuick = intelQuick;
         ? b.remaining_balance_cents
         : Math.max(0, Number(b.total_price || 0) - manualCollectedCents));
       notices.push('<div style="flex-basis:100%;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.65rem 0.8rem;color:#1e40af;font-size:0.78rem;line-height:1.5"><strong>Owner-created payment workflow:</strong> this booking does not use the website checkout authorization. Customer payments and Easer payout remain separate audited records.</div>');
-      if (b.external_platform === 'thumbtack' && b.payment_status === 'offline_recorded' && !b.stripe_payment_intent_id) {
-        notices[notices.length - 1] = '<div style="flex-basis:100%;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.65rem 0.8rem;color:#1e40af;font-size:0.78rem;line-height:1.5"><strong>Thumbtack booking:</strong> email the customer a secure AAE authorization link for the agreed total. The card is not charged when authorized; the agreed total is captured after the job is completed. Easer payout remains separate.</div>';
-        btns.push('<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Email Stripe Authorization Link</button>');
-      }
       if (manualGrossPaidCents > 0 && manualBalanceCents > 0) {
         notices.push('<div style="flex-basis:100%;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;font-size:0.78rem;line-height:1.5"><strong>Partial payment:</strong> ' + fmt$(manualGrossPaidCents) + ' paid toward the invoice and ' + fmt$(manualBalanceCents) + ' remaining. The booking is not fully paid and payout stays blocked.</div>');
       }
@@ -6074,7 +6102,7 @@ window.intelQuick = intelQuick;
         renderOwnerActionCollection(notices, btns);
         return;
       }
-      if (b.external_platform !== 'thumbtack' && !b.stripe_payment_intent_id && !b.payment_collected
+      if (!b.stripe_payment_intent_id && !b.payment_collected
           && manualBalanceCents > 0
           && ['confirmed','en_route','arrived','in_progress','completed'].includes(b.status)) {
         btns.push('<button class="btn btn-teal" data-action="record-manual-payment" data-id="' + b.id + '">Record Customer Payment</button>');
@@ -6270,15 +6298,10 @@ window.intelQuick = intelQuick;
       // healthy and simply unpaid; calling that "expired" sends the owner
       // hunting a problem in Stripe that is not there.
       notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Payment not authorized:</strong> the Easer must not start or complete this job until the customer authorizes the AAE Stripe card hold.</div>');
-      btns.push(b.external_platform === 'thumbtack'
-        ? '<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Create Stripe Authorization Link</button>'
-        : paymentLinkButton('btn-teal'));
+      btns.push(paymentLinkButton('btn-teal'));
     }
     if (b.status === 'confirmed') {
-      if (b.external_platform === 'thumbtack' && ['pending', 'failed'].includes(b.payment_status)) {
-        notices.push('<div style="flex-basis:100%;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.65rem 0.8rem;color:#9a3412;font-size:0.78rem;line-height:1.5"><strong>Card authorization required:</strong> the customer must approve the temporary AAE Stripe hold before the Easer starts work. A secure email is sent if a customer email is on file; no Thumbtack message is sent.</div>');
-        btns.push('<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Create Stripe Authorization Link</button>');
-      } else if (b.payment_status === 'card_saved') {
+      if (b.payment_status === 'card_saved') {
         // A future booking with a saved card is intentionally confirmed but
         // remains dispatch-paused until the scheduled authorization succeeds.
       } else if (b.payment_status === 'pending' && b.dispatch_status === 'payment_hold'
@@ -6292,9 +6315,7 @@ window.intelQuick = intelQuick;
         btns.push(paymentLinkButton(''));
       } else if (b.payment_status !== 'authorized') {
         notices.push('<div style="flex-basis:100%;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:0.65rem 0.8rem;color:#991b1b;font-size:0.78rem;line-height:1.5"><strong>Confirmed/payment mismatch:</strong> do not dispatch. Verify the linked Stripe authorization and repair both states together.</div>');
-        if (b.external_platform === 'thumbtack' && ['pending', 'failed'].includes(b.payment_status)) {
-          btns.push('<button class="btn btn-teal" data-action="create-thumbtack-payment" data-id="' + b.id + '">Create Stripe Authorization Link</button>');
-        } else if (b.stripe_payment_intent_id && ['pending', 'failed'].includes(b.payment_status) && b.dispatch_status === 'payment_hold') {
+        if (b.stripe_payment_intent_id && ['pending', 'failed'].includes(b.payment_status) && b.dispatch_status === 'payment_hold') {
           btns.push(paymentLinkButton('btn-teal'));
         } else if (b.stripe_payment_intent_id && b.payment_status === 'authorized') {
           btns.push('<button class="btn btn-amber" data-action="reconcile-payment" data-id="' + b.id + '">Reconcile Stripe Authorization</button>');
@@ -6851,44 +6872,6 @@ window.intelQuick = intelQuick;
       } finally {
         btn.disabled = false;
         btn.textContent = originalRebookPaymentText;
-      }
-    } else if (action === 'create-thumbtack-payment') {
-      var thumbtackBooking = allBookings.find(function(item){ return item.id == id; });
-      if (!thumbtackBooking || thumbtackBooking.external_platform !== 'thumbtack') {
-        toast('This is not a verified Thumbtack booking.', 'error');
-        return;
-      }
-      var thumbtackEmail = String(thumbtackBooking.customer_email || '').trim();
-      var emailDestination = thumbtackEmail ? ' It will be emailed to ' + thumbtackEmail + '.' : ' No customer email is on file, so you will be shown a copyable link instead.';
-      var checkedForThumbtackPayment = confirm('Before continuing, confirm that the customer has NOT started or scheduled payment through Thumbtack, and that Thumbtack does not require checkout through its payment flow.\n\nThis creates an AAE Stripe card authorization request for ' + fmt$(thumbtackBooking.total_price) + '.' + emailDestination + ' The customer is not charged when authorizing; a temporary card hold may appear, and the agreed total is captured after the job is completed. Continue?');
-      if (!checkedForThumbtackPayment) return;
-      btn.disabled = true;
-      var originalThumbtackPaymentText = btn.textContent;
-      btn.textContent = 'Preparing secure link...';
-      try {
-        var thumbtackPaymentResponse = await fetch('/api/owner/create-thumbtack-payment-link', {
-          method: 'POST',
-          headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
-          body: JSON.stringify({ bookingId: id }),
-        });
-        var thumbtackPaymentData = await thumbtackPaymentResponse.json().catch(function(){ return {}; });
-        if (!thumbtackPaymentResponse.ok || !thumbtackPaymentData.paymentUrl) {
-          throw new Error(thumbtackPaymentData.error || 'The authorization link could not be created.');
-        }
-        if (thumbtackPaymentData.emailAccepted) {
-          toast('Secure authorization email accepted for ' + thumbtackEmail + '. Nothing was charged.', 'success');
-        } else {
-          window.prompt('The email was not accepted. Copy this secure link and use the customer channel agreed for this booking.', thumbtackPaymentData.paymentUrl);
-          toast('Secure link created, but the email was not accepted. Copy the link to continue.', 'error');
-        }
-        await loadBookings(true);
-        if (selectedId) selectBooking(selectedId);
-        loadTimeline(id);
-      } catch (thumbtackPaymentError) {
-        toast(thumbtackPaymentError.message || 'The authorization link could not be created.', 'error');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = originalThumbtackPaymentText;
       }
     } else if (action === 'send-payment') {
       var recoveryBooking = allBookings.find(function(item){ return item.id == id; });
@@ -8575,6 +8558,18 @@ window.intelQuick = intelQuick;
     if (step.ownerAction) lines.push(step.ownerAction);
     return lines;
   }
+  // How a verified ID was verified: the server's lines (api/_identity-outcome.js
+  // identityRecordVerdict), rendered as written. lines are for the owner to
+  // look at before approving; notes are plain facts.
+  function identityRecordHtml(rec) {
+    var lines = (rec && rec.lines) || [];
+    var notes = (rec && rec.notes) || [];
+    if (!lines.length && !notes.length) return '';
+    return '<div data-identity-record style="font-size:0.75rem;margin-top:4px;max-width:300px">'
+      + lines.map(function(l) { return '<div data-identity-record-line style="color:#9a3412">' + esc(l) + '</div>'; }).join('')
+      + notes.map(function(l) { return '<div data-identity-record-note style="color:var(--muted)">' + esc(l) + '</div>'; }).join('')
+      + '</div>';
+  }
   function verificationBadge(a) {
     var step = a && a.identityStep;
     if (step) {
@@ -8885,15 +8880,8 @@ window.intelQuick = intelQuick;
     var assignButton = document.getElementById('assign-btn');
     renderOfflineAsk(null); // cleared here; only the unassigned branch fills it
     var allowOwnerManualCompleted = b.source === 'owner_manual' && b.status === 'completed';
-    var thumbtackLiveAssignment = b.source === 'owner_manual'
-      && b.status === 'confirmed'
-      && b.payment_status === 'offline_recorded'
-      && b.payment_method === 'thumbtack'
-      && b.external_platform === 'thumbtack'
-      && !!b.external_agreement_verified_at;
     var allowOwnerManualLive = b.source === 'owner_manual'
-      && b.status === 'confirmed'
-      && !thumbtackLiveAssignment;
+      && b.status === 'confirmed';
     var ownerEaserOnly = allowOwnerManualLive || allowOwnerManualCompleted;
     var completedAttributionReady = allowOwnerManualCompleted
       && b.return_visit_required !== true
@@ -8959,7 +8947,6 @@ window.intelQuick = intelQuick;
       var assignmentChoices = allowOwnerManualCompleted
         ? (ownerEaserProfile ? [ownerEaserProfile] : [])
         : (allowOwnerManualLive ? readyOwnerChoices : eligibleAssemblers.filter(function(a) {
-            if (thumbtackLiveAssignment) return a.is_owner !== true && a.is_demo_account !== true;
             return a.is_demo_account !== true || b.is_test_booking === true;
           }));
       var ownerMissingItems = ownerEaserProfile && Array.isArray(ownerEaserProfile.missing_items)
@@ -9635,6 +9622,13 @@ window.intelQuick = intelQuick;
 
     renderOpsActions(d);
 
+    // On the way: the server's map payload, drawn as sent (owner/assets/en-route-map.js).
+    try {
+      if (window.OwnerEnRouteMap) window.OwnerEnRouteMap.render(d.enRouteMap, { open: function (id) { opsAction('review_timeline', id); } });
+    } catch (e) {
+      console.error('On the way map render failed:', e);
+    }
+
     // Active jobs. The server decides which bookings are active and what stage
     // each one is at; this only renders that list. Rebuilding the list here from
     // enRoute + arrived + inProgress + awaitingAcceptance is what put "1 Active
@@ -9653,7 +9647,7 @@ window.intelQuick = intelQuick;
             + '<span class="c-sub">' + esc(b.assembler_name || 'Unassigned') + ' &middot; ' + esc(b.customer_name || 'Customer') + '</span>'
             + '<span class="c-sub c-mono">' + esc(b.ref) + '</span>',
           when + (b._stage_time ? '<span class="c-sub">' + esc(b._stage_time) + '</span>' : ''),
-          cPill(b._stage_kind || 'info', b._stage_label || 'Active') + arrivalBadge(b),
+          cPill(b._stage_kind || 'info', b._stage_label || 'Active') + arrivalBadge(b) + enRouteLine(b),
         ];
       }),
       active.map(function(b) { return 'class="c-click" onclick="opsAction(\'review_timeline\',\'' + b.id + '\')"'; })
@@ -10887,6 +10881,9 @@ window.intelQuick = intelQuick;
       b.classList.toggle('active', b.getAttribute('data-fin-tab') === _finTab);
     });
     applyFinTab();
+    // The Expenses tab reads its own list. Until 2026-12-23 nothing loaded it
+    // on open, so the tab said "Loading expenses..." until an expense was saved.
+    if (_finTab === 'expenses') loadOwnerExpenses();
   }
   document.addEventListener('click', function(e) {
     var t = e.target && e.target.closest ? e.target.closest('[data-fin-tab]') : null;
@@ -11184,6 +11181,8 @@ window.intelQuick = intelQuick;
       renderClawbacks(d.clawbacks || {});
       setText('an-tip-fees', d.tips && d.tips.available === false ? 'Unavailable' : fmt$((d.summary && d.summary.tipProcessingFees) || 0));
       loadOwnerTipsPanel();
+      // Expenses reads the figures just loaded (period paid, gross per job).
+      loadOwnerExpenses();
     } catch (e) {
       if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:1rem;color:var(--red);font-size:0.85rem">Failed to load financial dashboard</td></tr>';
       ['fin-total-platform-gross', 'fin-gross-per-job', 'fin-gross-margin', 'fin-costed-gross-per-job',
@@ -13242,13 +13241,14 @@ window.intelQuick = intelQuick;
     var markIdBtn = e.target.closest('[data-mark-id-verified]');
     if (markIdBtn) {
       var aId2 = markIdBtn.dataset.markIdVerified;
-      if (!confirm('Mark this Easer as ID verified? Only do this after confirming their identity through Stripe or another method.')) return;
+      if (!confirm('Mark this Easer as ID verified yourself? Only do this after confirming their identity another way. This skips the name and 18+ rules, and the record will say you marked it, not the ID check.')) return;
       markIdBtn.disabled = true; markIdBtn.textContent = '…';
       try {
         var r2 = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:aId2, action:'mark_id_verified' }) });
         var d2 = await r2.json();
         if (d2.error) { toast(d2.error, 'error'); return; }
-        toast('ID marked as verified — you can now approve this Easer', 'success');
+        if (d2.auditRecorded === false) toast('ID marked verified. The override could not be written to the activity log.', 'error');
+        else toast('ID marked as verified — you can now approve this Easer', 'success');
         await reloadAssemblersAndMaybeRefreshDetail(aId2, false);
       } catch { toast('Failed', 'error'); }
       finally { markIdBtn.disabled = false; markIdBtn.textContent = 'Mark ID Verified'; }
@@ -13490,6 +13490,12 @@ window.intelQuick = intelQuick;
     // APPLICATION ACTIONS (pending status)
     if (a.status === 'pending' && !closureHeld) {
       actionBtns += '<button class="btn" data-resend-onboarding="' + a.id + '" onclick="resendEaserOnboarding(\'' + a.id + '\',this)">Resend Secure Onboarding Link</button> ';
+      // Server verdict (identityStep.canUseIdName, api/_identity-followup.js): a
+      // passed ID held because the names differ, with the ID's name read. The
+      // account name becomes the legal name on the ID and the check runs again.
+      if (idStatus !== 'verified' && a.identityStep && a.identityStep.canUseIdName) {
+        actionBtns += '<button class="btn btn-teal" data-use-id-name="' + esc(a.id) + '" onclick="previewIdName(\'' + a.id + '\',this)">Use the name on the ID</button> ';
+      }
       if (idStatus !== 'verified') {
         actionBtns += '<button class="btn btn-teal" onclick="asmAction(\'' + a.id + '\',\'mark_id_verified\')">Mark ID Verified</button> ';
       }
@@ -13563,7 +13569,6 @@ window.intelQuick = intelQuick;
     // server panel, not a second checklist rebuilt from the cached roster.
     var dispatchChecklist = '';
     if (a.status === 'active') {
-      var recentDecline = a.last_dispatch_declined_at && (Date.now() - new Date(a.last_dispatch_declined_at).getTime()) < 7200000;
       // Read live from bookings and decisions by api/assembler/list.js: every job
       // counts, dispatched or assigned by the owner (api/_easer-acceptance.js).
       var wa = a.workActivity || {};
@@ -13588,7 +13593,6 @@ window.intelQuick = intelQuick;
         + '<div title="Jobs offered by dispatch or assigned by you in the last ' + (acc ? acc.windowDays : 30) + ' days that were accepted, declined or let expire"><strong>Acceptance (' + (acc ? acc.windowDays : 30) + ' days):</strong> ' + esc(acceptanceText) + '</div>'
         + '<div title="Every job offered by dispatch or assigned by you since the Easer joined"><strong>Acceptance (all time):</strong> ' + esc(allTimeText) + '</div>'
         + '</div>'
-        + (recentDecline ? '<div style="margin-top:6px;padding:4px 8px;background:#fef3c7;border:1px solid #fde68a;border-radius:4px;color:#92400e;font-size:0.75rem;font-weight:600">Warning: declined an offer within the last 2 hours</div>' : '')
         + '</div>';
     }
 
@@ -13609,6 +13613,8 @@ window.intelQuick = intelQuick;
         + (a.tier_grace_started_at ? '<div style="font-size:0.75rem;color:var(--muted);max-width:300px">Tier grace started ' + esc(formatDate(a.tier_grace_started_at)) + '. The stored tier remains in effect while the performance program allows recovery.</div>' : '')
         + '<div><div class="asm-sec">ID verification</div>' + idVerificationBadge(a)
           + (a.identityStep ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:4px;max-width:300px">' + (a.identityStep.sentence ? [a.identityStep.sentence] : []).concat(identityStepLines(a.identityStep)).map(esc).join('<br>') + '</div>' : '')
+          // How a verified ID was verified (api/_identity-outcome.js identityRecordVerdict): owner only.
+          + identityRecordHtml(a.identityRecord)
           + '</div>'
         + '<div><div class="asm-sec">Connect status</div>' + connectBadge(a) + '</div>'
         + '<div><div class="asm-sec">' + (asmConnectRequired ? 'Payouts enabled' : 'Payout mode') + '</div>' + payoutCapabilityBadge(a) + '</div>'
@@ -13683,6 +13689,7 @@ window.intelQuick = intelQuick;
         + '</div>',
       // Actions
       '<div style="margin-top:0.75rem;padding-top:0.85rem;border-top:1px solid var(--border)">'
+        + '<div id="asm-id-name-box"></div>'
         + (actionBtns ? '<div class="v2-actions">' + actionBtns + '</div>' : '')
         + (dangerBtns ? '<div class="asm-danger' + (actionBtns ? '' : ' is-first') + '"><div class="asm-sec">Sensitive actions</div><div class="v2-actions">' + dangerBtns + '</div></div>' : '')
         + '</div>',
@@ -14179,7 +14186,7 @@ window.intelQuick = intelQuick;
       approve: 'Approve this Easer? Their account will be activated but kept Offline. They must complete every current readiness item, including the current contractor agreement, before going Online or receiving new work.',
       promote: 'Promote this Easer to ' + tierLabel + '? They will be notified by email.',
       demote: 'Demote this Easer to ' + tierLabel + '?',
-      mark_id_verified: 'Mark this Easer’s identity as verified? This allows them to be approved.',
+      mark_id_verified: 'Mark this Easer’s identity as verified yourself? This allows them to be approved. It skips the name and 18+ rules, and the record will say you marked it, not the ID check.',
       suspend: 'Suspend this Easer? They will lose dispatch eligibility immediately.',
       reinstate: 'Reinstate this Easer?'
     };
@@ -14230,6 +14237,8 @@ window.intelQuick = intelQuick;
         toast('Easer account reinstated; email needs manual follow-up and readiness still applies', 'error');
       } else if (action === 'reject' && d.emailDelivered === false) {
         toast('Application rejected; Easer email needs manual follow-up', 'error');
+      } else if (action === 'mark_id_verified' && d.auditRecorded === false) {
+        toast('ID marked verified. The override could not be written to the activity log.', 'error');
       } else {
         toast(successMsgs[action] || 'Updated', 'success');
       }
@@ -14238,6 +14247,63 @@ window.intelQuick = intelQuick;
   };
 
   window.approveFromDetail = function(id) { asmAction(id, 'approve'); };
+
+  // Use the name on the ID (api/assembler/update.js action use_id_name,
+  // api/_identity-recheck.js). The server reads the legal name off the ID; the
+  // owner sees exactly that name before anything changes, and the confirmation
+  // sends it back so the server sets only the name that was shown.
+  function idNameNote(text) {
+    return '<div data-id-name-message style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;color:#9a3412;font-size:0.8rem;line-height:1.5">' + esc(text) + '</div>';
+  }
+  function renderIdNameConfirm(box, id, d, lead) {
+    var question = d.nameChanges === false
+      ? 'The account name is already <strong data-id-name>' + esc(d.idName) + '</strong>, the legal name on the ID. Run the ID check again with it?'
+      : 'Set the account name to <strong data-id-name>' + esc(d.idName) + '</strong>, the legal name on the ID?';
+    box.innerHTML = '<div data-id-name-confirm style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:0.7rem 0.8rem;margin-bottom:0.75rem;color:#0f172a;font-size:0.82rem;line-height:1.5">'
+      + (lead ? '<div style="color:#9a3412;margin-bottom:4px">' + esc(lead) + '</div>' : '')
+      + '<div>' + question + '</div>'
+      + (d.nameChanges === false ? '' : '<div style="font-size:0.75rem;color:var(--muted);margin-top:2px">On the account now: ' + esc(d.currentName || '(none)') + '</div>')
+      + (d.confirmSentence ? '<div style="font-size:0.75rem;color:var(--muted);margin-top:2px">' + esc(d.confirmSentence) + '</div>' : '')
+      + '<div style="display:flex;gap:0.5rem;margin-top:0.55rem"><button class="btn btn-teal" data-id-name-confirm-btn>' + (d.nameChanges === false ? 'Run the check' : 'Use this name') + '</button><button class="btn" data-id-name-cancel>Cancel</button></div>'
+      + '</div>';
+    box.querySelector('[data-id-name-cancel]').onclick = function() { box.innerHTML = ''; };
+    box.querySelector('[data-id-name-confirm-btn]').onclick = function() { confirmIdName(id, d, this); };
+    box.scrollIntoView({ block: 'nearest' });
+  }
+  window.previewIdName = async function(id, button) {
+    var box = document.getElementById('asm-id-name-box');
+    if (!box) return;
+    var label = button.textContent;
+    button.disabled = true; button.textContent = 'Reading the ID...';
+    try {
+      var r = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:id, action:'use_id_name' }) });
+      var d = await r.json().catch(function(){ return {}; });
+      if (!r.ok || d.error) { box.innerHTML = idNameNote(d.error || 'The name on the ID could not be read just now. Nothing was changed.'); return; }
+      if (d.alreadyVerified) { toast(d.message || 'This ID is already verified.', 'success'); await reloadAssemblersAndMaybeRefreshDetail(id, true); return; }
+      renderIdNameConfirm(box, id, d, '');
+    } catch (err) {
+      box.innerHTML = idNameNote('The name on the ID could not be read just now. Nothing was changed.');
+    } finally {
+      if (document.body.contains(button)) { button.disabled = false; button.textContent = label; }
+    }
+  };
+  async function confirmIdName(id, shown, button) {
+    var box = document.getElementById('asm-id-name-box');
+    button.disabled = true; button.textContent = 'Saving...';
+    try {
+      var r = await fetch('/api/assembler/update', { method:'POST', headers:headers(), body:JSON.stringify({ assemblerId:id, action:'use_id_name', expectedName:shown.idName }) });
+      var d = await r.json().catch(function(){ return {}; });
+      if (r.status === 409 && d.code === 'ID_NAME_CHANGED' && d.idName && box) {
+        renderIdNameConfirm(box, id, { idName: d.idName, currentName: d.currentName, nameChanges: true, confirmSentence: shown.confirmSentence }, d.error);
+        return;
+      }
+      if (!r.ok || d.error) { if (box) box.innerHTML = idNameNote(d.error || 'The name could not be saved. Nothing was changed.'); return; }
+      toast(d.message || 'Saved.', d.identityVerified ? 'success' : 'error', 9000);
+      await reloadAssemblersAndMaybeRefreshDetail(id, true);
+    } catch (err) {
+      if (box) box.innerHTML = idNameNote('The answer did not arrive. Reload the record to see whether the name changed.');
+    }
+  }
 
   window.rejectFromDetail = function(id) {
     document.getElementById('asm-detail-modal').classList.remove('open');

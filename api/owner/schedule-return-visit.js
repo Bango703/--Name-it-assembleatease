@@ -80,7 +80,7 @@ export default async function handler(req, res) {
   const sb = getSupabase();
   const { data: booking, error: fetchError } = await sb
     .from('bookings')
-    .select('id, ref, source, status, payment_status, payment_method, payment_method_type, payment_authorized_at, external_platform, stripe_payment_intent_id, stripe_customer_id, total_price, customer_name, customer_email, service, assembler_id, assembler_name, date, time, authorization_capture_before, return_visit_required, return_visit_date, return_visit_time, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at')
+    .select('id, ref, source, status, payment_status, payment_method, payment_method_type, payment_authorized_at, stripe_payment_intent_id, stripe_customer_id, total_price, customer_name, customer_email, service, assembler_id, assembler_name, date, time, authorization_capture_before, return_visit_required, return_visit_date, return_visit_time, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at')
     .eq('id', bookingId)
     .single();
   if (fetchError || !booking) return res.status(404).json({ error: 'Booking not found' });

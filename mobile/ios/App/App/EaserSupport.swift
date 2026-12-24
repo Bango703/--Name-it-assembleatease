@@ -5,8 +5,9 @@ import CoreLocation
 // Easer-only support. Brand, links, formatting, the session store and photo
 // sizing are shared with the customer app: mobile/ios/Shared/AppFoundation.swift.
 
-/// Location is read once, only when the Easer taps "I've arrived". Check-in
-/// still works without it: the server accepts an arrival with no position.
+/// Location for the check-in is read once, when the Easer taps "I've arrived".
+/// Check-in still works without it: the server accepts an arrival with no
+/// position. Sharing on the way, which the Easer chooses, is EaserEnRoute.swift.
 @MainActor
 final class OneTimeLocation: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()

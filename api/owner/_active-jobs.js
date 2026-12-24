@@ -16,6 +16,7 @@
 import { slotStartMinutes } from '../_easer-work-preferences.js';
 import { bookingStage, BOOKING_STAGE_INFO } from '../booking/_booking-stage.js';
 import { arrivalVerdict, ARRIVAL_VERDICT_FIELDS } from '../_geocode.js';
+import { enRouteOwnerView } from '../_en-route-location.js';
 
 // Ordered by what an operator needs to see first: work happening right now,
 // then work that is set, then work still waiting on someone.
@@ -109,10 +110,17 @@ export function orderByStartTime(rows = []) {
  * visit the row is dated for (checkInIsThisVisit). Live Ops selects the
  * distance and accuracy it needs, never the coordinates.
  *
+ * Whether an Easer on the way is sharing their location is the line
+ * api/_en-route-location.js decides (enRouteOwnerView), on the en_route stage
+ * only, and null when the feature is off or migration 148 is missing. It
+ * carries labels, never a coordinate; the map's pins are the only coordinates
+ * the owner is sent (buildEnRouteMap).
+ *
  * @param {Array} operationalBookings bookings already filtered by isOperationalBooking
- * @returns {Array} each booking with _stage, _stage_label, _stage_kind, _stage_date, _stage_time and _arrival
+ * @param {{ enRouteLocations?: object|null, nowMs?: number }} [options] loadEnRouteLocations' result
+ * @returns {Array} each booking with _stage, _stage_label, _stage_kind, _stage_date, _stage_time, _arrival and _en_route
  */
-export function buildActiveJobs(operationalBookings = []) {
+export function buildActiveJobs(operationalBookings = [], { enRouteLocations = null, nowMs = Date.now() } = {}) {
   return operationalBookings
     .map(booking => ({ booking, stage: activeJobStage(booking) }))
     .filter(({ stage }) => ACTIVE_JOB_STAGE_ORDER.includes(stage))
@@ -124,6 +132,7 @@ export function buildActiveJobs(operationalBookings = []) {
       _stage_date: operationalDate(booking),
       _stage_time: operationalTime(booking),
       _arrival: ON_SITE_STAGES.includes(stage) && checkInIsThisVisit(booking) ? arrivalVerdict(booking) : null,
+      _en_route: stage === 'en_route' ? enRouteOwnerView(booking, enRouteLocations, nowMs) : null,
     }))
     .sort((a, b) => {
       const byStage = ACTIVE_JOB_STAGE_ORDER.indexOf(a._stage) - ACTIVE_JOB_STAGE_ORDER.indexOf(b._stage);

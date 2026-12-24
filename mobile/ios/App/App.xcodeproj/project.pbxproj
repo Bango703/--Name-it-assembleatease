@@ -28,6 +28,7 @@
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		5A4E0F0C1D2E3F4051627302 /* AppFoundation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0F0C1D2E3F4051627301 /* AppFoundation.swift */; };
 		5A4E0F0C1D2E3F4051627304 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E0F0C1D2E3F4051627303 /* APIClient.swift */; };
+		7A1F0C5E0000000000000002 /* EaserEnRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1F0C5E0000000000000001 /* EaserEnRoute.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,6 +55,7 @@
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		5A4E0F0C1D2E3F4051627301 /* AppFoundation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppFoundation.swift; path = ../Shared/AppFoundation.swift; sourceTree = SOURCE_ROOT; };
 		5A4E0F0C1D2E3F4051627303 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = APIClient.swift; path = ../Shared/APIClient.swift; sourceTree = SOURCE_ROOT; };
+		7A1F0C5E0000000000000001 /* EaserEnRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EaserEnRoute.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -101,6 +103,7 @@
 				C1B5AAD52E45A815E66307DB /* EaserAPI.swift */,
 				0C31A064211D2AE538C3CAA7 /* EaserStore.swift */,
 				AD00B975214483417FDAE1BC /* EaserViews.swift */,
+				7A1F0C5E0000000000000001 /* EaserEnRoute.swift */,
 				5A4E0F0C1D2E3F4051627305 /* Shared */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -217,6 +220,7 @@
 				2CA541A01CC9B6E0326F0459 /* EaserViews.swift in Sources */,
 				5A4E0F0C1D2E3F4051627302 /* AppFoundation.swift in Sources */,
 				5A4E0F0C1D2E3F4051627304 /* APIClient.swift in Sources */,
+				7A1F0C5E0000000000000002 /* EaserEnRoute.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -302,6 +302,7 @@ struct BookingDetailView: View {
     let ref: String
     @EnvironmentObject private var store: CustomerStore
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var detail: BookingDetail?
     @State private var problem: String?
     @State private var rescheduling = false
@@ -416,6 +417,16 @@ struct BookingDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .task(id: onTheWayOnScreen) {
+            // While the pro is on the way and this screen is in front, the arrival
+            // estimate is read again every 30 seconds.
+            guard onTheWayOnScreen else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { break }
+                await load()
+            }
+        }
         .sheet(isPresented: $rescheduling) {
             if let detail {
                 RescheduleSheet(detail: detail) { await load() }.environmentObject(store)
@@ -436,6 +447,8 @@ struct BookingDetailView: View {
         }
     }
 
+    private var onTheWayOnScreen: Bool { detail?.status == "en_route" && scenePhase == .active }
+
     private func load() async {
         do {
             detail = try await store.api.booking(ref: ref)
@@ -452,7 +465,10 @@ struct BookingDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(detail.statusLabel).font(.title3.bold())
-                if let text = detail.statusDetail { Text(text).font(.subheadline).foregroundStyle(.secondary) }
+                // Same line as the booking page: the status detail, or the arrival estimate.
+                if let text = detail.statusDetail ?? detail.arrivalEstimateText {
+                    Text(text).font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             if !detail.isPast, let progress = detail.progress {
                 ProgressTracker(progress: progress)

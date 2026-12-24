@@ -3,9 +3,9 @@
 //
 // The Edit dialog refuses a date or time change on a held payment and names
 // Move to a New Time (api/owner/_schedule-edit-lock.js). That button used to be
-// drawn only for owner-created bookings, so a held website or Thumbtack Stripe
-// booking named a button that was not on the screen and could not have its
-// date changed from the dashboard at all. The server now sends
+// drawn only for owner-created bookings, so a held website booking (or an
+// owner-created job held through our Stripe) named a button that was not on
+// the screen and could not have its date changed from the dashboard at all. The server now sends
 // owner_can_move with every booking (api/booking/list.js) and the record draws
 // the button from that field alone, for every kind of booking.
 //
@@ -13,6 +13,7 @@
 // functions, exactly as list.js does. No request leaves this machine.
 import { test, expect } from '@playwright/test';
 import { ownerCanMoveAppointment, ownerCanUpdateReturnVisit, ownerScheduleEditLock } from '../../api/owner/_schedule-edit-lock.js';
+import { usesOwnerCreatedStripePayment } from '../../api/_owner-easer.js';
 
 const NOW = new Date('2026-12-18T16:00:00Z'); // 10:00 AM in Austin
 
@@ -37,16 +38,17 @@ const OWNER_MANUAL = {
   payment_status: 'offline_recorded', payment_method: 'cash', stripe_payment_intent_id: null, date: '2026-12-21',
 };
 // A held job put back to confirmed with its return visit still open (an
-// owner reassignment, api/owner/assign.js), on the website and on Thumbtack.
+// owner reassignment, api/owner/assign.js): a website booking, and an
+// owner-created job whose card hold went through our Stripe.
 const REASSIGNED_RETURN = {
   ...HELD_WEBSITE, id: 'b-return', ref: 'AAE-RETURN-E2E', customer_name: 'Ana Return', payment_method_type: 'card',
   payment_method: 'card', assembler_id: 'easer-2', assembler_name: 'Easer Two', assembler_accepted_at: null,
   return_visit_required: true, return_visit_date: '2026-12-24', return_visit_time: '8:00 AM - 10:00 AM',
   return_visit_remaining_scope: 'Mount the second shelf',
 };
-const THUMBTACK_RETURN = {
-  ...REASSIGNED_RETURN, id: 'b-tt-return', ref: 'AAE-TTRETURN-E2E', customer_name: 'Tia Thumbtack',
-  source: 'owner_manual', external_platform: 'thumbtack', stripe_payment_intent_id: 'pi_tt_return',
+const OWNER_CARD_RETURN = {
+  ...REASSIGNED_RETURN, id: 'b-owner-return', ref: 'AAE-OWNERRETURN-E2E', customer_name: 'Tia Owner',
+  source: 'owner_manual', stripe_payment_intent_id: 'pi_owner_return',
 };
 // A refund still being finished on a held website booking.
 const PAYMENT_ACTION_OPEN = {
@@ -65,6 +67,7 @@ const decided = (booking) => ({
   owner_can_move: ownerCanMoveAppointment(booking),
   owner_can_update_return_visit: ownerCanUpdateReturnVisit(booking),
   schedule_edit_lock: ownerScheduleEditLock(booking),
+  owner_created_stripe_payment: usesOwnerCreatedStripePayment(booking),
 });
 
 function json(route, body, status = 200) {
@@ -165,14 +168,14 @@ test('the button follows the server field for every kind of booking, and only th
 
 test('a held job back at confirmed with its return visit open: Edit names Update Return Visit, and the button is on its record', async ({ page }) => {
   const website = decided(REASSIGNED_RETURN);
-  const thumbtack = decided(THUMBTACK_RETURN);
-  for (const booking of [website, thumbtack]) {
+  const ownerCard = decided(OWNER_CARD_RETURN);
+  for (const booking of [website, ownerCard]) {
     expect(booking.owner_can_move).toBe(false);
     expect(booking.owner_can_update_return_visit).toBe(true);
     expect(booking.schedule_edit_lock.code).toBe('PAID_BOOKING_USE_RETURN_VISIT');
   }
-  await openConsole(page, [website, thumbtack]);
-  for (const booking of [website, thumbtack]) {
+  await openConsole(page, [website, ownerCard]);
+  for (const booking of [website, ownerCard]) {
     await openRecord(page, booking);
     await expect(moveButton(page), `${booking.ref}: no Move while the return visit is open`).toHaveCount(0);
     await expect(returnVisitButton(page), booking.ref).toHaveCount(1);

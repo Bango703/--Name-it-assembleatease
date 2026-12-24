@@ -220,11 +220,10 @@ export default async function handler(req, res) {
     return res.status(409).json({ error: 'This offer was already resolved.' });
   }
 
-  // Apply 2-hour decline penalty to Easer profile
-  const { error: penaltyError } = await sb.from('profiles')
-    .update({ last_dispatch_declined_at: now })
-    .eq('id', user.id);
-  if (penaltyError) console.error('decline-dispatch profile penalty error:', penaltyError);
+  // A decline writes nothing to the Easer's profile and is not a strike: it does
+  // not change their place in line for other jobs (owner, 2026-12-23,
+  // docs/decisions/2026-12-23-decline-neutral-dispatch.md). This booking alone
+  // is not offered to them again (DISPATCH_HISTORY_EXCLUSION_STATUSES).
 
   // Get Easer name for notifications
   const easerName = easerProfile.full_name || 'An Easer';

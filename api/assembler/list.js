@@ -14,6 +14,7 @@ import { loadAgreementUpdateNotices } from '../_agreement-standing.js';
 import { loadDemoEaserIds } from '../_demo-accounts.js';
 import { describeEaserServiceArea } from '../_market-area.js';
 import { loadIdentitySteps } from '../_identity-followup.js';
+import { identityRecordVerdict, loadIdentityRecords } from '../_identity-outcome.js';
 
 /**
  * GET /api/assembler/list
@@ -78,6 +79,14 @@ export default async function handler(req, res) {
     console.error('Assembler list identity step error:', error?.message || error);
     return new Map();
   });
+  // How each verified ID was verified: by the check or by the owner's Mark ID
+  // Verified, and whether the age rule saw a date of birth (activity_logs,
+  // api/_identity-outcome.js). Unreadable is said on the record, never "none".
+  const verifiedIds = profiles.filter(p => p.identity_verified === true).map(p => p.id);
+  const identityRecords = await loadIdentityRecords(sb, verifiedIds).catch(error => {
+    console.error('Assembler list identity record error:', error?.message || error);
+    return null;
+  });
   const inactivityFor = profile => {
     if (!approvedIds.includes(profile.id) || !jobHistory || !inactivityNotices || !agreementNotices) return null;
     const history = jobHistory.get(profile.id) || { acceptedJobs: 0, lastAcceptedAt: null };
@@ -116,6 +125,8 @@ export default async function handler(req, res) {
       serviceArea: describeEaserServiceArea(profile),
       // null when this Easer is not an open applicant waiting on the ID step.
       identityStep: identitySteps.get(profile.id) || null,
+      // null when the ID is not verified; owner-only lines otherwise.
+      identityRecord: identityRecordVerdict(profile, identityRecords ? identityRecords.get(profile.id) || null : null, { unreadable: !identityRecords }),
     };
   }));
 
@@ -154,6 +165,11 @@ function sanitizeAssemblerForOwner(profile = {}) {
     contractor_agreement_user_agent,
     ...safeProfile
   } = profile;
+  // An Easer's location-sharing choice is theirs (migration 148): the owner
+  // list never carries it, so it can never weigh on how an Easer is treated.
+  for (const key of Object.keys(safeProfile)) {
+    if (key.startsWith('en_route_location_')) delete safeProfile[key];
+  }
   return {
     ...safeProfile,
     has_membership: hasEffectiveEaserMembership(profile),

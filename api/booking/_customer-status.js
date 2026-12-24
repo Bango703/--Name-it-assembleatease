@@ -20,6 +20,23 @@ function arrivingText(b) {
   return `Arriving ${day}.`;
 }
 
+/**
+ * About how far away the pro is, while they share their location on the way
+ * (api/_en-route-location.js arrivalMinutes decides the minutes and when there
+ * are none). The owner's Live Ops line reuses it, so both read one sentence.
+ * Null for anything that is not a positive number: the line is then absent,
+ * never replaced by a reason.
+ */
+export function arrivalEstimateText(minutes) {
+  const value = Number(minutes);
+  if (minutes == null || !Number.isFinite(value) || value <= 0) return null;
+  const m = Math.ceil(value);
+  if (m <= 1) return 'Almost there.';
+  if (m <= 10) return `About ${m} minutes away.`;
+  if (m < 60) return `About ${Math.min(55, Math.max(10, Math.round(m / 5) * 5))} minutes away.`;
+  return 'More than an hour away.';
+}
+
 /** A custom quote the owner has not priced yet (scripts/test-quote-customer-copy.mjs). */
 export const QUOTE_REQUESTED_STATUS = Object.freeze({
   label: 'Quote requested',

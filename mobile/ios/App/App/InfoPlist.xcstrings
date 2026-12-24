@@ -24,13 +24,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your location is shared once when you check in at a job, to confirm you arrived. You can still check in without it."
+            "value" : "If you choose to share your location on the way to a job, we see where you are until you arrive and the customer sees an arrival estimate. Your location is also shared once when you check in, to confirm you arrived. You can travel and check in without it."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tu ubicación se comparte una vez cuando registras tu llegada a un trabajo, para confirmar que llegaste. También puedes registrarla sin compartirla."
+            "value" : "Si decides compartir tu ubicación en camino a un trabajo, vemos dónde estás hasta que llegues y el cliente ve un tiempo estimado de llegada. Tu ubicación también se comparte una vez cuando registras tu llegada, para confirmar que llegaste. Puedes viajar y registrar tu llegada sin compartirla."
           }
         }
       }

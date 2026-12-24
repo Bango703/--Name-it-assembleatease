@@ -2,8 +2,8 @@
 //
 // Owner, 2026-11-17: "LETS GO WITH THE BOARD DECISION. LETS BUILD IT OUT AND
 // FULLY TEST", after the board ruled that AssembleAtEase should be bookable
-// from inside Claude, ChatGPT and other AI assistants the way TaskRabbit,
-// Thumbtack and Angi are. docs/decisions/2026-11-17-ai-assistant-channel.md.
+// from inside Claude, ChatGPT and other AI assistants the way TaskRabbit and
+// Angi are. docs/decisions/2026-11-17-ai-assistant-channel.md.
 //
 // Every tool READS. None creates a booking, holds a card, sends a message or
 // writes a customer record. Booking and payment happen on assembleatease.com

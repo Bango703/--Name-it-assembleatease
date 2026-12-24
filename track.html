@@ -647,7 +647,9 @@ async function silentRefreshBooking() {
     const data = await res.json();
     if (data && data.booking) {
       currentBooking = data.booking;
-      renderBooking(data.booking);
+      // A refresh repaints in place. It never scrolls the page: the customer
+      // may be reading the estimate or typing a message.
+      renderBooking(data.booking, { silent: true });
       if (isTerminalBooking(data.booking)) stopTrackPolling();
     }
   } catch (_) { /* silent */ }
@@ -857,7 +859,8 @@ async function answerProposal(accept) {
   if (keep) keep.addEventListener('click', function() { answerProposal(false); });
 })();
 
-function renderBooking(b) {
+function renderBooking(b, options) {
+  var silent = !!(options && options.silent);
   renderProposal(b);
   document.getElementById('bRef').textContent      = b.ref;
   document.getElementById('bService').textContent  = b.service;
@@ -1024,13 +1027,17 @@ function renderBooking(b) {
   // Prefer the customer-friendly label from the API (includes Easer first name when accepted)
   document.getElementById('bStatusText').textContent = b.customer_status || statusLabels[statusText] || capitalize(b.status || 'pending');
 
-  // Show customer_status detail message below service name
+  // Show customer_status detail message below service name. While the pro is
+  // on the way and sharing their location, the server may send about how many
+  // minutes away they are instead; with neither, the line is hidden.
   var detailEl = document.getElementById('bStatusDetail');
   if (detailEl) {
-    if (b.customer_status_detail) {
-      detailEl.textContent = b.customer_status_detail;
+    var detailText = b.customer_status_detail || b.arrival_estimate_text || '';
+    if (detailText) {
+      detailEl.textContent = detailText;
       detailEl.style.display = '';
     } else {
+      detailEl.textContent = '';
       detailEl.style.display = 'none';
     }
   }
@@ -1068,11 +1075,12 @@ function renderBooking(b) {
     if (reschedBtn) reschedBtn.style.display = 'none';
   }
 
-  // Show result section, scroll to it
+  // Show result section, and scroll to it only when the customer asked for it
+  // (a lookup or a change they made), never on the 25-second refresh.
   const resultEl = document.getElementById('trackResult');
   resultEl.classList.add('show');
   loadCustomerCommunication();
-  setTimeout(() => resultEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  if (!silent) setTimeout(() => resultEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
 }
 
 function setCustomerCommunicationStatus(message, isError) {
