@@ -15,8 +15,10 @@
 //   6. when migration 101 keeps the lead from dropping a crew job, drop-job
 //      names that cause (P1 DROP-JOB-CREW-REFUSAL-COPY), never "it may have
 //      already changed": "A second pro is on this job. Contact us to change
-//      the lead." when a helper is on it, and the crew-pay sentence for a lone
-//      lead row. A real release error is not dressed up as either.
+//      the lead." when a helper is on it, and for a lone lead row only what
+//      to do ("This job cannot be dropped from the app. Contact us to be
+//      released."). Another guard's refusal is not "try again"; a real release
+//      error is not dressed up as either.
 import './lib/owner-crew-harness.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -183,7 +185,17 @@ await check('drop refused by migration 101 with only a lone lead row does not cl
   assert.equal(res.statusCode, 409);
   assert.equal(res.body.code, 'CREW_LEAD_CHANGE_BLOCKED');
   assert.doesNotMatch(res.body.error, /second pro/i);
-  assert.match(res.body.error, /^Crew pay is set on this job\. Contact us to change the lead\.$/);
+  assert.equal(res.body.error, 'This job cannot be dropped from the app. Contact us to be released.');
+  assert.doesNotMatch(res.body.error, /crew pay|the lead/i, 'no crew words for a job the Easer may think of as solo');
+});
+
+await check('another database guard refusing the release says how to be released, never "try again"', async () => {
+  const { res, booking } = await runDrop({ crew: [], releaseError: { code: '23514', message: 'Assigned Easer profile not found', details: null, hint: null } });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.code, 'EASER_PROFILE_MISSING');
+  assert.equal(res.body.error, 'This job cannot be dropped from the app. It is still yours. Contact us to be released.');
+  assert.doesNotMatch(res.body.error, /try again|second pro|crew/i);
+  assert.equal(booking.assembler_id, IDS.lead);
 });
 
 await check('a release error that is not migration 101 is not reported as a crew or a changed job', async () => {
@@ -195,7 +207,9 @@ await check('a release error that is not migration 101 is not reported as a crew
 
 await check('drop refusal copy: Easer register, no internal terms, no emojis', async () => {
   const src = readFileSync(new URL('../api/booking/drop-job.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  for (const [, text] of src.matchAll(/export const CREW_(?:PAY_)?DROP_REFUSAL = '([^']+)'/g)) {
+  const refusals = [...src.matchAll(/export const (?:CREW_|CREW_PAY_|GUARD_)DROP_REFUSAL = '([^']+)'/g)];
+  assert.equal(refusals.length, 3, 'all three refusals are read');
+  for (const [, text] of refusals) {
     assert.doesNotMatch(text, /allocation|trigger|migration|assembler_id|23514|because/i, `"${text}"`);
     assert.doesNotMatch(text, /[\u{1F300}-\u{1FAFF}]/u);
   }

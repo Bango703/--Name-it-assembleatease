@@ -123,6 +123,10 @@ export function changeOrderCustomerCopy({ beforeVisit = false } = {}) {
       pageChargeLine: 'Added to your booking total and charged to the card on your booking, only when the job is finished.',
       declineButton: 'Decline this change',
       declinedMessage: 'Nothing has been charged. We will be in touch about your booking.',
+      approvedMessage: total => `The change to your booking is approved. ${total} is added to your booking total and charged to your card when the job is finished.`,
+      alreadyApprovedMessage: (on = '') => `You approved this change to your booking${on}. Nothing further is needed. It is charged with your booking when the job is finished.`,
+      alreadyDeclinedMessage: 'You previously declined this change to your booking. Nothing has been charged.',
+      withdrawnMessage: 'This change to your booking was withdrawn. Nothing has been charged.',
     };
   }
   return {
@@ -135,6 +139,10 @@ export function changeOrderCustomerCopy({ beforeVisit = false } = {}) {
     pageChargeLine: 'Charged to the card on your booking, and only when the job is finished. Your original total is unchanged.',
     declineButton: 'No thanks — do not do this work',
     declinedMessage: 'Thanks — we have let the team know, and nothing has been charged. Your original booking is unchanged.',
+    approvedMessage: total => `The additional work is approved. ${total} is charged to your card when the job is finished, along with your booking total.`,
+    alreadyApprovedMessage: (on = '') => `You approved this additional work${on}. Nothing further is needed — it is charged with the job when the work is finished.`,
+    alreadyDeclinedMessage: 'You previously declined this additional work. Nothing has been charged.',
+    withdrawnMessage: 'This request for additional work was withdrawn. Nothing has been charged.',
   };
 }
 

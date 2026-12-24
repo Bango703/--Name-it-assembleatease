@@ -8459,15 +8459,16 @@ window.intelQuick = intelQuick;
     };
     var rows = sum.rows.map(function(o) {
       // card_not_confirmed is the server's verdict (changeOrderCardNotConfirmed):
-      // the customer approved, the card did not authorize, nothing is held.
+      // the customer approved and the payment was not authorized. Why, and
+      // whether anything is held, is on the timeline from Stripe's answer.
       var st = o.card_not_confirmed
-        ? ['#991b1b', '#fef2f2', '#fecaca', 'Card not confirmed &mdash; nothing held']
+        ? ['#991b1b', '#fef2f2', '#fecaca', 'Approved, payment not authorized']
         : (statusStyle[o.status] || ['#475569', '#f1f5f9', '#e2e8f0', o.status]);
       return '<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid var(--border)">'
         + '<div style="min-width:0"><div style="font-size:0.79rem;color:var(--text)">' + esc(o.description) + '</div>'
         + (o.created_by === 'easer' ? '<div style="font-size:0.68rem;color:var(--muted)">Added by the Easer on site</div>' : '')
         + '<span style="display:inline-block;margin-top:2px;font-size:0.64rem;font-weight:800;color:' + st[0] + ';background:' + st[1] + ';border:1px solid ' + st[2] + ';border-radius:4px;padding:0 5px">' + st[3] + '</span>'
-        + (o.card_not_confirmed ? '<div style="font-size:0.68rem;color:var(--muted);margin-top:2px">Withdraw it, or contact the customer: their approval link works again. The reason is on the timeline.</div>' : '')
+        + (o.card_not_confirmed ? '<div style="font-size:0.68rem;color:var(--muted);margin-top:2px">Withdraw it, or ask the customer to approve again. The reason is on the timeline.</div>' : '')
         + '</div>'
         + '<div style="text-align:right;white-space:nowrap"><strong style="font-size:0.8rem">' + fmt$(o.total_cents) + '</strong>'
         + (o.status === 'pending_customer_approval' ? '<div><button class="btn" style="font-size:0.66rem;padding:1px 6px;margin-top:3px" data-void-change-order="' + o.id + '">Withdraw</button></div>' : '')

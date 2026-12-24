@@ -63,9 +63,14 @@ export async function ownerPausedDispatch(sb, booking) {
 
 // The refusal an Easer reads when migration 101 keeps a job with crew pay on
 // it from changing lead. Names the second pro only when one is on the job: a
-// lone lead row (left before migration 150) is crew pay without a helper.
+// lone lead row (left before migration 150) is crew pay on a job the Easer
+// may think of as solo, so it says only what to do.
 export const CREW_DROP_REFUSAL = 'A second pro is on this job. Contact us to change the lead.';
-export const CREW_PAY_DROP_REFUSAL = 'Crew pay is set on this job. Contact us to change the lead.';
+export const CREW_PAY_DROP_REFUSAL = 'This job cannot be dropped from the app. Contact us to be released.';
+// Any other database guard refusing the release. Retrying will not change a
+// guard's answer, so the Easer is not told to try again; the owner-worded
+// reason goes to the log (describeAssignmentGuardFailure).
+export const GUARD_DROP_REFUSAL = 'This job cannot be dropped from the app. It is still yours. Contact us to be released.';
 
 async function crewDropRefusal(sb, bookingId, leadId) {
   try {
@@ -256,10 +261,16 @@ export default async function handler(req, res) {
   if (relErr) {
     // Migration 101 refuses a lead change while crew pay is set on the job.
     // Say that, in the Easer's words, instead of guessing at a cause.
-    if (describeAssignmentGuardFailure(relErr).code === 'CREW_HANDOFF_REQUIRES_REVIEW') {
+    const guard = describeAssignmentGuardFailure(relErr);
+    if (guard.code === 'CREW_HANDOFF_REQUIRES_REVIEW') {
       return res.status(409).json({ error: await crewDropRefusal(sb, bookingId, user.id), code: 'CREW_LEAD_CHANGE_BLOCKED' });
     }
     console.error('drop-job release error:', relErr);
+    // A guard this repo raises (a matched reason other than a write race):
+    // its answer stands, so say how to be released instead of "try again".
+    if (guard.matched && guard.code !== 'BOOKING_CHANGED_DURING_ASSIGNMENT') {
+      return res.status(409).json({ error: GUARD_DROP_REFUSAL, code: guard.code });
+    }
     return res.status(503).json({ error: 'The job could not be released. It is still yours. Try again in a minute.', code: 'DROP_RELEASE_FAILED' });
   }
   if (!releasedRows || releasedRows.length === 0) {

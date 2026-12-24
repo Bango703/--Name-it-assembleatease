@@ -19,9 +19,15 @@
 //      audit row; a second Withdraw changes nothing; a Stripe refusal leaves
 //      the change order pending and says Stripe's reason;
 //   4. a failure of ours (no PaymentIntent made) puts the row back as it was;
+//      on a retry it keeps the earlier attempt, so the next approval resends
+//      the same key and adopts anything Stripe made for it (a lost answer
+//      never leaves an untracked hold, and the first key's stored failure is
+//      never replayed); the owner is told only what Stripe's answer proves,
+//      and a platform fault is never recorded as a card not confirmed;
 //   5. an approval in flight is neither withdrawn nor approved twice;
 //   6. a hold made after the change order was withdrawn is released;
-//   7. the owner dashboard, Live Ops and the request path read the state.
+//   7. the owner dashboard, Live Ops, the Easer app and the request path read
+//      the state, and every customer answer has its pre-visit words.
 import './lib/owner-crew-harness.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -33,7 +39,7 @@ const { sha256 } = await import('../api/_payment-security.js');
 const { createChangeOrderApproveHandler } = await import('../api/booking/change-order-approve.js');
 const { createOwnerChangeOrderHandler } = await import('../api/owner/change-order.js');
 const {
-  summarizeChangeOrders, changeOrderCardNotConfirmed, loadChangeOrdersCardNotConfirmed, CHANGE_ORDER_STATUS,
+  summarizeChangeOrders, changeOrderCardNotConfirmed, loadChangeOrdersCardNotConfirmed, loadChangeOrdersApprovalFailed, CHANGE_ORDER_STATUS,
 } = await import('../api/booking/_change-orders.js');
 const { findCustomerLanguageViolations } = await import('../api/_customer-language.js');
 const { getSupabase } = await import('../api/_supabase.js');
@@ -68,10 +74,15 @@ const row = s => s.booking_change_orders[0];
 
 /**
  * A Stripe stand-in. `script` is the answer to each create, in order:
- *   'requires_action' | 'requires_capture' | 'auth_error' | 'declined' | 'connection'
+ *   'requires_action' | 'requires_capture' | 'auth_error' | 'declined'
+ *   'connection'            no answer, and Stripe never ran the request (nothing recorded)
+ *   'connection_processed'  Stripe authorized the payment and the answer was lost
+ *                           (recorded: the same key later returns that payment)
+ *   'api_error'             Stripe answered 500 (recorded: replayed for that key)
+ *   'invalid_with_pi'       Stripe made a PaymentIntent and refused our request
  * A key Stripe has answered replays that answer, as Stripe does for 24 hours.
  */
-function fakeStripe(script = [], { cancelFails = false, onCreate = null } = {}) {
+function fakeStripe(script = [], { cancelFails = false, onCreate = null, onCancel = null } = {}) {
   const calls = { create: [], retrieve: [], cancel: [] };
   const intents = new Map();
   const answered = new Map();
@@ -97,6 +108,24 @@ function fakeStripe(script = [], { cancelFails = false, onCreate = null } = {}) 
         if (step === 'connection') {
           throw Object.assign(new Error('An error occurred with our connection to Stripe.'), { type: 'StripeConnectionError' });
         }
+        if (step === 'connection_processed') {
+          const pi = intent('requires_capture', params);
+          answered.set(opts.idempotencyKey, { pi });
+          throw Object.assign(new Error('An error occurred with our connection to Stripe.'), { type: 'StripeConnectionError' });
+        }
+        if (step === 'api_error') {
+          const error = Object.assign(new Error('An unknown error occurred.'), { type: 'StripeAPIError', statusCode: 500 });
+          answered.set(opts.idempotencyKey, { error });
+          throw error;
+        }
+        if (step === 'invalid_with_pi') {
+          const pi = intent('requires_payment_method', params);
+          const error = Object.assign(new Error('The PaymentMethod was previously used without being attached to a Customer.'), {
+            type: 'StripeInvalidRequestError', rawType: 'invalid_request_error', code: 'payment_method_unexpected_state', payment_intent: pi,
+          });
+          answered.set(opts.idempotencyKey, { error });
+          throw error;
+        }
         if (step === 'auth_error' || step === 'declined') {
           const code = step === 'auth_error' ? 'authentication_required' : 'card_declined';
           const lastError = { code, decline_code: step === 'declined' ? 'insufficient_funds' : undefined, message: 'Your card was declined.', type: 'card_error' };
@@ -117,6 +146,7 @@ function fakeStripe(script = [], { cancelFails = false, onCreate = null } = {}) 
       },
       async cancel(id, _params, opts = {}) {
         calls.cancel.push({ id, key: opts.idempotencyKey });
+        if (onCancel) await onCancel(id);
         if (cancelFails) throw Object.assign(new Error('Stripe is unavailable right now.'), { type: 'StripeAPIError' });
         const pi = intents.get(id);
         if (pi.status === 'canceled') throw Object.assign(new Error('This PaymentIntent is already canceled.'), { type: 'StripeInvalidRequestError', code: 'payment_intent_unexpected_state' });
@@ -310,6 +340,7 @@ await check('no PaymentIntent made (our side): the row goes back as it was and t
   assert.equal(res.statusCode, 402);
   assertCustomerCopy(text);
   assert.doesNotMatch(text, /bank|card was declined/i, 'never blames the bank for our failure');
+  assert.match(text, /Try again in a few minutes/, 'the action that works: the same request is sent again');
   assert.equal(row(s).approved_at, null);
   assert.equal(row(s).stripe_payment_intent_id, null);
   assert.equal(row(s).approval_token_hash, sha256(TOKEN));
@@ -361,11 +392,203 @@ await check('readers: owner summary, Live Ops loader and dashboard show the stat
   assert.match(liveOps, /type: 'change_order_card_not_confirmed'/);
   const dash = read('owner/index.html');
   assert.match(dash, /o\.card_not_confirmed/, 'the dashboard renders the server verdict');
-  assert.match(dash, /Card not confirmed &mdash; nothing held/);
+  assert.match(dash, /'Approved, payment not authorized'/);
+  assert.doesNotMatch(dash, /nothing held|their approval link works again/i, 'the panel states only what the server knows');
   assert.match(dash, /o\.status === 'pending_customer_approval' \? '<div><button class="btn"[^\n]*data-void-change-order/, 'Withdraw stays on a pending row');
   // The customer's app and track page list only rows waiting on a first answer.
   assert.match(read('api/booking/track.js'), /\.eq\('status', CHANGE_ORDER_STATUS\.PENDING_CUSTOMER_APPROVAL\)\s*\n\s*\.is\('approved_at', null\)/);
 });
+
+// ── 4b. A retry whose request got no PaymentIntent back ─────────────────────
+const authFails = seen => audits(seen, 'change_order_authorize').filter(a => a.status === 'failed');
+const activityTypes = seen => seen.writes.filter(w => w.table === 'activity_logs')
+  .map(w => (Array.isArray(w.body) ? w.body[0] : w.body)?.event_type);
+
+await check('retry with no answer from Stripe keeps the earlier attempt; the next approval resends the same key', async () => {
+  const s = state();
+  const stripe = fakeStripe(['declined', 'connection', 'requires_capture']);
+  await approve(s, stripe);
+  assert.equal(row(s).stripe_payment_intent_id, 'pi_1');
+  const second = await approve(s, stripe);
+  assert.equal(second.res.statusCode, 402);
+  assert.match(second.text, /Try again in a few minutes/);
+  assert.doesNotMatch(second.text, /bank/i, 'no bank was asked');
+  assertCustomerCopy(second.text);
+  assert.equal(row(s).stripe_payment_intent_id, 'pi_1', 'the earlier attempt is kept, never thrown away');
+  assert.ok(row(s).approved_at, 'migration 075');
+  assert.equal(row(s).approval_token_hash, sha256(TOKEN), 'the link works again');
+  const fail = authFails(second.seen)[0];
+  assert.match(fail.error, /did not answer/);
+  assert.match(fail.error, /not known/, 'never "nothing is held" when Stripe did not answer');
+  assert.doesNotMatch(fail.error, /Nothing is held|retries automatically|queued|before dispatch/i);
+  assert.equal(fail.metadata.keptPaymentIntentId, 'pi_1');
+  assert.deepEqual(activityTypes(second.seen), ['change_order_authorization_failed'], 'a platform fault is not a card not confirmed');
+  assert.ok(ownerNotices(second.seen).some(n => n.notification_type === 'change_order_authorization_failed'));
+  const third = await approve(s, stripe);
+  assert.equal(third.res.statusCode, 200, third.text);
+  const keys = stripe.calls.create.map(c => c.key);
+  assert.deepEqual(keys, [`change-order-authorize-${CO_ID}`, `change-order-authorize-${CO_ID}-after-pi_1`, `change-order-authorize-${CO_ID}-after-pi_1`],
+    'the first key is never sent again, so its stored decline is never replayed');
+  assert.equal(row(s).status, CHANGE_ORDER_STATUS.AUTHORIZED);
+  assert.equal(row(s).stripe_payment_intent_id, 'pi_2');
+});
+
+await check('a lost answer that did authorize is adopted by the next approval: no untracked hold', async () => {
+  const s = state();
+  const stripe = fakeStripe(['declined', 'connection_processed']);
+  await approve(s, stripe);
+  const second = await approve(s, stripe);
+  assert.equal(second.res.statusCode, 402);
+  assert.equal(stripe.intents.get('pi_2').status, 'requires_capture', 'Stripe holds pi_2 and the row does not know it yet');
+  assert.match(authFails(second.seen)[0].error, /not known/);
+  const third = await approve(s, stripe);
+  assert.equal(third.res.statusCode, 200, third.text);
+  assert.equal(row(s).status, CHANGE_ORDER_STATUS.AUTHORIZED);
+  assert.equal(row(s).stripe_payment_intent_id, 'pi_2', 'the hold Stripe made is the one recorded');
+  assert.equal(stripe.intents.size, 2, 'no third payment was made');
+  for (const [id, pi] of stripe.intents) {
+    assert.ok(pi.status === 'canceled' || id === row(s).stripe_payment_intent_id, `${id} is either cancelled or the row's`);
+  }
+});
+
+await check('a first approval with no answer that did authorize is adopted by the next one (same key)', async () => {
+  const s = state();
+  const stripe = fakeStripe(['connection_processed']);
+  const first = await approve(s, stripe);
+  assert.equal(first.res.statusCode, 402);
+  assert.equal(row(s).stripe_payment_intent_id, null);
+  const second = await approve(s, stripe);
+  assert.equal(second.res.statusCode, 200, second.text);
+  assert.equal(row(s).stripe_payment_intent_id, 'pi_1');
+  assert.equal(stripe.intents.size, 1);
+});
+
+await check('when the row cannot be put back, nobody is told the link works', async () => {
+  const s = state();
+  const stripe = fakeStripe(['connection'], { onCreate: async () => { row(s).approved_at = '2026-12-24T09:00:00.000Z'; } });
+  const { res, text, seen } = await approve(s, stripe);
+  assert.equal(res.statusCode, 402);
+  assert.doesNotMatch(text, /Try again/, 'retrying a dead link is not an action that works');
+  assert.match(text, /We will be in touch/);
+  assertCustomerCopy(text);
+  const owner = ownerNotices(seen)[0];
+  assert.ok(owner, 'the owner is emailed');
+  assert.equal(authFails(seen)[0].metadata.rowReleased, false);
+});
+
+await check('the owner email says the link works again only when it does', async () => {
+  const src = readFileSync(new URL('../api/booking/change-order-approve.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(src, /!released \? "The change order could not be put back, so the customer's approval link does not work/);
+  assert.match(src, /return !error && Boolean\(data\);/, 'the release result is checked, not assumed');
+  assert.match(src, /disableDedupe: true \}/, 'a second failure on the same booking is not suppressed');
+});
+
+await check('a Stripe 500 on the first approval: the customer is not told to retry a replayed answer, and Live Ops lists it', async () => {
+  const s = state();
+  const stripe = fakeStripe(['api_error']);
+  const { res, text, seen } = await approve(s, stripe);
+  assert.equal(res.statusCode, 402);
+  assert.match(text, /We will be in touch/);
+  assert.doesNotMatch(text, /Try again/);
+  assertCustomerCopy(text);
+  const fail = authFails(seen)[0];
+  assert.match(fail.error, /error of its own/);
+  assert.match(fail.error, /not known/);
+  assert.equal(row(s).stripe_payment_intent_id, null);
+  assert.equal(changeOrderCardNotConfirmed(row(s)), false, 'the card-not-confirmed loader does not see it');
+  s.financial_event_audit = audits(seen).map(a => ({ ...a, created_at: new Date().toISOString() }));
+  const { result } = await withCrewStandIn(s, {}, () => loadChangeOrdersApprovalFailed(getSupabase()));
+  assert.equal(result.error, null);
+  assert.deepEqual(result.rows.map(r => [r.id, r.linkState]), [[CO_ID, 'open']], 'Live Ops lists it, and the link is open');
+  assert.equal('approval_token_hash' in result.rows[0], false, 'the token hash never leaves the loader');
+  const liveOps = readFileSync(new URL('../api/owner/live-ops.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(liveOps, /loadChangeOrdersApprovalFailed\(sb\)/);
+  assert.match(liveOps, /type: 'change_order_approval_failed'/);
+  // Once it moves (approved), it leaves Live Ops.
+  const later = await approve(s, fakeStripe([]));
+  assert.equal(later.res.statusCode, 200, later.text);
+  const after = await withCrewStandIn(s, {}, () => loadChangeOrdersApprovalFailed(getSupabase()));
+  assert.deepEqual(after.result.rows, []);
+});
+
+await check('the failed-approval loader: an approval running now is not listed; a stopped one is "in_progress"', async () => {
+  const fresh = state({ approved_at: new Date().toISOString(), approval_token_hash: null });
+  fresh.financial_event_audit = [{ event_type: 'change_order_authorize', status: 'failed', metadata: { changeOrderId: CO_ID }, created_at: new Date().toISOString() }];
+  const a = await withCrewStandIn(fresh, {}, () => loadChangeOrdersApprovalFailed(getSupabase()));
+  assert.deepEqual(a.result.rows, []);
+  const stuck = state({ approved_at: new Date(Date.now() - 10 * 60000).toISOString(), approval_token_hash: null });
+  stuck.financial_event_audit = fresh.financial_event_audit;
+  const b = await withCrewStandIn(stuck, {}, () => loadChangeOrdersApprovalFailed(getSupabase()));
+  assert.deepEqual(b.result.rows.map(r => r.linkState), ['in_progress']);
+  const broken = state();
+  const c = await withCrewStandIn(broken, {}, () => loadChangeOrdersApprovalFailed({
+    from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ gte: () => ({ order: () => ({ limit: async () => ({ data: null, error: { message: 'down' } }) }) }) }) }) }) }),
+  }));
+  assert.deepEqual(c.result.rows, []);
+  assert.equal(c.result.error.message, 'down', 'a failed read is reported, for the partial-data alert');
+});
+
+await check('a platform fault that still made a PaymentIntent is not recorded as a card not confirmed', async () => {
+  const s = state();
+  const { res, text, seen } = await approve(s, fakeStripe(['invalid_with_pi']));
+  assert.equal(res.statusCode, 402);
+  assert.doesNotMatch(text, /bank/i);
+  assertCustomerCopy(text);
+  assert.equal(row(s).stripe_payment_intent_id, 'pi_1', 'kept, so Withdraw can cancel it');
+  const fail = authFails(seen)[0];
+  assert.match(fail.error, /platform fault/);
+  assert.doesNotMatch(fail.error, /retries automatically|queued|before dispatch/i, 'nothing retries a change order on its own');
+  assert.deepEqual(activityTypes(seen), ['change_order_authorization_failed']);
+  const owner = ownerNotices(seen);
+  assert.ok(owner.every(n => n.notification_type !== 'change_order_card_not_confirmed'));
+  assert.ok(owner.some(n => /did not go through/.test(n.subject || '')), 'the subject names what happened');
+  assert.ok(owner.every(n => !/Card not confirmed/.test(n.subject || '')));
+});
+
+await check('Withdraw that loses its compare-and-set still ends its audit row', async () => {
+  const s = state();
+  const stripe = fakeStripe(['requires_action'], { onCancel: async () => { row(s).approved_at = '2026-12-24T11:11:11.000Z'; } });
+  await approve(s, stripe);
+  const { res, seen } = await withdraw(s, stripe);
+  assert.equal(res.statusCode, 409);
+  const voids = audits(seen, 'change_order_void');
+  assert.deepEqual(voids.map(a => a.status), ['processing', 'failed'], 'never a processing row with no ending');
+  assert.match(voids[1].error, /changed while it was being withdrawn/);
+  assert.equal(voids[1].metadata.superseded, true);
+});
+
+// ── 7b. The Easer app and every customer answer ─────────────────────────────
+await check('the Easer reads that the customer approved, not that they still have to', async () => {
+  const { EXTRA_WORK_PAYMENT_OPEN } = await import('../api/booking/extra-work.js');
+  assert.match(EXTRA_WORK_PAYMENT_OPEN, /^The customer approved the extra work\./);
+  assert.doesNotMatch(EXTRA_WORK_PAYMENT_OPEN, /waiting to approve|declined|bank|card/i);
+  const src = readFileSync(new URL('../api/booking/extra-work.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(src, /cardNotConfirmed > 0 \? EXTRA_WORK_PAYMENT_OPEN\s*\n\s*: pending > 0 \? 'The customer has extra work waiting to approve\.'/,
+    'the approved-but-unpaid branch comes before the waiting one');
+  assert.match(src, /cardNotConfirmed: summary\.cardNotConfirmedCount/);
+});
+
+for (const [stage, beforeVisit] of [['confirmed', true], ['arrived', false]]) {
+  await check(`answers after approval use the ${beforeVisit ? 'pre-visit' : 'on-site'} words (${stage})`, async () => {
+    const s = state({ booking_status_at_creation: stage });
+    const stripe = fakeStripe(['requires_capture']);
+    const approved = await approve(s, stripe);
+    assert.equal(approved.res.statusCode, 200, approved.text);
+    const again = await approve(s, stripe);
+    const words = [approved.text, again.text];
+    const voided = state({ booking_status_at_creation: stage, status: CHANGE_ORDER_STATUS.VOIDED });
+    words.push((await approve(voided, fakeStripe([]))).text);
+    const declined = state({ booking_status_at_creation: stage, status: CHANGE_ORDER_STATUS.DECLINED });
+    words.push((await approve(declined, fakeStripe([]))).text);
+    // words[1] is the used link's answer, written before the row is known.
+    for (const [i, text] of words.entries()) {
+      assertCustomerCopy(text);
+      if (beforeVisit) assert.doesNotMatch(text, /additional work/i, `before the visit: "${text.slice(0, 100)}"`);
+      else if (i !== 1) assert.match(text, /additional work/i);
+    }
+    if (beforeVisit) assert.match(approved.text, /The change to your booking is approved/);
+  });
+}
 
 if (failures.length) {
   console.log(`\n${failures.length} change-order exit check(s) failed.`);

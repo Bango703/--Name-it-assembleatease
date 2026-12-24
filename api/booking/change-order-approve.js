@@ -39,10 +39,13 @@ import { sendPushToUser } from '../_push.js';
  *   - a PaymentIntent Stripe made is kept on the row, so the owner's Withdraw
  *     cancels it (api/owner/change-order.js) and the next approval replaces it
  *     under a new idempotency key instead of replaying Stripe's first answer;
+ *   - a retry whose request got no PaymentIntent back keeps the earlier
+ *     attempt, so the next approval resends the same key and Stripe returns
+ *     anything it made for it;
  *   - the owner is emailed the reason Stripe gave and the next step, and Live
  *     Ops lists it until it is withdrawn or approved;
- *   - the customer is told what happened and that we will be in touch, never
- *     to contact us about a failure of ours.
+ *   - the customer is told what happened: to try again when that works, or
+ *     that we will be in touch; never to contact us about a failure of ours.
  */
 export function createChangeOrderApproveHandler({
   stripeClient = () => new Stripe(process.env.STRIPE_SECRET_KEY, { maxNetworkRetries: 2 }),
@@ -82,16 +85,19 @@ async function handleChangeOrderApproval(req, res, { stripeClient }) {
     : await changeOrderQuery.maybeSingle();
 
   if (!changeOrder) {
-    return reply(404, 'Link not valid', 'This approval link is invalid or has already been used. If you still need to approve additional work, ask us to resend it.');
+    return reply(404, 'Link not valid', 'This approval link is invalid or has already been used. If you still need to approve this request, ask us to resend it.');
   }
+  // The stage the change order was raised at decides its words. The booking is
+  // not loaded yet for these answers; its creation stage is on the row (075).
+  const stageCopy = changeOrderCustomerCopy({ beforeVisit: changeOrderBeforeVisit(changeOrder.booking_status_at_creation) });
   if (changeOrder.status === CHANGE_ORDER_STATUS.VOIDED) {
-    return reply(409, 'Withdrawn', 'This request for additional work was withdrawn. Nothing has been charged.');
+    return reply(409, 'Withdrawn', stageCopy.withdrawnMessage);
   }
   if (changeOrder.status === CHANGE_ORDER_STATUS.DECLINED) {
-    return reply(409, 'Already declined', 'You previously declined this additional work. Nothing has been charged.');
+    return reply(409, 'Already declined', stageCopy.alreadyDeclinedMessage);
   }
   if ([CHANGE_ORDER_STATUS.AUTHORIZED, CHANGE_ORDER_STATUS.CAPTURED].includes(changeOrder.status)) {
-    return reply(200, 'Already approved', `You approved this additional work${changeOrder.approved_at ? ' on ' + new Date(changeOrder.approved_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric' }) : ''}. Nothing further is needed — it is charged with the job when the work is finished.`);
+    return reply(200, 'Already approved', stageCopy.alreadyApprovedMessage(changeOrder.approved_at ? ' on ' + new Date(changeOrder.approved_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric' }) : ''));
   }
   // Approved and still waiting on its first answer from Stripe (no payment
   // attempt stored yet). A row whose card was not confirmed carries one and
@@ -195,19 +201,33 @@ async function handleChangeOrderApproval(req, res, { stripeClient }) {
     console.error('Change order claim error:', claimErr);
     return reply(503, 'Please try again', 'We could not record your approval. Nothing was charged — please use the link again.');
   }
-  if (!claimed) return replyFromCurrentState(sb, changeOrder.id, reply);
+  if (!claimed) return replyFromCurrentState(sb, changeOrder.id, reply, copy);
 
   // Put the row back the way the customer found it, so the link works again.
-  // `attempt` is a PaymentIntent Stripe made that did not authorize (or null).
+  // `attempt` is the PaymentIntent the row keeps: one Stripe made that did not
+  // authorize, or on a retry the earlier attempt (or null on a first attempt
+  // that made none). Returns whether the row was put back: the owner is told
+  // the link works again only when it does (Article 16).
   const releaseClaim = async (attempt) => {
-    await sb.from('booking_change_orders').update({
-      // Migration 075: a stored PaymentIntent requires approved_at, so the
-      // approval time stays when an attempt is kept for the owner to withdraw.
-      approved_at: attempt ? claimedAt : null,
-      stripe_payment_intent_id: attempt || null,
-      approval_token_hash: changeOrder.approval_token_hash,
-      updated_at: new Date().toISOString(),
-    }).eq('id', changeOrder.id).eq('status', CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL).eq('approved_at', claimedAt);
+    try {
+      const { data, error } = await sb.from('booking_change_orders').update({
+        // Migration 075: a stored PaymentIntent requires approved_at, so the
+        // approval time stays when an attempt is kept for the owner to withdraw.
+        approved_at: attempt ? claimedAt : null,
+        stripe_payment_intent_id: attempt || null,
+        approval_token_hash: changeOrder.approval_token_hash,
+        updated_at: new Date().toISOString(),
+      }).eq('id', changeOrder.id)
+        .eq('status', CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL)
+        .eq('approved_at', claimedAt)
+        .select('id')
+        .maybeSingle();
+      if (error) console.error('Change order release error:', error);
+      return !error && Boolean(data);
+    } catch (err) {
+      console.error('Change order release error:', err?.message || err);
+      return false;
+    }
   };
 
   const stripe = stripeClient();
@@ -234,10 +254,13 @@ async function handleChangeOrderApproval(req, res, { stripeClient }) {
   if (priorAttempt) {
     const closed = await closeChangeOrderAttempt(stripe, changeOrder, { keepAuthorized: true });
     if (!closed.ok) {
-      await releaseClaim(priorAttempt);
+      const released = await releaseClaim(priorAttempt);
       await recordAuthorizationFailure(sb, {
-        booking, changeOrder, idempotencyKey, paymentIntentId: priorAttempt,
-        ownerReason: closed.reason, kind: 'platform_retry',
+        booking, changeOrder, idempotencyKey, paymentIntentId: priorAttempt, keptPaymentIntentId: priorAttempt,
+        ownerReason: closed.reason, kind: 'platform_retry', code: 'EARLIER_ATTEMPT_NOT_CLOSED', released,
+        nextStep: released
+          ? `The earlier payment attempt ${priorAttempt} is still open in Stripe. Check it in Stripe, then withdraw the change order or ask the customer to approve again; the approval link in their email works again.`
+          : null,
       });
       return reply(503, 'Not approved yet', CUSTOMER_PLATFORM_MESSAGE);
     }
@@ -267,26 +290,33 @@ async function handleChangeOrderApproval(req, res, { stripeClient }) {
     } catch (stripeErr) {
       // A card error still carries the PaymentIntent Stripe made. Keep it on
       // the row so Withdraw can cancel it and the next approval replaces it.
+      // An error with none (no answer, a Stripe fault, a refused request) on a
+      // retry keeps the earlier attempt, so the next approval sends this same
+      // key again: Stripe then returns anything it made for it, instead of the
+      // first key's stored failure being replayed (Rule 16, Rule 5).
       const attempt = stripeErr?.payment_intent || stripeErr?.raw?.payment_intent || null;
+      const kept = attempt?.id || priorAttempt || null;
       const verdict = changeOrderAttemptVerdict({ intent: attempt, error: stripeErr });
-      await releaseClaim(attempt?.id || null);
+      const released = await releaseClaim(kept);
       await recordAuthorizationFailure(sb, {
-        booking, changeOrder, idempotencyKey, paymentIntentId: attempt?.id || null,
-        ownerReason: verdict.ownerReason, kind: verdict.kind, code: verdict.code,
+        booking, changeOrder, idempotencyKey, paymentIntentId: attempt?.id || null, keptPaymentIntentId: kept,
+        verdict, released,
       });
       console.error('Change order authorization failed:', stripeErr?.message || stripeErr);
-      return reply(402, verdict.customerTitle, verdict.customerMessage);
+      const answer = customerAnswer(verdict, released);
+      return reply(402, answer.title, answer.message);
     }
   }
 
   if (pi.status !== 'requires_capture') {
     const verdict = changeOrderAttemptVerdict({ intent: pi, error: null });
-    await releaseClaim(pi.id);
+    const released = await releaseClaim(pi.id);
     await recordAuthorizationFailure(sb, {
-      booking, changeOrder, idempotencyKey, paymentIntentId: pi.id,
-      ownerReason: verdict.ownerReason, kind: verdict.kind, code: verdict.code,
+      booking, changeOrder, idempotencyKey, paymentIntentId: pi.id, keptPaymentIntentId: pi.id,
+      verdict, released,
     });
-    return reply(402, verdict.customerTitle, verdict.customerMessage);
+    const answer = customerAnswer(verdict, released);
+    return reply(402, answer.title, answer.message);
   }
 
   const { data: authorizedRow, error: authorizeErr } = await sb.from('booking_change_orders').update({
@@ -310,13 +340,18 @@ async function handleChangeOrderApproval(req, res, { stripeClient }) {
     const ownerReason = released.ok
       ? `${reason} The hold was released; nothing is held.`
       : `${reason} The hold could NOT be released: ${released.reason} Cancel PaymentIntent ${pi.id} in Stripe.`;
-    if (authorizeErr && released.ok) await releaseClaim(pi.id);
+    const putBack = authorizeErr && released.ok ? await releaseClaim(pi.id) : false;
     await recordAuthorizationFailure(sb, {
-      booking, changeOrder, idempotencyKey, paymentIntentId: pi.id,
+      booking, changeOrder, idempotencyKey, paymentIntentId: pi.id, keptPaymentIntentId: putBack ? pi.id : null,
       ownerReason, kind: 'unexpected', code: released.ok ? 'AUTHORIZED_NOT_RECORDED_RELEASED' : 'AUTHORIZED_NOT_RECORDED_HELD',
       holdLeftInStripe: !released.ok,
+      verdict: { nothingHeld: released.ok },
+      released: putBack,
+      nextStep: !released.ok ? null
+        : !authorizeErr ? 'Nothing is held and nothing more is needed: the change order was withdrawn or declined.'
+          : putBack ? `Nothing is held. ${LINK_WORKS_AGAIN}` : null,
     });
-    if (!authorizeErr) return replyFromCurrentState(sb, changeOrder.id, reply);
+    if (!authorizeErr) return replyFromCurrentState(sb, changeOrder.id, reply, copy);
     return reply(503, 'Not approved yet', CUSTOMER_PLATFORM_MESSAGE);
   }
 
@@ -354,57 +389,142 @@ async function handleChangeOrderApproval(req, res, { stripeClient }) {
       jobId: booking.id,
     }, { bookingId: booking.id, notificationType: 'change_order_approved', recipientType: 'easer' }).catch(() => {});
   }
-  return reply(200, 'Approved — thank you',
-    `The additional work is approved. ${money(changeOrder.total_cents)} is charged to your card when the job is finished, along with your booking total.`);
+  return reply(200, 'Approved — thank you', copy.approvedMessage(money(changeOrder.total_cents)));
 }
 
 // What the customer reads when the card did not authorize. Fact and what
 // happens next; never "contact us" about a failure of ours (Rule 16).
 const CUSTOMER_BANK_CONFIRM_MESSAGE = 'Your bank asked to confirm this amount before it can be approved. Nothing has been charged and this work is not approved yet. We will be in touch to finish it.';
 const CUSTOMER_DECLINED_MESSAGE = 'Your bank declined this amount. Nothing has been charged and this work is not approved yet. We will be in touch to finish it.';
+// Said only when the next approval sends a request Stripe will act on and the
+// row is back the way the customer found it.
+const CUSTOMER_TRY_AGAIN_MESSAGE = 'We could not finish your approval just now. Nothing has been charged and this work is not approved yet. Try again in a few minutes.';
+// Every other failure of ours. Live Ops lists the change order until it moves
+// (loadChangeOrdersCardNotConfirmed, loadChangeOrdersApprovalFailed).
 const CUSTOMER_PLATFORM_MESSAGE = 'We could not finish your approval just now. Nothing has been charged and this work is not approved yet. We will be in touch to finish it.';
+
+const LINK_WORKS_AGAIN = 'The approval link in their email works again. Withdraw it from the booking, or ask the customer to approve again.';
+
+// Stripe errors that carry no PaymentIntent, by what Stripe's answer proves.
+const NO_ANSWER_ERROR_TYPES = new Set(['StripeConnectionError']);
+const NOT_RUN_ERROR_TYPES = new Set(['StripeRateLimitError']);
+const REFUSED_ERROR_TYPES = new Set(['StripeInvalidRequestError', 'StripeAuthenticationError', 'StripePermissionError', 'StripeIdempotencyError']);
+
+function stripeDetail(error) {
+  if (!error) return '';
+  return [error.type, [...new Set([error.code, error.decline_code].filter(Boolean))].join('/'), error.message].filter(Boolean).join(': ');
+}
 
 /**
  * One reading of a failed change-order attempt, from what Stripe returned.
- * The bank-or-us split is classifyAuthorizationOutcome's (one owner); this only
- * adds the change order's own words.
+ * The bank-or-us split is classifyAuthorizationOutcome's (one owner); this adds
+ * the change order's own words, because nothing retries a change order on its
+ * own: the booking classifier's "stays queued" and "reconcile before dispatch"
+ * are not true here.
+ *
+ * Returns { kind, code, ownerReason, customerTitle, customerMessage,
+ *           nothingHeld, customerCanRetry, nextApprovalReconciles }:
+ *   nothingHeld             Stripe's answer proves no hold exists for this attempt.
+ *   customerCanRetry        the next approval sends a request Stripe will act on.
+ *   nextApprovalReconciles  the next approval resends the same request, so Stripe
+ *                           returns any payment it made for this one.
  */
 export function changeOrderAttemptVerdict({ intent = null, error = null } = {}) {
   const isCardError = error && (error.type === 'StripeCardError' || error.rawType === 'card_error');
-  let outcome;
-  if (intent) {
-    outcome = classifyAuthorizationOutcome({
-      intentStatus: intent.status,
-      lastPaymentError: intent.last_payment_error || (isCardError ? error : null),
-      confirmError: error,
+  const detail = stripeDetail(error);
+  const withDetail = () => (detail ? ` (${detail})` : '');
+  const platform = (fields) => ({
+    kind: 'platform_retry', nothingHeld: false, customerCanRetry: false, nextApprovalReconciles: false,
+    customerTitle: 'Not approved yet', customerMessage: CUSTOMER_PLATFORM_MESSAGE, ...fields,
+  });
+
+  if (!intent && !isCardError) {
+    if (NO_ANSWER_ERROR_TYPES.has(error?.type)) {
+      return platform({
+        code: 'NO_ANSWER',
+        ownerReason: `Stripe did not answer this request${withDetail()}, so whether it placed a hold is not known. This is a platform fault, not the customer's card.`,
+        customerCanRetry: true, nextApprovalReconciles: true, customerMessage: CUSTOMER_TRY_AGAIN_MESSAGE,
+      });
+    }
+    if (NOT_RUN_ERROR_TYPES.has(error?.type)) {
+      return platform({
+        code: 'RATE_LIMITED',
+        ownerReason: `Stripe turned this request away because too many were sent at once${withDetail()}. No payment was made.`,
+        nothingHeld: true, customerCanRetry: true, customerMessage: CUSTOMER_TRY_AGAIN_MESSAGE,
+      });
+    }
+    if (REFUSED_ERROR_TYPES.has(error?.type) || error?.rawType === 'invalid_request_error') {
+      return platform({
+        code: 'REQUEST_REFUSED',
+        ownerReason: `Stripe refused our payment request${withDetail()}. This is a platform fault, not the customer's card. No payment was made.`,
+        nothingHeld: true,
+      });
+    }
+    return platform({
+      code: 'STRIPE_ERROR',
+      ownerReason: error?.type === 'StripeAPIError'
+        ? `Stripe answered with an error of its own${withDetail()}, so whether it placed a hold is not known.`
+        : `The request to Stripe failed${withDetail()}, so whether it placed a hold is not known.`,
     });
-  } else if (isCardError) {
-    outcome = classifyAuthorizationOutcome({ intentStatus: 'requires_payment_method', lastPaymentError: error, confirmError: error });
-  } else {
-    const detail = [error?.type, error?.code, error?.message].filter(Boolean).join(': ');
-    outcome = {
-      kind: 'platform_retry',
-      code: 'PAYMENT_NOT_CREATED',
-      ownerReason: `Stripe did not create the payment${detail ? ` (${detail})` : ''}. This is a platform fault, not the customer's card. Nothing is held.`,
+  }
+
+  const outcome = classifyAuthorizationOutcome({
+    intentStatus: intent ? intent.status : 'requires_payment_method',
+    lastPaymentError: intent?.last_payment_error || (isCardError ? error : null),
+    confirmError: error,
+  });
+  if (outcome.kind === 'customer_action') {
+    const bankAskedToConfirm = intent?.status === 'requires_action'
+      || [error?.code, intent?.last_payment_error?.code].includes('authentication_required');
+    return {
+      kind: outcome.kind, code: outcome.code, ownerReason: outcome.ownerReason,
+      // requires_action and requires_payment_method hold nothing.
+      nothingHeld: true, customerCanRetry: false, nextApprovalReconciles: false,
+      customerTitle: bankAskedToConfirm ? 'Your bank asked to confirm' : 'Your bank declined this amount',
+      customerMessage: bankAskedToConfirm ? CUSTOMER_BANK_CONFIRM_MESSAGE : CUSTOMER_DECLINED_MESSAGE,
     };
   }
-  const bankAskedToConfirm = intent?.status === 'requires_action'
-    || [error?.code, intent?.last_payment_error?.code].includes('authentication_required');
-  if (outcome.kind === 'customer_action' && bankAskedToConfirm) {
-    return { ...outcome, customerTitle: 'Your bank asked to confirm', customerMessage: CUSTOMER_BANK_CONFIRM_MESSAGE };
+  if (outcome.kind === 'platform_retry') {
+    // requires_confirmation, or requires_payment_method with no issuer error:
+    // Stripe made the payment and it was never confirmed. Neither holds money.
+    return platform({
+      code: outcome.code,
+      ownerReason: `Stripe made the payment and it was not confirmed (${intent?.status || 'unknown'}${detail ? `; ${detail}` : ''}). This is a platform fault, not the customer's card. Nothing is held.`,
+      nothingHeld: true,
+    });
   }
-  if (outcome.kind === 'customer_action') {
-    return { ...outcome, customerTitle: 'Your bank declined this amount', customerMessage: CUSTOMER_DECLINED_MESSAGE };
-  }
-  return { ...outcome, customerTitle: 'Not approved yet', customerMessage: CUSTOMER_PLATFORM_MESSAGE };
+  return platform({
+    kind: 'unexpected',
+    code: outcome.code,
+    ownerReason: `Stripe returned this payment as ${intent?.status || 'unknown'}${detail ? ` (${detail})` : ''}. Check it in Stripe before withdrawing the change order.`,
+  });
 }
 
-/** The failed attempt on the money audit, the timeline and the owner's inbox. Never throws. */
-async function recordAuthorizationFailure(sb, { booking, changeOrder, idempotencyKey, paymentIntentId, ownerReason, kind, code = null, holdLeftInStripe = false }) {
-  const kept = Boolean(paymentIntentId);
-  const nextStep = holdLeftInStripe
-    ? `Cancel PaymentIntent ${paymentIntentId} in Stripe, then check the change order on the booking.`
-    : 'Nothing is held. Withdraw it from the booking, or contact the customer: the approval link in their email works again.';
+/** The customer's answer for a failed attempt: retry only when retrying works. */
+function customerAnswer(verdict, released) {
+  if (verdict.customerCanRetry && !released) return { title: 'Not approved yet', message: CUSTOMER_PLATFORM_MESSAGE };
+  return { title: verdict.customerTitle, message: verdict.customerMessage };
+}
+
+/**
+ * The failed attempt on the money audit, the timeline and the owner's inbox.
+ * The event and subject name the bank only when the bank answered; a failure
+ * of ours is never recorded as a card that was not confirmed. Never throws.
+ */
+async function recordAuthorizationFailure(sb, {
+  booking, changeOrder, idempotencyKey, paymentIntentId, keptPaymentIntentId = null,
+  verdict = null, ownerReason = verdict?.ownerReason, kind = verdict?.kind, code = verdict?.code ?? null,
+  released = false, nextStep = null, holdLeftInStripe = false,
+}) {
+  const bankAnswered = kind === 'customer_action';
+  const step = nextStep
+    || (holdLeftInStripe ? `Cancel PaymentIntent ${paymentIntentId} in Stripe, then check the change order on the booking.`
+      : !released ? "The change order could not be put back, so the customer's approval link does not work and it may show as in progress. Check the change order on the booking"
+        + (verdict?.nothingHeld ? '.' : ', and check Stripe for a payment on this change order.')
+        : verdict?.nothingHeld ? `Nothing is held. ${LINK_WORKS_AGAIN}`
+          : verdict?.nextApprovalReconciles
+            ? "The approval link in their email works again, and the customer's next approval sends the same request, so Stripe returns any payment it made. If the work is not going ahead, check Stripe for a payment on this change order before withdrawing it."
+            : 'The approval link in their email works again. If the work is not going ahead, check Stripe for a payment on this change order before withdrawing it.');
   await writeFinancialAudit(sb, {
     eventType: 'change_order_authorize',
     eventSource: 'customer_change_order_approval',
@@ -413,37 +533,41 @@ async function recordAuthorizationFailure(sb, { booking, changeOrder, idempotenc
     idempotencyKey,
     status: 'failed',
     error: ownerReason,
-    metadata: { ref: booking.ref, changeOrderId: changeOrder.id, totalCents: changeOrder.total_cents, kind, code, paymentAttemptKept: kept },
+    metadata: {
+      ref: booking.ref, changeOrderId: changeOrder.id, totalCents: changeOrder.total_cents, kind, code,
+      paymentAttemptKept: Boolean(keptPaymentIntentId), keptPaymentIntentId, rowReleased: Boolean(released),
+    },
   }).catch(() => {});
   await logActivity(sb, {
     bookingId: booking.id,
-    eventType: 'change_order_card_not_confirmed',
+    eventType: bankAnswered ? 'change_order_card_not_confirmed' : 'change_order_authorization_failed',
     actorType: 'system',
-    description: `Card not confirmed for additional work — ${changeOrder.description} (${money(changeOrder.total_cents)}). ${ownerReason}`,
-    metadata: { changeOrderId: changeOrder.id, paymentIntentId, kind, code },
+    description: `${bankAnswered ? 'Card not confirmed for additional work' : 'Additional work did not go through'} — ${changeOrder.description} (${money(changeOrder.total_cents)}). ${ownerReason}`,
+    metadata: { changeOrderId: changeOrder.id, paymentIntentId, keptPaymentIntentId, kind, code },
   }).catch(() => {});
   await sendEmail({
     to: ownerEmail(),
-    subject: `Card not confirmed for additional work — ${booking.ref}`,
-    html: `<p>${esc(booking.customer_name || 'The customer')} approved additional work on <strong>${esc(booking.ref)}</strong>, and the card did not authorize it.</p>
+    subject: `${bankAnswered ? 'Card not confirmed for additional work' : 'Additional work did not go through'} — ${booking.ref}`,
+    html: `<p>${esc(booking.customer_name || 'The customer')} approved additional work on <strong>${esc(booking.ref)}</strong>, ${bankAnswered ? 'and the card did not authorize it' : 'and it did not go through'}.</p>
            <p>${esc(changeOrder.description)} — ${money(changeOrder.total_cents)}</p>
            <p><strong>Reason:</strong> ${esc(ownerReason)}</p>
-           <p>${esc(nextStep)}</p>`,
+           <p>${esc(step)}</p>`,
     replyTo: ownerEmail(),
-    meta: { bookingId: booking.id, notificationType: 'change_order_card_not_confirmed', recipientType: 'owner' },
+    // Each failed attempt is its own event with its own reason.
+    meta: { bookingId: booking.id, notificationType: bankAnswered ? 'change_order_card_not_confirmed' : 'change_order_authorization_failed', recipientType: 'owner', disableDedupe: true },
   }).catch(() => {});
 }
 
 /** A claim lost to another click, a retry or a withdrawal: answer from the row as it is now. */
-async function replyFromCurrentState(sb, changeOrderId, reply) {
+async function replyFromCurrentState(sb, changeOrderId, reply, copy) {
   const { data: now } = await sb.from('booking_change_orders')
     .select('id, status, approved_at, stripe_payment_intent_id')
     .eq('id', changeOrderId)
     .maybeSingle();
-  if (now?.status === CHANGE_ORDER_STATUS.VOIDED) return reply(409, 'Withdrawn', 'This request for additional work was withdrawn. Nothing has been charged.');
-  if (now?.status === CHANGE_ORDER_STATUS.DECLINED) return reply(409, 'Already declined', 'You previously declined this additional work. Nothing has been charged.');
+  if (now?.status === CHANGE_ORDER_STATUS.VOIDED) return reply(409, 'Withdrawn', copy.withdrawnMessage);
+  if (now?.status === CHANGE_ORDER_STATUS.DECLINED) return reply(409, 'Already declined', copy.alreadyDeclinedMessage);
   if ([CHANGE_ORDER_STATUS.AUTHORIZED, CHANGE_ORDER_STATUS.CAPTURED].includes(now?.status)) {
-    return reply(200, 'Already approved', 'This additional work is already approved. Nothing further is needed.');
+    return reply(200, 'Already approved', copy.alreadyApprovedMessage());
   }
   return reply(202, 'Approval in progress', 'Your approval is already being processed. Nothing more is needed from you.');
 }

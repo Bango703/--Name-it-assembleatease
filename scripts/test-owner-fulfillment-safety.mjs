@@ -19,8 +19,9 @@ import { loadEnRouteLocations, buildEnRouteMap } from '../api/_en-route-location
 // Dispatch exclusions and size reports (migrations 152, 153): the fixture has neither table's rows.
 import * as dispatchExclusions from '../api/booking/_dispatch-exclusions.js';
 import * as scopeReports from '../api/booking/_scope-reports.js';
-// Change orders whose card was not confirmed (Live Ops alert): the fixture has none.
-import { loadChangeOrdersCardNotConfirmed } from '../api/booking/_change-orders.js';
+// Change orders whose card was not confirmed, or whose approval did not go
+// through (Live Ops alerts): the fixture has none.
+import { loadChangeOrdersCardNotConfirmed, loadChangeOrdersApprovalFailed } from '../api/booking/_change-orders.js';
 
 // Real route handlers and canonical helpers, with only the database/auth/clock
 // boundary substituted. Projection is honored: an unselected field stays absent.
@@ -79,7 +80,7 @@ function harness(source, booking, options = {}) {
   const context = vm.createContext({
     console, Date: Clock, process: { env: { VERCEL_ENV: 'production' } },
     ...truth, ...locations, ...appointments, ...authorization, ...bookingWindow, ...ownerEaser, ...activeJobs, ...leakage, ...arrival, ...bookingStageRules, ...quoteState,
-    ...dispatchExclusions, ...scopeReports, loadChangeOrdersCardNotConfirmed,
+    ...dispatchExclusions, ...scopeReports, loadChangeOrdersCardNotConfirmed, loadChangeOrdersApprovalFailed,
     getSupabase: () => ({ from: table => new Query(table) }),
     verifyOwner: () => options.authorized !== false,
     logActivity: async (_sb, event) => { calls.activity.push(event); },

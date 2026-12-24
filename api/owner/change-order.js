@@ -180,6 +180,19 @@ export async function withdrawChangeOrder(sb, { changeOrderId, stripeClient }) {
   if (voidErr) return { status: 500, body: { error: 'Could not withdraw the change order. Nothing was changed on the booking.', code: 'CHANGE_ORDER_VOID_FAILED' } };
   if (!voided?.length) {
     const { data: now } = await sb.from('booking_change_orders').select('id, status').eq('id', row.id).maybeSingle();
+    // The 'processing' row above gets its ending (Article 6): the payment
+    // attempt was closed in Stripe, and the row moved before it was withdrawn.
+    if (cardNotConfirmed) {
+      await writeFinancialAudit(sb, {
+        eventType: 'change_order_void', eventSource: 'owner_change_order', bookingId: row.booking_id,
+        paymentIntentId, idempotencyKey,
+        status: 'failed',
+        error: now?.status === CHANGE_ORDER_STATUS.VOIDED
+          ? `Another request withdrew this change order first. Stripe outcome for ${paymentIntentId}: ${stripeOutcome}.`
+          : `The change order changed while it was being withdrawn (now ${now?.status || 'unreadable'}). Stripe outcome for ${paymentIntentId}: ${stripeOutcome}.`,
+        metadata: { changeOrderId: row.id, totalCents: row.total_cents, stripeOutcome, superseded: true },
+      }).catch(() => {});
+    }
     if (now?.status === CHANGE_ORDER_STATUS.VOIDED) return { status: 200, body: { ok: true, voided: true, alreadyVoided: true } };
     return {
       status: 409,

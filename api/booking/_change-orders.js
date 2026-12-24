@@ -200,6 +200,70 @@ export async function loadChangeOrdersCardNotConfirmed(sb, { limit = 50 } = {}) 
   }
 }
 
+/**
+ * Change orders still waiting whose last approval did not go through and that
+ * kept no payment attempt (so loadChangeOrdersCardNotConfirmed does not list
+ * them): a failure of ours before Stripe made a PaymentIntent, or a row that
+ * could not be put back. Found from the failed change_order_authorize audit
+ * rows (api/booking/change-order-approve.js), for Live Ops, so a customer told
+ * "we will be in touch" is never left with nobody acting on it (Rule 16).
+ *
+ * Each row says, from the row itself, whether the approval link works:
+ *   linkState 'open'        the token is back and the link has not expired;
+ *             'expired'     the link has expired;
+ *             'in_progress' approved_at is set (over two minutes ago) with no
+ *                           PaymentIntent: the approval stopped part way and
+ *                           Withdraw refuses it;
+ *             'closed'      no token.
+ * The token hash itself never leaves this function.
+ * Returns { rows, error }; never throws.
+ */
+export const CHANGE_ORDER_APPROVAL_SETTLE_MS = 2 * 60 * 1000;
+export const CHANGE_ORDER_FAILED_APPROVAL_LOOKBACK_MS = CHANGE_ORDER_APPROVAL_TTL_MS + 24 * 60 * 60 * 1000;
+
+export async function loadChangeOrdersApprovalFailed(sb, { limit = 200, now = Date.now() } = {}) {
+  try {
+    const since = new Date(now - CHANGE_ORDER_FAILED_APPROVAL_LOOKBACK_MS).toISOString();
+    const { data: audits, error } = await sb
+      .from('financial_event_audit')
+      .select('booking_id, metadata, created_at')
+      .eq('event_type', 'change_order_authorize')
+      .eq('status', 'failed')
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) return { rows: [], error };
+    const ids = [...new Set((audits || [])
+      .map(a => String(a?.metadata?.changeOrderId || ''))
+      .filter(id => /^[0-9a-f-]{36}$/i.test(id)))];
+    if (!ids.length) return { rows: [], error: null };
+    const { data, error: rowsError } = await sb
+      .from('booking_change_orders')
+      .select('id, booking_id, description, total_cents, status, approved_at, stripe_payment_intent_id, approval_token_hash, approval_expires_at, updated_at')
+      .in('id', ids)
+      .eq('status', CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL);
+    if (rowsError) return { rows: [], error: rowsError };
+    const rows = (data || [])
+      .filter(r => r.status === CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL && !changeOrderCardNotConfirmed(r))
+      // An approval running right now is not stuck; give it two minutes.
+      .filter(r => !r.approved_at || new Date(r.approved_at).getTime() <= now - CHANGE_ORDER_APPROVAL_SETTLE_MS)
+      .map(r => {
+        const expired = r.approval_expires_at && new Date(r.approval_expires_at).getTime() <= now;
+        const linkState = r.approved_at ? 'in_progress'
+          : !r.approval_token_hash ? 'closed'
+            : expired ? 'expired' : 'open';
+        return {
+          id: r.id, booking_id: r.booking_id, description: r.description, total_cents: r.total_cents,
+          approved_at: r.approved_at, updated_at: r.updated_at, linkState,
+        };
+      })
+      .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')));
+    return { rows, error: null };
+  } catch (error) {
+    return { rows: [], error };
+  }
+}
+
 /** Load change orders for one or many bookings, keyed by booking id. */
 export async function loadChangeOrders(bookingIds, { sb: injected } = {}) {
   const sb = injected || getSupabase();

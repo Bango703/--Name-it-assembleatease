@@ -707,7 +707,9 @@ for (const file of await jsFiles(join(ROOT, 'api'))) {
     const copy = changeOrderCustomerCopy({ beforeVisit });
     const email = visibleCustomerText(buildApprovalEmail({ booking, description: changeOrder.description, priced, approvalUrl: 'https://www.assembleatease.com/x', expiresAt }));
     const page = visibleCustomerText(approvalPageHtml({ booking, changeOrder, token: 't', beforeVisit }));
-    const words = [copy.subject(booking.ref), email, page, copy.declinedMessage];
+    const answers = [copy.approvedMessage('$324.75'), copy.alreadyApprovedMessage(' on January 3'), copy.alreadyApprovedMessage(), copy.alreadyDeclinedMessage, copy.withdrawnMessage];
+    const words = [copy.subject(booking.ref), email, page, copy.declinedMessage, ...answers];
+    if (beforeVisit) for (const text of answers) assert.doesNotMatch(text, /additional work/i, `before the visit (${status}) every answer names a change to the booking: "${text}"`);
     said.push(...words);
     if (beforeVisit) {
       for (const text of words) {
@@ -727,6 +729,11 @@ for (const file of await jsFiles(join(ROOT, 'api'))) {
     const verdict = changeOrderAttemptVerdict({ intent, error: intent ? null : { type: 'StripeConnectionError', message: 'no response' } });
     said.push(verdict.customerTitle, verdict.customerMessage);
     assert.doesNotMatch(verdict.customerMessage, /contact us/i, 'a failed approval never sends the customer to us (Rule 16)');
+  }
+  for (const type of ['StripeAPIError', 'StripeRateLimitError', 'StripeInvalidRequestError', 'StripeIdempotencyError', undefined]) {
+    const verdict = changeOrderAttemptVerdict({ intent: null, error: { type, message: 'x' } });
+    said.push(verdict.customerTitle, verdict.customerMessage);
+    assert.doesNotMatch(verdict.customerMessage, /contact us|bank/i, `a failure of ours (${type}) never blames the bank or sends the customer to us`);
   }
   for (const text of said.filter(Boolean)) {
     for (const hit of findCustomerLanguageViolations(text)) failures.push(`change-order copy "${text.slice(0, 80)}" says "${hit.term}" — say ${hit.say}`);
