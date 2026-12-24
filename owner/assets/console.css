@@ -549,8 +549,7 @@ body { background: var(--c-bg); color: var(--c-text); }
 .kpi-row:where(:has(> :nth-child(8):last-child)) > * { --kpi-cols: 8; }
 .kpi-row:where(:has(> :nth-child(9):last-child)) > * { --kpi-cols: 9; }
 .kpi-row:where(:has(> :nth-child(10))) > * { --kpi-cols: 5; }
-/* Three cards or fewer keep the width a card has in a row of four. */
-.kpi-row:where(:has(> :nth-child(-n+3):last-child)) > * { max-width: max(240px, calc((100% - 3 * var(--kpi-gap)) / 4)); }
+/* Every row is filled: two or three cards share it as evenly as seven do. */
 /* One line needs n x 156 + (n - 1) x 12 px. Later rules win. */
 @container kpis (width < 1500px) { .kpi-row:where(:has(> :nth-child(9):last-child)) > * { --kpi-cols: 5; } }
 @container kpis (width < 1332px) { .kpi-row:where(:has(> :nth-child(8):last-child)) > * { --kpi-cols: 4; } }
@@ -607,7 +606,6 @@ body { background: var(--c-bg); color: var(--c-text); }
   --kpi-gap: 1px;
   background: var(--c-line); border: 1px solid var(--c-line); border-radius: var(--c-radius); overflow: hidden;
 }
-.kpi-row.is-inset:where(:has(> :nth-child(-n+3):last-child)) > * { max-width: none; }
 .kpi-row.is-inset > * {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
   padding: 10px 16px; background: var(--c-surface); border: 0; border-radius: 0; box-shadow: none;
