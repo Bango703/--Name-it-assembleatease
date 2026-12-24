@@ -67,7 +67,7 @@ console.log('PASS money: the Bookings tile, Customers and the Financial Report a
   const list = read('api/assembler/list.js');
   assert.match(list, /const working = assemblers\.filter\(a => !demoIds\.has\(a\.id\)\);/);
   assert.match(list, /active:\s+working\.filter\(a => a\.status === 'active'\)\.length,/);
-  assert.match(owner, /a\.is_demo_account \? ' <span title="App Review demo account/);
+  assert.match(owner, /a\.is_demo_account \? ' <span class="c-pill" title="App Review demo account/);
 }
 console.log('PASS demo account: listed and labelled, never counted as a working Easer');
 

@@ -56,7 +56,6 @@
   <link rel="stylesheet" href="/owner/assets/console.css" />
 <style>
 /* Easer prices in the quote window (owner, 2026-11-13). Dashboard tokens only. */
-.qo-modal { max-height: 92vh; overflow-y: auto; }
 .qo-panel { border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 0.95rem; margin-bottom: 0.9rem; background: var(--surface, #fff); }
 .qo-head { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.45rem; }
 .qo-head strong { font-size: 0.9rem; }
@@ -1675,17 +1674,18 @@ window.intelQuick = intelQuick;
 </div>
 
 <div class="modal-overlay" id="edit-booking-modal">
-  <div class="modal" style="max-width:480px">
-    <h3>Edit Booking</h3>
-    <p style="font-size:0.82rem;color:var(--soft);margin-bottom:1.25rem">Changes are saved immediately. Optionally notify the customer.</p>
+  <div class="modal v2-modal is-sm">
+    <div class="v2-modal-head"><h3>Edit booking</h3></div>
+    <div class="v2-modal-body">
+    <p class="v2-modal-lead">Changes are saved immediately. Optionally notify the customer.</p>
     <input type="hidden" id="eb-id"/>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Date</label>
+        <label class="modal-label" for="eb-date">Date</label>
         <input type="date" class="modal-input" id="eb-date"/>
       </div>
       <div>
-        <label class="modal-label">Time</label>
+        <label class="modal-label" for="eb-time">Time</label>
         <select class="modal-input" id="eb-time">
           <option value="">— select —</option>
           <option>8:00 AM - 10:00 AM</option><option>9:00 AM - 11:00 AM</option>
@@ -1696,40 +1696,42 @@ window.intelQuick = intelQuick;
         </select>
       </div>
     </div>
-    <div id="eb-schedule-note" style="display:none;font-size:0.75rem;color:var(--muted);margin-top:0.3rem"></div>
-    <label class="modal-label">Service</label>
+    <div id="eb-schedule-note" class="c-sub v2-modal-hint" style="display:none"></div>
+    <label class="modal-label" for="eb-service">Service</label>
     <!-- Options are filled from the canonical catalog at load (see fillEditServiceOptions).
          The static entries below are only a no-JS fallback and are replaced. -->
     <select class="modal-input" id="eb-service">
       <option value="">— no change —</option>
     </select>
-    <label class="modal-label">Address</label>
+    <label class="modal-label" for="eb-address">Address</label>
     <input type="text" class="modal-input" id="eb-address" placeholder="Full address"/>
     <label class="modal-label" for="eb-details">Job details and instructions</label>
     <textarea class="modal-input" id="eb-details" maxlength="2000" rows="4" placeholder="Work details and instructions for the Easer" style="resize:vertical"></textarea>
-    <div style="font-size:0.75rem;color:var(--muted);margin-top:0.3rem">Keep this within the agreed work and price. The assigned Easer is notified when these details change.</div>
-    <label id="eb-notify-row" style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--soft);margin-top:0.75rem;cursor:pointer">
-      <input type="checkbox" id="eb-notify" checked style="width:15px;height:15px;accent-color:var(--teal)"/>
+    <div class="c-sub v2-modal-hint">Keep this within the agreed work and price. The assigned Easer is notified when these details change.</div>
+    <label id="eb-notify-row" class="v2-check v2-modal-check">
+      <input type="checkbox" id="eb-notify" checked/>
       Notify customer of changes by email
     </label>
-    <div class="modal-error" id="eb-error" style="display:none;margin-top:0.75rem"></div>
-    <div class="modal-actions" style="margin-top:1.25rem">
+    <div class="modal-error" id="eb-error" style="display:none"></div>
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" id="eb-cancel">Cancel</button>
-      <button class="btn btn-teal" id="eb-save">Save Changes</button>
+      <button class="btn btn-teal" id="eb-save">Save changes</button>
     </div>
   </div>
 </div>
 
 <!-- ─── Set Quote Modal ─── -->
 <div class="modal-overlay" id="quote-modal">
-  <div class="modal qo-modal" style="max-width:520px">
-    <h3 id="qm-title">Set &amp; Send Quote</h3>
-    <p id="qm-note" style="font-size:0.82rem;color:var(--soft);margin-bottom:1.25rem">Enter the total quote, including tax. The customer must review the itemized amount, accept the cancellation terms, and authorize their card before the booking is confirmed.</p>
+  <div class="modal v2-modal">
+    <div class="v2-modal-head"><h3 id="qm-title">Set and send quote</h3></div>
+    <div class="v2-modal-body">
+    <p id="qm-note" class="v2-modal-lead">Enter the total quote, including tax. The customer must review the itemized amount, accept the cancellation terms, and authorize their card before the booking is confirmed.</p>
     <input type="hidden" id="qm-id"/>
     <!-- Filled by openQuoteModal. The owner must never have to total a list by
          hand: the amount below is PRE-FILLED from the customer's actual line
          items and add-ons, and this strip says what that number is made of. -->
-    <div id="qm-scope" style="background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:0.6rem 0.75rem;margin-bottom:0.9rem"></div>
+    <div id="qm-scope" class="qm-scope"></div>
     <!-- The quote agent's draft for this booking (owner/assets/quote-agent.js).
          "Use this price" fills the amount and the strip above with the server's
          price for the draft today; Send below still sends it. -->
@@ -1740,42 +1742,45 @@ window.intelQuick = intelQuick;
          pricing it yourself. -->
     <div id="qm-offers" class="qo-panel" hidden></div>
     <div id="qm-own-divider" class="qo-divider" hidden><span>Or set the price yourself</span></div>
-    <label class="modal-label">Quote Amount ($) — total including tax *</label>
+    <label class="modal-label" for="qm-amount">Quote amount ($), total including tax *</label>
     <input type="number" class="modal-input" id="qm-amount" placeholder="e.g. 149.00" min="0.01" step="0.01" oninput="updateQuoteBreakdown()"/>
-    <div id="qm-breakdown" style="font-size:0.76rem;color:var(--muted);margin-top:-0.4rem;margin-bottom:0.4rem"></div>
+    <div id="qm-breakdown" class="c-sub v2-modal-hint"></div>
     <!-- The customer approves this appointment with the price. A time that has
          passed cannot be approved (api/owner/quote-approve.js), so set a new one. -->
-    <label class="modal-label">Appointment date *</label>
+    <label class="modal-label" for="qm-date">Appointment date *</label>
     <input type="date" class="modal-input" id="qm-date"/>
-    <label class="modal-label">Time window *</label>
+    <label class="modal-label" for="qm-time">Time window *</label>
     <select class="modal-input" id="qm-time">
       <option>8:00 AM – 10:00 AM</option><option>10:00 AM – 12:00 PM</option><option>12:00 PM – 2:00 PM</option>
       <option>2:00 PM – 4:00 PM</option><option>4:00 PM – 6:00 PM</option><option>6:00 PM – 8:00 PM</option>
     </select>
-    <div id="qm-asked" style="font-size:0.76rem;color:var(--muted);margin-top:-0.4rem"></div>
-    <div id="qm-error" style="font-size:0.82rem;color:var(--red);margin-top:0.75rem;display:none"></div>
-    <div class="modal-actions" style="margin-top:1.25rem">
+    <div id="qm-asked" class="c-sub v2-modal-hint"></div>
+    <div id="qm-error" class="modal-error" style="display:none"></div>
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" id="qm-cancel">Cancel</button>
-      <button class="btn btn-teal" id="qm-submit">Send Quote</button>
+      <button class="btn btn-teal" id="qm-submit">Send for customer approval</button>
     </div>
   </div>
 </div>
 
 <!-- ─── Change Order Modal — additional scope on a LIVE booking ─── -->
 <div class="modal-overlay" id="change-order-modal">
-  <div class="modal" style="max-width:440px">
-    <h3>Add Work to This Job</h3>
-    <p style="font-size:0.82rem;color:var(--soft);margin-bottom:1.25rem">For work found on site that was not in the original booking. The customer approves before anything is charged; it is then authorized on their saved card and captured with the job. The original booking total is never altered.</p>
+  <div class="modal v2-modal is-sm">
+    <div class="v2-modal-head"><h3>Add work to this job</h3></div>
+    <div class="v2-modal-body">
+    <p class="v2-modal-lead">For work found on site that was not in the original booking. The customer approves before anything is charged; it is then authorized on their saved card and captured with the job. The original booking total is never altered.</p>
     <input type="hidden" id="co-id"/>
-    <label class="modal-label">What is the additional work? *</label>
+    <label class="modal-label" for="co-desc">What is the additional work? *</label>
     <textarea class="modal-input" id="co-desc" rows="2" maxlength="500" placeholder="e.g. Wall anchoring required — studs not where expected, added blocking" style="min-height:60px"></textarea>
-    <label class="modal-label">Amount before tax ($) *</label>
+    <label class="modal-label" for="co-amount">Amount before tax ($) *</label>
     <input type="number" class="modal-input" id="co-amount" placeholder="e.g. 85.00" min="1" step="0.01" oninput="updateChangeOrderPreview()"/>
-    <div id="co-preview" style="font-size:0.76rem;color:var(--muted);margin-top:-0.4rem;margin-bottom:0.5rem"></div>
-    <div id="co-error" style="font-size:0.82rem;color:var(--red);margin-top:0.5rem;display:none"></div>
-    <div class="modal-actions" style="margin-top:1.25rem">
+    <div id="co-preview" class="c-sub v2-modal-hint"></div>
+    <div id="co-error" class="modal-error" style="display:none"></div>
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" onclick="document.getElementById('change-order-modal').classList.remove('open')">Cancel</button>
-      <button class="btn btn-teal" id="co-submit">Send to Customer for Approval</button>
+      <button class="btn btn-teal" id="co-submit">Send to customer for approval</button>
     </div>
   </div>
 </div>
@@ -1785,7 +1790,7 @@ window.intelQuick = intelQuick;
   <div class="modal v2-modal">
     <div class="v2-modal-head"><h3 id="ocb-title">Create booking</h3></div>
     <div class="v2-modal-body">
-    <p id="ocb-description" class="ocb-description">For phone/text jobs not booked on the website. Stored as owner manual, tax-inclusive pricing.</p>
+    <p id="ocb-description" class="v2-modal-lead">For phone/text jobs not booked on the website. Stored as owner manual, tax-inclusive pricing.</p>
     <input type="hidden" id="ocb-rebooked-from"/>
     <div id="ocb-rebook-notice" class="v2-note ocb-rebook-notice" style="display:none"></div>
     <div class="modal-row">
@@ -1858,7 +1863,7 @@ window.intelQuick = intelQuick;
           <option value="card_on_site">Card on-site</option>
           <option value="invoice">Invoice</option>
         </select>
-        <p class="c-sub ocb-hint">"To be collected" creates the booking now — come back and <strong>mark payment collected</strong> on the booking once the customer pays.</p>
+        <div class="c-sub ocb-hint">"To be collected" creates the booking now — come back and <strong>mark payment collected</strong> on the booking once the customer pays.</div>
       </div>
     </div>
     <div id="ocb-tax-preview" class="c-sub ocb-tax-preview">Final price is tax-inclusive. Enter a final price to preview subtotal + tax.</div>
@@ -1876,7 +1881,7 @@ window.intelQuick = intelQuick;
       <input type="checkbox" id="ocb-customer-terms"/>
       <span>I confirmed the customer agreed to the current <a href="/terms" target="_blank" rel="noopener">Terms</a>, including the displayed total and cancellation policy, and received the current <a href="/privacy" target="_blank" rel="noopener">Privacy Notice</a>. This records my owner attestation.</span>
     </label>
-    <div class="modal-error ocb-error" id="ocb-error" style="display:none"></div>
+    <div class="modal-error" id="ocb-error" style="display:none"></div>
     </div>
     <div class="v2-modal-foot">
       <button class="btn" id="ocb-cancel">Cancel</button>
@@ -1888,25 +1893,28 @@ window.intelQuick = intelQuick;
 <!-- ─── Add Easer (Fee Waived) Modal ─── -->
 <!-- ─── Rebook Email Preview Modal ─── -->
 <div class="modal-overlay" id="rebook-preview-modal">
-  <div class="modal" style="max-width:640px">
-    <h3>Preview rebook email</h3>
-    <p style="font-size:0.82rem;color:var(--soft);margin-bottom:0.6rem">This is exactly what <strong id="rbp-to"></strong> will receive. Nothing is sent until you click <strong>Send Email</strong>.</p>
-    <div style="font-size:0.8rem;color:var(--muted);margin-bottom:0.5rem"><strong style="color:var(--text)">Subject:</strong> <span id="rbp-subject"></span></div>
-    <iframe id="rbp-frame" title="Email preview" style="width:100%;height:440px;border:1px solid var(--border);border-radius:8px;background:#f4f4f5"></iframe>
-    <div style="display:flex;gap:0.6rem;justify-content:flex-end;margin-top:1rem">
+  <div class="modal v2-modal">
+    <div class="v2-modal-head"><h3>Preview rebook email</h3></div>
+    <div class="v2-modal-body rbp-body">
+    <p class="v2-modal-lead">This is exactly what <strong id="rbp-to"></strong> will receive. Nothing is sent until you click <strong>Send email</strong>.</p>
+    <div class="rbp-subject"><strong>Subject:</strong> <span id="rbp-subject"></span></div>
+    <iframe id="rbp-frame" class="rbp-frame" title="Email preview"></iframe>
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" id="rbp-cancel" type="button">Cancel</button>
-      <button class="btn btn-teal" id="rbp-send" type="button">Send Email</button>
+      <button class="btn btn-teal" id="rbp-send" type="button">Send email</button>
     </div>
   </div>
 </div>
 
 <div class="modal-overlay" id="add-easer-modal">
-  <div class="modal" style="max-width:520px">
-    <h3>Add Easer — Fee Waived</h3>
-    <p style="font-size:0.82rem;color:var(--soft);margin-bottom:1.25rem">Creates their account, skips the $30 fee, and sends them a welcome email with identity verification + password setup links. They appear as <strong>Pending</strong> until you approve them after ID verification.</p>
+  <div class="modal v2-modal">
+    <div class="v2-modal-head"><h3>Add Easer, fee waived</h3></div>
+    <div class="v2-modal-body">
+    <p class="v2-modal-lead">Creates their account, skips the $30 fee, and sends them a welcome email with identity verification + password setup links. They appear as <strong>Pending</strong> until you approve them after ID verification.</p>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Full name *</label>
+        <label class="modal-label" for="ae-name">Full name *</label>
         <input type="text" class="modal-input" id="ae-name" placeholder="Jane Smith"/>
       </div>
       <div>
@@ -1914,51 +1922,52 @@ window.intelQuick = intelQuick;
         <input type="tel" class="modal-input" id="ae-phone" placeholder="737-000-0000" inputmode="tel" autocomplete="tel" required/>
       </div>
     </div>
-    <label class="modal-label">Email address *</label>
+    <label class="modal-label" for="ae-email">Email address *</label>
     <input type="email" class="modal-input" id="ae-email" placeholder="easer@email.com"/>
     <div class="modal-row">
       <div>
-        <label class="modal-label">City *</label>
+        <label class="modal-label" for="ae-city">City *</label>
         <input type="text" class="modal-input" id="ae-city" placeholder="City"/>
       </div>
       <div>
-        <label class="modal-label">Zip</label>
+        <label class="modal-label" for="ae-zip">ZIP</label>
         <input type="text" class="modal-input" id="ae-zip" placeholder="78701"/>
       </div>
     </div>
-    <label class="modal-label">Services</label>
-    <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1rem" id="ae-services-wrap">
-      <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer"><input type="checkbox" value="Furniture Assembly" style="accent-color:var(--teal)"> Furniture Assembly</label>
-      <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer"><input type="checkbox" value="TV & Display Mounting" style="accent-color:var(--teal)"> TV Mounting</label>
-      <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer"><input type="checkbox" value="Smart Home Installation" style="accent-color:var(--teal)"> Smart Home</label>
-      <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer"><input type="checkbox" value="Fitness Equipment" style="accent-color:var(--teal)"> Fitness Equipment</label>
-      <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer"><input type="checkbox" value="Outdoor & Playsets" style="accent-color:var(--teal)"> Outdoor / Playsets</label>
-      <label style="display:flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer"><input type="checkbox" value="Office Assembly" style="accent-color:var(--teal)"> Office Assembly</label>
+    <div class="modal-label">Services</div>
+    <div class="ae-services" id="ae-services-wrap">
+      <label class="v2-check"><input type="checkbox" value="Furniture Assembly"> Furniture Assembly</label>
+      <label class="v2-check"><input type="checkbox" value="TV & Display Mounting"> TV Mounting</label>
+      <label class="v2-check"><input type="checkbox" value="Smart Home Installation"> Smart Home</label>
+      <label class="v2-check"><input type="checkbox" value="Fitness Equipment"> Fitness Equipment</label>
+      <label class="v2-check"><input type="checkbox" value="Outdoor & Playsets"> Outdoor / Playsets</label>
+      <label class="v2-check"><input type="checkbox" value="Office Assembly"> Office Assembly</label>
     </div>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Years experience</label>
+        <label class="modal-label" for="ae-exp">Years experience</label>
         <input type="number" class="modal-input" id="ae-exp" placeholder="2" min="0" max="30"/>
       </div>
       <div>
-        <label class="modal-label">Has own tools</label>
+        <label class="modal-label" for="ae-tools">Has own tools</label>
         <select class="modal-input" id="ae-tools">
           <option value="true">Yes</option>
           <option value="false">No</option>
         </select>
       </div>
     </div>
-    <label class="modal-label">Has own transport</label>
-    <select class="modal-input" id="ae-transport" style="margin-bottom:1rem">
+    <label class="modal-label" for="ae-transport">Has own transport</label>
+    <select class="modal-input" id="ae-transport">
       <option value="true">Yes</option>
       <option value="false">No</option>
     </select>
-    <label class="modal-label">Notes / Bio (optional)</label>
+    <label class="modal-label" for="ae-bio">Notes or bio (optional)</label>
     <textarea class="modal-input" id="ae-bio" rows="2" placeholder="Any notes about this Easer…" style="resize:vertical"></textarea>
-    <div class="modal-error" id="ae-error" style="display:none;margin-top:0.75rem"></div>
-    <div class="modal-actions" style="margin-top:1.25rem">
+    <div class="modal-error" id="ae-error" style="display:none"></div>
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" id="ae-cancel">Cancel</button>
-      <button class="btn btn-teal" id="ae-submit">Add Easer &amp; Send Welcome Email</button>
+      <button class="btn btn-teal" id="ae-submit">Add Easer and send welcome email</button>
     </div>
   </div>
 </div>
@@ -1976,9 +1985,10 @@ window.intelQuick = intelQuick;
 
 <!-- ─── Decline/Cancel reason modal ─── -->
 <div class="modal-overlay" id="reason-modal">
-  <div class="modal">
-    <h3 id="reason-modal-title">Reason</h3>
-    <p id="reason-modal-desc">Optionally provide a reason.</p>
+  <div class="modal v2-modal is-sm">
+    <div class="v2-modal-head"><h3 id="reason-modal-title">Reason</h3></div>
+    <div class="v2-modal-body">
+    <p id="reason-modal-desc" class="v2-modal-lead">Optionally provide a reason.</p>
     <!-- Suspend only: why, kept on the Easer's record (api/assembler/update.js SUSPENSION_REASONS). -->
     <select id="suspension-reason" class="modal-input" style="display:none;margin-bottom:0.6rem">
       <option value="reliability">Reliability (cancellations, no-shows, lateness)</option>
@@ -2153,7 +2163,8 @@ window.intelQuick = intelQuick;
         Waive the applicable cancellation fee
       </label>
     </div>
-    <div class="modal-actions">
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" id="reason-cancel">Cancel</button>
       <button class="btn btn-red" id="reason-confirm">Confirm</button>
     </div>
@@ -5077,11 +5088,11 @@ window.intelQuick = intelQuick;
     var leadWords = leadMinutes % 60 === 0 ? (leadMinutes / 60) + ' hour' + (leadMinutes === 60 ? '' : 's') : leadMinutes + ' minutes';
     document.getElementById('qm-asked').textContent = 'Customer asked for ' + (quoteBooking && quoteBooking.date ? formatDate(quoteBooking.date) : 'no date') + (askedTime ? ', ' + askedTime : '') + '. Change it if that time has passed, ' + (leadMinutes ? 'starts in less than ' + leadWords + ', ' : '') + 'or you agreed a new one.';
     document.getElementById('qm-error').style.display = 'none';
-    document.getElementById('qm-title').textContent = reissuing ? 'Reprice & Resend Quote' : 'Set & Send Quote';
+    document.getElementById('qm-title').textContent = reissuing ? 'Reprice and resend quote' : 'Set and send quote';
     document.getElementById('qm-note').textContent = reissuing
       ? QUOTE_REISSUE_NOTE
       : 'Enter the total quote, including tax. The customer must review the itemized amount, accept the cancellation terms, and authorize their card before the booking is confirmed.';
-    document.getElementById('qm-submit').textContent = reissuing ? 'Resend for Customer Approval' : 'Send for Customer Approval';
+    document.getElementById('qm-submit').textContent = reissuing ? 'Resend for customer approval' : 'Send for customer approval';
     if (prefill) applyAgentQuotePrefill(prefill);
     var agentBox = document.getElementById('qm-agent');
     if (agentBox && window.OwnerQuoteAgent) {
@@ -5389,7 +5400,7 @@ window.intelQuick = intelQuick;
       if (selectedId) selectBooking(selectedId);
     } catch (e) {
       errEl.textContent = (e && e.message) || 'Could not send the change order.'; errEl.style.display = '';
-    } finally { btn.disabled = false; btn.textContent = 'Send to Customer for Approval'; }
+    } finally { btn.disabled = false; btn.textContent = 'Send to customer for approval'; }
   });
 
   // ─── Owner create-booking modal ───
@@ -10433,7 +10444,7 @@ window.intelQuick = intelQuick;
           document.getElementById('rebook-preview-modal').classList.remove('open');
         }
       } catch (e) { toast('Failed to send rebook email', 'error'); }
-      send.disabled = false; send.textContent = 'Send Email';
+      send.disabled = false; send.textContent = 'Send email';
     });
   })();
 
@@ -14386,7 +14397,7 @@ window.intelQuick = intelQuick;
       await loadBookings();
       if (selectedId) selectBooking(selectedId);
     } catch { errEl.textContent = 'Failed to save. Try again.'; errEl.style.display = ''; }
-    finally { btn.disabled=false; btn.textContent='Save Changes'; }
+    finally { btn.disabled=false; btn.textContent='Save changes'; }
   });
 
   // ─── Owner Notes ───
@@ -14467,7 +14478,7 @@ window.intelQuick = intelQuick;
       toast(name + ' added — welcome email sent with ID verification + password setup links', 'success');
       await reloadAssemblersAndMaybeRefreshDetail(null, false);
     } catch { errEl.textContent='Failed. Check your connection.'; errEl.style.display=''; }
-    finally { btn.disabled=false; btn.textContent='Add Easer & Send Welcome Email'; }
+    finally { btn.disabled=false; btn.textContent='Add Easer and send welcome email'; }
   });
   $reasonModal.addEventListener('click', function(e) { if (e.target === this) closeReasonModal(); });
 

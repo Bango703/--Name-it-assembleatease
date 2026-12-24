@@ -1108,15 +1108,24 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 .v2-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 24px; }
 .v2-modal-foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--c-line); }
 .v2-modal-foot > .is-left { margin-right: auto; }
-.ocb-description { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); margin: 0 0 12px; }
+/* Modal body text, hints, checks and errors (one set for every modal). */
+.modal .v2-modal-lead { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); margin: 0 0 12px; }
+.v2-modal-hint { margin: -6px 0 12px; }
+.v2-modal-body .v2-check input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--c-brand); }
+.v2-modal-check { margin: 0 0 8px; line-height: 1.5; }
+.v2-modal-body .modal-error { margin-top: 12px; color: var(--c-bad); font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); }
 .ocb-rebook-notice { margin: 0 0 12px; }
 .ocb-area { resize: vertical; }
 .ocb-hint { margin: 6px 0 0; }
 .ocb-tax-preview { margin: 0 0 12px; }
-.ocb-check input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--c-brand); }
 .ocb-check { margin: 0 0 8px; line-height: 1.5; }
 .ocb-check.is-terms { margin-top: 12px; }
-.ocb-error { margin-top: 12px; }
+.qm-scope { background: var(--c-sunken); border: 1px solid var(--c-line); border-radius: var(--c-radius); padding: 8px 12px; margin: 0 0 12px; }
+.qm-scope:empty { display: none; }
+.rbp-subject { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-muted); margin: 0 0 8px; }
+.rbp-subject strong { color: var(--c-text); }
+.rbp-frame { display: block; width: 100%; height: min(440px, calc(100vh - 300px)); min-height: 200px; border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-sunken); }
+.ae-services { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 12px; }
 /* Content Kit */
 .ck-modal .v2-field select { margin: 0; cursor: pointer; }
 .ck-intro { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); margin: 0 0 12px; }

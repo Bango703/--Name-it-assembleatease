@@ -100,6 +100,24 @@ assert.match(css, /#an-finance-warning:empty, #an-empty-period:empty \{ display:
   assert.doesNotMatch(callButton, /style=|#[0-9a-f]{3,8}\b/i, 'the Call button carries no inline style or colour');
   const badge = html.slice(html.indexOf('function bookingBadge('), html.indexOf('function bookingBadge(') + 3000);
   assert.match(badge, /return cPill\(/, 'booking status renders as the one pill');
+  // Every pop-up is one frame: a head, one scroll body, and a foot pinned
+  // below it, so the action buttons stay on screen at every zoom level.
+  const overlays = [...html.matchAll(/<div class="modal-overlay" id="([^"]+)">\s*<div class="modal([^"]*)"/g)];
+  assert.ok(overlays.length >= 9, `found ${overlays.length} owner pop-ups`);
+  for (const [, id, cls] of overlays) {
+    assert.match(cls, /\bv2-modal\b/, `#${id} uses the v2-modal frame`);
+    const start = html.indexOf(`id="${id}"`);
+    const next = html.indexOf('<div class="modal-overlay"', start);
+    const frame = html.slice(start, next === -1 ? undefined : next);
+    assert.match(frame, /class="v2-modal-head"/, `#${id} has a modal head`);
+    assert.match(frame, /class="v2-modal-body[^"]*"/, `#${id} has one scroll body`);
+    assert.match(frame, /class="v2-modal-foot"/, `#${id} has a pinned foot`);
+  }
+  assert.doesNotMatch(html, /class="modal-actions"/, 'no pop-up keeps a loose action row inside its scroll');
+  const kit = html.slice(html.indexOf('id="content-kit-modal"'), html.indexOf('id="edit-booking-modal"'))
+    + html.slice(html.indexOf('window.ckRenderChannelPicker = function'), html.indexOf('window.ckCopy = function'));
+  assert.ok(kit.length > 2000, 'Content Kit markup and render code found');
+  assert.doesNotMatch(kit, /#[0-9a-f]{3,8}\b/i, 'Content Kit colours come from console tokens');
 }
 
 console.log('PASS owner console design: console.css last, fixed-column tables, Live Ops through cTable, counts are list lengths, grouped sidebar, one layout system for every zoom level');

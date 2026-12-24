@@ -90,6 +90,12 @@ const SCREENS = [
     act: async page => { await page.click('#new-booking-btn'); }, then: ['#owner-create-booking-modal.open'] },
   { name: 'content-kit', view: 'liveops', ready: LIVE_READY, scope: ['#content-kit-modal'],
     act: async page => { await page.evaluate(() => window.openContentKit()); }, then: ['#content-kit-modal.open'] },
+  // The other pop-ups, opened on their static frame: head, scroll body, pinned foot.
+  ...['edit-booking', 'quote', 'change-order', 'rebook-preview', 'add-easer', 'reason'].map(name => ({
+    name: `${name}-modal`, view: 'bookings', ready: ['#bookings-view .booking-card'], scope: [`#${name}-modal`],
+    act: async page => { await page.evaluate(id => document.getElementById(id).classList.add('open'), `${name}-modal`); },
+    then: [`#${name}-modal.open`],
+  })),
 ];
 
 // ── The in-page audit ─────────────────────────────────────────────────────
