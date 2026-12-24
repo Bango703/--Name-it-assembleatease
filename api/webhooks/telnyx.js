@@ -198,7 +198,7 @@ async function handleInbound(sb, payload, stamp) {
   <h2 style="margin:0 0 10px;font-size:18px">New text message to the ${esc(lineLabel)}</h2>
   <p style="font-size:13px;color:#64748b;margin:0 0 12px">From <strong>${esc(from || 'unknown')}</strong> · ${esc(new Date(stamp).toLocaleString('en-US', { timeZone: 'America/Chicago' }))}</p>
   <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;font-size:15px;line-height:1.6;white-space:pre-wrap">${esc(text)}</div>
-  <p style="margin:16px 0"><a href="https://www.assembleatease.com/owner" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:8px">Open Messages</a></p>
+  <p style="margin:16px 0;text-align:center"><a href="https://www.assembleatease.com/owner" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:8px">Open Messages</a></p>
   <p style="font-size:12px;color:#64748b">Received on ${esc(lineDisplay)}. Your reply from the Messages view goes back from the same number.</p>
 </div>`,
         meta: { notificationType: 'owner_sms_inbound_alert', recipientType: 'owner', disableDedupe: true },

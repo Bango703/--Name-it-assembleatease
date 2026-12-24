@@ -95,7 +95,7 @@ export default async function handler(req, res) {
         html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#1a1a1a">
           <p style="font-size:18px;font-weight:700;margin:0 0 10px">${esc(firstName)} is at your home and can't reach you</p>
           <p style="font-size:15px;line-height:1.6;margin:0 0 16px">Your ${esc(booking.service || 'job')} (${esc(booking.ref)}) is waiting to start. Reply on your booking page or call ${SUPPORT_PHONE_DISPLAY} within ${CUSTOMER_WAIT_MINUTES} minutes.</p>
-          <p style="margin:0"><a href="${esc(bookingPage)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:8px">Reply to ${esc(firstName)}</a></p>
+          <p style="margin:0;text-align:center"><a href="${esc(bookingPage)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:8px">Reply to ${esc(firstName)}</a></p>
         </div>`,
         replyTo: ownerEmail(),
         meta: { bookingId: booking.id, notificationType: 'customer_unavailable_notice', recipientType: 'customer', disableDedupe: true },

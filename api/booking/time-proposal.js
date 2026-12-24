@@ -157,7 +157,7 @@ export default async function handler(req, res) {
         <p style="font-size:15px;line-height:1.6;margin:0 0 6px">Booked: ${esc(formatAppointmentDate(booking.date))} at ${esc(booking.time || '')}</p>
         <p style="font-size:15px;line-height:1.6;margin:0 0 16px"><strong>Proposed: ${esc(formatAppointmentDate(date))} at ${esc(slot.normalizedTime)}</strong></p>
         ${note ? `<p style="font-size:14px;color:#52525b;margin:0 0 16px">${esc(note)}</p>` : ''}
-        <p style="margin:0"><a href="${esc(page)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:8px">Review the new time</a></p>
+        <p style="margin:0;text-align:center"><a href="${esc(page)}" style="display:inline-block;background:#00BFFF;color:#0d1117;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:8px">Review the new time</a></p>
       </div>`,
       replyTo: ownerEmail(),
       meta: { bookingId: booking.id, notificationType: 'easer_time_proposal', recipientType: 'customer', disableDedupe: true },

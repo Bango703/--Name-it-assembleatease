@@ -319,7 +319,7 @@ export default async function handler(req, res) {
     <p style="margin:0 0 4px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#dc2626">Action Needed</p>
     <p style="margin:0 0 16px;font-size:19px;font-weight:700">${esc(subject.replace(/^Urgent: /, ''))}</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #f0f0f0;border-radius:8px;border-collapse:separate">${rows}</table>
-    <a href="https://www.assembleatease.com/owner/" style="display:inline-block;margin-top:18px;background:#00BFFF;color:#fff;padding:11px 26px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:700">Open Live Ops</a>
+    <p style="margin:0;text-align:center"><a href="https://www.assembleatease.com/owner/" style="display:inline-block;margin-top:18px;background:#00BFFF;color:#fff;padding:11px 26px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:700">Open Live Ops</a></p>
     <p style="margin:14px 0 0;font-size:11px;color:#a1a1aa">Each booking issue is emailed once, and once more at its deadline. After that it is listed in the daily summary until it is resolved. Routine unassigned jobs are handled by dispatch.</p>
   </td></tr></table>
 </div></body></html>`,

@@ -192,12 +192,18 @@ export function callout({ title, body, tone = 'info' }) {
 }
 
 /** Bulletproof button: VML roundrect for Outlook, a padded link everywhere else.
- * Sky is the fill; the label is ink on it (8.9:1), never white (2.1:1). */
+ * Sky is the fill; the label is ink on it (8.9:1), never white (2.1:1).
+ * Centred in the column in every client: a full-width cell with align="center"
+ * holds the button table (Outlook desktop and clients that drop <style>), and
+ * the button table carries align="center" and margin auto for the rest. Under
+ * 620px the .btn-table / .btn-a rules make it full width, as designed. */
 export function button(label, href, { width = 280, top = 8, bottom = 8 } = {}) {
   const safeHref = esc(href);
-  return `<table ${pres} class="btn-table" style="margin:${top}px 0 ${bottom}px"><tr><td align="center" bgcolor="${T.sky}" style="border-radius:6px;background:${T.sky}">
+  return `<table ${pres} width="100%" style="margin:${top}px 0 ${bottom}px"><tr><td align="center" style="text-align:center">
+<table ${pres} align="center" class="btn-table" style="margin:0 auto"><tr><td align="center" bgcolor="${T.sky}" style="border-radius:6px;background:${T.sky}">
 <!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${safeHref}" style="height:48px;v-text-anchor:middle;width:${Number(width) || 280}px;" arcsize="13%" stroke="f" fillcolor="${T.sky}"><w:anchorlock/><center style="color:${T.onSky};font-family:Arial,sans-serif;font-size:16px;font-weight:bold;">${esc(label)}</center></v:roundrect><![endif]-->
 <!--[if !mso]><!--><a href="${safeHref}" class="btn-a" style="display:inline-block;padding:14px 28px;font-family:${SANS};font-size:16px;line-height:20px;font-weight:600;color:${T.onSky};text-decoration:none;border-radius:6px;background:${T.sky};mso-hide:all">${esc(label)}</a><!--<![endif]-->
+</td></tr></table>
 </td></tr></table>`;
 }
 

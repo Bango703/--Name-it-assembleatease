@@ -93,7 +93,7 @@ function benefitList(tier) {
 function tierEmail(kind, name, tier) {
   const first = esc(String(name || 'there').split(' ')[0] || 'there');
   const label = esc(TIER_LABEL[tier] || tier);
-  const cta = `<p style="margin:22px 0 4px"><a href="${JOBS_URL}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">Open your Easer app</a></p>${EMAIL_SIGN_OFF_SLOT}`;
+  const cta = `<p style="margin:22px 0 4px;text-align:center"><a href="${JOBS_URL}" style="display:inline-block;background:#00BFFF;color:#04222c;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:999px">Open your Easer app</a></p>${EMAIL_SIGN_OFF_SLOT}`;
 
   if (kind === 'promoted') {
     return {
@@ -167,7 +167,7 @@ async function sendTierEmail(p, kind, tier, eventAt) {
 // 2026-12-23).
 async function sendOwnerReliabilityAlert(p, opts) {
   const name = esc(p.full_name || 'An Easer');
-  const dash = `<p style="margin:20px 0 4px"><a href="${SITE}/owner/" style="display:inline-block;background:#00BFFF;color:#fff;font-weight:800;text-decoration:none;padding:11px 24px;border-radius:8px">Open Dashboard</a></p>`;
+  const dash = `<p style="margin:20px 0 4px;text-align:center"><a href="${SITE}/owner/" style="display:inline-block;background:#00BFFF;color:#fff;font-weight:800;text-decoration:none;padding:11px 24px;border-radius:8px">Open Dashboard</a></p>`;
   const eyebrow = 'Reliability review — repeat no-shows';
   const headline = `${name} has ${opts.noShows} confirmed no-shows`;
   const detail = `You confirmed ${opts.noShows} no-shows for this Easer. Their completion rate is now <strong>${opts.completionRate == null ? '—' : opts.completionRate + '%'}</strong>.`;

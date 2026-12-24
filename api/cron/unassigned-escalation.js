@@ -178,7 +178,7 @@ export default async function handler(req, res) {
           html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:2rem">
             <p>Hi ${esc((b.customer_name || '').split(' ')[0] || 'there')},</p>
             <p>Your pro for <strong>${esc(b.service || 'your appointment')}</strong> on <strong>${esc(formatAppointmentDate(b.date))}</strong>${b.time ? ', ' + esc(b.time) : ''} is not confirmed. Pick a new time or cancel. Neither costs anything.</p>
-            <p style="margin-top:18px"><a href="${esc(manageUrl)}" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:600">Reschedule or cancel</a></p>
+            <p style="margin-top:18px;text-align:center"><a href="${esc(manageUrl)}" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:600">Reschedule or cancel</a></p>
             <p style="font-size:14px;color:#52525b;line-height:1.7">If a pro confirms before you choose, we will email you right away. Questions? Call or text <a href="tel:+19792325139" style="color:#00BFFF;text-decoration:none">(979) 232-5139</a>.</p>
             <p style="font-size:14px;color:#52525b">We are sorry for the change.</p>
           </div>`,

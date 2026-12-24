@@ -360,7 +360,7 @@ export default async function handler(req, res) {
       <strong>Working with:</strong> ${esc(booking.assembler_name || 'the lead Easer')}<br>
       <strong>Your estimated earnings:</strong> $${(helperDue / 100).toFixed(2)}</p>
       <p style="font-size:14px;color:#52525b">${esc(booking.assembler_name || 'The lead Easer')} is the lead on this job and marks it complete. ${booking.assembler_accepted_at ? 'Open your dashboard for the address and job details.' : `The address appears in your dashboard once ${esc(booking.assembler_name || 'the lead Easer')} accepts the job.`}</p>
-      <p><a href="${SITE}/assembler/my-assignments" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:600">View the job</a></p>
+      <p style="text-align:center"><a href="${SITE}/assembler/my-assignments" style="display:inline-block;background:#00BFFF;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:600">View the job</a></p>
     </div>`,
     replyTo: ownerEmail(),
     meta: { bookingId, notificationType: 'crew_added', recipientType: 'easer', recipientUserId: easerId, disableDedupe: true },

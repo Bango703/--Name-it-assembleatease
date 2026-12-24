@@ -226,7 +226,7 @@ test('On a phone the notice cards fit the screen', async ({ page }) => {
 });
 
 for (const key of ['holiday-payout-dates-2026', 'tax-details-2026']) {
-  for (const width of [640, 390]) {
+  for (const width of [1280, 640, 390]) {
     test(`${key} email renders cleanly at ${width}px`, async ({ page }) => {
       const srv = server();
       const preview = await srv.answer('POST', { action: 'preview', key });
@@ -241,6 +241,12 @@ for (const key of ['holiday-payout-dates-2026', 'tax-details-2026']) {
       const box = await button.boundingBox();
       expect(box.height).toBeGreaterThanOrEqual(48);
       if (width === 390) expect(box.width).toBeGreaterThan(300);
+      // Centred in the content column at every width (owner, 2026-12-24).
+      const column = await page.locator('.content-pad').evaluate(el => {
+        const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+        return { left: r.left + parseFloat(cs.paddingLeft), right: r.right - parseFloat(cs.paddingRight) };
+      });
+      expect(Math.abs((box.x + box.width / 2) - (column.left + column.right) / 2)).toBeLessThanOrEqual(2);
       const bodySize = await page.locator('.content-pad p.c-body').first().evaluate(el => parseFloat(getComputedStyle(el).fontSize));
       expect(bodySize).toBeGreaterThanOrEqual(16);
       await expect(page.getByText('This notice is sent to AssembleAtEase Easers about payouts and tax forms.')).toBeVisible();

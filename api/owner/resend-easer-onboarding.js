@@ -238,7 +238,7 @@ export function buildEmail({ firstName, onboardingUrl, agreementOnly = false, ex
 <div style="padding:22px 24px;border-bottom:3px solid #00BFFF"><table cellpadding="0" cellspacing="0"><tr><td><img src="${LOGO}" width="38" height="38" alt="AssembleAtEase" style="display:block;border-radius:50%"></td><td style="padding-left:12px;font-weight:700">AssembleAtEase</td></tr></table></div>
 <div style="padding:28px 24px"><h1 style="font-size:22px;margin:0 0 12px">${esc(title)}</h1><p style="font-size:14px;line-height:1.7;color:#52525b">${lead}</p>
 ${agreementOnly ? '' : `<p style="font-size:14px;line-height:1.7;color:#52525b">${esc(identityNeedsLine())}</p>`}
-<table cellpadding="0" cellspacing="0" style="margin:20px 0"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(onboardingUrl)}" style="display:inline-block;padding:13px 24px;color:#001f2b;text-decoration:none;font-weight:700">${agreementOnly ? 'Sign the agreement' : esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
+<table align="center" cellpadding="0" cellspacing="0" style="margin:20px auto"><tr><td style="background:#00BFFF;border-radius:8px"><a href="${esc(onboardingUrl)}" style="display:inline-block;padding:13px 24px;color:#001f2b;text-decoration:none;font-weight:700">${agreementOnly ? 'Sign the agreement' : esc(IDENTITY_BUTTON_LABEL)}</a></td></tr></table>
 ${expiry ? `<p style="font-size:13px;line-height:1.6;color:#52525b">${esc(expiry)}</p>` : ''}
 <p style="font-size:12px;line-height:1.6;color:#71717a">Questions? Reply to this email. Do not forward this email.</p>${EMAIL_SIGN_OFF_SLOT}</div></div></div></body></html>`;
 }
