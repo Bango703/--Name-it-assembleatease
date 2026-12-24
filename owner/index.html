@@ -697,7 +697,7 @@
       <div id="today-view" class="v2-screen v2-fixed" style="display:none">
         <div id="today-stats-row"></div>
         <div class="v2-toolbar"><div id="today-tabs"></div><div class="v2-tools"><span class="v2-meta" id="today-date-display"></span></div></div>
-        <div class="v2-card v2-fill"><div class="v2-scroll" id="today-list"></div></div>
+        <div class="v2-fill v2-fill-list"><div class="v2-card"><div class="v2-scroll" id="today-list"></div></div></div>
       </div>
 
       <!-- ─── MARKET DEMAND VIEW ─── -->
@@ -10138,18 +10138,19 @@ window.intelQuick = intelQuick;
     paintTodayBadge();
     var list = document.getElementById('today-list');
     var rows = jobs.filter(function (b) { return todayInTab(b, todayTab); });
-    if (!jobs.length) { list.innerHTML = '<div class="v2-empty"><strong>No jobs today.</strong><br>Nothing is booked for this date. Bookings lists every date.</div>'; return; }
+    if (!jobs.length) { list.innerHTML = '<div class="v2-empty">No jobs today.</div>'; return; }
     if (!rows.length) { list.innerHTML = '<div class="v2-empty">No jobs in this tab today.</div>'; return; }
     list.innerHTML = cTable(
-      [{ t: 'Time', w: '15%' }, { t: 'Customer', w: '23%' }, { t: 'Address', w: '27%' }, { t: 'Easer', w: '14%' }, { t: 'Status', w: '12%' }, { t: '', w: '9%', c: 'c-right' }],
+      [{ t: 'Time', w: '128px' }, { t: 'Customer' }, { t: 'Easer', w: '136px' }, { t: 'Status', w: '160px' }, { t: 'Actions', sr: true, w: '88px', c: 'c-actions-col' }],
       rows.map(function (b) {
         var showingReturnVisit = usesReturnVisitSchedule(b);
-        var scheduleDate = showingReturnVisit ? b.return_visit_date : b.date;
         var scheduleTime = showingReturnVisit ? b.return_visit_time : b.time;
+        // Every row is today; only a return visit says what it is.
         return [
-          '<strong>' + esc(scheduleTime || 'Time TBD') + '</strong><span class="c-sub">' + (showingReturnVisit ? 'Return visit' : (scheduleDate ? formatDate(scheduleDate) : '')) + '</span>',
-          esc(b.customer_name || 'Customer') + '<span class="c-sub">' + esc(b.service || '') + '</span>',
-          esc(b.address || 'No address on file'),
+          // A slot breaks only between its start and end ("9:00 AM –" over "11:00 AM").
+          '<strong>' + esc(scheduleTime || 'Time TBD').replace(/ (AM|PM)/gi, '&nbsp;$1') + '</strong>' + (showingReturnVisit ? '<span class="c-sub">Return visit</span>' : ''),
+          esc(b.customer_name || 'Customer') + '<span class="c-sub">' + esc(b.service || '') + '</span>'
+            + '<span class="c-sub">' + esc(b.address || 'No address on file') + '</span>',
           esc(b.assembler_name || 'Unassigned'),
           bookingBadge(b),
           b.customer_phone ? businessCallButton('booking', b.id) : '',
