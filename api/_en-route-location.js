@@ -62,13 +62,13 @@ const MAX_ETA_SECONDS = 4 * 60 * 60;
  * version, and a choice made under an older one reads as undecided, so the
  * Easer is asked again.
  */
-export const EN_ROUTE_CONSENT_VERSION = 'en-route-location-2026-12-22-v1';
+export const EN_ROUTE_CONSENT_VERSION = 'en-route-location-2026-12-23-v1';
 /**
  * The Privacy Notice version that first described sharing on the way. A later
  * notice keeps it in EARLIER_PRIVACY_NOTICE_VERSIONS (api/_legal-consent.js);
  * an unrelated notice change never asks Easers again.
  */
-export const EN_ROUTE_DISCLOSURE_NOTICE_VERSION = '2026-12-22-en-route-location-v1';
+export const EN_ROUTE_DISCLOSURE_NOTICE_VERSION = '2026-12-23-en-route-location-v1';
 
 /**
  * How a phone posts. Sent to every client in the start reply and the consent

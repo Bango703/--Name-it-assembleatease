@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 
-export const CUSTOMER_TERMS_VERSION = '2026-12-22-en-route-location-v1';
-export const PRIVACY_NOTICE_VERSION = '2026-12-22-en-route-location-v1';
+export const CUSTOMER_TERMS_VERSION = '2026-12-23-en-route-location-v1';
+export const PRIVACY_NOTICE_VERSION = '2026-12-23-en-route-location-v1';
 
 // Every earlier version, oldest first. An update to the Terms or Privacy Notice
 // never stops a booking (owner, 2026-11-30: "this update shouldnt pause any
