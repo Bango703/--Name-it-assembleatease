@@ -1,83 +1,102 @@
 /* Leads board on Live Ops (owner/assets/leads.js). Colors are the console
    tokens (owner/assets/console.css); one meaning per color, as there:
    bad = needs the owner, brand = in motion, warn = waiting on someone,
-   info = neutral, ok = done. Desktop-first; on a phone the lanes stack. */
+   info = neutral, ok = done. Desktop-first; on a narrow board a lane's name
+   sits above its cards. */
 
 .lead-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .lead-notes { border-bottom: 1px solid var(--c-line); }
 
-/* The board sizes its lanes by its own width (zoom changes the viewport, not
-   the board): five 190px lanes fit a 1022px board; narrower, the lanes wrap
-   in balanced rows. No fixed-position descendants: the quote-agent drawer
-   mounts on <body>. */
+/* The board is one list of lanes, a row each, in the server's order: the
+   lane's name and count on the left, its cards to the right in an even grid.
+   A lane with no requests is one thin line, so the width goes to the lanes
+   that hold requests. Rows size by the board's own width (zoom changes the
+   viewport, not the board). No fixed-position descendants: the quote-agent
+   drawer mounts on <body>. */
 #ops-leads { container: leads / inline-size; }
-.lead-board {
-  display: grid;
-  --lead-cols: var(--lead-lanes, 5);
-  /* 190px x 5 lanes + gaps fits the 1366px desktop next to the sidebar. */
-  grid-template-columns: repeat(var(--lead-cols), minmax(190px, 1fr));
-  align-items: start;
-  gap: 12px;
-  padding: 12px;
-  overflow: visible;
-}
-/* One line needs n x 190 + (n - 1) x 12 + 24 px. */
-@container leads (width < 1022px) { .lead-board:where(:has(> .lead-lane:nth-child(5))) { --lead-cols: 3; } }
-@container leads (width < 820px)  { .lead-board:where(:has(> .lead-lane:nth-child(4):last-child)) { --lead-cols: 2; } }
-@container leads (width < 618px)  { .lead-board { --lead-cols: 2; } }
-@container leads (width < 416px)  { .lead-board { --lead-cols: 1; } }
-/* A lane is as tall as its cards; an empty lane is its head and one line. */
+.lead-board { display: flex; flex-direction: column; padding: 4px 0; }
 .lead-lane {
-  align-self: start;
-  background: var(--c-sunken);
-  border: 1px solid var(--c-line);
-  border-top: 3px solid var(--c-line-strong);
-  border-radius: var(--c-radius);
+  --lead-accent: var(--c-line-strong);
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--c-line);
   min-width: 0;
-  display: flex;
-  flex-direction: column;
 }
-.lead-lane--needs_you { border-top-color: var(--c-bad); }
-.lead-lane--agent_working { border-top-color: var(--c-brand); }
-.lead-lane--waiting_customer { border-top-color: var(--c-warn); }
-.lead-lane--held { border-top-color: var(--c-info); }
-.lead-lane--likely_booked { border-top-color: var(--c-ok); }
+.lead-lane:first-child { border-top: 0; }
+.lead-lane.is-empty { padding-block: 6px; }
+.lead-lane--needs_you { --lead-accent: var(--c-bad); }
+.lead-lane--agent_working { --lead-accent: var(--c-brand); }
+.lead-lane--waiting_customer { --lead-accent: var(--c-warn); }
+.lead-lane--held { --lead-accent: var(--c-info); }
+.lead-lane--likely_booked { --lead-accent: var(--c-ok); }
 .lead-lane-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 12px; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text);
+  display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0;
+  font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text);
 }
-.lead-lane-head > :first-child { min-width: 0; }
+/* The lane's color, once, as a small mark beside its name. */
+.lead-lane-head::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lead-accent); }
+.lead-lane-name { min-width: 0; }
 .lead-lane-count {
-  flex: none; min-width: 22px; height: 20px; padding: 0 6px; border-radius: var(--c-radius-pill); background: var(--c-surface); border: 1px solid var(--c-line);
-  display: inline-flex; align-items: center; justify-content: center; font-size: var(--c-fs-xs); font-variant-numeric: tabular-nums; color: var(--c-text);
+  flex: none; margin-left: auto; min-width: 24px; height: 22px; padding: 0 7px; border-radius: var(--c-radius-pill);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--c-sunken); font-size: var(--c-fs-xs); font-variant-numeric: tabular-nums; color: var(--c-text);
 }
-.lead-lane-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; max-height: none; overflow: visible; }
-.lead-lane-empty { margin: 0 4px 4px; font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); }
+.lead-lane--needs_you:not(.is-empty) .lead-lane-count { background: var(--c-bad-wash); color: var(--c-bad); }
+.lead-lane.is-empty .lead-lane-head { font-weight: 500; color: var(--c-muted); }
+.lead-lane.is-empty .lead-lane-count { background: none; color: var(--c-muted); }
+.lead-lane-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr)); align-items: start; gap: 10px; min-width: 0; }
+/* Nothing open: the lanes sit side by side as one row of zeros. */
+.lead-board.is-quiet { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 4px 32px; padding: 12px 16px 0; }
+.lead-board.is-quiet .lead-lane { display: flex; padding: 0; border-top: 0; }
+.lead-board.is-quiet .lead-lane-count { margin-left: 0; min-width: 0; padding: 0; }
+/* A narrow board puts each lane's name above its cards. */
+@container leads (width < 720px) {
+  .lead-lane { grid-template-columns: minmax(0, 1fr); }
+}
 
+/* The card: the title is the one button that opens the record, and a click
+   elsewhere on the card opens it too (leads.js openCard). No overlay, so the
+   hover titles, text selection and the card's other controls keep working. */
 .lead-card {
+  position: relative;
   background: var(--c-surface);
   border: 1px solid var(--c-line);
   border-radius: var(--c-radius-ctl);
-  padding: 10px 12px;
-  display: flex; flex-direction: column; gap: 6px;
-  font-size: 13px; line-height: 1.45;
+  padding: 10px 12px 12px;
+  display: flex; flex-direction: column; gap: 4px;
+  min-width: 0;
+  font-size: var(--c-fs-sm); line-height: var(--c-lh-sm);
   overflow-wrap: break-word;
 }
-.lead-card.is-overdue { border-left: 3px solid var(--c-bad); }
-.lead-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.lead-name { font-size: 13.5px; color: var(--c-text); }
-.lead-source { font-size: 11.5px; color: var(--c-muted); white-space: nowrap; }
-.lead-item { font-weight: 600; color: var(--c-text); }
-.lead-meta { font-size: 12px; color: var(--c-muted); }
-/* What the customer asked for, in their words: three lines, the rest on hover. */
+.lead-card.is-openable { cursor: pointer; }
+.lead-card.is-openable:hover { border-color: var(--c-line-strong); background: var(--c-bg); }
+.lead-card:has(.lead-open:focus-visible) { outline: 2px solid var(--c-brand); outline-offset: 2px; }
+.lead-card.is-overdue { box-shadow: inset 3px 0 0 var(--c-bad); }
+.lead-card-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.lead-name { min-width: 0; font-size: var(--c-fs-sm); font-weight: 500; color: var(--c-soft); }
+.lead-age { flex: none; margin-left: auto; font-size: var(--c-fs-xs); color: var(--c-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lead-open, .lead-item {
+  font-size: var(--c-fs-md); line-height: var(--c-lh-md); font-weight: 600; color: var(--c-text);
+}
+.lead-open {
+  appearance: none; display: block; width: 100%; margin: 0; padding: 0; border: 0; background: none;
+  font-family: inherit; text-align: left; cursor: pointer;
+}
+.lead-open:focus-visible { outline: none; }
+.lead-card.is-openable:hover .lead-open { color: var(--c-brand-ink); }
+/* What the customer asked for, in their words: two lines, the rest in the case. */
 .lead-detail {
   font-size: 12.5px; color: var(--c-soft);
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.lead-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); }
 /* A ref is copied and searched: one line, never split, selectable in one go. */
 .lead-ref {
-  font-size: 11.5px; color: var(--c-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all;
+  font-size: 11.5px; color: var(--c-muted); cursor: text;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all; max-width: 100%;
 }
 .lead-due { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font-size: 12.5px; color: var(--c-soft); }
 .lead-due > .c-pill { flex: none; }
@@ -92,7 +111,7 @@
 .lead-signals li { margin: 1px 0; }
 .lead-evidence { display: block; font-size: 11.5px; color: var(--c-muted); }
 .lead-proposal { display: flex; align-items: center; gap: 6px; }
-.lead-match { border: 1px solid var(--c-line); border-left: 3px solid var(--c-ok); border-radius: 4px; padding: 6px 8px; background: var(--c-ok-wash); }
+.lead-match { cursor: default; border: 1px solid var(--c-line); border-left: 3px solid var(--c-ok); border-radius: 4px; padding: 6px 8px; background: var(--c-ok-wash); }
 .lead-match.is-hint { border-left-color: var(--c-warn); background: var(--c-warn-wash); }
 .lead-match-summary { font-weight: 500; color: var(--c-text); }
 .lead-match-head { font-size: 12.5px; font-weight: 600; color: var(--c-text); }
@@ -106,7 +125,7 @@
 .lead-error { font-size: 12px; color: var(--c-bad); background: var(--c-bad-wash); border-radius: 4px; padding: 6px 8px; }
 /* Two buttons a row; an odd last button takes the row. */
 /* Two buttons a line while each label fits on one line; one a line in a narrow lane. */
-.lead-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: 6px; margin-top: 2px; }
+.lead-actions { cursor: default; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: 6px; margin-top: 4px; }
 .lead-actions > :only-child, .lead-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 /* .lead-actions .btn.c-sm outranks console.css .btn.c-sm (fixed 28px height,
    loaded after this file), so a two-line label grows the button instead of
@@ -114,6 +133,6 @@
 .lead-actions .btn, .lead-actions .btn.c-sm { white-space: normal; height: auto; min-height: var(--c-h-sm); line-height: 16px; padding: 6px 8px; text-align: center; justify-content: center; }
 .lead-actions .btn[disabled] { opacity: .6; cursor: not-allowed; }
 .lead-mail { text-decoration: none; display: inline-flex; align-items: center; }
-.lead-foot { padding: 0 16px 12px; font-size: 12px; color: var(--c-muted); }
+.lead-foot { padding: 8px 16px 12px; border-top: 1px solid var(--c-line); font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); }
 
 

@@ -28,7 +28,12 @@
 //   Review draft              opens the quote agent's draft for the request
 //                             (owner/assets/quote-agent.js), with the server's
 //                             price, its sources, Dismiss and Re-run.
-//   Open booking / Open case  the record behind the request.
+//   The card itself           opens the record behind the request (its title
+//                             is a <button> whose hit area covers the card):
+//                             the booking for a booking quote, the case for a
+//                             contact-form or phone request. A started quote
+//                             or unfinished booking has no record; its card
+//                             offers Email instead.
 // A card is never removed or relabelled from hope: after an action the board
 // reloads Live Ops and draws what the server says (Article 16).
 (function () {
@@ -198,11 +203,7 @@
     if (hasDraft(lead.proposal)) {
       out.push('<button type="button" class="btn c-sm' + (lead.proposal.status === 'drafted' ? ' btn-teal' : '') + '" data-lead-action="draft" data-lead-key="' + esc(key) + '">Review draft</button>');
     }
-    if (UUID_RE.test(String(lead.bookingId || ''))) {
-      out.push('<button type="button" class="btn c-sm" data-lead-open-booking="' + esc(lead.bookingId) + '">Open booking</button>');
-    } else if (UUID_RE.test(String(lead.caseId || ''))) {
-      out.push('<button type="button" class="btn c-sm" data-lead-open-case="' + esc(lead.caseId) + '">Open case</button>');
-    } else if (lead.source === 'started_quote' || lead.source === 'booking_wait') {
+    if (!openTarget(lead) && (lead.source === 'started_quote' || lead.source === 'booking_wait')) {
       var email = lead.contact && lead.contact.email;
       var subject = lead.source === 'booking_wait' ? 'Your AssembleAtEase booking' : 'Your AssembleAtEase quote request';
       if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -216,17 +217,37 @@
       + notes.map(function (n) { return '<div class="lead-risk-note">' + esc(n) + '</div>'; }).join('');
   }
 
+  // The record a card opens: the booking for a booking quote, the case for a
+  // contact-form or phone request, nothing for a started quote.
+  function openTarget(lead) {
+    if (UUID_RE.test(String(lead.bookingId || ''))) return { attr: 'data-lead-open-booking', id: lead.bookingId, label: 'Open booking' };
+    if (UUID_RE.test(String(lead.caseId || ''))) return { attr: 'data-lead-open-case', id: lead.caseId, label: 'Open case' };
+    return null;
+  }
+
+  // One card, each fact once: who and when, what they asked for (the title
+  // is the button that opens the record; a click elsewhere on the card opens
+  // it too, see openCard), their words in two lines, then where it came from
+  // and its ref on one quiet line.
   function card(lead) {
     var name = (lead.customer && lead.customer.displayName) || 'Name not given';
     var where = [lead.city, lead.zip].filter(Boolean).join(' ');
     var received = lead.receivedAt
-      ? '<span title="' + esc(zonedDateTime(lead.receivedAt)) + '">' + esc(age(lead.receivedAt)) + '</span>'
+      ? '<span class="lead-age" title="' + esc(zonedDateTime(lead.receivedAt)) + '">' + esc(age(lead.receivedAt)) + '</span>'
       : '';
-    var meta = [where ? esc(where) : '', received].filter(Boolean).join(' &middot; ');
-    // The ref on its own line, never broken across two (it is copied and searched).
-    var ref = lead.ref ? '<div class="lead-ref c-mono" title="' + esc(lead.ref) + '">' + esc(lead.ref) + '</div>' : '';
+    var target = openTarget(lead);
+    var item = esc(lead.item || 'Request');
+    var title = target
+      ? '<button type="button" class="lead-open" ' + target.attr + '="' + esc(target.id) + '"><span class="sr-only">' + target.label + ': </span>' + item + '</button>'
+      : '<div class="lead-item">' + item + '</div>';
     // What they asked for, in their words (contact details already removed by the server).
     var detail = lead.detail ? '<div class="lead-detail" title="' + esc(lead.detail) + '">' + esc(lead.detail) + '</div>' : '';
+    // The ref is never broken across two lines (it is copied and searched).
+    var meta = [
+      lead.sourceLabel ? '<span class="lead-source">' + esc(lead.sourceLabel) + '</span>' : '',
+      where ? '<span class="lead-place">' + esc(where) + '</span>' : '',
+      lead.ref ? '<span class="lead-ref c-mono" title="' + esc(lead.ref) + '">' + esc(lead.ref) + '</span>' : '',
+    ].filter(Boolean).join('');
     var due = '';
     if (lead.deadline && lead.deadline.dueAt) {
       var label = esc(withZone(lead.dueLabel, lead.deadline.dueAt));
@@ -234,21 +255,23 @@
         + (lead.overdue ? pill('bad', 'Overdue') + '<span>Was due ' + label + '</span>' : '<span>Reply due ' + label + '</span>')
         + '</div>';
     }
+    // The server's step, unless it only says what the lane's name says
+    // (lead.nextStepIsLane, decided in api/_lead-queue.js).
+    var next = lead.nextStep && lead.nextStepIsLane !== true ? '<div class="lead-next">' + esc(lead.nextStep) + '</div>' : '';
     var error = state.errors[lead.key]
       ? '<div class="lead-error" role="alert">' + esc(state.errors[lead.key]) + '</div>'
       : '';
-    return '<article class="lead-card' + (lead.overdue ? ' is-overdue' : '') + '" data-lead-key="' + esc(lead.key) + '" data-lead-state="' + esc(lead.state) + '">'
-      + '<div class="lead-card-head"><strong class="lead-name">' + esc(name) + '</strong><span class="lead-source">' + esc(lead.sourceLabel || '') + '</span></div>'
-      + '<div class="lead-item">' + esc(lead.item || 'Request') + '</div>'
+    return '<article class="lead-card' + (target ? ' is-openable' : '') + (lead.overdue ? ' is-overdue' : '') + '" data-lead-key="' + esc(lead.key) + '" data-lead-state="' + esc(lead.state) + '">'
+      + '<div class="lead-card-head"><span class="lead-name">' + esc(name) + '</span>' + received + '</div>'
+      + title
       + detail
       + (meta ? '<div class="lead-meta">' + meta + '</div>' : '')
-      + ref
       + due
       + riskBlock(lead.risk)
       + proposalBlock(lead.proposal)
       + matchBlock(lead.household, 'exact')
       + matchBlock(lead.hint, 'hint')
-      + (lead.nextStep ? '<div class="lead-next">' + esc(lead.nextStep) + '</div>' : '')
+      + next
       + error
       + actionButtons(lead)
       + '</article>';
@@ -316,11 +339,16 @@
     var order = Array.isArray(leads.laneOrder) ? leads.laneOrder : [];
     var labels = leads.laneLabels || {};
     var total = order.reduce(function (sum, lane) { return sum + laneList(lane).length; }, 0);
+    // One row a lane, in the server's order: its name and count, then its
+    // cards. A lane with no requests is its name and a zero, one thin line.
     var lanes = order.map(function (lane) {
       var list = laneList(lane);
-      return '<section class="lead-lane lead-lane--' + esc(lane) + '" data-lane="' + esc(lane) + '" aria-label="' + esc(labels[lane] || lane) + '">'
-        + '<header class="lead-lane-head"><span>' + esc(labels[lane] || lane) + '</span><span class="lead-lane-count" data-lane-count="' + esc(lane) + '">' + list.length + '</span></header>'
-        + '<div class="lead-lane-body">' + (list.length ? list.map(card).join('') : '<p class="lead-lane-empty">No requests</p>') + '</div>'
+      // A partial read is a floor here too, as on the chip: zero is
+      // "unknown", any other number is "at least".
+      var count = partial ? (list.length ? 'at least ' + list.length : 'unknown') : String(list.length);
+      return '<section class="lead-lane lead-lane--' + esc(lane) + (list.length ? '' : ' is-empty') + '" data-lane="' + esc(lane) + '" aria-label="' + esc(labels[lane] || lane) + '">'
+        + '<header class="lead-lane-head"><span class="lead-lane-name">' + esc(labels[lane] || lane) + '</span><span class="lead-lane-count" data-lane-count="' + esc(lane) + '" data-count="' + list.length + '"' + (partial ? ' title="Some requests could not be read"' : '') + '>' + count + '</span></header>'
+        + (list.length ? '<div class="lead-lane-body">' + list.map(card).join('') + '</div>' : '')
         + '</section>';
     }).join('');
     var hours = leads.supportHours && leads.supportHours.label
@@ -329,9 +357,10 @@
     var empty = partial
       ? '<div class="c-empty">No requests found in the lists that loaded. This is not a confirmed zero.</div>'
       : '<div class="c-empty">No requests are waiting. Quote, contact-form and phone requests appear here as they arrive.</div>';
+    // Nothing open: the lanes sit side by side as one row of zeros.
     body.innerHTML = notesHtml
+      + '<div class="lead-board' + (total ? '' : ' is-quiet') + '">' + lanes + '</div>'
       + (total ? '' : empty)
-      + '<div class="lead-board" style="--lead-lanes:' + Math.max(order.length, 1) + '">' + lanes + '</div>'
       + hours;
   }
 
@@ -411,6 +440,20 @@
     });
   }
 
+  // A click anywhere else on an openable card opens its record, through the
+  // title's own button. A click inside the card's controls, on the ref, or at
+  // the end of a text selection stays where it is, so hover titles, copying
+  // and near misses between buttons never open the case.
+  function openCard(event) {
+    var cardEl = event.target.closest('.lead-card.is-openable');
+    if (!cardEl || event.button > 0) return;
+    if (event.target.closest('.lead-actions, .lead-match, .lead-ref, a, button, input, textarea, select, label')) return;
+    var selection = window.getSelection && window.getSelection();
+    if (selection && !selection.isCollapsed && cardEl.contains(selection.anchorNode)) return;
+    var open = cardEl.querySelector('.lead-open');
+    if (open) open.click();
+  }
+
   document.addEventListener('click', function (event) {
     var root = document.getElementById('ops-leads');
     if (!root || !root.contains(event.target)) return;
@@ -426,7 +469,8 @@
       return;
     }
     var button = event.target.closest('[data-lead-action]');
-    if (!button || button.disabled) return;
+    if (!button) { openCard(event); return; }
+    if (button.disabled) return;
     var lead = findLead(button.getAttribute('data-lead-key'));
     if (!lead) { toast('This request is no longer on the board. Refresh Live Ops.', 'error'); return; }
     var action = button.getAttribute('data-lead-action');

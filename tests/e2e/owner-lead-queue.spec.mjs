@@ -309,9 +309,10 @@ test('every lane is the server\'s list, and the Needs you chip is the cards it c
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/owner-leads-board.png`, fullPage: true });
 });
 
-test('Open case on a request waiting for a reply opens that case', async ({ page }) => {
+test('the card of a request waiting for a reply opens that case', async ({ page }) => {
   const sent = await openLiveOps(page);
-  await cardFor(page, 'AAE-CS-E2EJOSH').getByRole('button', { name: 'Open case' }).click();
+  // The card's title is its one button (owner/assets/leads.js openTarget).
+  await cardFor(page, 'AAE-CS-E2EJOSH').getByRole('button', { name: 'Open case: Treadmill assembly', exact: true }).click();
   await expect(page.locator('.topbar-title')).toHaveText('Cases');
   await expect.poll(() => sent.some(s => s.path === `/api/owner/cases?caseId=${joshCase.id}`)).toBe(true);
 });
@@ -590,7 +591,7 @@ test('a held request is never drawn overdue: "Overdue: N" is the red cards', asy
 });
 
 for (const width of [1366, 1440]) {
-  test(`the board fits ${width}px wide with all five lanes, and every button holds its label`, async ({ page }) => {
+  test(`the board fits ${width}px wide with a row for each of the five lanes, and every button holds its label`, async ({ page }) => {
     const w = world();
     // An agent draft in progress, so the fifth lane is drawn too.
     const withAgent = cur => liveOps(leadBoardPayload(queueFor(cur, {

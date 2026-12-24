@@ -1433,6 +1433,14 @@ function proposalView(row, now) {
 
 // ── The queue ────────────────────────────────────────────────────────────────
 
+// The steps that say only what the lane's name already says. The board draws
+// a card's step only when it adds to its lane (`nextStepIsLane` false); alerts
+// and emails, which carry no lane, still read every step.
+const LANE_ONLY_STEPS = Object.freeze({
+  [LEAD_STATES.WAITING_CUSTOMER]: 'Waiting for their reply.',
+  [LEAD_STATES.AGENT_WORKING]: 'The agent is preparing a draft.',
+});
+
 function nextStepFor(lead) {
   const step = laneStepFor(lead);
   // A hinted request keeps its own step; the hint adds what to check first.
@@ -1464,8 +1472,8 @@ function laneStepFor(lead) {
         : 'Held for review. Mark it a real customer, or open it and close it.';
     }
     case 'waiting_customer':
-      return lead.source === LEAD_SOURCES.BOOKING_QUOTE && lead.priced ? 'Quote sent. Waiting for their approval.' : 'Waiting for their reply.';
-    case 'agent_working': return 'The agent is preparing a draft.';
+      return lead.source === LEAD_SOURCES.BOOKING_QUOTE && lead.priced ? 'Quote sent. Waiting for their approval.' : LANE_ONLY_STEPS[LEAD_STATES.WAITING_CUSTOMER];
+    case 'agent_working': return LANE_ONLY_STEPS[LEAD_STATES.AGENT_WORKING];
     default: break;
   }
   const check = lead.risk?.level === 'review' ? 'Check before sending. ' : '';
@@ -1616,6 +1624,7 @@ export function computeLeadQueue({
         : null,
     };
     lead.nextStep = nextStepFor(lead);
+    lead.nextStepIsLane = lead.nextStep === LANE_ONLY_STEPS[state];
     return lead;
   });
 

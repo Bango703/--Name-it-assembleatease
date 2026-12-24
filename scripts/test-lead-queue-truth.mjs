@@ -1592,7 +1592,10 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
     'the board never re-filters or re-orders a lane');
   assert.match(board, /var needsYou = laneList\('needs_you'\);/);
   assert.match(board, /data-lead-chip="needs_you"' \+ \(partial \? ' title="Some requests could not be read"' : ''\) \+ '>Needs you: ' \+ \(partial \? 'at least ' : ''\) \+ needsYou\.length/, 'the chip is the needs_you list length');
-  assert.match(board, /data-lane-count="' \+ esc\(lane\) \+ '">' \+ list\.length/, 'each lane count is its list length');
+  assert.match(board, /data-lane-count="' \+ esc\(lane\) \+ '" data-count="' \+ list\.length \+ '"/, 'each lane count is its list length');
+  // A partial read is a floor on each lane too (review, 2026-12-24: a centred
+  // row of zeros sat under "Needs you: unknown").
+  assert.match(board, /var count = partial \? \(list\.length \? 'at least ' \+ list\.length : 'unknown'\) : String\(list\.length\);/, 'a lane from a partial read never reads as a confirmed zero');
   assert.match(board, /Array\.isArray\(leads\.overdueKeys\) \? leads\.overdueKeys : \[\]/, 'overdue is the server\'s list');
   assert.doesNotMatch(board, /Date\.now\(\)|getTime\(\)\s*[<>-]|dueAt\)?\s*[<>]/, 'the browser never decides a deadline or overdue from its own clock');
   assert.match(board, /Needs you: unknown/, 'a board that could not load never reads as zero');
@@ -1602,9 +1605,17 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
   assert.match(board, /if \(!known \|\| \(partial && !needsYou\.length\)\) \{[^}]*Needs you: unknown/, 'zero from a partial read is unknown');
   assert.match(board, />Overdue: ' \+ \(partial \? 'at least ' : ''\) \+ overdue\.length/);
   assert.match(board, /var empty = partial\s*\? '<div class="c-empty">No requests found in the lists that loaded\. This is not a confirmed zero\.<\/div>'/);
-  // The card: what they asked for, the ref on its own line, one close label.
+  // The card: what they asked for, the ref unbroken on the meta line, one close label.
   assert.match(board, /lead\.detail \? '<div class="lead-detail" title="' \+ esc\(lead\.detail\) \+ '">' \+ esc\(lead\.detail\)/);
-  assert.match(board, /'<div class="lead-ref c-mono" title="' \+ esc\(lead\.ref\) \+ '">'/);
+  assert.match(board, /'<span class="lead-ref c-mono" title="' \+ esc\(lead\.ref\) \+ '">'/);
+  // The card is the one target that opens its record (owner, 2026-12-24): its
+  // title is a real button carrying the record id; no second Open button.
+  assert.match(board, /'<button type="button" class="lead-open" ' \+ target\.attr \+ '="' \+ esc\(target\.id\) \+ '">/);
+  assert.doesNotMatch(board, />Open (booking|case)<\/button>/, 'no separate Open button beside the card that already opens');
+  // The step is drawn unless the server says it only repeats the lane; the
+  // browser never compares the words itself.
+  assert.match(board, /lead\.nextStep && lead\.nextStepIsLane !== true \?/);
+  assert.doesNotMatch(board, /nextStep\s*(===|!==)\s*'/, 'no string match on the server\'s step');
   assert.match(board, />Already booked, close<\/button>/);
   assert.doesNotMatch(board, /Close as booked|possibleMatch|Possible match/, 'one name for the close and the hint');
   // A hint is drawn from the server's lead.hint, beside the exact match from lead.household.
@@ -1617,7 +1628,11 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
   assert.match(css, /\.lead-actions \.btn\.c-sm \{[^}]*height: auto;/, 'the button rule outranks console.css .btn.c-sm (loaded after it)');
   assert.doesNotMatch(css, /overflow-wrap:\s*anywhere/, 'refs are never split mid-word');
   assert.match(css, /\.lead-ref \{[^}]*white-space: nowrap;/);
-  assert.match(css, /minmax\(190px, 1fr\)/, 'five lanes fit a 1366px desktop');
+  // One row a lane; an empty lane is one thin line; cards fill an even grid.
+  assert.match(css, /\.lead-lane\.is-empty \{ padding-block: 6px; \}/);
+  assert.match(css, /\.lead-lane-body \{ display: grid; grid-template-columns: repeat\(auto-fill, minmax\(min\(100%, 272px\), 1fr\)\);/);
+  assert.match(css, /\.lead-detail \{[^}]*-webkit-line-clamp: 2;/, 'the excerpt is two lines');
+  assert.match(board, /\(list\.length \? '' : ' is-empty'\)/, 'an empty lane is marked from its list length');
   const ownerHtml = await read('owner/index.html');
   assert.ok(ownerHtml.indexOf('/owner/assets/console.css') > ownerHtml.indexOf('/owner/assets/leads.css'), 'console.css loads after leads.css, so specificity decides');
   // Actions: the one-tap close sends the server's close object; nothing is removed before the server answers.
@@ -1658,6 +1673,24 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
   assert.equal(byKey(heldQueue, 'case:h3').nextStep, 'You marked it scam. Close it.');
   assert.equal(byKey(heldQueue, 'case:h4').nextStep, 'Blocked. Open it and close it.');
   for (const key of ['case:h2', 'case:h3', 'case:h4']) assert.doesNotMatch(byKey(heldQueue, key).nextStep, /real customer/i);
+  for (const key of ['case:h1', 'case:h2', 'case:h3', 'case:h4']) assert.equal(byKey(heldQueue, key).nextStepIsLane, false, `${key}: a held step says what to do`);
+
+  // nextStepIsLane: the server marks a step that only restates its lane, so
+  // the board can leave it off the card (owner, 2026-12-24: "Waiting for their
+  // reply." under the Waiting on customer lane said nothing new).
+  const laneSteps = computeLeadQueue({
+    now: NOW,
+    cases: [contactCase({ id: 'w1', status: 'waiting_customer' })],
+    bookings: [booking({ id: 'b-sent', payment_status: 'quote_pending_approval', quote_sent_at: new Date(NOW - HOUR).toISOString() })],
+  });
+  assert.equal(byKey(laneSteps, 'case:w1').state, 'waiting_customer');
+  assert.equal(byKey(laneSteps, 'case:w1').nextStep, 'Waiting for their reply.');
+  assert.equal(byKey(laneSteps, 'case:w1').nextStepIsLane, true);
+  assert.equal(byKey(laneSteps, 'booking:b-sent').nextStep, 'Quote sent. Waiting for their approval.');
+  assert.equal(byKey(laneSteps, 'booking:b-sent').nextStepIsLane, false, 'a sent quote says something the lane does not');
+  for (const lead of laneSteps.leads) assert.equal(typeof lead.nextStepIsLane, 'boolean');
+  const queueSrc145 = await read('api/_lead-queue.js');
+  assert.match(queueSrc145, /lead\.nextStepIsLane = lead\.nextStep === LANE_ONLY_STEPS\[state\];/, 'the flag compares the server\'s own constants, so a hint suffix clears it');
 
   // What the customer asked for rides on the card, without contact details.
   assert.equal(withoutContactDetails('Call me at 512-555-0123 or (512) 555 0124, or mail ann.lee+x@gmail.com. Desk at 78704.'),
