@@ -281,6 +281,8 @@ body { background: var(--c-bg); color: var(--c-text); }
   background-color: var(--c-surface); color: var(--c-text); font-family: inherit; font-size: var(--c-fs-sm); font-weight: 600; cursor: pointer;
 }
 .bk-search, .v2-tools .search-bar { flex: 1 1 220px; min-width: 180px; max-width: 360px; width: auto; margin: 0; }
+/* Buttons that belong together wrap as one block, never one alone. */
+.v2-tool-group { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .v2-toolbar .tabs, .bk-tabs { margin-bottom: 0; }
 .v2-meta { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); white-space: nowrap; }
 
@@ -799,9 +801,13 @@ button.fin-reserve:hover .fin-reserve-label, button.fin-reserve[aria-expanded="t
 .cases-row-main .cases-badge-test { margin-left: 0; }
 .cases-row-side { grid-area: side; display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 6px; }
 .cases-row-age { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); white-space: nowrap; }
+.cases-row-pills { display: contents; }
+/* A narrow list: the age sits on the ref line, the pills on the line under it. */
 @container caselist (width < 480px) {
-  .cases-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "ref" "side" "subject" "meta"; }
-  .cases-row-side { justify-content: flex-start; }
+  .cases-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ref age" "side side" "subject subject" "meta meta"; }
+  .cases-row-side { display: contents; }
+  .cases-row-pills { grid-area: side; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 2px; }
+  .cases-row-age { grid-area: age; justify-self: end; }
 }
 /* The record: head, sub-tabs, one scrolling body per tab, pinned update form. */
 #cases-view .cases-detail h3 { margin: 0; font-family: inherit; font-size: var(--c-fs-lg); line-height: var(--c-lh-lg); font-weight: 700; overflow-wrap: break-word; }
@@ -822,9 +828,12 @@ button.fin-reserve:hover .fin-reserve-label, button.fin-reserve[aria-expanded="t
 .cases-foot-form select { flex: 0 1 200px; width: auto !important; min-width: 160px; height: var(--c-h-ctl); min-height: 0 !important; margin: 0 !important; padding: 0 28px 0 10px !important; border: 1px solid var(--c-line-strong) !important; border-radius: var(--c-radius-ctl) !important; font-size: var(--c-fs-sm) !important; }
 .cases-foot-form .cases-foot-row textarea { flex: 1 1 160px; width: auto !important; min-width: 0; min-height: var(--c-h-ctl) !important; max-height: 120px; field-sizing: content; padding: 6px 10px !important; line-height: var(--c-lh-sm); resize: none; }
 .cases-foot-form .btn { flex: 0 0 auto; }
+/* One row while the record has the width; a narrow record keeps one row with a
+   short note box that takes the whole row once it is used. */
 @container record (width < 560px) {
-  .cases-foot-form .cases-foot-row textarea { order: -1; flex-basis: 100%; }
-  .cases-foot-form select { flex: 1 1 160px; }
+  .cases-foot-form select { flex: 0 1 140px; min-width: 120px; }
+  .cases-foot-form .cases-foot-row textarea { flex-basis: 96px; }
+  .cases-foot-form .cases-foot-row textarea:is(:focus, :not(:placeholder-shown)) { order: -1; flex-basis: 100%; }
 }
 .cases-foot-form #cases-wait-message-wrap textarea { min-height: 56px !important; max-height: 120px; field-sizing: content; }
 .cases-update-form .cases-confirm { display: none; margin: 0; }
@@ -910,14 +919,15 @@ td.v2-empty, td.c-empty { padding: 16px !important; }
 
 /* ── Window lock, split, pane ───────────────────────────────────────────────
    A locked screen is exactly the window; its body region takes what is left and
-   never less than one pane floor. Short windows let the header scroll away and
-   keep the body one window tall. */
+   never less than one pane floor. Short windows (a laptop, or 125% zoom and
+   past it on a 1080p screen) let the header scroll away and keep the body one
+   window tall, so a record is never read through a letterbox. */
 .v2-fixed > :not(.v2-fill) { flex: 0 0 auto; }
-@media (min-width: 900.02px) and (min-height: 700px) {
+@media (min-width: 900.02px) and (min-height: 800px) {
   .v2-fixed { height: var(--c-fill-h); }
   .v2-fixed > .v2-fill { flex: 1 1 0; min-height: var(--c-pane-min); }
 }
-@media (min-width: 900.02px) and (max-height: 699.98px) {
+@media (min-width: 900.02px) and (max-height: 799.98px) {
   .v2-fixed { height: auto; }
   .v2-fixed > .v2-fill { flex: 0 0 auto; height: var(--c-pane-h); }
 }
@@ -942,7 +952,7 @@ td.v2-empty, td.c-empty { padding: 16px !important; }
 .v2-card.v2-detail { display: block; padding: 16px; overflow-y: auto; min-height: 0; }
 .v2-card.v2-detail.is-sectioned { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .v2-rec-head { align-items: flex-start; flex-wrap: wrap; }
-.v2-rec-title { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.v2-rec-title { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .v2-rec-title h3, .v2-rec-title h2 { font-size: var(--c-fs-lg); line-height: var(--c-lh-lg); font-weight: 700; margin: 0; overflow-wrap: break-word; }
 .v2-rec-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .v2-rec-sub { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); }

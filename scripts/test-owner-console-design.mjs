@@ -90,7 +90,8 @@ assert.match(css, /#an-finance-warning:empty, #an-empty-period:empty \{ display:
   assert.equal(consoleRules.filter(r => r.sel === '.kpi-row' && /display:/.test(r.body)).length, 1, 'one .kpi-row base rule');
   assert.equal(consoleRules.filter(r => /^\.c-pill, \.sb,/.test(r.sel)).length, 1, 'one pill base rule for every pill class');
   assert.match(css, /\.kpi-row \{[^}]*container: kpis \/ inline-size/, 'number-card columns follow the row width, not the window');
-  assert.match(css, /@media \(min-width: 900\.02px\) and \(min-height: 700px\) \{\s*\.v2-fixed \{ height: var\(--c-fill-h\); \}/, 'locked screens are exactly the window');
+  assert.match(css, /@media \(min-width: 900\.02px\) and \(min-height: 800px\) \{\s*\.v2-fixed \{ height: var\(--c-fill-h\); \}/, 'locked screens are exactly the window');
+  assert.match(css, /@media \(min-width: 900\.02px\) and \(max-height: 799\.98px\) \{\s*\.v2-fixed \{ height: auto; \}\s*\.v2-fixed > \.v2-fill \{ flex: 0 0 auto; height: var\(--c-pane-h\); \}/, 'a short window scrolls the header away and keeps the list and record one window tall');
   for (const id of ['bookings-view', 'messages-view', 'voice-calls-view', 'cases-view']) {
     assert.match(html, new RegExp(`<div id="${id}" class="[^"]*\\bv2-fixed\\b`), `${id} is a locked screen`);
   }

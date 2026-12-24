@@ -282,9 +282,11 @@
           '<div class="cases-list-meta">' + esc(item.typeLabel) + ' &middot; ' + esc(contact) + '</div>' +
         '</div>' +
         '<div class="cases-row-side">' +
+          '<span class="cases-row-pills">' +
           '<span class="cases-badge status-' + attr(item.status) + '">' + esc(item.statusLabel) + '</span>' +
           (item.closedByAi ? '<span class="cases-badge cases-badge-ai">Closed by AI</span>' : '') +
           '<span class="cases-badge severity-' + attr(item.severity) + '">' + esc(severityLabel(item.severity)) + '</span>' +
+          '</span>' +
           '<span class="cases-row-age">' + esc(relativeTime(item.updatedAt)) + '</span>' +
         '</div>' +
       '</button>';
@@ -333,7 +335,7 @@
             '<textarea id="cases-contact-message" maxlength="2000" placeholder="Write only what this person needs to know and what happens next."></textarea>' +
             '<div class="cases-form-actions">' +
               '<div class="cases-form-status" id="cases-contact-status">This sends an email with a greeting and our sign-off added, and records your message in the case timeline.</div>' +
-              '<button type="submit" class="btn btn-teal" id="cases-contact-btn">Send Update</button>' +
+              '<button type="submit" class="btn btn-teal" id="cases-contact-btn">Send update</button>' +
             '</div>' +
           '</form>' +
         '</div>'
@@ -403,8 +405,8 @@
             '<label for="cases-action-select" class="sr-only">Action</label>' +
             '<select id="cases-action-select" name="action">' + actionOptions + '</select>' +
             '<label for="cases-action-note" class="sr-only">Internal note</label>' +
-            '<textarea id="cases-action-note" name="note" rows="1" maxlength="4000" placeholder="Internal note: what happened, what is needed, or how it was resolved."></textarea>' +
-            '<button type="submit" class="btn btn-teal" id="cases-save-btn">Save Update</button>' +
+            '<textarea id="cases-action-note" name="note" rows="1" maxlength="4000" placeholder="Internal note"></textarea>' +
+            '<button type="submit" class="btn btn-teal" id="cases-save-btn">Save update</button>' +
           '</div>' +
           '<div id="cases-wait-message-wrap" style="display:none">' +
             '<label for="cases-wait-message" id="cases-wait-message-label">Message to recipient</label>' +
@@ -640,7 +642,7 @@
       status.style.color = '#991b1b';
     } finally {
       button.disabled = false;
-      button.textContent = 'Save Update';
+      button.textContent = 'Save update';
     }
   }
 
@@ -680,7 +682,7 @@
       status.style.color = '#991b1b';
     } finally {
       button.disabled = false;
-      button.textContent = 'Send Update';
+      button.textContent = 'Send update';
     }
   }
 
@@ -707,11 +709,9 @@
   }
 
 
+  // One phone format on every owner screen: formatUsPhone in owner/index.html.
   function displayPhone(value) {
-    var digits = String(value || '').replace(/\D/g, '');
-    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
-    if (digits.length === 10) return '(' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6);
-    return String(value || '').trim();
+    return typeof window.formatUsPhone === 'function' ? (window.formatUsPhone(value) || String(value || '').trim()) : String(value || '').trim();
   }
 
   function formatDate(value) {
