@@ -25,6 +25,7 @@ import { topupIdempotencyKey } from '../api/_topup-bank-mandate.js';
 import { evidenceHoldActive } from '../api/booking/_completion-evidence.js';
 
 const NOW = Date.now();
+const FIXTURE_CLOCK_FLOOR = Date.parse('2026-12-20T00:30:07Z');
 const H = 3600000;
 const iso = ms => new Date(ms).toISOString();
 for (const k of ['HELD_PAY_FLOOR_ENABLED', 'EASER_PAY_AUTO_TOPUP_ENABLED', 'EASER_PAY_AUTO_TOPUP_MAX_CENTS', 'EASER_PAY_AUTO_TOPUP_WEEKLY_MAX_CENTS', 'EASER_PAY_AUTO_TOPUP_AFTER_HOURS', 'EASER_PAY_TOPUP_RETRY_HOURS']) delete process.env[k];
@@ -38,7 +39,12 @@ function waiting(over = {}) {
     payment_status: 'captured', payout_status: 'pending', payout_review_status: null,
     stripe_dispute_id: null, stripe_dispute_status: null, damage_review_status: 'not_required',
     financial_reconciliation_required_at: null, payout_paused_at: null, stripe_transfer_id: null,
-    connect_transfer_waiting_since: iso(NOW - 100 * H + n * 60000),
+    // Anchored to the earlier of the real clock and the test's own fixed
+    // clocks (the earliest is 2026-12-20 00:30 UTC), so a payout is always
+    // already waiting when a fixed-clock section plans at that time. Anchored
+    // to the real clock alone, it started after that moment on 2026-12-24
+    // and every fixed-clock section saw nothing waiting.
+    connect_transfer_waiting_since: iso(Math.min(NOW, FIXTURE_CLOCK_FLOOR) - 100 * H + n * 60000),
     ...over,
   };
 }
