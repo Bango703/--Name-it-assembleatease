@@ -296,6 +296,28 @@ test('each section tab shows its own sections, with one period control', async (
   await expect(page.locator('.fin-tabbar [data-fin-tab="tax"]')).toHaveClass(/active/);
 });
 
+// The Expenses tab shows the saved expenses when it opens (2026-12-23: since
+// the tracker shipped nothing loaded the list, and the tab said "Loading
+// expenses..." until an expense was saved or removed).
+test('the Expenses tab loads the saved expenses when it opens', async ({ page }) => {
+  let expenseReads = 0;
+  const EXPENSES = { expenses: [
+    { id: 'x1', title: 'Business mailbox', vendor: 'Mail service', amount_cents: 798, due_date: '2026-11-20', status: 'upcoming', category: 'software', recurrence: 'monthly', created_at: '2026-11-01T12:00:00Z' },
+    { id: 'x2', title: 'Domain renewal', amount_cents: 2000, due_date: '2026-11-02', payment_date: '2026-11-02', status: 'paid', category: 'software', created_at: '2026-11-01T12:00:00Z' },
+  ] };
+  page.on('request', req => { if (new URL(req.url()).pathname === '/api/owner/expenses') expenseReads += 1; });
+  await openFinancials(page, FINANCE, { '/api/owner/expenses': EXPENSES });
+  await page.click('.fin-tabbar [data-fin-tab="expenses"]');
+  const list = page.locator('#expense-list');
+  await expect(list).toBeVisible();
+  await expect(list).not.toContainText('Loading expenses');
+  await expect(list).toContainText('Business mailbox');
+  await expect(list).toContainText('Domain renewal');
+  await expect(list.locator('[data-expense-action="paid"][data-expense-id="x1"]')).toBeVisible();
+  await expect(page.locator('#expense-summary-cards')).toContainText('$7.98');
+  expect(expenseReads).toBeGreaterThan(0);
+});
+
 // Held-Pay Floor (2026-12-19): Easer pay kept in Stripe. Every amount is the
 // sum of rows the server sends, and opens them. The reserve counts manual
 // payouts in full and, for Stripe Connect, only what Stripe is short of.
