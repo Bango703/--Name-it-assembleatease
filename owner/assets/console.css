@@ -713,7 +713,14 @@ body { background: var(--c-bg); color: var(--c-text); }
 .fin-head .tabs { margin-bottom: 0; }
 .fin-period { display: flex; align-items: center; gap: 10px; }
 .fin-period-note { font-size: 12px; color: var(--c-muted); font-weight: 600; }
-.fin-overview { display: flex; flex-direction: column; gap: 14px; margin-bottom: 14px; container: finov / inline-size; }
+.fin-overview { display: flex; flex-direction: column; gap: var(--c-gap); margin-bottom: 14px; container: finov / inline-size; }
+/* Every Financials tab stacks its sections on one gap; a wrapper grid with
+   nothing shown on this tab takes no space. */
+#analytics-view { display: flex; flex-direction: column; gap: var(--c-gap); }
+#analytics-view > * { margin: 0 !important; min-width: 0; }
+#analytics-view > .fin-head { align-self: flex-start; max-width: 100%; }
+#analytics-view > .content-grid { gap: var(--c-gap) !important; }
+#analytics-view > .content-grid:not(:has(> :not([style*="display: none"]))) { display: none !important; }
 /* Chart, breakdown and health: one column, two from 1100px of content (the
    chart across the top), three from 2000px. */
 .fin-row3 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
@@ -759,7 +766,10 @@ body { background: var(--c-bg); color: var(--c-text); }
 .fin-parts { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 /* A legend line is one line at every width: below 560px of card the donut
    sits above a full-width list. */
-.fin-parts li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 5ch; gap: 8px; align-items: center; font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); white-space: nowrap; }
+.fin-parts li { display: grid; grid-template-columns: 10px minmax(0, 1fr) 5ch minmax(11ch, auto); gap: 8px; align-items: center; font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); white-space: nowrap; }
+/* The share sits before the amount, so every amount ends at the card's right edge, as in the bridge below. */
+.fin-parts li > strong { order: 2; text-align: right; }
+.fin-parts li > em { order: 1; }
 .fin-parts li span { white-space: nowrap; }
 @container fincard (width < 560px) {
   .fin-breakdown { flex-direction: column; align-items: stretch; }
