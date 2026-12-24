@@ -199,3 +199,25 @@ test('On a phone the composer and history fit the screen', async ({ page }) => {
   expect(scroll).toBeLessThanOrEqual(0);
   expect(box.width).toBeLessThanOrEqual(390);
 });
+
+test('Your notices fits without sideways scrolling at 1280 and wider, with the widest audience and date', async ({ page }) => {
+  const srv = server();
+  for (const width of [1280, 1536, 1920]) {
+    await openPanel(page, srv, { width, height: 720 });
+    if (!srv.tables.easer_custom_notices.length) {
+      const box = composer(page);
+      await box.locator('#easer-compose-subject').fill('Holiday hours');
+      await box.locator('#easer-compose-message').fill('We are open on December 26.');
+      await box.locator('#easer-compose-audience').selectOption('active_and_suspended');
+      await box.getByRole('button', { name: 'Save draft' }).click();
+      await expect(box.locator('[data-compose-message]')).toHaveText('Draft saved.');
+      await box.locator('[data-compose-send]').click();
+      await box.locator('[data-compose-send-confirm]').click();
+      await expect(box.locator('[data-compose-status]')).toHaveText('Sent');
+    }
+    await expect(page.locator('#easer-history-body [data-history-row]')).toHaveCount(1);
+    await expect(page.locator('#easer-history-body [data-history-row]')).toContainText('Active and suspended Easers');
+    const wrap = await page.evaluate(() => { const w = document.querySelector('#easer-history-body .c-table-wrap'); return { scroll: w.scrollWidth, client: w.clientWidth }; });
+    expect(wrap.scroll, `Your notices at ${width}: ${wrap.scroll}px of columns in ${wrap.client}px`).toBeLessThanOrEqual(wrap.client + 1);
+  }
+});

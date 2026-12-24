@@ -453,8 +453,9 @@
     if (!compose.history.length) { body.innerHTML = '<div class="c-empty" data-history-empty>No notices yet.</div>'; return; }
     var rows = historyRows();
     var cols = [
-      { t: 'Subject' }, { t: 'Audience', w: '200px', c: 'notices-nowrap' }, { t: 'Status', w: '100px' }, { t: 'Sent on', w: '160px', c: 'notices-nowrap' },
-      { t: 'Sent', w: '64px', c: 'c-num' }, { t: 'Retrying', w: '84px', c: 'c-num' }, { t: 'Could not send', w: '132px', c: 'c-num notices-nowrap' },
+      // Each width is its longest content plus the cell padding, so the table fits at 1280 wide.
+      { t: 'Subject' }, { t: 'Audience', w: '212px', c: 'notices-nowrap' }, { t: 'Status', w: '92px' }, { t: 'Sent on', w: '152px', c: 'notices-nowrap' },
+      { t: 'Sent', w: '64px', c: 'c-num' }, { t: 'Retrying', w: '80px', c: 'c-num' }, { t: 'Could not send', w: '120px', c: 'c-num notices-nowrap' },
       { t: 'Actions', w: '84px', c: 'c-actions-col', sr: true },
     ];
     body.innerHTML = window.cTable(cols, rows.map(function (r) { return r.cells; }), rows.map(function (r) { return r.attrs; }));
