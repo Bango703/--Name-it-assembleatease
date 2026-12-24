@@ -758,11 +758,10 @@
         <div class="v2-card v2-fill">
           <div class="v2-scroll">
           <table id="wl-table">
-            <colgroup><col><col><col style="width:148px"><col><col style="width:116px"><col style="width:112px"><col style="width:232px"></colgroup>
+            <colgroup><col><col style="width:132px"><col style="width:184px"><col style="width:116px"><col style="width:128px"><col style="width:232px"></colgroup>
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Email</th>
                 <th>Phone</th>
                 <th>Location</th>
                 <th>Date</th>
@@ -10187,7 +10186,7 @@ window.intelQuick = intelQuick;
     if (!jobs.length) { list.innerHTML = '<div class="v2-empty">No jobs today.</div>'; return; }
     if (!rows.length) { list.innerHTML = '<div class="v2-empty">No jobs in this tab today.</div>'; return; }
     list.innerHTML = cTable(
-      [{ t: 'Time', w: '128px' }, { t: 'Customer' }, { t: 'Easer', w: '136px' }, { t: 'Status', w: '160px' }, { t: 'Actions', sr: true, w: '88px', c: 'c-actions-col' }],
+      [{ t: 'Time', w: '128px', c: 'today-c-time' }, { t: 'Customer' }, { t: 'Easer', w: '136px' }, { t: 'Status', w: '160px' }, { t: 'Actions', sr: true, w: '88px', c: 'c-actions-col' }],
       rows.map(function (b) {
         var showingReturnVisit = usesReturnVisitSchedule(b);
         var scheduleTime = showingReturnVisit ? b.return_visit_time : b.time;
@@ -10195,8 +10194,9 @@ window.intelQuick = intelQuick;
         return [
           // A slot breaks only between its start and end ("9:00 AM –" over "11:00 AM").
           '<strong>' + esc(scheduleTime || 'Time TBD').replace(/ (AM|PM)/gi, '&nbsp;$1') + '</strong>' + (showingReturnVisit ? '<span class="c-sub">Return visit</span>' : ''),
-          esc(b.customer_name || 'Customer') + '<span class="c-sub">' + esc(b.service || '') + '</span>'
-            + '<span class="c-sub">' + esc(b.address || 'No address on file') + '</span>',
+          // Service and address share one line on a wide card (console.css, .today-where).
+          esc(b.customer_name || 'Customer') + '<span class="c-sub today-where"><span>' + esc(b.service || '') + '</span>'
+            + '<span>' + esc(b.address || 'No address on file') + '</span></span>',
           esc(b.assembler_name || 'Unassigned'),
           bookingBadge(b),
           b.customer_phone ? businessCallButton('booking', b.id) : '',
@@ -10392,8 +10392,8 @@ window.intelQuick = intelQuick;
         +'<td><strong>'+esc(c.name||'—')+'</strong>'+(c.completedJobs>1 ? '<span class="c-tag" title="More than one completed job">Repeat</span>' : '')+'<span class="c-sub">'+emailBreak(c.email||'')+'</span></td>'
         +'<td>'+(hasValidUsPhone(c.phone) ? phoneWithCall(c.phone, 'booking', c.lastBookingId) : '<span class="c-phone"><span class="c-pill c-pill--bad">Valid phone required</span></span>')+'</td>'
         +'<td class="c-num">'+c.bookings+'</td>'
-        +'<td class="c-num">'+(c.spent==null ? '—' : fmt$(c.spent))+'</td>'
-        +'<td>'+esc(c.lastService)+'</td>'
+        +'<td class="c-num">'+(c.spent==null ? '—' : fmt$(c.spent))+'<span class="c-sub c-narrow-only cust-bookings-sub">'+c.bookings+(c.bookings===1 ? ' booking' : ' bookings')+'</span></td>'
+        +'<td>'+esc(c.lastService)+'<span class="c-sub c-narrow-only cust-date-sub">'+date+'</span></td>'
         +'<td class="c-muted c-nowrap">'+date+'</td>'
         +'<td class="c-actions-col">'+(c.email ? '<button class="btn c-sm" onclick="rebookCustomer(\''+jsAttr(c.email)+'\',\''+jsAttr(c.name||'')+'\',\''+jsAttr(c.phone||'')+'\')">Email to rebook</button>' : '<span class="c-sub">No email</span>')+'</td>'
       +'</tr>';
@@ -12618,7 +12618,7 @@ window.intelQuick = intelQuick;
   var currentWlFilter = 'all';
 
   async function loadWaitlist() {
-    document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="7" class="v2-empty">Loading waitlist...</td></tr>';
+    document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="6" class="v2-empty">Loading waitlist...</td></tr>';
     try {
       var r = await fetch('/api/owner/waitlist', { headers: headers() });
       if (!r.ok) throw new Error('Failed');
@@ -12630,7 +12630,7 @@ window.intelQuick = intelQuick;
       else $navWl.style.display = 'none';
       renderWaitlistTable();
     } catch(e) {
-      document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="7" class="v2-empty c-bad">Failed to load waitlist</td></tr>';
+      document.getElementById('wl-tbody').innerHTML = '<tr><td colspan="6" class="v2-empty c-bad">Failed to load waitlist</td></tr>';
     }
   }
 
@@ -12686,18 +12686,19 @@ window.intelQuick = intelQuick;
   // here — the ZIP rule has one owner (Article 4).
   function wlLocationCell(w) {
     var place = esc(w.city || '—') + (w.state ? ', ' + esc(w.state) : '');
-    if (!w.zip) return place + '<div style="font-size:0.7rem;color:var(--muted);margin-top:0.15rem">No ZIP on file</div>';
+    if (!w.zip) return place + '<span class="c-sub">No ZIP on file</span>';
     var note = w.inDispatchArea
-      ? '<span style="color:var(--green)">In dispatch area</span>'
-      : '<span style="color:var(--amber)">Manual dispatch only</span>';
-    return place + ' ' + esc(w.zip) + '<div style="font-size:0.7rem;margin-top:0.15rem">' + note + '</div>';
+      ? '<span class="c-sub c-ok-text">In dispatch area</span>'
+      : '<span class="c-sub c-warn-text">Manual dispatch only</span>';
+    return place + ' ' + esc(w.zip) + note;
   }
 
     var tbody = document.getElementById('wl-tbody');
-    if (!filtered.length) { tbody.innerHTML = '<tr><td colspan="7" class="v2-empty">No waitlist entries found</td></tr>'; return; }
+    if (!filtered.length) { tbody.innerHTML = '<tr><td colspan="6" class="v2-empty">No waitlist entries found</td></tr>'; return; }
     tbody.innerHTML = filtered.map(function(w) {
       var expired = w.invite_expires_at && new Date(w.invite_expires_at) < new Date();
       var actions = '';
+      var statusNote = '';
       var deleteBtn = '<button class="btn c-sm" data-wl-delete="' + w.id + '" data-wl-name="' + esc(w.name) + '">Remove</button>';
       // Someone who APPLIED and was waitlisted is not a lead to invite — they
       // already applied and accepted the terms. Offering "Invite" would ask
@@ -12706,20 +12707,22 @@ window.intelQuick = intelQuick;
       // not a second copy of them. Whether their ID is verified is the
       // server's field (identityVerified), not assumed from being here.
       if (w.isApplicant) {
-        actions = '<span class="c-muted wl-act-note">' + (w.identityVerified ? 'ID verified' : 'ID not verified yet') + '</span>'
-          + '<button class="btn btn-teal c-sm" data-wl-goto-asm="1">Review application</button>';
+        statusNote = '<span class="c-sub wl-act-note">' + (w.identityVerified ? 'ID verified' : 'ID not verified yet') + '</span>';
+        actions = '<button class="btn btn-teal c-sm" data-wl-goto-asm="1">Review application</button>';
       } else if (w.status === 'pending') {
         actions = '<button class="btn btn-teal c-sm" data-wl-invite="' + w.id + '">Invite</button><button class="btn c-sm" data-wl-reject="' + w.id + '">Reject</button>' + deleteBtn;
       } else if (w.status === 'invited' && expired) {
         actions = '<button class="btn btn-teal c-sm" data-wl-invite="' + w.id + '">Re-invite</button><button class="btn c-sm" data-wl-reject="' + w.id + '">Reject</button>' + deleteBtn;
       } else if (w.status === 'invited') {
-        actions = '<span class="c-muted wl-act-note">Sent ' + (w.invite_sent_at ? formatDate(w.invite_sent_at) : '') + (w.invite_expires_at ? ' &bull; Expires ' + formatDate(w.invite_expires_at) : '') + '</span>' + deleteBtn;
+        statusNote = '<span class="c-sub wl-act-note">Sent ' + (w.invite_sent_at ? formatDate(w.invite_sent_at) : '') + (w.invite_expires_at ? ' &bull; Expires ' + formatDate(w.invite_expires_at) : '') + '</span>';
+        actions = deleteBtn;
       } else if (w.status === 'applied') {
         actions = '<button class="btn c-sm" data-wl-goto-asm="1">View in Easers</button>' + deleteBtn;
       } else {
         actions = deleteBtn;
       }
-      return '<tr><td><strong>' + esc(w.name) + '</strong>' + (w.isApplicant ? ' <span class="c-pill c-pill--brand" title="Applied and was waitlisted">APPLIED</span>' : '') + (w.source === 'owner_added' ? ' <span class="c-pill" title="You added this person">Added by you</span>' : '') + '</td><td>' + emailBreak(w.email) + '</td><td class="c-nowrap">' + (hasValidUsPhone(w.phone) ? esc(formatUsPhone(w.phone)) : '<span class="c-sub c-bad">Valid phone required</span>') + '</td><td>' + wlLocationCell(w) + '</td><td class="c-muted c-nowrap">' + formatDate(w.created_at) + '</td><td>' + wlStatusBadge(w.status) + (expired && w.status==='invited' ? '<span class="c-sub c-bad">Expired</span>' : '') + '</td><td class="c-actions-col"><span class="c-actions">' + actions + '</span></td></tr>';
+      // A narrow table drops Location and Date into the name and status cells (console.css, #wl-table).
+      return '<tr><td><strong>' + esc(w.name) + '</strong>' + (w.isApplicant ? ' <span class="c-pill c-pill--brand" title="Applied and was waitlisted">Applied</span>' : '') + (w.source === 'owner_added' ? ' <span class="c-pill" title="You added this person">Added by you</span>' : '') + '<span class="c-sub">' + emailBreak(w.email) + '</span><span class="c-sub c-narrow-only wl-loc-sub">' + wlLocationCell(w) + '</span></td><td class="c-nowrap">' + (hasValidUsPhone(w.phone) ? '<span class="c-phone-num">' + esc(formatUsPhone(w.phone)) + '</span>' : '<span class="c-sub c-bad">Valid phone required</span>') + '</td><td>' + wlLocationCell(w) + '</td><td class="c-muted c-nowrap">' + formatDate(w.created_at) + '</td><td>' + wlStatusBadge(w.status) + (expired && w.status==='invited' ? '<span class="c-sub c-bad">Expired</span>' : '') + statusNote + '<span class="c-sub c-narrow-only wl-date-sub">' + formatDate(w.created_at) + '</span></td><td class="c-actions-col"><span class="c-actions">' + actions + '</span></td></tr>';
     }).join('');
   }
 
@@ -13167,8 +13170,12 @@ window.intelQuick = intelQuick;
           + (a.is_demo_account ? ' <span class="c-pill" title="App Review demo account: test jobs only, not counted as an active Easer">Demo</span>' : '')
           + '<div class="c-sub">' + emailBreak(a.email) + '</div>'
           + (!hasValidUsPhone(a.phone) ? '<div class="c-sub c-bad">Valid phone required</div>' : '')
+          // A narrow roster drops Applied, Rating, Completed jobs and Tier into these lines (console.css, #asm-table).
+          + '<div class="c-sub c-narrow-only asm-more-sub"><span class="asm-jobs-sub">' + (a.completed_jobs||0) + ((a.completed_jobs||0) === 1 ? ' completed job' : ' completed jobs') + ' &middot; </span>' + (a.rating ? 'Rating ' + Number(a.rating).toFixed(1) + ' &middot; ' : '') + 'Applied ' + formatDate(a.created_at) + '</div>'
           + '</td>'
-        + '<td>' + statusBadge(a.status) + (a.status === 'active' ? '<div class="c-sub">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '') + inactivityTag(a) + '</td>'
+        + '<td>' + statusBadge(a.status) + (a.status === 'active' ? '<div class="c-sub">' + esc(easerOfferPresentation(a.readiness).label) + '</div>' : '') + inactivityTag(a)
+          + '<div class="c-narrow-only asm-tier-sub">' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div class="c-sub">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</div>'
+          + '</td>'
         + '<td>' + tierBadge(a.tier) + (a.tier_grace_started_at ? '<div class="c-sub">Grace since ' + esc(formatDate(a.tier_grace_started_at)) + '</div>' : '') + '</td>'
         + '<td>' + idVerificationBadge(a)
           + identityStepLines(a.identityStep).map(function (line) { return '<div class="c-sub">' + esc(line) + '</div>'; }).join('')

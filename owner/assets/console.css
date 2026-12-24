@@ -379,15 +379,61 @@ body { background: var(--c-bg); color: var(--c-text); }
 #fin-subtabs { display: inline-flex; margin-bottom: 16px; }
 /* Plain tables sit on the same white panel as every other list. */
 #cust-table, #asm-table, #wl-table, .pro-table { background: var(--c-surface); box-shadow: 0 0 0 1px var(--c-line); border-radius: var(--c-radius); }
-/* Static tables with a column plan (a colgroup in the markup): fixed columns,
-   and a floor below which the table scrolls inside its card with the actions
-   column pinned. */
+/* Static tables with a column plan: fixed columns that fit the card. As the
+   card narrows (zoom, a laptop), the lowest-priority columns drop out and
+   their values move into a line under a cell that stays (.c-narrow-only), so
+   nothing sits under the pinned actions column and nothing is lost. */
 .v2-card #cust-table, .v2-card #asm-table, .v2-card #wl-table { width: 100%; table-layout: fixed; box-shadow: none; border-radius: 0; }
-#cust-table { min-width: 1000px; }
-/* Easers: fixed column plan; Connect columns drop out when Connect is off.
-   Below the table's width the card scrolls sideways with Actions pinned. */
-#asm-table { min-width: 1440px; }
-#asm-table.connect-disabled { min-width: 1200px; }
+#customers-view .v2-fill-list > .v2-card, #assemblers-view > .v2-card.v2-fill, #waitlist-view > .v2-card.v2-fill { container: tcard / inline-size; }
+.c-narrow-only { display: none !important; }
+/* Customers: Last booking moves under Last service, then Bookings under Net payments. */
+@container tcard (width < 1000px) {
+  #cust-table :is(col, th, td):nth-child(6) { display: none; }
+  #cust-table .cust-date-sub { display: block !important; }
+}
+@container tcard (width < 800px) {
+  #cust-table :is(col, th, td):nth-child(3) { display: none; }
+  #cust-table .cust-bookings-sub { display: block !important; }
+}
+/* Waitlist: Date moves under Status, then Location under the name. */
+#wl-table td.c-actions-col, #wl-table td.c-actions-col .c-actions { text-align: left; justify-content: flex-start; }
+@container tcard (width < 1000px) {
+  #wl-table :is(col, th, td):nth-child(4) { display: none; }
+  #wl-table .wl-date-sub { display: block !important; }
+}
+@container tcard (width < 900px) {
+  #wl-table :is(col, th, td):nth-child(3) { display: none; }
+  #wl-table .wl-loc-sub { display: block !important; }
+}
+/* Easers: Applied and Rating, then Tier, then Completed jobs move into the
+   name and status cells. With Connect on, its two columns stay and the floor
+   below which the card scrolls sideways is 880px. */
+#asm-table:not(.connect-disabled) { min-width: 880px; }
+@container tcard (width < 1200px) {
+  #asm-table.connect-disabled :is(th, td):is(:nth-child(9), :nth-child(10)) { display: none; }
+  #asm-table.connect-disabled .asm-more-sub { display: block !important; }
+}
+@container tcard (width < 1000px) {
+  #asm-table.connect-disabled :is(th, td):nth-child(3) { display: none; }
+  #asm-table.connect-disabled .asm-tier-sub { display: block !important; margin-top: 4px; }
+}
+#asm-table .asm-jobs-sub { display: none; }
+@container tcard (width < 860px) {
+  #asm-table.connect-disabled :is(th, td):nth-child(8) { display: none; }
+  #asm-table.connect-disabled .asm-jobs-sub { display: inline; }
+}
+@container tcard (width < 1440px) {
+  #asm-table:not(.connect-disabled) :is(th, td):is(:nth-child(9), :nth-child(10)) { display: none; }
+  #asm-table:not(.connect-disabled) .asm-more-sub { display: block !important; }
+}
+@container tcard (width < 1240px) {
+  #asm-table:not(.connect-disabled) :is(th, td):nth-child(3) { display: none; }
+  #asm-table:not(.connect-disabled) .asm-tier-sub { display: block !important; margin-top: 4px; }
+}
+@container tcard (width < 1100px) {
+  #asm-table:not(.connect-disabled) :is(th, td):nth-child(8) { display: none; }
+  #asm-table:not(.connect-disabled) .asm-jobs-sub { display: inline; }
+}
 #asm-table .asm-c-status { width: 136px; }
 #asm-table .asm-c-tier { width: 116px; }
 #asm-table .asm-c-id { width: 132px; }
@@ -399,9 +445,20 @@ body { background: var(--c-bg); color: var(--c-text); }
 #asm-table .asm-c-applied { width: 120px; }
 #asm-table .asm-c-actions { width: 184px; }
 #asm-table .c-actions { flex-wrap: wrap; }
-/* Waitlist: fixed column plan, actions pinned. */
-#wl-table { min-width: 1200px; }
-#wl-table .c-actions { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+/* Today: on a wide card the time stays on one line and an Easer's full name fits. */
+#today-view .v2-fill-list > .v2-card { container: tcard / inline-size; }
+@container tcard (width >= 900px) {
+  #today-list .c-table col:nth-child(1) { width: 176px !important; }
+  #today-list .c-table col:nth-child(3) { width: 232px !important; }
+  #today-list .c-table td.today-c-time strong { white-space: nowrap; }
+}
+.today-where > span { display: block; }
+@container tcard (width >= 1200px) {
+  .today-where > span { display: inline; }
+  .today-where > span + span::before { content: "\00b7"; margin: 0 6px; }
+}
+/* Waitlist: fixed column plan, actions pinned, each row's first button at one x. */
+#wl-table .c-actions { flex-wrap: wrap; align-items: center; }
 .wl-act-note { font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); }
 .wl-add-msg { margin-top: 12px; }
 .v2-note.is-ok { border-left-color: var(--c-ok); background: var(--c-ok-wash); }
