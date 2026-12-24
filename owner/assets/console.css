@@ -169,11 +169,18 @@ body { background: var(--c-bg); color: var(--c-text); }
 .c-table td .c-pill { white-space: normal; }
 .c-actions { display: inline-flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
 
-/* ── Phone cell: the number in tabular figures, Call at one x on every row ─ */
+/* ── Phone cell: Call at one x on every row ──────────────────────────────────
+   The number sits in a fixed 12ch track, so Call's x comes from the layout,
+   never from the number's width. DM Sans as served has no tabular figures (its
+   digits are 4.1px to 8.9px wide at 13px), so tabular-nums cannot line them
+   up; 12ch is twelve of its widest digit, so any XXX-XXX-XXXX fits (103.0px of
+   106.7px; 85.6px of 91.8px in the Arial fallback), and ch follows the
+   weight the number is set in. A number formatUsPhone cannot format wraps
+   inside its track instead of pushing Call. */
 .c-email { color: var(--c-brand-ink); text-decoration: none; }
 .c-email:hover { text-decoration: underline; }
-.c-phone { display: inline-grid; grid-template-columns: minmax(12ch, max-content) auto; align-items: center; column-gap: 8px; }
-.c-phone-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.c-phone { display: inline-grid; grid-template-columns: 12ch auto; align-items: center; column-gap: 8px; }
+.c-phone-num { min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .c-phone > .c-pill:only-child { grid-column: 1 / -1; }
 
 /* ── Status pills: one pill, five tones, one meaning per tone ────────────── */
@@ -946,6 +953,8 @@ button.fin-reserve:hover .fin-reserve-label, button.fin-reserve[aria-expanded="t
 .dg-card .detail-field.dg-stack > label { display: block; margin-bottom: 2px; }
 .dg-card .detail-field.dg-stack > span { display: block; text-align: left; }
 .dg-card .detail-field .c-phone { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; }
+/* The same 12ch track as in a table. Where the field is too narrow for the number and "Call via business line" side by side, Call wraps onto its own line at the number's left edge, the same x for every record. */
+.dg-card .detail-field .c-phone .c-phone-num { flex: 0 0 12ch; }
 .dg-card .detail-field .c-phone .btn { margin: 0; }
 .dg-card .detail-field.dg-wide > label { display: block; margin-bottom: 6px; }
 .dg-card .detail-field.dg-wide > span { display: block; text-align: left; }

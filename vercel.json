@@ -109,6 +109,9 @@
     },
     "api/owner/easer-notices.js": {
       "maxDuration": 300
+    },
+    "api/owner/easer-custom-notice.js": {
+      "maxDuration": 300
     }
   },
   "crons": [

@@ -54,7 +54,12 @@ assert.doesNotMatch(h.node('acquisition-report').innerHTML, /<img|data-demand-bo
 const earlier = h.app.load();
 h.node('acquisition-period').value = '90';
 const newer = h.app.load();
-assert.equal(h.node('acquisition-report').innerHTML, '');
+// A new period never shows the old cohort: the loading frame, in the report's
+// own shape, replaces it, so the cards below do not jump when data arrives.
+assert.doesNotMatch(h.node('acquisition-report').innerHTML, /Organic search/);
+assert.match(h.node('acquisition-report').innerHTML, /data-acq-skeleton/);
+assert.match(h.node('acquisition-report').innerHTML, /aria-hidden="true"/);
+assert.equal(h.node('acquisition-status').textContent, 'Loading acquisition outcomes...');
 assert.match(h.state.requests[2].url, /period=90$/);
 h.resolve(2, h.report('New period')); await newer;
 h.resolve(1, h.report('Old period')); await earlier;
@@ -92,6 +97,31 @@ const unavailable = h.app.load();
 h.resolve(8, { error: 'database unavailable details' }, false, 503); await unavailable;
 assert.match(h.node('acquisition-status').textContent, /temporarily unavailable.*Missing counts are not zero/);
 
+// A refresh of the period on screen keeps the report until the new one lands,
+// and says it is updating; nothing below it moves.
+h.node('acquisition-period').value = '28';
+const shown = h.app.load();
+h.resolve(9, h.report('Shown period')); await shown;
+const refresh = h.app.load();
+assert.match(h.node('acquisition-report').innerHTML, /Shown period/, 'a refresh keeps the report on screen');
+assert.doesNotMatch(h.node('acquisition-report').innerHTML, /data-acq-skeleton/);
+assert.equal(h.node('acquisition-status').textContent, 'Updating...');
+h.resolve(10, h.report('Refreshed period')); await refresh;
+assert.match(h.node('acquisition-report').innerHTML, /Refreshed period/);
+assert.doesNotMatch(h.node('acquisition-report').innerHTML, /Shown period/);
+// A failed refresh keeps the last figures and says they may be out of date.
+const failedRefresh = h.app.load();
+h.state.requests[11].reject(new Error('Network unavailable')); await failedRefresh;
+assert.match(h.node('acquisition-report').innerHTML, /Refreshed period/);
+assert.match(h.node('acquisition-status').textContent, /could not be loaded.*last successful load and may be out of date/);
+assert.doesNotMatch(h.node('acquisition-status').textContent, /Network unavailable/);
+// A failed load of a different period clears the report instead.
+h.node('acquisition-period').value = 'all';
+const failedOther = h.app.load();
+h.state.requests[12].reject(new Error('Network unavailable')); await failedOther;
+assert.equal(h.node('acquisition-report').innerHTML, '');
+assert.match(h.node('acquisition-status').textContent, /Missing counts are not zero/);
+
 // The explicit internal-browser control faithfully reflects persisted state.
 const field = h.node('acquisition-internal');
 field.checked = true; field.events.change.call(field);
@@ -107,6 +137,6 @@ h.state.readBlocked = false; h.state.writeBlocked = false; h.state.windowEvents.
 assert.equal(field.disabled, false, 'recovered storage allows a deliberate setting change');
 field.checked = false; field.events.change.call(field);
 assert.equal(h.state.values.has('aae-analytics-internal'), false);
-assert.equal(h.state.requests.length, 9, 'browser exclusion never writes booking or payment data');
+assert.equal(h.state.requests.length, 13, 'browser exclusion never writes booking or payment data');
 
-console.log('Owner acquisition UI: dates, unknown money, escaping, request lifecycle, auth changes and explicit storage control PASS');
+console.log('Owner acquisition UI: dates, unknown money, escaping, request lifecycle, kept report on refresh, auth changes and explicit storage control PASS');

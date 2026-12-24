@@ -17,17 +17,15 @@ export const PER_RUN_CAP = 80;
 const TIME_BUDGET_MS = 240_000;
 
 /**
- * GET  /api/owner/easer-notices                          every notice: audience, sent, waiting, status
- * POST /api/owner/easer-notices { action:'preview', key } the email one real Easer would get (first name only)
- * POST /api/owner/easer-notices { action:'test', key }    a copy to the owner's address only
- * POST /api/owner/easer-notices { action:'send', key, confirmCount }
- *                                                        everyone not yet sent; confirmCount is the number the owner confirmed
- *
- * The rules live in api/_easer-notices.js. Every count returned is the length
- * of the list returned beside it.
+ * The engine every Easer notice goes through, built-in or owner-written
+ * (api/owner/easer-custom-notice.js): the audience and who already has it, the
+ * preview one real Easer would get, the test copy to the owner, and the paced,
+ * leased, capped send. A notice is a registry entry from api/_easer-notices.js,
+ * or a stored custom notice in the same shape (customNotice() in
+ * api/_easer-custom-notices.js). Each action answers { status, body }.
  */
-export function createOwnerEaserNoticesHandler({
-  getSb = getSupabase, verify = verifyOwner, send = message => sendEmail(message), governed = governedSend,
+export function createNoticeEngine({
+  send = message => sendEmail(message), governed = governedSend,
   acquireLease = acquireNotificationLease, releaseLease = releaseNotificationLease,
   log = logActivity, record = recordOperationalEvents, now = () => new Date(), audienceDeps = {},
   checkBlock = (sb, email) => checkContactBlock(sb, email, { ownerAddress: ownerEmail() }),
@@ -46,7 +44,7 @@ export function createOwnerEaserNoticesHandler({
     const unavailable = (reason, excluded = null) => ({
       ...base, status: 'unavailable', reason, canSend: false, sendRefusal: reason,
       audience: null, sent: null, pending: null, notSendable: null,
-      audienceCount: null, sentCount: null, pendingCount: null, notSendableCount: null, thisPressCount: null,
+      audienceCount: null, sentCount: null, pendingCount: null, notSendableCount: null, retryingCount: null, thisPressCount: null,
       excluded, _recipients: [],
     });
     const audience = await loadNoticeAudience(sb, notice, audienceDeps);
@@ -94,6 +92,8 @@ export function createOwnerEaserNoticesHandler({
       ...base, status, reason: null, canSend: !refusal, sendRefusal: refusal,
       audience: list, sent, pending, notSendable,
       audienceCount: list.length, sentCount: sent.length, pendingCount: pending.length, notSendableCount: notSendable.length,
+      // Waiting Easers whose last attempt failed and is queued for an automatic retry.
+      retryingCount: pendingRecipients.filter(r => deliveries.retrying?.has(r.id)).length,
       thisPressCount,
       excluded: audience.excluded || emptyExcluded(),
       _recipients: audience.recipients, _pendingRecipients: pendingRecipients,
@@ -108,72 +108,73 @@ export function createOwnerEaserNoticesHandler({
     return { state, recipient: real || SAMPLE_RECIPIENT, isSample: !real };
   }
 
-  return async function handler(req, res) {
-    res.setHeader('Cache-Control', 'private, no-store');
-    if (!verify(req)) return res.status(401).json({ error: 'Unauthorized' });
-    const sb = getSb();
-
-    if (req.method === 'GET') {
-      const notices = [];
-      for (const notice of EASER_NOTICES) notices.push(publicState(await noticeState(sb, notice)));
-      return res.status(200).json({ ok: true, notices });
-    }
-    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-
-    const action = String(req.body?.action || '');
-    const notice = findNotice(req.body?.key);
-    if (!notice) return res.status(400).json({ error: 'Choose a notice from the list.' });
-
-    if (action === 'preview') {
-      const { recipient, isSample, state } = await sample(sb, notice);
-      const email = renderNotice(notice, recipient, { now: now() });
-      const sentCopy = renderEmail({ html: email.html, recipientType: 'easer', notificationType: notice.notificationType });
-      return res.status(200).json({
+  async function preview(sb, notice) {
+    const { recipient, isSample, state } = await sample(sb, notice);
+    const email = renderNotice(notice, recipient, { now: now() });
+    const sentCopy = renderEmail({ html: email.html, recipientType: 'easer', notificationType: notice.notificationType });
+    return {
+      status: 200,
+      body: {
         ok: true, key: notice.key, subject: email.subject, preheader: email.preheader,
         html: sentCopy.html, text: sentCopy.text,
         sampleFirstName: recipient.firstName, sample: isSample,
         note: isSample
           ? (state.status === 'unavailable' ? `${state.reason} Showing sample details.` : 'No Easer is in this audience yet. Showing sample details.')
           : `Shown as ${recipient.firstName} would receive it.`,
-      });
+      },
+    };
+  }
+
+  async function test(sb, notice) {
+    const { recipient } = await sample(sb, notice);
+    const email = renderNotice(notice, recipient, { now: now() });
+    const to = ownerEmail();
+    const result = await send({
+      to,
+      subject: `[Test] ${email.subject}`,
+      html: email.html,
+      meta: { notificationType: EASER_NOTICE_TEST_TYPE, recipientType: 'easer', ownerInitiated: true, dedupeWindowMin: 1, noticeKey: notice.key },
+    }).catch(error => ({ ok: false, error: error?.message || String(error) }));
+    if (result?.ok && result.suppressed) {
+      return { status: 200, body: { ok: true, message: `A test copy already went to ${to} in the last minute. Check that inbox.` } };
     }
-
-    if (action === 'test') {
-      const { recipient } = await sample(sb, notice);
-      const email = renderNotice(notice, recipient, { now: now() });
-      const to = ownerEmail();
-      const result = await send({
-        to,
-        subject: `[Test] ${email.subject}`,
-        html: email.html,
-        meta: { notificationType: EASER_NOTICE_TEST_TYPE, recipientType: 'easer', ownerInitiated: true, dedupeWindowMin: 1, noticeKey: notice.key },
-      }).catch(error => ({ ok: false, error: error?.message || String(error) }));
-      if (result?.ok && result.suppressed) {
-        return res.status(200).json({ ok: true, message: `A test copy already went to ${to} in the last minute. Check that inbox.` });
-      }
-      if (!result?.ok) {
-        const why = result?.deferred ? 'it is queued and will be retried' : (result?.error || 'the email provider did not accept it');
-        return res.status(502).json({ error: `The test copy was not sent: ${why}.` });
-      }
-      await log(sb, {
-        bookingId: null, eventType: EASER_NOTICE_TEST_EVENT, actorType: 'owner', actorName: 'Owner',
-        description: `Sent a test copy of "${notice.title}" to ${to}.`,
-        metadata: { noticeKey: notice.key, to },
-      });
-      return res.status(200).json({ ok: true, message: `Test copy sent to ${to}, with ${recipient.firstName}'s details.` });
+    if (!result?.ok) {
+      const why = result?.deferred ? 'it is queued and will be retried' : (result?.error || 'the email provider did not accept it');
+      return { status: 502, body: { error: `The test copy was not sent: ${why}.` } };
     }
+    await log(sb, {
+      bookingId: null, eventType: EASER_NOTICE_TEST_EVENT, actorType: 'owner', actorName: 'Owner',
+      description: `Sent a test copy of "${notice.title}" to ${to}.`,
+      metadata: { noticeKey: notice.key, to },
+    });
+    return { status: 200, body: { ok: true, message: `Test copy sent to ${to}, with ${recipient.firstName}'s details.` } };
+  }
 
-    if (action !== 'send') return res.status(400).json({ error: 'Unknown action.' });
-
+  /**
+   * Everyone not yet sent, once. beforeSend(state) runs after every check has
+   * passed and before the first email, and may refuse ({ ok:false, status, error }).
+   * afterSend({ summary, after }) runs once the press is over; what it returns
+   * is added to the answer.
+   */
+  async function sendNotice(sb, notice, confirmCount, { route = '/api/owner/easer-notices', beforeSend = null, afterSend = null } = {}) {
     const state = await noticeState(sb, notice);
-    if (state.status === 'unavailable') return res.status(503).json({ error: `${state.reason} Nothing was sent.`, notice: publicState(state) });
-    if (!state.canSend) return res.status(409).json({ error: state.sendRefusal, notice: publicState(state) });
-    const confirmed = Number(req.body?.confirmCount);
+    if (state.status === 'unavailable') return { status: 503, body: { error: `${state.reason} Nothing was sent.`, notice: publicState(state) } };
+    if (!state.canSend) return { status: 409, body: { error: state.sendRefusal, notice: publicState(state) } };
+    const confirmed = Number(confirmCount);
     if (!Number.isInteger(confirmed) || confirmed !== state.pendingCount) {
-      return res.status(409).json({
-        error: `The list changed: ${state.pendingCount} ${state.pendingCount === 1 ? 'Easer is' : 'Easers are'} waiting for this notice now${Number.isInteger(confirmed) ? `, not ${confirmed}` : ''}. Review the list and press Send again.`,
-        notice: publicState(state),
-      });
+      return {
+        status: 409,
+        body: {
+          error: `The list changed: ${state.pendingCount} ${state.pendingCount === 1 ? 'Easer is' : 'Easers are'} waiting for this notice now${Number.isInteger(confirmed) ? `, not ${confirmed}` : ''}. Review the list and press Send again.`,
+          notice: publicState(state),
+        },
+      };
+    }
+    if (beforeSend) {
+      const ready = await beforeSend(state);
+      if (!ready?.ok) return { status: ready?.status || 503, body: { error: ready?.error || 'Nothing was sent.', notice: publicState(state) } };
+      // The text as it stands once the send is claimed: what goes out is what is stored.
+      if (ready.notice) notice = ready.notice;
     }
 
     const startedAt = Date.now();
@@ -227,7 +228,7 @@ export function createOwnerEaserNoticesHandler({
       }, { sb, maxPerRun: PER_RUN_CAP, label: `easer-notice:${notice.key}` });
     } catch (error) {
       console.error(`[owner-easer-notices] ${notice.key} send refused:`, error?.message || error);
-      return res.status(503).json({ error: 'Today\'s email count could not be read, so nothing was sent. Try again in a few minutes.' });
+      return { status: 503, body: { error: 'Today\'s email count could not be read, so nothing was sent. Try again in a few minutes.' } };
     }
 
     const final = [...outcomes.values()];
@@ -247,7 +248,7 @@ export function createOwnerEaserNoticesHandler({
     });
     await record(sb, {
       event_type: EASER_NOTICE_SENT_EVENT,
-      route: '/api/owner/easer-notices',
+      route,
       method: 'POST',
       actor_role: 'owner',
       stage: 'send',
@@ -267,7 +268,48 @@ export function createOwnerEaserNoticesHandler({
     let message = `${parts.join(', ')}.`;
     if (left && run.stoppedBy === 'daily_ceiling') message += ` ${left} not sent yet: today's email limit (${run.ceiling} in 24 hours) is reached. Press Send again after it clears; nobody gets it twice.`;
     else if (left) message += ` ${left} not sent yet. Press Send again to continue; nobody gets it twice.`;
-    return res.status(200).json({ ok: summary.failed === 0, message, summary, failures, cannotSend, notice: after });
+    const extra = afterSend ? ((await afterSend({ summary, after })) || {}) : {};
+    return { status: 200, body: { ok: summary.failed === 0, message, summary, failures, cannotSend, notice: after, ...extra } };
+  }
+
+  return { noticeState, publicState, preview, test, sendNotice };
+}
+
+/**
+ * GET  /api/owner/easer-notices                          every notice: audience, sent, waiting, status
+ * POST /api/owner/easer-notices { action:'preview', key } the email one real Easer would get (first name only)
+ * POST /api/owner/easer-notices { action:'test', key }    a copy to the owner's address only
+ * POST /api/owner/easer-notices { action:'send', key, confirmCount }
+ *                                                        everyone not yet sent; confirmCount is the number the owner confirmed
+ *
+ * The rules live in api/_easer-notices.js. Every count returned is the length
+ * of the list returned beside it.
+ */
+export function createOwnerEaserNoticesHandler({ getSb = getSupabase, verify = verifyOwner, ...deps } = {}) {
+  const engine = createNoticeEngine(deps);
+
+  return async function handler(req, res) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!verify(req)) return res.status(401).json({ error: 'Unauthorized' });
+    const sb = getSb();
+
+    if (req.method === 'GET') {
+      const notices = [];
+      for (const notice of EASER_NOTICES) notices.push(engine.publicState(await engine.noticeState(sb, notice)));
+      return res.status(200).json({ ok: true, notices });
+    }
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+
+    const action = String(req.body?.action || '');
+    const notice = findNotice(req.body?.key);
+    if (!notice) return res.status(400).json({ error: 'Choose a notice from the list.' });
+
+    let out;
+    if (action === 'preview') out = await engine.preview(sb, notice);
+    else if (action === 'test') out = await engine.test(sb, notice);
+    else if (action === 'send') out = await engine.sendNotice(sb, notice, req.body?.confirmCount);
+    else return res.status(400).json({ error: 'Unknown action.' });
+    return res.status(out.status).json(out.body);
   };
 }
 

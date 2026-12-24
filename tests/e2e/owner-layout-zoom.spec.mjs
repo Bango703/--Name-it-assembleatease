@@ -72,7 +72,20 @@ const SCREENS = [
   { name: 'easer-record', view: 'assemblers', ready: ['#asm-tbody tr [data-view-asm]'], scope: ['#asm-detail-modal'],
     act: async page => { await page.locator('#asm-tbody [data-view-asm]').first().click(); }, then: ['#asm-detail-modal.open #asm-detail-body'] },
   { name: 'easer-waitlist', view: 'waitlist', ready: ['#wl-stats-row .kpi', '#wl-tbody tr'] },
-  { name: 'easer-notices', view: 'easer-notices', ready: ['#easer-notices-body [data-notice]'] },
+  { name: 'easer-notices', view: 'easer-notices', ready: ['#easer-notices-body [data-notice]', '#easer-history-body tr', '#easer-custom-notice [data-count="audience"]'] },
+  // The composer at its longest: a 120-character subject and a long message.
+  { name: 'easer-notices-compose', view: 'easer-notices', ready: ['#easer-notices-body [data-notice]', '#easer-custom-notice [data-count="audience"]'], scope: ['#easer-custom-notice'],
+    act: async page => {
+      await page.fill('#easer-compose-subject', 'Holiday hours, offers, payouts and customer messages for the week between Christmas and New Year, all in one place');
+      await page.fill('#easer-compose-message', Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: offers come in as usual between Christmas and New Year, and payouts follow the bank holiday calendar. Switch to Offline in your dashboard when you take time off.`).join('\n\n'));
+      await page.click('#easer-custom-notice [data-list="audience"]');
+    }, then: ['#easer-custom-notice [data-open-list]'] },
+  // A list opened inside a built-in card: the cards beside it keep their size.
+  { name: 'easer-notices-open-list', view: 'easer-notices', ready: ['#easer-notices-body [data-notice] [data-list]'], scope: ['#easer-notices-body'],
+    act: async page => { await page.locator('#easer-notices-body [data-notice] [data-list]').first().click(); }, then: ['#easer-notices-body [data-open-list]'] },
+  // A sent notice opened from the history: read-only, with its delivery figures.
+  { name: 'easer-notices-sent', view: 'easer-notices', ready: ['#easer-history-body [data-compose-open]'], scope: ['#easer-custom-notice', '#easer-notices-history'],
+    act: async page => { await page.locator('#easer-history-body [data-compose-open]').first().click(); }, then: ['#easer-custom-notice [data-compose-locked]'] },
   { name: 'financials', view: 'analytics', ready: ['#fin-chart svg', '#fin-breakdown .fin-parts li', '#fin-easers tbody tr'] },
   { name: 'financials-ledger', view: 'analytics', ready: ['#fin-chart svg'], exclude: ['#fin-subtabs'], act: clickFinTab('ledger'), then: ['#an-ledger'] },
   { name: 'financials-expenses', view: 'analytics', ready: ['#fin-chart svg'], exclude: ['#fin-subtabs'], act: clickFinTab('expenses'), then: ['#owner-expenses-panel #expense-list'] },

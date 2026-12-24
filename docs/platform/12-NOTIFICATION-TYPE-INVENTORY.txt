@@ -157,3 +157,4 @@ quote_price_approved
 easer_notice_holiday_payout_dates
 easer_notice_tax_details
 easer_notice_test
+easer_notice_custom
