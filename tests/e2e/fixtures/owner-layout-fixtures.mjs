@@ -17,6 +17,8 @@ import { leadBoardPayload, leadNeedsYouAlert } from '../../../api/owner/live-ops
 import { demandRowTag, groupDemandOutcomes } from '../../../api/owner/market-demand.js';
 import { PARTNER_KINDS, PARTNER_STAGES } from '../../../api/_partners.js';
 import { createOwnerEaserNoticesHandler } from '../../../api/owner/easer-notices.js';
+import { createOwnerEaserCustomNoticeHandler } from '../../../api/owner/easer-custom-notice.js';
+import { customNoticeDeliveryKey } from '../../../api/_easer-custom-notices.js';
 import {
   buildEaserEarnings, buildMonthlySeries, buildPlatformGrossBridge, buildRevenueBreakdown,
   grossMarginTarget, grossMarginVerdict, summarizeFinanceMoney, summarizeLaborCosting,
@@ -155,7 +157,16 @@ const EASER_PAY = {
   ] },
   shortfallCents: 33237, topups: { enabled: false, count: 0, open: [] }, nextRunAt: '2026-12-23T16:30:00Z',
 };
-const PAYOUTS = { easers: [], totals: { total_pending: 55237, total_pending_manual: 10000, total_payable: 10000, total_connect_pending: 45237, total_on_hold: 0, total_paid: 412300, jobs: 13 } };
+// Payout ledger rows: a long email, a short one, and digit shapes of different
+// widths, so the Call button's x is measured against contacts of every length.
+const payoutEaser = (i, phoneNumber, shortEmail) => ({
+  assembler_id: u(100 + i), id: u(100 + i), assembler_name: i < 6 ? EASERS_NAMED[i] : name(70 + i), assembler_tier: pick(['starter', 'professional', 'elite'], i),
+  email: shortEmail || `${pick(FIRST, i + 3).toLowerCase()}.${pick(LAST, i + 5).toLowerCase().replace(/[^a-z]/g, '')}.payouts${i}@easer.example.test`, phone: phoneNumber,
+  payout_method_preference: i === 2 ? 'zelle' : null, connect_onboarded: i !== 2, connect_payouts_ready: i !== 2,
+  jobs: 3 + i, total_owed: 41000 + i * 1700, total_paid: 30000 + i * 1100, total_payable: 0, total_connect_pending: 11000 + i * 600, total_on_hold: 0,
+  last_earning_date: ago((i + 2) * DAY), unpaid_jobs: [], account_closure_status: null,
+});
+const PAYOUTS = { easers: [payoutEaser(0, '5125551111'), payoutEaser(1, '2108880000', 'al@ex.test'), payoutEaser(2, '7374449696')], totals: { total_pending: 55237, total_pending_manual: 10000, total_payable: 10000, total_connect_pending: 45237, total_on_hold: 0, total_paid: 412300, jobs: 13 } };
 
 // ── Live Ops and the Leads board (server-built lanes) ─────────────────────
 function leadWorld() {
@@ -553,6 +564,67 @@ function noticesServer() {
   };
 }
 
+// ── Notices the owner wrote (the real handler over an in-memory database) ─
+// Three sent notices with long subjects, one of them read back from
+// notification_log by each Easer's key, so the history table and an opened
+// notice render real server answers.
+export const CUSTOM_NOTICE_IDS = [u(9101), u(9102), u(9103)];
+function customNoticesServer() {
+  const profile = (n, full, over = {}) => ({ id: u(n), role: 'assembler', status: 'active', full_name: full, email: `easer${n}@mail.co`, account_closure_status: null, is_demo_account: false, ...over });
+  const people = [
+    profile(1, 'Marcus Reed'), profile(2, 'Ana Lopez'), profile(3, 'Luis Munoz'), profile(4, 'Marisol Gutierrez-Alvarado'),
+    profile(5, 'Oluwaseun Okonkwo-Lindqvist'), profile(6, 'Theodora Vandenberghe', { status: 'suspended' }),
+    profile(7, 'Demo Reviewer', { is_demo_account: true }), profile(8, 'Test Easer', { email: 'testeaser@assembleatease.com' }),
+    profile(9, 'Closed Account Person', { account_closure_status: 'completed' }), profile(10, 'Your Own Easer Account', { is_owner: true }),
+  ];
+  const sentAt = ms => new Date(NOW_MS - ms).toISOString();
+  const notices = [
+    { id: CUSTOM_NOTICE_IDS[0], subject: 'Holiday hours and the week after Christmas: what to expect for offers, payouts and customer messages', audience: 'active', status: 'sent', revision: 1, created_at: sentAt(2 * DAY), updated_at: sentAt(2 * DAY), sent_started_at: sentAt(2 * DAY), sent_finished_at: sentAt(2 * DAY - 60_000), sent_count: 4, retrying_count: 0, cannot_send_count: 1,
+      body: 'We are open every day between Christmas and New Year, except Christmas Day.\n\nOffers come in as usual. If you are taking time off, switch to Offline in your dashboard and you will not receive offers until you switch back to Online.\n\nThank you for the care you bring to every home.' },
+    { id: CUSTOM_NOTICE_IDS[1], subject: 'New photo checklist for completed jobs', audience: 'active_and_suspended', status: 'sent', revision: 1, created_at: sentAt(9 * DAY), updated_at: sentAt(9 * DAY), sent_started_at: sentAt(9 * DAY), sent_finished_at: sentAt(9 * DAY - 120_000), sent_count: 6, retrying_count: 0, cannot_send_count: 0,
+      body: 'Please take one photo of the finished item and one of the cleared work area before you mark a job done.' },
+    { id: CUSTOM_NOTICE_IDS[2], subject: 'Parking downtown on game days', audience: 'active', status: 'sent', revision: 1, created_at: sentAt(20 * DAY), updated_at: sentAt(20 * DAY), sent_started_at: sentAt(20 * DAY), sent_finished_at: sentAt(20 * DAY - 30_000), sent_count: 5, retrying_count: 0, cannot_send_count: 0,
+      body: 'On game days, allow extra time for parking downtown.' },
+  ];
+  const log = [u(1), u(2), u(3), u(4)].map(id => ({ channel: 'email', notification_key: customNoticeDeliveryKey(CUSTOM_NOTICE_IDS[0], id), recipient_user_id: id, status: 'provider_accepted', sent_at: sentAt(2 * DAY - 30_000) }));
+  log.push({ channel: 'email', notification_key: customNoticeDeliveryKey(CUSTOM_NOTICE_IDS[0], u(5)), recipient_user_id: u(5), status: 'bounced', error_text: 'bounced' });
+  const tables = { profiles: people, easer_custom_notices: notices, notification_log: log, platform_schema_state: [{ migration_number: 154 }] };
+  const match = (row, [op, col, val]) => (op === 'eq' ? row[col] === val : op === 'in' ? val.includes(row[col]) : true);
+  const sb = {
+    from(table) {
+      const q = { filters: [], one: false, order: null, limit: null };
+      const b = {
+        select() { return b; }, not() { return b; }, gte() { return b; }, lt() { return b; },
+        eq(c, v) { q.filters.push(['eq', c, v]); return b; },
+        in(c, v) { q.filters.push(['in', c, v]); return b; },
+        order(c, o) { q.order = [c, o]; return b; },
+        limit(n) { q.limit = n; return b; },
+        maybeSingle() { q.one = true; return b; },
+        single() { q.one = true; return b; },
+        then(resolve, reject) {
+          let rows = (tables[table] || []).filter(row => q.filters.every(f => match(row, f)));
+          if (q.order) rows = [...rows].sort((a, z) => (String(a[q.order[0]]) < String(z[q.order[0]]) ? 1 : -1));
+          if (q.limit != null) rows = rows.slice(0, q.limit);
+          return Promise.resolve({ data: q.one ? (rows[0] || null) : rows, error: null }).then(resolve, reject);
+        },
+      };
+      return b;
+    },
+  };
+  const handler = createOwnerEaserCustomNoticeHandler({
+    getSb: () => sb, verify: () => true, send: async () => ({ ok: true }),
+    acquireLease: async () => ({ ok: true, token: 't' }), releaseLease: async () => {},
+    log: async () => ({ ok: true }), record: async () => ({ ok: true }), now: () => NOW,
+    checkBlock: async () => ({ blocked: false }), budget: async () => ({ ceiling: 1000, remaining: 1000 }),
+  });
+  return async searchParams => {
+    const out = { status: 200, body: null };
+    const res = { setHeader() {}, status(c) { out.status = c; return res; }, json(body) { out.body = body; return res; } };
+    await handler({ method: 'GET', headers: {}, query: Object.fromEntries(searchParams || []), body: undefined }, res);
+    return out.body;
+  };
+}
+
 // ── The route table ───────────────────────────────────────────────────────
 /** Every GET the owner page makes, answered with full-length data. POSTs get {}. */
 export function createOwnerLayoutApi() {
@@ -560,6 +632,7 @@ export function createOwnerLayoutApi() {
   const LIVE = liveOps();
   const MARKET = marketDemand();
   const notices = noticesServer();
+  const customNotices = customNoticesServer();
   const fixed = {
     '/api/owner/session': { token: 'e2e-session' },
     '/api/booking/list': { bookings: BOOKINGS, count: BOOKINGS.length },
@@ -604,6 +677,7 @@ export function createOwnerLayoutApi() {
     if (path === '/api/owner/partner-outreach') return searchParams.get('partner') ? PARTNER_THREAD : PARTNER_OUTREACH;
     if (path === '/api/owner/quote-agent') return searchParams.get('view') === 'agent' ? QUOTE_AGENT : { success: true, proposals: [] };
     if (path === '/api/owner/easer-notices') return notices();
+    if (path === '/api/owner/easer-custom-notice') return customNotices(searchParams);
     return fixed[path] || {};
   };
 }

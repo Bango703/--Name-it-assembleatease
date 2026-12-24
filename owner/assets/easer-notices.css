@@ -1,27 +1,64 @@
-/* Easer Notices on the owner console frame (owner/assets/console.css "every screen"). */
-/* Cards in a row share one height; the actions sit at each card's foot. */
-.notices-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:14px;align-items:stretch}
-.notices-status{grid-column:1/-1}
-.notices-card{display:flex;flex-direction:column;padding:16px;gap:10px}
-.notices-card>.notices-actions,.notices-card>.notices-confirm{margin-top:auto}
-.notices-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
-.notices-title{margin:0 0 2px;font-size:var(--c-fs-md);line-height:var(--c-lh-md);font-weight:700;color:var(--c-text)}
-.notices-muted{margin:0;font-size:12.5px;color:var(--c-muted);line-height:1.5}
-.notices-figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
-.notices-figure{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 12px;border:1px solid var(--c-line);border-radius:var(--c-radius);background:var(--c-sunken);font:inherit;text-align:left;cursor:pointer}
-.notices-figure.is-open{border-color:var(--c-brand);background:var(--c-brand-wash)}
-.notices-figure-value{font-size:20px;font-weight:700;color:var(--c-text);font-variant-numeric:tabular-nums}
-.notices-figure-label{font-size:12px;color:var(--c-muted)}
-.notices-link{border:0;background:none;padding:0;font:inherit;color:var(--c-text);text-decoration:underline;cursor:pointer}
-.notices-link.is-open{font-weight:700}
-.notices-list{border:1px solid var(--c-line);border-radius:var(--c-radius);padding:8px 12px}
-.notices-names{margin:0;padding:0 0 0 18px;font-size:12.5px;line-height:1.7;color:var(--c-soft)}
-.notices-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.notices-refusal{flex-basis:100%;margin:2px 0 0;font-size:12.5px;color:var(--c-warn)}
-.notices-confirm{border:1px solid var(--c-brand);background:var(--c-brand-wash);border-radius:var(--c-radius);padding:10px 12px}
-.notices-confirm-text{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--c-text)}
-.notices-message{margin:0;font-size:12.5px;color:var(--c-soft);background:var(--c-sunken);border-radius:6px;padding:8px 10px}
-.notices-error{color:var(--c-bad);background:var(--c-bad-wash);border-radius:6px;padding:8px 10px;margin:0;font-size:12.5px}
+/* Easer Notices on the owner console frame (owner/assets/console.css "every screen"):
+   Write a notice, the built-in notices, then the notices the owner wrote. */
+.notices-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.notices-section-title { margin: 0; font-size: var(--c-fs-md); line-height: var(--c-lh-md); font-weight: 700; color: var(--c-text); }
+
+/* Built-in notices. Cards in a row share their row lines (subgrid): the title,
+   subjects, audience, figures, left-out line and buttons sit at one height in
+   every card, and the cards are one height. An open list, the confirmation and
+   the result go below the card (row 7), so they never stretch the card beside it. */
+.notices-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); column-gap: 14px; row-gap: 0; align-items: start; }
+.notices-status { grid-column: 1 / -1; margin: 0 0 10px !important; }
+.notices-grid > .v2-empty { grid-column: 1 / -1; }
+.notices-item { display: grid; grid-row: span 7; grid-template-rows: subgrid; row-gap: 0; min-width: 0; margin-bottom: 14px; }
+.notices-card.v2-card { grid-row: 1 / span 6; display: grid; grid-template-rows: subgrid; row-gap: 0; padding: 16px; overflow: visible; }
+.notices-card > * { min-width: 0; }
+.notices-r1 { grid-row: 1; } .notices-r2 { grid-row: 2; } .notices-r3 { grid-row: 3; }
+.notices-r4 { grid-row: 4; } .notices-r5 { grid-row: 5; } .notices-r6 { grid-row: 6; align-self: end; }
+.notices-card > :not(.notices-r1):not(:empty) { margin-top: 10px; }
+.notices-r3 { display: flex; flex-direction: column; gap: 8px; }
+.notices-extra { grid-row: 7; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; min-width: 0; }
+.notices-extra:empty { display: none; }
+.notices-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.notices-head > .c-pill { flex: none; }
+.notices-title { margin: 0; min-width: 0; font-size: var(--c-fs-md); line-height: var(--c-lh-md); font-weight: 700; color: var(--c-text); overflow-wrap: normal; hyphens: manual; }
+.notices-nowrap { white-space: nowrap; }
+.notices-muted { margin: 0; font-size: 12.5px; color: var(--c-muted); line-height: 1.5; }
+.notices-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 8px; }
+.notices-figure { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 12px; border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-sunken); font: inherit; text-align: left; cursor: pointer; }
+.notices-figure.is-open { border-color: var(--c-brand); background: var(--c-brand-wash); }
+.notices-figure.is-placeholder { cursor: default; }
+.notices-figure-value { font-size: 20px; font-weight: 700; color: var(--c-text); font-variant-numeric: tabular-nums; }
+.notices-figure-label { font-size: 12px; color: var(--c-muted); }
+.notices-link { border: 0; background: none; padding: 0; font: inherit; color: var(--c-text); text-decoration: underline; cursor: pointer; }
+.notices-link.is-open { font-weight: 700; }
+.notices-list { border: 1px solid var(--c-line); border-radius: var(--c-radius); padding: 8px 12px; background: var(--c-surface); }
+.notices-names { margin: 0; padding: 0 0 0 18px; font-size: 12.5px; line-height: 1.7; color: var(--c-soft); }
+.notices-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.notices-refusal { flex-basis: 100%; margin: 2px 0 0; font-size: 12.5px; color: var(--c-warn); }
+.notices-confirm { border: 1px solid var(--c-brand); background: var(--c-brand-wash); border-radius: var(--c-radius); padding: 10px 12px; }
+.notices-confirm-text { margin: 0; font-size: 13px; font-weight: 600; color: var(--c-text); }
+.notices-message { margin: 0; font-size: 12.5px; color: var(--c-soft); background: var(--c-sunken); border-radius: 6px; padding: 8px 10px; }
+.notices-error { color: var(--c-bad); background: var(--c-bad-wash); border-radius: 6px; padding: 8px 10px; margin: 0; font-size: 12.5px; }
+.notices-warning { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--c-warn); background: var(--c-warn-wash); border-radius: 6px; padding: 8px 10px; }
+
+/* Write a notice: the text on the left, who it reaches on the right; one column in a narrow card. */
+.notices-compose { container: ncompose / inline-size; }
+#easer-compose-tools:empty { display: none; }
+.notices-compose-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 16px 24px; align-items: start; }
+@container ncompose (max-width: 720px) { .notices-compose-grid { grid-template-columns: minmax(0, 1fr); } }
+.notices-compose-fields, .notices-compose-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.notices-field-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.notices-counter { font-weight: 400; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.notices-counter.is-over { color: var(--c-bad); font-weight: 600; }
+.notices-compose .v2-field textarea { min-height: 184px; resize: vertical; line-height: var(--c-lh-sm); }
+.notices-compose .v2-field :is(input, textarea, select):disabled { background: var(--c-sunken); color: var(--c-soft); }
+.notices-compose-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--c-line); }
+
+/* Notices the owner wrote. */
+.notices-pad { padding: 16px !important; }
+.notices-history-subject { display: block; overflow-wrap: anywhere; }
+
 .notices-modal{position:fixed;inset:0;z-index:3000;background:rgba(15,23,32,.55);display:flex;align-items:center;justify-content:center;padding:20px}
 .notices-modal[hidden]{display:none}
 .notices-modal-box{background:var(--c-surface);border-radius:10px;width:min(720px,100%);max-height:calc(100vh - 40px);display:flex;flex-direction:column;overflow:hidden}

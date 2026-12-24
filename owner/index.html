@@ -438,11 +438,26 @@
           </div>
         </div>
       </div>
-      <!-- One-time notices to Easers (holiday payout dates, tax information).
-           Rules: api/_easer-notices.js; data: /api/owner/easer-notices;
-           owner/assets/easer-notices.js renders it. -->
+      <!-- Notices to Easers: the owner's own (Write a notice, rules in
+           api/_easer-custom-notices.js, data /api/owner/easer-custom-notice) and
+           the built-in one-time notices (rules in api/_easer-notices.js, data
+           /api/owner/easer-notices). owner/assets/easer-notices.js renders both. -->
       <div id="easer-notices-view" class="easer-notices-view v2-screen" style="display:none">
-        <div id="easer-notices-body" class="notices-grid"></div>
+        <section id="easer-custom-notice" class="v2-card notices-compose" aria-labelledby="easer-compose-title">
+          <div class="v2-card-head">
+            <div><h3 id="easer-compose-title">Write a notice</h3><p>Each Easer gets their own email, greeted by first name.</p></div>
+            <div class="v2-actions" id="easer-compose-tools"></div>
+          </div>
+          <div class="v2-card-body" id="easer-compose-body"></div>
+        </section>
+        <section class="notices-section" aria-labelledby="easer-builtin-title">
+          <h2 class="notices-section-title" id="easer-builtin-title">Built-in notices</h2>
+          <div id="easer-notices-body" class="notices-grid"></div>
+        </section>
+        <section id="easer-notices-history" class="v2-card notices-history" aria-labelledby="easer-history-title">
+          <div class="v2-card-head"><div><h3 id="easer-history-title">Your notices</h3><p>Drafts and sent notices, newest first. Times are Central.</p></div></div>
+          <div id="easer-history-body"></div>
+        </section>
         <div id="easer-notice-preview" class="notices-modal" hidden role="dialog" aria-modal="true" aria-labelledby="easer-notice-preview-subject">
           <div class="notices-modal-box">
             <div class="notices-modal-head">
@@ -1037,7 +1052,7 @@
                 </label>
                 <label style="display:flex;flex-direction:column;gap:0.35rem;font-size:0.72rem;font-weight:700;color:var(--muted)">
                   Promo code
-                  <input id="mk-code" class="login-input" maxlength="24" placeholder="WELCOME25" style="margin:0;text-transform:uppercase" />
+                  <input id="mk-code" class="login-input" maxlength="24" style="margin:0;text-transform:uppercase" />
                 </label>
                 <label style="display:flex;flex-direction:column;gap:0.35rem;font-size:0.72rem;font-weight:700;color:var(--muted)">
                   Discount type
@@ -1048,15 +1063,15 @@
                 </label>
                 <label style="display:flex;flex-direction:column;gap:0.35rem;font-size:0.72rem;font-weight:700;color:var(--muted);grid-column:1/-1">
                   <span id="mk-discount-label">Amount off ($)</span>
-                  <input id="mk-discount" class="login-input" type="number" min="0" step="1" placeholder="25" style="margin:0" />
+                  <input id="mk-discount" class="login-input" type="number" min="0" step="1" style="margin:0" />
                 </label>
                 <label style="display:flex;flex-direction:column;gap:0.35rem;font-size:0.72rem;font-weight:700;color:var(--muted);grid-column:1/-1">
                   Promo title
-                  <input id="mk-title" class="login-input" maxlength="60" placeholder="New Customer Offer" style="margin:0" />
+                  <input id="mk-title" class="login-input" maxlength="60" style="margin:0" />
                 </label>
                 <label style="display:flex;flex-direction:column;gap:0.35rem;font-size:0.72rem;font-weight:700;color:var(--muted);grid-column:1/-1">
                   Promo label
-                  <input id="mk-label" class="login-input" maxlength="90" placeholder="$25 off your first booking" style="margin:0" />
+                  <input id="mk-label" class="login-input" maxlength="90" style="margin:0" />
                 </label>
               </div>
               <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-top:1rem">
@@ -9570,7 +9585,7 @@ window.intelQuick = intelQuick;
     'voice-calls': 'Calls to the business line and what happened on each.',
     assemblers: 'Applications, readiness and the Easer roster.',
     waitlist: 'People who want to be Easers: waitlisted applicants and leads you added.',
-    'easer-notices': 'One-time notices to Easers about payouts and tax forms.',
+    'easer-notices': 'Write a notice to Easers, or send a built-in one.',
     analytics: 'Revenue, payouts, fees and profitability for AssembleAtEase.',
     customers: 'Everyone who has booked, with their history.',
     partners: 'Partner leads, accounts and the bookings they bring.',
@@ -9709,6 +9724,8 @@ window.intelQuick = intelQuick;
     return ' style="min-width:' + px + 'px"';
   }
   function cEmpty(text) { return '<div class="c-empty">' + esc(text) + '</div>'; }
+  window.cTable = cTable;
+  window.cEmpty = cEmpty;
 
   function renderLiveOps(d) {
     var s = d.summary;
@@ -10722,7 +10739,8 @@ window.intelQuick = intelQuick;
     var input = document.getElementById('mk-discount');
     if (lbl) lbl.textContent = isPct ? 'Percentage off (%)' : 'Amount off ($)';
     if (input) {
-      input.placeholder = isPct ? '10' : '25';
+      // Example text, set only once the saved settings are on screen, so it is never read as a live setting.
+      input.placeholder = isPct ? 'For example, 10' : 'For example, 25';
       input.max = isPct ? '100' : '';
     }
   }
@@ -10748,9 +10766,9 @@ window.intelQuick = intelQuick;
 
     if (enabled) enabled.checked = settings.promoEnabled === true;
     if (firstOnly) firstOnly.checked = settings.firstBookingOnly !== false;
-    if (code) code.value = settings.promoCode || '';
-    if (title) title.value = settings.promoTitle || '';
-    if (label) label.value = settings.promoLabel || '';
+    if (code) { code.value = settings.promoCode || ''; code.placeholder = 'For example, WELCOME25'; }
+    if (title) { title.value = settings.promoTitle || ''; title.placeholder = 'For example, New Customer Offer'; }
+    if (label) { label.value = settings.promoLabel || ''; label.placeholder = 'For example, $25 off your first booking'; }
     var dtype = document.getElementById('mk-discount-type');
     var isPct = settings.promoDiscountType === 'percent';
     if (dtype) dtype.value = isPct ? 'percent' : 'amount';
@@ -12494,9 +12512,11 @@ window.intelQuick = intelQuick;
             + (isHeld && holdReasons.length ? '<div style="font-size:0.66rem;line-height:1.35;color:#92400e;margin:0 0.2rem 0.3rem">' + esc(holdReasons[0]) + '</div>' : '');
         }).join('');
         if (jobsNeedingAction.length > 3) actionButtons += '<div style="font-size:0.68rem;color:var(--muted)">+' + (jobsNeedingAction.length - 3) + ' more</div>';
+        // The email on its own line and the phone on the next, so the phone
+        // starts at the cell's left edge and Call sits at one x on every row.
         var contact = '<div style="font-size:0.69rem;color:var(--muted);font-weight:400;margin-top:0.2rem;line-height:1.5;overflow-wrap:anywhere">'
           + (e.email ? '<a href="mailto:' + esc(e.email) + '" style="color:var(--teal)">' + esc(e.email) + '</a>' : 'Email missing')
-          + ' &middot; '
+          + '</div><div style="font-size:0.69rem;color:var(--muted);font-weight:400;margin-top:0.2rem;line-height:1.5">'
           + (hasValidUsPhone(e.phone) ? phoneWithCall(e.phone, 'easer', e.id) : '<span style="color:var(--red)">Valid phone required</span>')
           + '</div>';
         var stageLine = function(amount, label, color) {

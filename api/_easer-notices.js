@@ -35,6 +35,14 @@ export const EASER_NOTICE_TEST_EVENT = 'easer_notice_test_sent';
 /** The notification type of a test copy sent to the owner. Never counted as sent. */
 export const EASER_NOTICE_TEST_TYPE = 'easer_notice_test';
 export const EASER_NOTICE_FOOTER = 'This notice is sent to AssembleAtEase Easers about payouts and tax forms.';
+/**
+ * The notification type of every owner-written notice (api/_easer-custom-notices.js).
+ * One type for all of them: which notice an Easer received is told by the
+ * durable notification key (easer-notice:custom-<id>:<easerId>), never by the
+ * type, so one delivery never marks an Easer "sent" for another notice.
+ */
+export const CUSTOM_EASER_NOTICE_TYPE = 'easer_notice_custom';
+export const CUSTOM_EASER_NOTICE_FOOTER = 'This notice is sent to AssembleAtEase Easers.';
 
 const DASHBOARD_URL = `${SITE}/assembler`;
 const SUPPORT_EMAIL = 'service@assembleatease.com';
@@ -113,7 +121,7 @@ function isMissingColumn(error) {
  * out even when the separate demo lookup (loadDemoEaserIds) fails open. A
  * database without the column (before migration 106) has no demo accounts.
  */
-async function loadEaserProfiles(sb, columns, narrow) {
+export async function loadEaserProfiles(sb, columns, narrow) {
   let result = await narrow(sb.from('profiles').select(`${columns}, is_demo_account`).eq('role', 'assembler'));
   if (result.error && isMissingColumn(result.error)) {
     result = await narrow(sb.from('profiles').select(columns).eq('role', 'assembler'));
@@ -379,8 +387,9 @@ export function findNotice(key) {
   return EASER_NOTICES.find(n => n.key === String(key || '')) || null;
 }
 
-/** 'not_yet' | 'open' | 'closed', from the notice's own window. */
+/** 'not_yet' | 'open' | 'closed', from the notice's own window. A notice with no window is always open. */
 export function noticeWindow(notice, now = new Date()) {
+  if (!notice.availableFrom && !notice.availableUntil) return 'open';
   const t = now.getTime();
   if (t < Date.parse(notice.availableFrom)) return 'not_yet';
   if (t >= Date.parse(notice.availableUntil)) return 'closed';
@@ -415,7 +424,7 @@ export function renderNotice(notice, recipient, { now = new Date() } = {}) {
       title: subject,
       preheader,
       body: notice.buildBody(recipient, { now }),
-      footerNote: EASER_NOTICE_FOOTER,
+      footerNote: notice.footerNote || EASER_NOTICE_FOOTER,
     }),
   };
 }
@@ -463,27 +472,48 @@ const TERMINAL = new Set(['uncertain', 'cancelled', 'bounced', 'complained']);
 export async function loadNoticeDeliveries(sb, notice, easerIds = []) {
   const delivered = new Map();
   const undeliverable = new Map();
+  // Failed with a retry scheduled, or deferred: the retry queue will send it.
+  const retrying = new Set();
   const ids = [...new Set(easerIds.filter(Boolean))];
-  for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await sb.from('notification_log')
-      .select('recipient_user_id, status, sent_at, next_attempt_at, error_text')
-      .eq('channel', 'email')
-      .eq('notification_type', notice.notificationType)
-      .in('recipient_user_id', ids.slice(i, i + 200));
-    if (error) throw new Error(`notice deliveries unreadable: ${error.message}`);
-    for (const row of data || []) {
-      const id = row.recipient_user_id;
-      if (!id) continue;
-      if (SUCCESS.has(row.status)) {
-        const prior = delivered.get(id);
-        if (!prior || String(row.sent_at || '') < String(prior)) delivered.set(id, row.sent_at || null);
-      } else if (TERMINAL.has(row.status) || (row.status === 'failed' && !row.next_attempt_at)) {
-        undeliverable.set(id, undeliverableReason(row.status, row.error_text));
-      }
+  const take = (id, row) => {
+    if (!id) return;
+    if (SUCCESS.has(row.status)) {
+      const prior = delivered.get(id);
+      if (!prior || String(row.sent_at || '') < String(prior)) delivered.set(id, row.sent_at || null);
+    } else if (TERMINAL.has(row.status) || (row.status === 'failed' && !row.next_attempt_at)) {
+      undeliverable.set(id, undeliverableReason(row.status, row.error_text));
+    } else if ((row.status === 'failed' && row.next_attempt_at) || row.status === 'deferred') {
+      retrying.add(id);
+    }
+  };
+  if (typeof notice.deliveryKeyFor === 'function') {
+    // Notices that share one notification type (the owner-written ones) are
+    // told apart by the exact key notification_log stores for each Easer
+    // (notificationDeliveryKey in api/_notification-policy.js), never by type.
+    const owners = new Map(ids.map(id => [notice.deliveryKeyFor(id), id]));
+    const keys = [...owners.keys()];
+    for (let i = 0; i < keys.length; i += 100) {
+      const { data, error } = await sb.from('notification_log')
+        .select('notification_key, status, sent_at, next_attempt_at, error_text')
+        .eq('channel', 'email')
+        .in('notification_key', keys.slice(i, i + 100));
+      if (error) throw new Error(`notice deliveries unreadable: ${error.message}`);
+      for (const row of data || []) take(owners.get(row.notification_key), row);
+    }
+  } else {
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data, error } = await sb.from('notification_log')
+        .select('recipient_user_id, status, sent_at, next_attempt_at, error_text')
+        .eq('channel', 'email')
+        .eq('notification_type', notice.notificationType)
+        .in('recipient_user_id', ids.slice(i, i + 200));
+      if (error) throw new Error(`notice deliveries unreadable: ${error.message}`);
+      for (const row of data || []) take(row.recipient_user_id, row);
     }
   }
-  for (const id of delivered.keys()) undeliverable.delete(id);
-  return { delivered, undeliverable };
+  for (const id of delivered.keys()) { undeliverable.delete(id); retrying.delete(id); }
+  for (const id of undeliverable.keys()) retrying.delete(id);
+  return { delivered, undeliverable, retrying };
 }
 
 /** A fixed sample, used only to preview a notice whose audience is empty. */
