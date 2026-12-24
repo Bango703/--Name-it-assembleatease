@@ -21,7 +21,6 @@ import { expirePendingBooking, STALE_DAYS } from '../booking/_pending-expiry.js'
  *   was already sent.
  * - The email and link are the owner's button's own (sendPaymentContinuation):
  *   the same locks, token rotation and rollback.
- * - Thumbtack bookings are left alone: those conversations stay in Thumbtack.
  * - Older than FOLLOW_UP_WITHIN_HOURS, or an appointment already passed: the
  *   owner's stranded-booking alert covers it; a late email helps nobody.
  *
@@ -45,7 +44,6 @@ export function needsCheckoutFollowUp(booking, { now = Date.now(), alreadySent =
   if (!booking || booking.is_test_booking === true || alreadySent) return false;
   if (bookingStage(booking) !== BOOKING_STAGE.PAYMENT_UNFINISHED) return false;
   if (!booking.stripe_payment_intent_id || !booking.customer_email) return false;
-  if (booking.external_platform) return false;
   const created = Date.parse(booking.created_at || '');
   if (!Number.isFinite(created)) return false;
   const age = now - created;
@@ -88,7 +86,7 @@ export function createCheckoutFollowUp({
       const newest = new Date(startedAt - FOLLOW_UP_AFTER_MINUTES * 60 * 1000).toISOString();
       const oldest = new Date(startedAt - FOLLOW_UP_WITHIN_HOURS * 3600 * 1000).toISOString();
       const { data: bookings, error } = await sb.from('bookings')
-        .select('id, ref, status, payment_status, stripe_payment_intent_id, customer_email, external_platform, is_test_booking, date, time, created_at')
+        .select('id, ref, status, payment_status, stripe_payment_intent_id, customer_email, is_test_booking, date, time, created_at')
         .eq('status', 'pending')
         .in('payment_status', ['pending', 'failed'])
         .lte('created_at', newest)

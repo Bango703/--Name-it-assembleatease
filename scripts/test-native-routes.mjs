@@ -129,7 +129,7 @@ for (const [path, role] of [['/book', 'assembler'], ['/track', 'customer'], ['/a
   }
   assert.doesNotMatch(css, /(^|[}\n])\s*(nav\.nav|footer\.footer|\.nav-mobile)\s*[{,]/, 'the website itself is never restyled');
 }
-// Customer tab bar, as in TaskRabbit or Thumbtack: on customer screens, never while booking or on Easer screens.
+// Customer tab bar, as in TaskRabbit: on customer screens, never while booking or on Easer screens.
 {
   const s = run('/track');
   const bar = s.nodes.get('aae-tabbar');

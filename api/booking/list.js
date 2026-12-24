@@ -12,6 +12,7 @@ import {
 import { describeBookingStage } from './_booking-stage.js';
 import { bookingHasPaymentActivity } from './_cancellation-stripe-truth.js';
 import { ownerCanMoveAppointment, ownerCanUpdateReturnVisit, ownerScheduleEditLock } from '../owner/_schedule-edit-lock.js';
+import { usesOwnerCreatedStripePayment } from '../_owner-easer.js';
 import { loadReviewAskVerdicts } from '../_review-asks.js';
 
 export default async function handler(req, res) {
@@ -395,12 +396,14 @@ export default async function handler(req, res) {
     }
   }
 
-  // Whether Move to a New Time is offered, and the Edit dialog's date and time
-  // lock that names it, decided here (owner/index.html renders both).
+  // Whether Move to a New Time is offered, the Edit dialog's date and time lock
+  // that names it, and whether an owner-created job's money is on our Stripe
+  // (worked like any card booking), decided here (owner/index.html renders them).
   (data || []).forEach(booking => {
     booking.owner_can_move = ownerCanMoveAppointment(booking);
     booking.owner_can_update_return_visit = ownerCanUpdateReturnVisit(booking);
     booking.schedule_edit_lock = ownerScheduleEditLock(booking);
+    booking.owner_created_stripe_payment = usesOwnerCreatedStripePayment(booking);
   });
 
   return res.status(200).json({ bookings: data || [], count });

@@ -15,7 +15,7 @@ import { normalizeAssemblerTier } from '../_assembler-state.js';
 import { buildEaserFeeSnapshot } from './_easer-fee-snapshot.js';
 import { offlineMethodFeeCents } from '../owner/_offline-payment.js';
 import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-payment-truth.js';
-import { isOwnerManualLiveFlow, isThumbtackLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
+import { isOwnerManualLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
 import { demoBookingBlock, isDemoEaser } from '../_demo-accounts.js';
 import { ARRIVAL_FIX_RESET } from '../_geocode.js';
 import { endEnRouteLocation } from '../_en-route-location.js';
@@ -155,7 +155,6 @@ export default async function handler(req, res) {
   if (!assembler) return res.status(404).json({ error: 'Easer not found' });
 
   const ownerEaserManual = isOwnerManualLiveFlow(booking, assembler);
-  const thumbtackManual = isThumbtackLiveFlow(booking, assembler);
   if (recordOnlyOwnerManualCompleted && !ownerEaserManual) {
     return res.status(409).json({
       error: 'Only the configured owner-Easer account may be linked to an owner-created offline booking.',
@@ -169,7 +168,7 @@ export default async function handler(req, res) {
   // still requires verified payment before assignment.
   // The owner-Easer, or a demo (App Review) Easer on an offline TEST booking.
   const ownerEaserLiveManual = ownerManualConfirmed
-    && (ownerEaserManual || thumbtackManual || await isDemoTestLiveFlow(sb, booking, assemblerId));
+    && (ownerEaserManual || await isDemoTestLiveFlow(sb, booking, assemblerId));
   if (!recordOnlyOwnerManualCompleted && !ownerEaserLiveManual) {
     // Say WHICH payment and WHY. The old message named neither, and an owner
     // assigning a payout-ready pro read it as the PRO's payment setup.

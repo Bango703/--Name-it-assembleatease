@@ -7,6 +7,7 @@
 //   - list and record sit side by side where a screen has both.
 // No request leaves this machine: /api/* is answered here.
 import { test, expect } from '@playwright/test';
+import { usesOwnerCreatedStripePayment } from '../../api/_owner-easer.js';
 
 const NOW = new Date('2026-11-16T16:00:00Z');
 const TODAY = '2026-11-16';
@@ -384,16 +385,110 @@ test('Marketing and AI Intelligence: one row of number cards, titled cards, no r
   await expect(page.locator('.topbar-title')).toHaveText('Financials');
 });
 
-test('No owner screen keeps the old number strip, and Thumbtack is gone', async ({ page }) => {
+test('No owner screen keeps the old number strip', async ({ page }) => {
   await openView(page, 'liveops');
-  // Owner, 2026-11-16: no more Thumbtack. No menu entry, no screen, no Thumbtack
-  // choice when creating a booking or recording a payment.
-  await expect(page.locator('a[data-view="thumbtack"]')).toHaveCount(0);
-  await expect(page.locator('#thumbtack-view')).toHaveCount(0);
-  await expect(page.locator('#ocb-payment-method option[value="thumbtack"]')).toHaveCount(0);
-  await expect(page.locator('#collection-method option[value="thumbtack"]')).toHaveCount(0);
   // Every screen draws number cards (kpi), never the old stat strip or c-stats.
   const old = await page.evaluate(() => Array.from(document.querySelectorAll('.content > [id$="-view"] .stats-row > .stat:not(.kpi), .content > [id$="-view"] .c-stats'))
     .map(n => n.closest('[id$="-view"]').id));
   expect([...new Set(old)].filter(id => id !== 'analytics-view')).toEqual([]);
+});
+
+// ── Bookings: owner-created jobs ──────────────────────────────────────────
+// Create Booking sends an ordinary owner booking (the customer's agreement and
+// the current legal versions); recording a cash payment sends the amount owed;
+// an owner-created job whose money went through our Stripe reads as an
+// owner-recorded job worked from Stripe, like any card booking.
+const OWNER_CASH = {
+  id: u(1201), ref: 'AAE-OWNERCASH1', source: 'owner_manual', status: 'completed', date: '2026-11-15', time: '10:00 AM',
+  service: 'Furniture Assembly', service_city: 'Austin', service_zip: '78701', customer_name: 'Ann Cash', customer_email: 'ann@example.test',
+  customer_phone: '5125550101', address: '1 Main St, Austin, TX 78701', total_price: 16238, amount_charged: 16238, tax_amount: 1238,
+  payment_status: 'pending', payment_collected: false, created_at: '2026-11-14T12:00:00Z',
+};
+const OWNER_CARD_PAID = {
+  id: u(1202), ref: 'AAE-OWNERCARD1', source: 'owner_manual', status: 'completed', date: '2026-10-26', time: '1:00 PM',
+  service: 'Furniture Assembly', service_city: 'Austin', service_zip: '78701', customer_name: 'Cara Card', customer_email: 'cara@example.test',
+  customer_phone: '5125550102', address: '2 Main St, Austin, TX 78701', total_price: 16238, amount_charged: 16238, tax_amount: 1238,
+  payment_status: 'captured', stripe_payment_intent_id: 'pi_test_owner_card', payout_status: 'paid', assembler_name: 'Pat Easer',
+  created_at: '2026-10-25T12:00:00Z',
+};
+
+async function openOwnerBookings(page, sent) {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.clock.install({ time: NOW });
+  await page.route(/^(?!http:\/\/127\.0\.0\.1)/, route => route.abort());
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (req.method() === 'POST' && sent[path] !== undefined) {
+      sent[path] = req.postDataJSON();
+      if (path === '/api/owner/create-booking') return json(route, { ok: true, booking: { id: u(1209), ref: 'AAE-NEWOWNER1' } });
+      return json(route, { ok: true });
+    }
+    if (path === '/api/owner/session') return json(route, { token: 'e2e-session' });
+    // What api/booking/list.js adds to every row.
+    if (path === '/api/booking/list') {
+      const bookings = [OWNER_CASH, OWNER_CARD_PAID].map(b => ({ ...b, owner_created_stripe_payment: usesOwnerCreatedStripePayment(b) }));
+      return json(route, { bookings, count: bookings.length });
+    }
+    if (path === '/api/legal-config') return json(route, { customerTermsVersion: '2026-10-18', privacyNoticeVersion: '2026-10-18' });
+    return json(route, {});
+  });
+  await page.goto('/owner/index.html');
+  await page.fill('#login-pw', 'local-e2e-only');
+  await page.click('#login-btn');
+  await expect(page.locator('#login-btn')).toBeHidden();
+  await page.locator('a[data-view="bookings"]').first().click();
+  await expect(page.locator('.topbar-title')).toHaveText('Bookings');
+}
+
+test('Bookings: Create Booking sends an ordinary owner booking with the customer agreement', async ({ page }) => {
+  const sent = { '/api/owner/create-booking': null };
+  await openOwnerBookings(page, sent);
+  await page.click('#new-booking-btn');
+  await expect(page.locator('#owner-create-booking-modal')).toBeVisible();
+  await expect(page.locator('#ocb-customer-terms-row')).toBeVisible();
+  await page.fill('#ocb-first', 'Ann');
+  const service = 'King Bed Frame Assembly';
+  await page.fill('#ocb-service', service);
+  await page.fill('#ocb-address', '1 Main St, Austin, TX 78701');
+  await page.fill('#ocb-date', '2026-11-20');
+  await page.fill('#ocb-final', '150');
+  // Without the customer's agreement the booking is refused.
+  await page.click('#ocb-submit');
+  await expect(page.locator('#ocb-error')).toContainText('Confirm the customer agreed');
+  await page.check('#ocb-customer-terms');
+  await page.click('#ocb-submit');
+  await expect.poll(() => sent['/api/owner/create-booking']).not.toBeNull();
+  const body = sent['/api/owner/create-booking'];
+  expect(body).toMatchObject({ firstName: 'Ann', service, finalPriceCents: 15000, customerTermsAcceptedByOwner: true, sendConfirmation: true, termsVersion: '2026-10-18', privacyNoticeVersion: '2026-10-18' });
+  expect(body).not.toHaveProperty('externalPlatform');
+  expect(body).not.toHaveProperty('externalAgreementVerified');
+});
+
+test('Bookings: recording a cash payment on an owner-created job sends the amount owed', async ({ page }) => {
+  const sent = { '/api/owner/mark-payment-collected': null };
+  await openOwnerBookings(page, sent);
+  await page.click('#tabs .tab[data-status="all"]');
+  await page.locator('#bookings-list .bk-row', { hasText: 'Ann Cash' }).click();
+  await page.click('#detail-panel [data-action="collect-payment"]');
+  await expect(page.locator('#collection-reference')).toHaveCount(0);
+  await page.selectOption('#collection-method', 'cash');
+  await page.check('#collection-confirm-cb');
+  await page.click('#reason-confirm');
+  await expect.poll(() => sent['/api/owner/mark-payment-collected']).not.toBeNull();
+  expect(sent['/api/owner/mark-payment-collected']).toMatchObject({ bookingId: u(1201), paymentMethod: 'cash', confirmedAmountCents: 16238 });
+  expect(sent['/api/owner/mark-payment-collected']).not.toHaveProperty('externalPaymentReference');
+});
+
+test('Bookings: an owner-created job paid through our Stripe reads as owner-recorded and is worked from Stripe', async ({ page }) => {
+  await openOwnerBookings(page, {});
+  await page.click('#tabs .tab[data-status="all"]');
+  await page.locator('#bookings-list .bk-row', { hasText: 'Cara Card' }).click();
+  await expect(page.locator('#detail-panel')).toContainText('AAE-OWNERCARD1');
+  const field = label => page.locator('#detail-panel .detail-field', { has: page.locator('label', { hasText: label }) });
+  await expect(field('Lead Source')).toHaveText(/Owner-recorded/);
+  // Its money went through our Stripe, so the record offers no offline-payment step.
+  await expect(page.locator('#detail-actions')).not.toContainText('Owner-created payment workflow');
+  await expect(page.locator('#detail-actions [data-action="collect-payment"]')).toHaveCount(0);
+  await expect(page.locator('#detail-actions [data-action="record-manual-payment"]')).toHaveCount(0);
 });

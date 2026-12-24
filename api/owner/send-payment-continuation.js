@@ -44,18 +44,12 @@ export async function sendPaymentContinuation({ sb, bookingId, actor = 'owner' }
   }
 
   const { data: booking, error: bookingError } = await sb.from('bookings')
-    .select('id, ref, service, date, time, payment_method_type, source, external_platform, status, payment_status, dispatch_status, customer_name, customer_email, total_price, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, created_at, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at')
+    .select('id, ref, service, date, time, payment_method_type, source, status, payment_status, dispatch_status, customer_name, customer_email, total_price, stripe_payment_intent_id, stripe_customer_id, guest_mutation_token_hash, payment_recovery_token_hash, created_at, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, cancellation_reconciliation_required_at')
     .eq('id', bookingId)
     .maybeSingle();
 
   if (bookingError) return reply(503, { error: 'Booking payment state could not be verified.' });
   if (!booking) return reply(404, { error: 'Booking not found' });
-  if (booking.external_platform === 'thumbtack') {
-    return reply(409, {
-      error: 'Thumbtack customer communications stay in Thumbtack. Create a secure AAE authorization link and share it in that conversation.',
-      code: 'THUMBTACK_EMAIL_PAYMENT_DISABLED',
-    });
-  }
   if (!booking.customer_email) return reply(409, { error: 'This booking has no customer email address.' });
   if (hasActiveFinancialOperation(booking)) {
     return reply(409, {
