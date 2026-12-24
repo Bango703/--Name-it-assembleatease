@@ -1108,6 +1108,15 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 .v2-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 24px; }
 .v2-modal-foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--c-line); }
 .v2-modal-foot > .is-left { margin-right: auto; }
+.ocb-description { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); margin: 0 0 12px; }
+.ocb-rebook-notice { margin: 0 0 12px; }
+.ocb-area { resize: vertical; }
+.ocb-hint { margin: 6px 0 0; }
+.ocb-tax-preview { margin: 0 0 12px; }
+.ocb-check { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); color: var(--c-soft); cursor: pointer; }
+.ocb-check input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--c-brand); }
+.ocb-check.is-terms { margin-top: 12px; }
+.ocb-error { margin-top: 12px; }
 /* An invisible toast covers nothing. */
 .toast { pointer-events: none; border-radius: var(--c-radius); }
 .toast.show { pointer-events: auto; }

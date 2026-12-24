@@ -1780,60 +1780,61 @@ window.intelQuick = intelQuick;
 
 <!-- ─── Owner Create Booking Modal (record-only offline lane) ─── -->
 <div class="modal-overlay" id="owner-create-booking-modal">
-  <div class="modal" style="max-width:560px">
-    <h3 id="ocb-title">Create Owner Booking</h3>
-    <p id="ocb-description" style="font-size:0.82rem;color:var(--soft);margin-bottom:1.1rem">For phone/text jobs not booked on the website. Stored as owner manual, tax-inclusive pricing.</p>
+  <div class="modal v2-modal">
+    <div class="v2-modal-head"><h3 id="ocb-title">Create booking</h3></div>
+    <div class="v2-modal-body">
+    <p id="ocb-description" class="ocb-description">For phone/text jobs not booked on the website. Stored as owner manual, tax-inclusive pricing.</p>
     <input type="hidden" id="ocb-rebooked-from"/>
-    <div id="ocb-rebook-notice" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.7rem 0.8rem;margin:-0.25rem 0 1rem;color:#1e40af;font-size:0.78rem;line-height:1.5"></div>
+    <div id="ocb-rebook-notice" class="v2-note ocb-rebook-notice" style="display:none"></div>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Customer First Name *</label>
+        <label class="modal-label" for="ocb-first">First name *</label>
         <input type="text" class="modal-input" id="ocb-first" placeholder="Gupta"/>
       </div>
       <div>
-        <label class="modal-label">Customer Last Name</label>
+        <label class="modal-label" for="ocb-last">Last name</label>
         <input type="text" class="modal-input" id="ocb-last" placeholder="Optional"/>
       </div>
     </div>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Phone</label>
+        <label class="modal-label" for="ocb-phone">Phone</label>
         <input type="tel" class="modal-input" id="ocb-phone" placeholder="737-000-0000" inputmode="tel"/>
       </div>
       <div>
-        <label class="modal-label">Email</label>
+        <label class="modal-label" for="ocb-email">Email</label>
         <input type="email" class="modal-input" id="ocb-email" placeholder="customer@example.com"/>
       </div>
     </div>
-    <label class="modal-label">Service *</label>
+    <label class="modal-label" for="ocb-service">Service *</label>
     <input type="text" class="modal-input" id="ocb-service" placeholder="King Bed Frame Assembly"/>
-    <label class="modal-label">Job Details</label>
-    <textarea class="modal-input" id="ocb-details" placeholder="Items, scope, access notes, or other details the Easer needs" rows="2" style="resize:vertical"></textarea>
-    <label class="modal-label">Address *</label>
+    <label class="modal-label" for="ocb-details">Job details</label>
+    <textarea class="modal-input ocb-area" id="ocb-details" placeholder="Items, scope, access notes, or other details the Easer needs" rows="2"></textarea>
+    <label class="modal-label" for="ocb-address">Address *</label>
     <input type="text" class="modal-input" id="ocb-address" placeholder="124 Blue Hibiscus Dr, Georgetown, TX 78642"/>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Date *</label>
+        <label class="modal-label" for="ocb-date">Date *</label>
         <input type="date" class="modal-input" id="ocb-date"/>
       </div>
       <div>
-        <label class="modal-label">Time (optional)</label>
+        <label class="modal-label" for="ocb-time">Time (optional)</label>
         <input type="text" class="modal-input" id="ocb-time" placeholder="10:00 AM - 12:00 PM"/>
       </div>
     </div>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Standard Price ($)</label>
+        <label class="modal-label" for="ocb-standard">Standard price ($)</label>
         <input type="number" class="modal-input" id="ocb-standard" placeholder="139.00" min="0" step="0.01"/>
       </div>
       <div>
-        <label class="modal-label">Final Price ($) *</label>
+        <label class="modal-label" for="ocb-final">Final price ($) *</label>
         <input type="number" class="modal-input" id="ocb-final" placeholder="110.00" min="1" step="0.01"/>
       </div>
     </div>
     <div class="modal-row">
       <div>
-        <label class="modal-label">Override Reason</label>
+        <label class="modal-label" for="ocb-reason">Override reason</label>
         <select class="modal-input" id="ocb-reason">
           <option value="">None</option>
           <option value="added_scope">Added scope / extra work</option>
@@ -1845,7 +1846,7 @@ window.intelQuick = intelQuick;
         </select>
       </div>
       <div id="ocb-payment-method-block">
-        <label class="modal-label" id="ocb-payment-method-label">Payment Method</label>
+        <label class="modal-label" id="ocb-payment-method-label" for="ocb-payment-method">Payment method</label>
         <select class="modal-input" id="ocb-payment-method">
           <option value="">To be collected</option>
           <option value="stripe_manual">Manual Stripe payment</option>
@@ -1855,28 +1856,29 @@ window.intelQuick = intelQuick;
           <option value="card_on_site">Card on-site</option>
           <option value="invoice">Invoice</option>
         </select>
-        <p class="modal-hint" style="margin:6px 0 0;font-size:0.78rem;color:var(--muted);line-height:1.5">"To be collected" creates the booking now — come back and <strong>mark payment collected</strong> on the booking once the customer pays.</p>
+        <p class="c-sub ocb-hint">"To be collected" creates the booking now — come back and <strong>mark payment collected</strong> on the booking once the customer pays.</p>
       </div>
     </div>
-    <div id="ocb-tax-preview" style="font-size:0.78rem;color:var(--muted);margin:0.15rem 0 0.75rem">Final price is tax-inclusive. Enter a final price to preview subtotal + tax.</div>
-    <label class="modal-label">Owner Note</label>
-    <textarea class="modal-input" id="ocb-note" placeholder="Optional internal note" rows="2" style="resize:vertical"></textarea>
-    <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--soft);cursor:pointer">
-      <input type="checkbox" id="ocb-send-confirmation" checked style="width:15px;height:15px;accent-color:var(--teal)"/>
+    <div id="ocb-tax-preview" class="c-sub ocb-tax-preview">Final price is tax-inclusive. Enter a final price to preview subtotal + tax.</div>
+    <label class="modal-label" for="ocb-note">Owner note</label>
+    <textarea class="modal-input ocb-area" id="ocb-note" placeholder="Optional internal note" rows="2"></textarea>
+    <label class="ocb-check">
+      <input type="checkbox" id="ocb-send-confirmation" checked/>
       <span id="ocb-send-confirmation-copy">Email confirmation to customer if email is provided</span>
     </label>
-    <label id="ocb-completed-row" style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--soft);cursor:pointer;margin-top:0.35rem">
-      <input type="checkbox" id="ocb-already-completed" style="width:15px;height:15px;accent-color:var(--teal)"/>
+    <label id="ocb-completed-row" class="ocb-check">
+      <input type="checkbox" id="ocb-already-completed"/>
       Job already completed - create as completed and send the completion email instead of the booking confirmation
     </label>
-    <label id="ocb-customer-terms-row" style="display:flex;align-items:flex-start;gap:8px;font-size:0.82rem;color:var(--soft);cursor:pointer;margin-top:0.65rem;line-height:1.5">
-      <input type="checkbox" id="ocb-customer-terms" style="width:15px;height:15px;accent-color:var(--teal);margin-top:3px;flex:0 0 auto"/>
+    <label id="ocb-customer-terms-row" class="ocb-check is-terms">
+      <input type="checkbox" id="ocb-customer-terms"/>
       <span>I confirmed the customer agreed to the current <a href="/terms" target="_blank" rel="noopener">Terms</a>, including the displayed total and cancellation policy, and received the current <a href="/privacy" target="_blank" rel="noopener">Privacy Notice</a>. This records my owner attestation.</span>
     </label>
-    <div class="modal-error" id="ocb-error" style="display:none;margin-top:0.75rem"></div>
-    <div class="modal-actions" style="margin-top:1.2rem">
+    <div class="modal-error ocb-error" id="ocb-error" style="display:none"></div>
+    </div>
+    <div class="v2-modal-foot">
       <button class="btn" id="ocb-cancel">Cancel</button>
-      <button class="btn btn-teal" id="ocb-submit">Create Booking</button>
+      <button class="btn btn-teal" id="ocb-submit">Create booking</button>
     </div>
   </div>
 </div>
@@ -5450,7 +5452,7 @@ window.intelQuick = intelQuick;
     var customerTerms = document.getElementById('ocb-customer-terms');
     if (customerTerms) customerTerms.checked = false;
     var paymentMethodLabel = document.getElementById('ocb-payment-method-label');
-    if (paymentMethodLabel) paymentMethodLabel.textContent = 'Payment Method';
+    if (paymentMethodLabel) paymentMethodLabel.textContent = 'Payment method';
     updateOwnerCreateAgreementMode();
     var errEl = document.getElementById('ocb-error');
     if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
@@ -5462,9 +5464,9 @@ window.intelQuick = intelQuick;
     var submit = document.getElementById('ocb-submit');
     if (sourceInput) sourceInput.value = '';
     if (notice) { notice.style.display = 'none'; notice.textContent = ''; }
-    if (title) title.textContent = 'Create Owner Booking';
+    if (title) title.textContent = 'Create booking';
     if (description) description.textContent = 'For phone/text jobs not booked on the website. Stored as owner manual, tax-inclusive pricing.';
-    if (submit) submit.textContent = 'Create Booking';
+    if (submit) submit.textContent = 'Create booking';
     var completedRow = document.getElementById('ocb-completed-row');
     if (completedRow) completedRow.style.display = 'flex';
 
@@ -5492,13 +5494,13 @@ window.intelQuick = intelQuick;
         : '');
       if (dateInput) dateInput.value = String(rebookSource.date || '') >= today ? rebookSource.date : '';
       if (sourceInput) sourceInput.value = rebookSource.id || '';
-      if (title) title.textContent = 'Review and Rebook';
+      if (title) title.textContent = 'Review and rebook';
       if (description) description.textContent = 'Review the replacement appointment. The customer must add a payment method before the booking can be confirmed or assigned.';
       if (notice) {
         notice.style.display = '';
         notice.textContent = 'Copied from cancelled booking ' + (rebookSource.ref || '') + '. Confirm the new date, time, current price, address, and customer agreement. A secure payment-method email will be sent; no old payment or Easer assignment will be reused.';
       }
-      if (submit) submit.textContent = 'Create and Email Payment Link';
+      if (submit) submit.textContent = 'Create and email payment link';
       if (methodInput) methodInput.disabled = true;
       if (paymentMethodBlock) paymentMethodBlock.style.display = 'none';
       if (sendConfirmation) { sendConfirmation.checked = true; sendConfirmation.disabled = true; }
@@ -5526,7 +5528,7 @@ window.intelQuick = intelQuick;
   document.getElementById('ocb-already-completed').addEventListener('change', function() {
     var sendConfirmation = document.getElementById('ocb-send-confirmation');
     var paymentMethodLabel = document.getElementById('ocb-payment-method-label');
-    if (paymentMethodLabel) paymentMethodLabel.textContent = this.checked ? 'Payment Method *' : 'Payment Method';
+    if (paymentMethodLabel) paymentMethodLabel.textContent = this.checked ? 'Payment method *' : 'Payment method';
     if (!sendConfirmation) return;
     if (this.checked) {
       sendConfirmation.checked = false;
