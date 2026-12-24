@@ -26,7 +26,7 @@ function server({ migrated = true } = {}) {
     profiles: [
       profile(1, 'Ana Lopez'),
       profile(2, 'Marcus Reed'),
-      profile(3, 'Luis Munoz', { status: 'suspended' }),
+      profile(3, 'Rafael Ibarra', { status: 'suspended' }),
       profile(4, 'Test Easer', { email: 'testeaser@assembleatease.com' }),
       profile(5, 'Demo Reviewer', { is_demo_account: true }),
     ],

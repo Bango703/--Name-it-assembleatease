@@ -525,7 +525,7 @@ function marketDemand() {
 function noticesServer() {
   const profile = (n, full, over = {}) => ({ id: u(n), role: 'assembler', status: 'active', full_name: full, email: `easer${n}@mail.co`, account_closure_status: null, stripe_connect_payouts_enabled: true, is_demo_account: false, ...over });
   const tables = {
-    profiles: [profile(1, 'Marcus Reed'), profile(2, 'Ana Lopez'), profile(3, 'Luis Munoz'), profile(4, 'Marisol Gutierrez-Alvarado')],
+    profiles: [profile(1, 'Marcus Reed'), profile(2, 'Ana Lopez'), profile(3, 'Rafael Ibarra'), profile(4, 'Marisol Gutierrez-Alvarado')],
     bookings: [{ assembler_id: u(1), status: 'completed', completed_at: '2026-08-01T00:00:00Z', is_test_booking: false }],
     notification_log: [],
   };
@@ -572,7 +572,7 @@ export const CUSTOM_NOTICE_IDS = [u(9101), u(9102), u(9103)];
 function customNoticesServer() {
   const profile = (n, full, over = {}) => ({ id: u(n), role: 'assembler', status: 'active', full_name: full, email: `easer${n}@mail.co`, account_closure_status: null, is_demo_account: false, ...over });
   const people = [
-    profile(1, 'Marcus Reed'), profile(2, 'Ana Lopez'), profile(3, 'Luis Munoz'), profile(4, 'Marisol Gutierrez-Alvarado'),
+    profile(1, 'Marcus Reed'), profile(2, 'Ana Lopez'), profile(3, 'Rafael Ibarra'), profile(4, 'Marisol Gutierrez-Alvarado'),
     profile(5, 'Oluwaseun Okonkwo-Lindqvist'), profile(6, 'Theodora Vandenberghe', { status: 'suspended' }),
     profile(7, 'Demo Reviewer', { is_demo_account: true }), profile(8, 'Test Easer', { email: 'testeaser@assembleatease.com' }),
     profile(9, 'Closed Account Person', { account_closure_status: 'completed' }), profile(10, 'Your Own Easer Account', { is_owner: true }),

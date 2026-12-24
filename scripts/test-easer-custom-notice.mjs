@@ -64,7 +64,7 @@ function res() {
 const ROWS = () => [
   profile(1, { full_name: 'ANA LOPEZ' }),
   profile(2, { full_name: 'Marcus Reed' }),
-  profile(3, { full_name: 'Luis Munoz', status: 'suspended' }),
+  profile(3, { full_name: 'Rafael Ibarra', status: 'suspended' }),
   profile(4, { full_name: 'Demo Easer', is_demo_account: true }),
   profile(5, { full_name: 'Test Easer', email: 'testeaser@assembleatease.com' }),
   profile(6, { full_name: 'Closed Account', account_closure_status: 'completed' }),
@@ -252,7 +252,7 @@ const draft = over => ({ action: 'save', subject: 'Holiday hours', body: 'We are
   }, 'left out by the built-in rule, each by name');
   assert.ok(!JSON.stringify(who.body).includes('@mail.co'), 'names only, never addresses');
   const wide = await h.call('GET', { query: { audience: 'active_and_suspended' } });
-  assert.deepEqual(wide.body.audience.audience.map(r => r.name), ['Ana Lopez', 'Luis Munoz', 'Marcus Reed'], 'suspended Easers only when chosen');
+  assert.deepEqual(wide.body.audience.audience.map(r => r.name), ['Ana Lopez', 'Marcus Reed', 'Rafael Ibarra'], 'suspended Easers only when chosen');
   assert.equal((await h.call('GET', { query: { audience: 'all' } })).statusCode, 400);
 
   const saved = await h.call('POST', { body: draft({ audience: 'active_and_suspended' }) });
@@ -275,7 +275,7 @@ const draft = over => ({ action: 'save', subject: 'Holiday hours', body: 'We are
   assert.equal(first.statusCode, 200);
   assert.equal(h.provider.sent.length, 3);
   const byTo = Object.fromEntries(h.provider.sent.map(m => [m.to, m]));
-  for (const [to, firstName, n] of [['easer1@mail.co', 'Ana', 1], ['easer2@mail.co', 'Marcus', 2], ['easer3@mail.co', 'Luis', 3]]) {
+  for (const [to, firstName, n] of [['easer1@mail.co', 'Ana', 1], ['easer2@mail.co', 'Marcus', 2], ['easer3@mail.co', 'Rafael', 3]]) {
     const m = byTo[to];
     assert.ok(m, `${firstName} gets the notice`);
     assert.equal(typeof m.to, 'string', 'one recipient per email');
@@ -314,7 +314,7 @@ const draft = over => ({ action: 'save', subject: 'Holiday hours', body: 'We are
   const opened = await h.call('GET', { query: { id } });
   assert.equal(opened.body.notice.state.canSend, false);
   assert.equal(opened.body.notice.body, 'We are open on Dec 26.\n\nOffers come in as usual.', 'opening a sent notice shows the exact text');
-  assert.deepEqual(opened.body.notice.state.sent.map(r => r.name), ['Ana Lopez', 'Luis Munoz'], 'sent is read back from notification_log');
+  assert.deepEqual(opened.body.notice.state.sent.map(r => r.name), ['Ana Lopez', 'Rafael Ibarra'], 'sent is read back from notification_log');
   assert.deepEqual(opened.body.notice.state.notSendable.map(r => r.name), ['Marcus Reed']);
   const history = await h.call('GET');
   assert.deepEqual(history.body.notices.map(n => [n.subject, n.audienceLabel, n.status, n.progress, n.sentCount, n.retryingCount, n.cannotSendCount]),
@@ -391,7 +391,7 @@ const draft = over => ({ action: 'save', subject: 'Holiday hours', body: 'We are
   assert.equal(press.body.custom.progress, 'retrying', 'labelled from the read-back: only the queued retry is left');
   let listed = await h.call('GET');
   assert.deepEqual(listed.body.notices.map(n => [n.status, n.progress, n.sentCount, n.retryingCount, n.cannotSendCount]), [['sending', 'retrying', 2, 1, 0]]);
-  // The retry queue delivers Luis's email.
+  // The retry queue delivers Rafael's email.
   Object.assign(h.tables.notification_log.find(l => l.recipient_user_id === u(3)), { status: 'provider_accepted', next_attempt_at: null, sent_at: NOW.toISOString() });
   listed = await h.call('GET');
   assert.deepEqual(listed.body.notices.map(n => [n.status, n.progress, n.sentCount, n.retryingCount, n.cannotSendCount]), [['sent', 'sent', 3, 0, 0]],
