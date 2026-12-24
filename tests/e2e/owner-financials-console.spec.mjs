@@ -221,11 +221,29 @@ test('the charts say what each figure is: reimbursed costs apart, estimates mark
   const shares = await page.locator('#fin-breakdown .fin-parts em').allTextContents();
   expect(shares.reduce((t, v) => t + Math.round(parseFloat(v) * 10), 0)).toBe(1000);
   await expect(page.locator('#fin-breakdown .fin-donut-total')).toHaveText('$5,096');
-  // The notes under the donut: the fee tied to platform gross, the owner's own pay, tips.
+  // Under the donut: the fee tied to platform gross as an itemized statement,
+  // one row per line, the platform fee and platform gross ruled and emphasized.
+  const bridge = page.locator('#fin-breakdown-notes .fin-bridge .c-st-row');
+  await expect(bridge).toHaveText([
+    'Commission (29.9% of sales before tax)$1,408.74',
+    'Easer bonuses\u2212$97.50',
+    'Reimbursed job costs\u2212$30.00',
+    'Platform fee$1,281.24',
+    'Processing fees (incl. estimate)\u2212$150.18',
+    'Platform gross (after fees)$1,131.06',
+  ]);
+  await expect(page.locator('#fin-breakdown-notes .fin-bridge .c-st-sub')).toHaveText('Platform fee$1,281.24');
+  await expect(page.locator('#fin-breakdown-notes .fin-bridge .c-st-total')).toHaveText('Platform gross (after fees)$1,131.06');
+  // Amounts share one right edge, in tabular figures.
+  const amountEdges = await bridge.evaluateAll(rows => rows.map(r => {
+    const amount = r.lastElementChild;
+    return { right: Math.round(amount.getBoundingClientRect().right), nums: getComputedStyle(amount).fontVariantNumeric };
+  }));
+  expect(new Set(amountEdges.map(a => a.right)).size).toBe(1);
+  expect(amountEdges.every(a => a.nums.includes('tabular-nums'))).toBe(true);
+  // Then the owner's own pay and tips, as small notes.
   const notes = page.locator('#fin-breakdown-notes .fin-card-note');
   await expect(notes).toHaveText([
-    'Commission $1,408.74 (29.9% of sales before tax) - Easer bonuses $97.50 - reimbursed job costs $30.00 = platform fee $1,281.24.'
-      + ' Platform fee - processing fees (incl. estimate) $150.18 = platform gross $1,131.06.',
     'Owner-Easer labor: $582.17 of Easer earnings, on 5 of 13 jobs.',
     'Excludes $10.00 in tips passed to Easers.',
   ]);
@@ -265,10 +283,10 @@ test('the charts say what each figure is: reimbursed costs apart, estimates mark
   // the bonus and the reimbursement between them.
   await page.click('.fin-tabbar [data-fin-tab="more"]');
   const statement = page.locator('#fin-formula .c-st-col').first();
-  await expect(statement).toContainText("Easers' split-$3,299.22");
-  await expect(statement).toContainText('Easer bonuses-$97.50');
-  await expect(statement).toContainText('Reimbursed job costs-$30.00');
-  await expect(statement).toContainText('Processing fees (incl. estimate)-$150.18');
+  await expect(statement).toContainText("Easers' split\u2212$3,299.22");
+  await expect(statement).toContainText('Easer bonuses\u2212$97.50');
+  await expect(statement).toContainText('Reimbursed job costs\u2212$30.00');
+  await expect(statement).toContainText('Processing fees (incl. estimate)\u2212$150.18');
   await expect(statement.locator('.c-st-sub')).toHaveText(['Commission (29.9% of sales before tax)$1,408.74', 'Platform fee$1,281.24']);
   await expect(statement.locator('.c-st-total')).toHaveText('Platform gross (after fees)$1,131.06');
   // A subtotal is ruled above, so it does not read as one more line item.

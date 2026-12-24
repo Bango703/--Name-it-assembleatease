@@ -254,7 +254,7 @@ assert.ok(summary.length > 1000);
 assert.doesNotMatch(summary, /grossMarginPct[^;]*>=\s*0\.3/, 'no margin line hardcoded in the page');
 assert.match(summary, /var marginTarget = d\.grossMarginTarget \|\| null;/);
 assert.match(page, /<span class="fin-metric-sub" id="an-gross-margin-sub">of sales before tax<\/span>/);
-assert.match(page, /<span class="kpi-label">Platform Gross<\/span><span class="kpi-value" id="fin-total-platform-gross">&mdash;<\/span><span class="kpi-sub" id="fin-kpi-margin">After fees<\/span>/);
+assert.match(page, /<span class="kpi-label">Platform gross<\/span><span class="kpi-value" id="fin-total-platform-gross">&mdash;<\/span><span class="kpi-sub" id="fin-kpi-margin">After fees<\/span>/);
 assert.match(page, /Reimbursed job costs, paid to Easers and not in these columns: /, 'the Easer table reports reimbursed job costs beside Earned, Paid and Owed');
 const chart = page.slice(page.indexOf('function renderFinanceChart(d)'), page.indexOf('function renderFinanceBreakdown(d)'));
 assert.match(chart, /Customer payments \(incl\. tax\)/);
@@ -263,12 +263,30 @@ assert.doesNotMatch(chart, /\.replace\(\/\\\.\\d\\d\$\/, ''\)/, 'no axis label i
 const donut = page.slice(page.indexOf('function renderFinanceBreakdown(d)'), page.indexOf('// Health: each line is a figure the owner can open'));
 assert.doesNotMatch(donut, /\.replace\(\/\\\.\\d\\d\$\/, ''\)/, 'the donut total is rounded, not truncated');
 assert.match(donut, /Excludes ' \+ fmt\$\(tips\.paidToEasersCents\) \+ ' in tips passed to Easers\./);
-assert.match(donut, /'Commission ' \+ fmtSigned\$\(br\.commissionCents\)/, 'the bridge starts from commission, not a second platform fee');
-assert.match(donut, /' = platform fee ' \+ fmtSigned\$\(br\.platformFeeCents\)/);
+// The bridge is an itemized statement, drawn only when the server says it ties.
+const bridgeBlock = donut.slice(donut.indexOf('if (br && br.ties === true) {'), donut.indexOf('} else if (br && br.ties === false) {'));
+assert.ok(bridgeBlock.length > 200, 'the bridge rows are drawn inside if (br && br.ties === true)');
+assert.match(bridgeBlock, /finStRow\('Commission \(' \+ fmtPct\(br\.commissionShareOfSales\) \+ ' of sales before tax\)', fmtSigned\$\(br\.commissionCents\)\)/, 'the bridge starts from commission, not a second platform fee');
+assert.match(bridgeBlock, /br\.easerBonusCents > 0 \? finStRow\('Easer bonuses', '-' \+ fmt\$\(br\.easerBonusCents\)\)/);
+assert.match(bridgeBlock, /br\.reimbursedJobCostsCents > 0 \? finStRow\('Reimbursed job costs', '-' \+ fmt\$\(br\.reimbursedJobCostsCents\)\)/);
+assert.match(bridgeBlock, /finStRow\('Platform fee', fmtSigned\$\(br\.platformFeeCents\), 'sub'\)/, 'the platform fee is the emphasized subtotal');
+assert.match(bridgeBlock, /finStRow\('Platform fee \(' \+ fmtPct\(br\.platformFeeShareOfSales\) \+ ' of sales before tax\)', fmtSigned\$\(br\.platformFeeCents\)\)/);
+assert.match(bridgeBlock, /finStRow\('Processing fees' \+ \(br\.processingFeesEstimated \? ' \(incl\. estimate\)' : ''\), '-' \+ fmt\$\(br\.processingFeesCents\)\)/);
+assert.match(bridgeBlock, /finStRow\('Platform gross \(after fees\)', fmtSigned\$\(br\.platformGrossCents\), true\)/, 'platform gross is the emphasized total');
+assert.match(donut, /notesEl\.innerHTML = bridge \+ notes\.map/, 'the statement sits above the muted notes');
+// One row helper for every Financials statement (Articles 1-3).
+assert.equal((page.match(/function finStRow\(label, value, total\)/g) || []).length, 1, 'one statement row helper');
+const finStRowSrc = page.slice(page.indexOf('function finStRow(label, value, total)'), page.indexOf('// Health: each line is a figure the owner can open'));
+assert.match(finStRowSrc, /raw\.replace\(\/\^-\/, '\\u2212'\)/, 'a leading minus is drawn as U+2212');
+assert.match(finStRowSrc, /var negative = \/\^-\/\.test\(raw\) && total;/, 'red only for a negative total or subtotal');
+const moreStatement = page.slice(page.indexOf("var formula = document.getElementById('fin-formula')"), page.indexOf("var note = document.getElementById('an-reconciliation-note')"));
+assert.ok(moreStatement.length > 500);
+assert.match(moreStatement, /finStRow\(/, 'the More statement uses the one row helper');
+assert.doesNotMatch(moreStatement, /var stRow/, 'no second row helper on the More tab');
 assert.match(donut, /'Owner-Easer labor: '/, 'one name for the owner\'s own labor, as on the More tab');
-assert.match(page, /<span class="fin-metric-label">Owner-Easer Labor<\/span>/);
+assert.match(page, /<span class="fin-metric-label">Owner-Easer labor<\/span>/);
 assert.doesNotMatch(page, /Your own Easer pay|Stripe fees on tips|Stripe Fees on Tips/i, "one name for the fee on tips, as for every other processing fee");
-assert.match(page, /<span class="fin-metric-label">Processing Fees on Tips<\/span>/);
+assert.match(page, /<span class="fin-metric-label">Processing fees on tips<\/span>/);
 assert.match(page, /reimbursedJobCosts: 'var\(--c-brand-ink\)'/);
 // One color per series: Easer earnings are sky blue in the bars and the donut;
 // customer payments are not.

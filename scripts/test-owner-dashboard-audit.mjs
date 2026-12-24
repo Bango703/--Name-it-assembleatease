@@ -64,15 +64,15 @@ assert.match(ownerUi, /replace\(\/'\/g, '&#39;'\)/);
 assert.match(ownerCss, /\.modal-row\{grid-template-columns:minmax\(0,1fr\)\}/);
 assert.match(ownerCss, /max-height:calc\(100dvh - 1rem\)/);
 // Owner console v2 (2026-11-13): the selected period is named in the Financials
-// header, beside the one period control; Platform Gross is the first card.
+// header, beside the one period control; Platform gross is the first card.
 assert.match(ownerUi, /<span class="fin-period-note" id="an-period-note">/);
 assert.match(ownerUi, /an-sales-tax/);
 assert.match(ownerUi, /an-processing-fees/);
 assert.match(ownerUi, /an-easer-payouts/);
-assert.match(ownerUi, /<span class="kpi-label">Platform Gross<\/span><span class="kpi-value" id="fin-total-platform-gross">/);
-assert.match(ownerUi, /Owner-Easer Labor/);
-assert.match(ownerUi, /External Easer Labor/);
-assert.match(ownerUi, /Jobs Missing Labor Cost/);
+assert.match(ownerUi, /<span class="kpi-label">Platform gross<\/span><span class="kpi-value" id="fin-total-platform-gross">/);
+assert.match(ownerUi, /Owner-Easer labor/);
+assert.match(ownerUi, /External Easer labor/);
+assert.match(ownerUi, /Jobs missing labor cost/);
 assert.match(ownerUi, /Business Expenses/);
 assert.match(ownerUi, /id="owner-expenses-panel"/);
 assert.match(ownerUi, /id="expense-due-date"/);
@@ -84,7 +84,7 @@ assert.match(ownerUi, /Labor costing incomplete/);
 assert.doesNotMatch(ownerUi, /Platform Gross After Tax, Stripe &amp; Easer/);
 assert.match(ownerUi, /Central time/);
 assert.match(ownerUi, /No completed jobs in/);
-assert.match(ownerUi, /Show All Time/);
+assert.match(ownerUi, /Show all time/);
 assert.match(ownerUi, /async function loadBookings\(forceRefresh\)/);
 assert.match(ownerUi, /if \(_bookingsLoadPromise\) \{\s*await _bookingsLoadPromise;\s*if \(!forceRefresh\) return;/);
 assert.doesNotMatch(ownerUi, /_bookingsLoading/);
