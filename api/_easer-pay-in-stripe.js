@@ -46,6 +46,8 @@ import { isStripeConnectEnabled, normalizeStripeConnectAccountId } from './_stri
 import { writeFinancialAudit } from './_financial-audit.js';
 import { evidenceHoldActive } from './booking/_completion-evidence.js';
 import { loadPayoutRouteHolds } from './booking/_payout-route-hold.js';
+import { loadCrew } from './booking/_crew.js';
+import { crewPayoutRouteReady, crewProPayouts, perProRouteApplies, CREW_TRANSFER_STATUS, LEAD_ROW_REVIEW_TEXT } from './booking/_crew-payout-route.js';
 import {
   isSchemaMissingError, classifyTopupRefusal, isBankPullReason, topupIdempotencyKey, topupKeyPaymentMethod,
   TOPUP_PAYMENT_METHOD_API_VERSION, readTopupFundingSource, recordTopupSourceRefusal, sourceUsable,
@@ -391,6 +393,40 @@ function owedReasonWithRoute(reason, holds) {
 }
 
 /**
+ * One pro's reason on a job paid one pro at a time. A booking-level hold (a
+ * pause, review, dispute, photo) stays first. Before migration 151 the job is
+ * held for the owner, in the hold's own words. After it, the pro's own state:
+ * their Stripe account, Stripe funds, a refusal, a shortfall the owner pays,
+ * or the hourly run sends it. Never "Sends automatically" for a pro the run
+ * will not send.
+ */
+function perProReason(reasonBase, pro, { routeReady, connectReady, holds }) {
+  if (!ROUTE_HOLD_REPLACES.includes(reasonBase)) return { reason: reasonBase, routeHoldReason: null };
+  if (!routeReady) {
+    // The owner pays each pro by hand until 151 (the run note names the code).
+    const words = (Array.isArray(holds) ? holds : []).map(h => h?.reason).filter(Boolean).join('. ');
+    return { reason: 'route_hold', routeHoldReason: words || null };
+  }
+  if (pro.reviewHold) return { reason: 'route_hold', routeHoldReason: LEAD_ROW_REVIEW_TEXT };
+  const status = pro.row?.transfer_status || null;
+  if (status === CREW_TRANSFER_STATUS.HELD || status === CREW_TRANSFER_STATUS.REFUSED) {
+    return { reason: 'route_hold', routeHoldReason: pro.row?.transfer_last_error || (status === CREW_TRANSFER_STATUS.REFUSED ? 'Stripe refused the transfer' : 'Held for you to pay') };
+  }
+  if (connectReady === false || status === CREW_TRANSFER_STATUS.WAITING_CONNECT) return { reason: 'connect_not_ready', routeHoldReason: null };
+  if (status === CREW_TRANSFER_STATUS.WAITING_FUNDS) return { reason: 'waiting_funds', routeHoldReason: null };
+  return { reason: 'in_hold_window', routeHoldReason: null };
+}
+
+async function loadEaserNames(sb, ids) {
+  const out = new Map();
+  try {
+    const { data, error } = await sb.from('profiles').select('id, full_name').in('id', ids);
+    if (!error) for (const p of data || []) out.set(p.id, p.full_name || null);
+  } catch { /* names are a label; the amounts do not depend on them */ }
+  return out;
+}
+
+/**
  * The one completion-photo verdict (evidenceHoldActive) for each booking that
  * has a photo request; others need none. Map bookingId -> { held, reason,
  * error }. Never throws: a read error is a verdict that holds.
@@ -436,7 +472,9 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
     const result = await sb.from('bookings')
       .select(EASER_PAY_IN_STRIPE_SELECT)
       .eq('payout_mode_snapshot', 'stripe_connect')
-      .eq('payout_status', 'pending')
+      // 'partial': a crew job with some pros paid (migration 151); the rest
+      // are still owed from the Stripe balance.
+      .in('payout_status', ['pending', 'partial'])
       .is('stripe_transfer_id', null)
       .in('status', ['completed', 'cancelled'])
       .order('completed_at', { ascending: true, nullsFirst: true })
@@ -463,6 +501,26 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
   } catch (err) {
     console.warn('[easer-pay-in-stripe] payout-route holds unreadable:', err?.message || err);
   }
+  // A job paid one pro at a time owes each pro on their own, so it is one row
+  // per pro still owed (api/booking/_crew-payout-route.js), each with that
+  // pro's own reason, and every pro's pay counts toward the floor. Before
+  // migration 151 each row says the job is held for the owner; after it,
+  // what the hourly run will do for that pro.
+  const perProIds = candidates.filter(b => perProRouteApplies(routeHolds.get(b.id))).map(b => b.id);
+  let perProCrew = new Map();
+  let routeReady = false;
+  if (perProIds.length) {
+    try {
+      perProCrew = await loadCrew(perProIds, { sb, strict: true });
+      routeReady = (await crewPayoutRouteReady(sb)) === true;
+    } catch (err) {
+      console.warn('[easer-pay-in-stripe] crew unreadable; showing the job as one held payout:', err?.message || err);
+      perProCrew = new Map();
+    }
+  }
+  const proIds = [...new Set([...perProCrew.values()].flat().map(r => r.easer_id).filter(Boolean))];
+  const proReadiness = proIds.length ? await loadConnectReadiness(sb, proIds) : new Map();
+  const proNames = proIds.length ? await loadEaserNames(sb, proIds) : new Map();
 
   const rows = [];
   let resolved = 0;
@@ -479,16 +537,32 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
       || settlement.settled === true
       || (Number.isFinite(availableMs) && availableMs <= horizonMs);
     if (!include) continue;
+    const reasonBase = owedReason(b, { connectReady: readiness.has(b.assembler_id) ? readiness.get(b.assembler_id) : null, evidence: evidence.get(b.id) });
+    if (perProCrew.has(b.id)) {
+      for (const pro of crewProPayouts(b, perProCrew.get(b.id) || [], { splitBoost: routeReady })) {
+        if (pro.paid || pro.row?.stripe_transfer_id || pro.amountCents <= 0) continue;
+        rows.push({
+          bookingId: b.id,
+          ref: b.ref,
+          easerId: pro.easerId,
+          role: pro.role,
+          easerName: proNames.get(pro.easerId) || (pro.easerId === b.assembler_id ? b.assembler_name : null) || null,
+          dueCents: pro.amountCents,
+          settlesAt: settlement.availableAt ? settlement.availableAt.toISOString() : null,
+          ...perProReason(reasonBase, pro, { routeReady, connectReady: proReadiness.has(pro.easerId) ? proReadiness.get(pro.easerId) : null, holds: routeHolds.get(b.id) }),
+          evidenceUnchecked: Boolean(evidence.get(b.id)?.error),
+          waitingSince: null,
+        });
+      }
+      continue;
+    }
     rows.push({
       bookingId: b.id,
       ref: b.ref,
       easerName: b.assembler_name || null,
       dueCents: easerPayoutDueCents(b),
       settlesAt: settlement.availableAt ? settlement.availableAt.toISOString() : null,
-      ...owedReasonWithRoute(
-        owedReason(b, { connectReady: readiness.has(b.assembler_id) ? readiness.get(b.assembler_id) : null, evidence: evidence.get(b.id) }),
-        routeHolds.get(b.id),
-      ),
+      ...owedReasonWithRoute(reasonBase, routeHolds.get(b.id)),
       evidenceUnchecked: Boolean(evidence.get(b.id)?.error),
       waitingSince: b.connect_transfer_waiting_since || null,
     });

@@ -31,8 +31,12 @@ const SITE = process.env.PUBLIC_SITE_URL || 'https://www.assembleatease.com';
  *              BEFORE confirming, and it is the only way to learn the numbers.
  *   add      — apply an allocation the owner has seen and confirmed.
  *   remove   — take a helper off the job and free their share.
- *   record_payout — record that one pro on a completed crew job was paid
- *              (api/owner/_crew-payout.js). Idempotent per pro.
+ *   record_payout (or pay) — record that one pro on a completed crew job was
+ *              paid by hand or from the Stripe Dashboard, the transfer id in
+ *              the notes (api/owner/_crew-payout.js). Idempotent per pro
+ *              through the ledger key; never a pro the hourly run already
+ *              sent, and on a Connect job with migration 151 only a pro that
+ *              run has stopped for.
  *
  * WHY PREVIEW IS A SEPARATE ACTION
  * The lead's earnings were snapshotted when they accepted. Splitting the pool
@@ -82,7 +86,8 @@ export default async function handler(req, res) {
   if (bookingErr || !booking) return res.status(404).json({ error: 'Booking not found' });
 
   // ── RECORD ONE PRO'S PAYOUT ───────────────────────────────────────────────
-  if (action === 'record_payout') {
+  // 'pay' is the crew panel's Pay on one pro's row: the same record.
+  if (action === 'record_payout' || action === 'pay') {
     let payCrew;
     try {
       payCrew = (await loadCrew([bookingId], { sb, strict: true })).get(bookingId) || [];

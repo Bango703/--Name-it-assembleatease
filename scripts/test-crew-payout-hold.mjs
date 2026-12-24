@@ -117,7 +117,9 @@ await check('the finance views carry the hold and its reason', async () => {
   const plain = deriveManualPayoutReadiness(completed({ payout_mode_snapshot: 'manual' }), { owed: 9106, hasCurrentCompletionEvidence: true });
   assert.equal(plain.disposition, 'pending', 'without a route hold nothing changes');
   const ledger = readFileSync(new URL('../api/owner/_finance-ledger.js', import.meta.url), 'utf8');
-  assert.match(ledger, /routeHolds: routeHoldsByBooking\.get\(b\.id\) \|\| \[\]/, 'the ledger rows read the same holds');
+  // PR-0b: the same holds, less the ones the per-pro route takes once 151 is applied.
+  assert.match(ledger, /const rawRouteHolds = routeHoldsByBooking\.get\(b\.id\) \|\| \[\]/, 'the ledger rows read the same holds');
+  assert.match(ledger, /routeHolds: effectiveRouteHolds\(b, rawRouteHolds, \{ routeReady \}\)/);
 });
 
 await check('the Stripe pay planner says the hold, not "Sends automatically", and keeps the pay in the floor', async () => {
@@ -133,7 +135,12 @@ await check('the Stripe pay planner says the hold, not "Sends automatically", an
   assert.equal(crew.routeHoldReason, 'Pay each pro separately');
   assert.equal(solo.reason, 'in_hold_window', 'a one-pro job still sends automatically');
   assert.equal(OWED_REASON_LABELS.in_hold_window, 'Sends automatically');
-  assert.equal(result.owedCents, 9106 + 19600, 'held pay still counts toward the floor: the owner pays it from the Stripe balance');
+  // PR-0b: a job paid one pro at a time is one row per pro, so the helper's
+  // pay is in the floor too (it was left out before, though it is paid from
+  // the same Stripe balance).
+  const crewRows = result.rows.filter(r => r.ref === 'AAE-HOLDCREW');
+  assert.deepEqual(crewRows.map(r => [r.role, r.dueCents, r.reason]), [['lead', 9106, 'route_hold'], ['helper', 9000, 'route_hold']]);
+  assert.equal(result.owedCents, 9106 + 9000 + 19600, 'held pay still counts toward the floor: the owner pays it from the Stripe balance');
   const src = readFileSync(new URL('../api/_easer-pay-in-stripe.js', import.meta.url), 'utf8');
   assert.match(src, /r\.reason === 'route_hold' && r\.routeHoldReason \? r\.routeHoldReason/, 'the owner summary shows the hold in its own words');
 });

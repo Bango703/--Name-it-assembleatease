@@ -1,6 +1,6 @@
 import { computeBookingSplitFromSnapshot, sameDaySplitParts, easerPayoutDueCents } from '../_source-of-truth.js';
 import { capturedChangeOrderTaxCents } from './_change-orders.js';
-import { loadCrew, laborPoolCents, CREW_ROLE, CREW_PAYOUT_STATUS } from './_crew.js';
+import { loadCrew, laborPoolCents, splitBoostByShares, CREW_ROLE, CREW_PAYOUT_STATUS } from './_crew.js';
 import { logActivity } from './_activity.js';
 
 /**
@@ -118,10 +118,19 @@ export function activeHelpers(crew) {
  * carries the whole pool in assembler_due; its share is capped at the pool
  * less the helpers, so the lead and the helpers together never exceed it.
  *
+ * splitBoost (migration 151, api/booking/_crew-payout-route.js): the Job Boost
+ * is divided between the pros in the same proportions as their shares
+ * (splitBoostByShares). Without it the whole boost rides on the lead, which is
+ * what record_crew_payout before 151 requires.
+ *
  * Returns { lead, helpers, leadRowMissing, shareCapped } where lead and each
- * helper are { easerId, role, row, shareCents, payableCents, paid }.
+ * helper are { easerId, role, row, shareCents, bonusCents, reimbursementCents,
+ * payableCents, paid, reviewHold }. reviewHold: a job with a helper whose lead
+ * has no crew row (completed before migration 150). The lead's share is then a
+ * cap, not a recorded figure, so nobody on it is paid automatically; the owner
+ * checks the split and pays each pro (backlog CREW-LEGACY-COMPLETED-REVIEW).
  */
-export function crewPayable(booking, crew) {
+export function crewPayable(booking, crew, { splitBoost = false } = {}) {
   const rows = (Array.isArray(crew) ? crew : []).filter(r => r && !r.removed_at && r.payout_status !== CREW_PAYOUT_STATUS.VOID);
   const helpers = activeHelpers(rows);
   const helperDueCents = helpers.reduce((sum, r) => sum + Math.max(0, Number(r.due_cents) || 0), 0);
@@ -135,24 +144,43 @@ export function crewPayable(booking, crew) {
     if (ceiling < recordedShare) { shareCents = ceiling; shareCapped = true; }
   }
   const leadExtraCents = Math.max(0, easerPayoutDueCents(booking) - recordedShare);
+  const bonusCents = Math.max(0, Math.round(Number(booking?.easer_bonus_cents) || 0));
+  const reimbursementCents = Math.max(0, leadExtraCents - bonusCents);
+  const shares = [
+    ...(leadId ? [{ easerId: leadId, role: CREW_ROLE.LEAD, shareCents }] : []),
+    ...helpers.map(r => ({ easerId: r.easer_id, role: CREW_ROLE.HELPER, shareCents: Math.max(0, Number(r.due_cents) || 0) })),
+  ];
+  const boost = splitBoost && helpers.length ? splitBoostByShares(bonusCents, shares) : null;
+  const leadBonus = boost ? boost.get(leadId) || 0 : leadExtraCents - reimbursementCents;
+  const reviewHold = Boolean(leadId && !leadRow && helpers.length);
   const lead = leadId ? {
     easerId: leadId,
     role: CREW_ROLE.LEAD,
     row: leadRow,
     shareCents,
-    payableCents: shareCents + leadExtraCents,
+    bonusCents: leadBonus,
+    reimbursementCents,
+    payableCents: shareCents + leadBonus + reimbursementCents,
     paid: leadRow?.payout_status === CREW_PAYOUT_STATUS.PAID,
+    reviewHold,
   } : null;
   return {
     lead,
-    helpers: helpers.map(r => ({
-      easerId: r.easer_id,
-      role: CREW_ROLE.HELPER,
-      row: r,
-      shareCents: Math.max(0, Number(r.due_cents) || 0),
-      payableCents: Math.max(0, Number(r.due_cents) || 0),
-      paid: r.payout_status === CREW_PAYOUT_STATUS.PAID,
-    })),
+    helpers: helpers.map(r => {
+      const share = Math.max(0, Number(r.due_cents) || 0);
+      const bonus = boost ? boost.get(r.easer_id) || 0 : 0;
+      return {
+        easerId: r.easer_id,
+        role: CREW_ROLE.HELPER,
+        row: r,
+        shareCents: share,
+        bonusCents: bonus,
+        reimbursementCents: 0,
+        payableCents: share + bonus,
+        paid: r.payout_status === CREW_PAYOUT_STATUS.PAID,
+        reviewHold,
+      };
+    }),
     leadRowMissing: Boolean(leadId && !leadRow),
     shareCapped,
   };

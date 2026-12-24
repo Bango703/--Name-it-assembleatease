@@ -124,8 +124,13 @@ const releasePayouts = await read('api/cron/release-payouts.js');
     'manual payout keeps an evidence-request hold until the full requested set is present');
   // One evidence rule (evidenceHoldActive) for the release, the bank top-up
   // planner and the owner's words; it asks for the full requested set.
-  assert.equal((releasePayouts.match(/await evidenceHoldActive\(sb, /g) || []).length, 2,
-    'Connect payout release rechecks the photo rule, including after reservation');
+  // Three since PR-0b: the one-payee release, the per-pro release
+  // (releaseCrewConnectPayout, before it reserves) and the post-reservation
+  // recheck both share (verifyConnectPayoutReleaseState).
+  assert.equal((releasePayouts.match(/await evidenceHoldActive\(sb, /g) || []).length, 3,
+    'Connect payout release rechecks the photo rule on both release paths, including after reservation');
+  assert.match(releasePayouts, /export async function releaseCrewConnectPayout[\s\S]*?if \(b\.evidence_requested_at\) \{\s*const evidence = await evidenceHoldActive\(sb, b\);\s*if \(evidence\.held\) return 'evidence_hold';/,
+    'the per-pro release checks the photo rule before it reserves anything');
   const holdRule = loader.slice(loader.indexOf('export async function evidenceHoldActive'));
   assert.match(holdRule, /requireAllPhotos: true/,
     'the shared payout photo rule rechecks the full requested set');

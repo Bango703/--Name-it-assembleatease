@@ -4,7 +4,9 @@ import { logActivity } from '../booking/_activity.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
 import { sendPushToUser } from '../_push.js';
 import { EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents } from '../_source-of-truth.js';
-import { loadCrew, CREW_ROLE } from '../booking/_crew.js';
+import { loadCrew, splitBoostByShares, CREW_ROLE } from '../booking/_crew.js';
+import { crewPayable } from '../booking/_completion-split.js';
+import { crewPayoutRouteReady } from '../booking/_crew-payout-route.js';
 
 /**
  * POST /api/owner/easer-bonus — the owner pays an Easer more than the split.
@@ -67,28 +69,59 @@ function bonusBlock(booking) {
   }
   // After the money has moved, changing the figure would make the books
   // disagree with the bank. Pay a second bonus on a future job instead.
-  if (['paid', 'transferred'].includes(String(booking.payout_status || '').toLowerCase())) {
+  // 'partial': a crew job where some pros are already paid. Their part of
+  // the boost has gone out, so the boost is fixed too.
+  if (['paid', 'transferred', 'partial'].includes(String(booking.payout_status || '').toLowerCase())) {
     return { error: 'This payout has already gone out, so its bonus can no longer be changed.', code: 'PAYOUT_ALREADY_SENT' };
   }
   return null;
 }
 
 /**
- * A boost is paid to the lead with the job (assembler_id). With a helper on
- * the job, pay is divided by crew row and a boost would reach one pro only, so
- * none can be set. Removing an existing boost stays allowed. A failed crew read
- * refuses rather than guesses.
+ * On a job with a helper, the boost is split between the pros in the same
+ * proportions as their pay (api/booking/_crew.js splitBoostByShares), and each
+ * pro is paid their part on their own (migration 151). Before 151 the payout
+ * could only reach the lead, so a boost on a crew job is refused, as PR-0a
+ * left it; also when 151 cannot be confirmed. Removing an existing boost stays
+ * allowed. A failed crew read refuses rather than guesses.
+ * Returns null (allowed), or { error, code, status, requires? }. Allowed on a
+ * crew job, it also returns nothing but sets booking._crewForBoost.
  */
 async function crewBoostBlock(sb, booking) {
   try {
     const crew = (await loadCrew([booking.id], { sb, strict: true })).get(booking.id) || [];
     const helpers = crew.filter(r => r.role === CREW_ROLE.HELPER && r.payout_status !== 'void');
     if (!helpers.length) return null;
-    return { error: 'This job has a helper on it, so a boost cannot be set.', code: 'CREW_BOOST_NOT_AVAILABLE', status: 409 };
+    if ((await crewPayoutRouteReady(sb)) === true) {
+      booking._crewForBoost = crew;
+      return null;
+    }
+    return { error: 'This job has a helper on it, so a boost cannot be set.', code: 'CREW_BOOST_NOT_AVAILABLE', status: 409, requires: 'MIGRATION_151_REQUIRED' };
   } catch (crewError) {
     console.error('[easer-bonus] crew read failed:', crewError?.message || crewError);
     return { error: 'The crew on this job could not be read, so the boost was not changed. Try again in a minute.', code: 'CREW_UNAVAILABLE', status: 503 };
   }
+}
+
+/**
+ * Each pro's part of a boost on a crew job, in the proportions their pay is
+ * divided. A completed job reads the split it is paid by (crewPayable); before
+ * completion the crew rows' current shares are the estimate.
+ * @returns Array<{ easerId, role, baseDueCents, bonusCents }>
+ */
+function crewBoostParts(booking, crew, amountCents) {
+  if (booking.status === 'completed') {
+    const payable = crewPayable({ ...booking, easer_bonus_cents: amountCents }, crew, { splitBoost: true });
+    return [payable.lead, ...payable.helpers].filter(Boolean)
+      .map(p => ({ easerId: p.easerId, role: p.role, baseDueCents: p.shareCents, bonusCents: p.bonusCents }));
+  }
+  const rows = (crew || []).filter(r => !r.removed_at && r.payout_status !== 'void');
+  if (booking.assembler_id && !rows.some(r => r.role === CREW_ROLE.LEAD)) {
+    rows.unshift({ easer_id: booking.assembler_id, role: CREW_ROLE.LEAD, due_cents: baseDueCents(booking) });
+  }
+  const shares = rows.map(r => ({ easerId: r.easer_id, role: r.role, shareCents: Math.max(0, Number(r.due_cents) || 0) }));
+  const parts = splitBoostByShares(amountCents, shares);
+  return shares.map(s => ({ easerId: s.easerId, role: s.role, baseDueCents: s.shareCents, bonusCents: parts.get(s.easerId) || 0 }));
 }
 
 /** The Easer's pay before any bonus. Before assignment the job has no recorded split yet; this is the one it pays. */
@@ -154,6 +187,11 @@ async function quote(req, res) {
     accepted: Boolean(booking.assembler_accepted_at),
     reasonKinds: EASER_BONUS_REASON_KINDS.map(k => ({ code: k.code, label: k.label })),
     boostKind,
+    // A crew job divides the boost in the proportions of the pay.
+    crewSplit: booking._crewForBoost && bonus > 0
+      ? crewBoostParts(booking, booking._crewForBoost, bonus).map(p => ({ easerId: p.easerId, role: p.role, bonusCents: p.bonusCents }))
+      : null,
+    splitsAcrossCrew: Boolean(booking._crewForBoost),
   });
 }
 
@@ -273,7 +311,7 @@ export default async function handler(req, res) {
     .eq('id', booking.id)
     // Re-checked at write time: a payout that completed between the read above
     // and here must not have a bonus quietly attached to it.
-    .not('payout_status', 'in', '("paid","transferred")');
+    .not('payout_status', 'in', '("paid","transferred","partial")');
   if (updateErr) {
     console.error('[easer-bonus] update failed:', updateErr.message);
     const columnMissing = /easer_bonus_cents/i.test(String(updateErr.message || ''));
@@ -321,23 +359,31 @@ export default async function handler(req, res) {
 
   // Rule 10: an Easer must always know what they will be paid. A bonus they
   // only discover in a bank statement is a missed thank-you.
+  // On a crew job each pro is told their own part (crewBoostParts), never the
+  // whole boost or anyone else's pay.
   let notified = false;
-  if (amount > 0 && amount !== previous && booking.assembler_id) {
+  const crewParts = booking._crewForBoost ? crewBoostParts(booking, booking._crewForBoost, amount) : null;
+  const recipients = crewParts
+    ? crewParts.filter(p => p.bonusCents > 0).map(p => ({ easerId: p.easerId, bonusCents: p.bonusCents, baseDueCents: p.baseDueCents }))
+    : (booking.assembler_id ? [{ easerId: booking.assembler_id, bonusCents: amount, baseDueCents: baseDue }] : []);
+  for (const recipient of amount > 0 && amount !== previous ? recipients : []) {
     const { data: easer } = await sb
-      .from('profiles').select('email, full_name').eq('id', booking.assembler_id).maybeSingle();
+      .from('profiles').select('email, full_name').eq('id', recipient.easerId).maybeSingle();
     if (easer?.email) {
-      const first = esc((easer.full_name || booking.assembler_name || 'there').split(' ')[0]);
+      const first = esc((easer.full_name || (recipient.easerId === booking.assembler_id ? booking.assembler_name : '') || 'there').split(' ')[0]);
+      const part = recipient.bonusCents;
+      const partBase = recipient.baseDueCents;
       const r = await sendEmail({
         to: easer.email,
-        subject: `A ${money(amount)} bonus has been added to your ${booking.service || 'job'}`,
+        subject: `A ${money(part)} bonus has been added to your ${booking.service || 'job'}`,
         html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:2rem;color:#1a1a1a">
           <h2 style="color:#00BFFF;margin:0 0 10px;font-size:22px">Extra pay on this one, ${first}.</h2>
-          <p style="font-size:15px;color:#52525b;line-height:1.7">We have added a bonus of <strong>${esc(money(amount))}</strong> to your ${esc(booking.service || 'job')} (${esc(booking.ref)}).</p>
+          <p style="font-size:15px;color:#52525b;line-height:1.7">We have added a bonus of <strong>${esc(money(part))}</strong> to your ${esc(booking.service || 'job')} (${esc(booking.ref)}).</p>
           <p style="font-size:15px;color:#52525b;line-height:1.7">${esc(bonusReason)}</p>
           <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin:18px 0"><tr><td style="padding:16px 18px;font-size:14px;color:#52525b">
-            Job earnings <strong style="color:#1a1a1a;float:right">${esc(money(baseDue))}</strong><br/>
-            <span style="display:inline-block;margin-top:6px">Bonus <strong style="color:#00BFFF;float:right">${esc(money(amount))}</strong></span><br/>
-            <span style="display:inline-block;margin-top:10px;padding-top:10px;border-top:1px solid #e4e4e7;width:100%">Total for this job <strong style="color:#1a1a1a;float:right">${esc(money(baseDue + amount))}</strong></span>
+            Job earnings <strong style="color:#1a1a1a;float:right">${esc(money(partBase))}</strong><br/>
+            <span style="display:inline-block;margin-top:6px">Bonus <strong style="color:#00BFFF;float:right">${esc(money(part))}</strong></span><br/>
+            <span style="display:inline-block;margin-top:10px;padding-top:10px;border-top:1px solid #e4e4e7;width:100%">Total for this job <strong style="color:#1a1a1a;float:right">${esc(money(partBase + part))}</strong></span>
           </td></tr></table>
           <p style="font-size:14px;color:#52525b;line-height:1.7">It is included in your payout for this job — you do not need to do anything.</p>
         </div>`,
@@ -346,11 +392,11 @@ export default async function handler(req, res) {
           bookingId: booking.id,
           notificationType: 'easer_bonus_added',
           recipientType: 'easer',
-          recipientUserId: booking.assembler_id,
+          recipientUserId: recipient.easerId,
           disableDedupe: true,
         },
       }).catch(() => ({ ok: false }));
-      notified = r?.ok === true;
+      notified = notified || r?.ok === true;
     }
   }
 
@@ -375,5 +421,7 @@ export default async function handler(req, res) {
     offerHoldersNotified,
     hasEaser: Boolean(booking.assembler_id),
     boostKind: boostKind ? boostKind.code : null,
+    // On a crew job, each pro's part (the same split they are paid by).
+    crewSplit: crewParts ? crewParts.map(p => ({ easerId: p.easerId, role: p.role, bonusCents: p.bonusCents })) : null,
   });
 }

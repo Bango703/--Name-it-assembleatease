@@ -12,6 +12,13 @@ import { payoutPauseHoldReason } from '../_payout-pause.js';
 import { usesOwnerCreatedStripePayment } from '../_owner-easer.js';
 import { OWED_REASON_LABELS, waitingForStripeFunds } from '../_easer-pay-in-stripe.js';
 import { loadPayoutRouteHolds } from '../booking/_payout-route-hold.js';
+import {
+  crewPayoutRouteReady,
+  crewProPayouts,
+  crewProState,
+  effectiveRouteHolds,
+  perProRouteApplies,
+} from '../booking/_crew-payout-route.js';
 import { loadCrew, CREW_ROLE, CREW_PAYOUT_STATUS } from '../booking/_crew.js';
 
 const RESOLVED_DISPUTE_STATUSES = new Set(['won', 'warning_closed', 'prevented']);
@@ -146,7 +153,7 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
 
   let bookingsQuery = sb
     .from('bookings')
-    .select('id, ref, is_test_booking, source, payment_method, stripe_payment_intent_id, payment_collected, payment_collected_at, payment_collected_by, status, created_at, completed_at, cancelled_at, date, service, customer_name, customer_email, assembler_id, assembler_name, assembler_tier, amount_charged, total_price, assembler_due, easer_bonus_cents, easer_reimbursement_cents, payout_status, payout_amount, paid_out_at, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, evidence_requested_at, job_started_at, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope, financial_operation_key, financial_reconciliation_required_at, stripe_transfer_id, stripe_transfer_status, stripe_transfer_created_at, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_bank_payout_status, stripe_bank_payout_id, stripe_bank_payout_paid_at, expected_bank_arrival_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_hold, platform_fee, platform_revenue, payment_status, refund_amount, tax_amount, stripe_fee, bundle_slug, assemblecash_earned_cents, assemblecash_redeemed_cents, gift_card_applied_cents, cancellation_fee, cancellation_easer_due_cents, cancellation_easer_payout_status, payout_paused_at, payout_pause_reason, payout_paused_by, payout_pause_category')
+    .select('id, ref, is_test_booking, source, payment_method, stripe_payment_intent_id, payment_collected, payment_collected_at, payment_collected_by, status, created_at, completed_at, cancelled_at, date, service, customer_name, customer_email, assembler_id, assembler_name, assembler_tier, amount_charged, total_price, assembler_due, easer_bonus_cents, easer_reimbursement_cents, easer_fee_pct_snapshot, review_reward_discount_cents, payout_status, payout_amount, paid_out_at, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, evidence_requested_at, job_started_at, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope, financial_operation_key, financial_reconciliation_required_at, stripe_transfer_id, stripe_transfer_status, stripe_transfer_created_at, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_bank_payout_status, stripe_bank_payout_id, stripe_bank_payout_paid_at, expected_bank_arrival_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_hold, platform_fee, platform_revenue, payment_status, refund_amount, tax_amount, stripe_fee, bundle_slug, assemblecash_earned_cents, assemblecash_redeemed_cents, gift_card_applied_cents, cancellation_fee, cancellation_easer_due_cents, cancellation_easer_payout_status, payout_paused_at, payout_pause_reason, payout_paused_by, payout_pause_category')
     .in('status', ['completed', 'cancelled']);
 
   if (assemblerId) bookingsQuery = bookingsQuery.eq('assembler_id', assemblerId);
@@ -240,6 +247,9 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
   // job part-way through being paid ('partial') still is.
   const routeHoldsByBooking = await loadPayoutRouteHolds(sb, financeBookings.filter(b =>
     b.status === 'completed' && ['pending', 'partial'].includes(String(b.payout_status || '').toLowerCase()) && !b.stripe_transfer_id));
+  // Migration 151: on the Connect rail a crew job is then paid one pro at a
+  // time by the hourly run, so its helper is a route rather than a hold.
+  const routeReady = routeHoldsByBooking.size ? (await crewPayoutRouteReady(sb)) === true : false;
 
   // Who else is on each completed job (api/booking/_crew.js). A row here
   // describes the lead's earning; a helper's pay is carried beside it, so the
@@ -347,11 +357,13 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
     const isRefunded = ['refunded', 'partially_refunded'].includes(b.payment_status) || refund > 0;
     const crew = crewFacts.get(b.id) || { helperCount: 0, helperDueCents: 0, helperOwedCents: 0, helperPaidCents: 0 };
     const crewJob = crew.helperCount > 0;
+    const rawRouteHolds = routeHoldsByBooking.get(b.id) || [];
+    const perProAuto = routeReady && b.payout_mode_snapshot === 'stripe_connect' && perProRouteApplies(rawRouteHolds);
     const readinessRaw = deriveManualPayoutReadiness(b, {
       paidOut,
       owed,
       hasCurrentCompletionEvidence: !b.evidence_requested_at || currentEvidenceBookingIds.has(b.id),
-      routeHolds: routeHoldsByBooking.get(b.id) || [],
+      routeHolds: effectiveRouteHolds(b, rawRouteHolds, { routeReady }),
     });
     // 'partial' is a crew job part-way through being paid, not a payout state
     // to reconcile.
@@ -368,7 +380,7 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       })()
       : readinessRaw;
     const connectRailPending = b.payout_mode_snapshot === 'stripe_connect'
-      && payoutStatus === 'pending'
+      && (payoutStatus === 'pending' || (perProAuto && payoutStatus === 'partial'))
       && payoutReadiness.disposition === 'on_hold'
       && payoutReadiness.holdCodes.length > 0
       && payoutReadiness.holdCodes.every(code => code === 'stripe_connect_path');
@@ -470,6 +482,24 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       crewHelperCount: crew.helperCount,
       crewHelperOwedCents: crewJob ? crew.helperOwedCents : 0,
       crewHelperPaidCents: crewJob ? crew.helperPaidCents : 0,
+      // Paid one pro at a time by the hourly run (migration 151).
+      crewPerProAuto: perProAuto,
+      // Each pro on a job paid one pro at a time: their amount, where it comes
+      // from, the transfer, and what happens next (crewProState).
+      crewPros: (crewJob || rawRouteHolds.length) && b.status === 'completed'
+        ? crewProPayouts(b, crewByBooking.get(b.id) || [], { splitBoost: routeReady }).map(p => ({
+          easerId: p.easerId,
+          role: p.role,
+          amountCents: p.amountCents,
+          bonusCents: p.bonusCents,
+          paid: p.paid,
+          transferStatus: p.row?.transfer_status || null,
+          stripeTransferId: p.row?.stripe_transfer_id || null,
+          sourceChargeId: p.row?.source_charge_id || null,
+          waitingReason: p.row?.transfer_last_error || null,
+          ...crewProState(p, { routeReady, connectMode: b.payout_mode_snapshot === 'stripe_connect' }),
+        }))
+        : null,
       paidOutAt: b.paid_out_at || ledger?.recorded_at || null,
       stripeTransferStatus: b.stripe_transfer_status || null,
       stripeTransferCreatedAt: b.stripe_transfer_created_at || null,
@@ -623,9 +653,12 @@ export function summarizeFinanceRows(rows) {
 
     // A crew job's helpers: owed beside the lead and held until each one is
     // recorded (crew_payout_route_pending), or already paid.
+    // With migration 151 on the Connect rail they are sent by the hourly run,
+    // so they wait with the Connect payouts rather than in the held total.
     const helperOwed = Number(row.crewHelperOwedCents || 0);
     if (helperOwed > 0) {
-      heldPayouts += helperOwed;
+      if (row.crewPerProAuto) connectPendingPayouts += helperOwed;
+      else heldPayouts += helperOwed;
       pendingPayouts += helperOwed;
     }
     totalPaidOut += Number(row.crewHelperPaidCents || 0);

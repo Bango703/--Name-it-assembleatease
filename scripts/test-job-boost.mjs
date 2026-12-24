@@ -10,6 +10,8 @@ import vm from 'node:vm';
 import {
   EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, easerBonusCents, easerPayoutDueCents, maxEaserBonusCents,
 } from '../api/_source-of-truth.js';
+import { splitBoostByShares } from '../api/booking/_crew.js';
+import { crewPayable } from '../api/booking/_completion-split.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 let passed = 0;
@@ -42,7 +44,7 @@ async function loadHandler(deps) {
     .replace('export default async function handler', 'async function handler');
   return vm.runInNewContext(`${source}\nhandler`, { ...deps, console: { error() {} } }, { filename: 'easer-bonus.js' });
 }
-async function call(booking, body, { method = 'POST', query = {}, offers = [], timeline = [], crew = [], crewError = null } = {}) {
+async function call(booking, body, { method = 'POST', query = {}, offers = [], timeline = [], crew = [], crewError = null, routeReady = false } = {}) {
   const updates = [];
   const emails = [];
   const audits = [];
@@ -89,6 +91,9 @@ async function call(booking, body, { method = 'POST', query = {}, offers = [], t
     sendPushToUser: async (userId, payload, meta) => { pushes.push({ userId, payload, meta }); return { ok: true }; },
     EASER_BONUS_POLICY, EASER_BONUS_REASON_KINDS, DISPATCH_OFFER_STATUS, computeBookingSplitFromSnapshot, maxEaserBonusCents,
     CREW_ROLE: { LEAD: 'lead', HELPER: 'helper' },
+    // Migration 151 (per-pro payouts): recorded only when the test says so.
+    crewPayoutRouteReady: async () => routeReady,
+    splitBoostByShares, crewPayable,
     loadCrew: async (ids, opts) => {
       assert.equal(opts?.strict, true, 'the boost reads the crew strictly');
       if (crewError) throw crewError;
@@ -255,5 +260,26 @@ await check('a job with a helper takes no boost, and a failed crew read refuses 
   assert.equal(unread.updates.length, 0);
   const solo = await call(held, { bookingId: 'b1', amountCents: 4000, reason: 'Hard-to-fill', reasonKind: 'price' }, { crew: [{ easer_id: 'lead-1', role: 'lead', payout_status: 'owed' }] });
   assert.equal(solo.res.statusCode, 200, 'a lead row alone is not a crew');
+});
+await check('with migration 151 a crew job takes a boost, split by pay, and each pro is told their own part', async () => {
+  const held = { ...houston, assembler_id: 'lead-1', status: 'confirmed', assembler_due: null };
+  const crew = [
+    { easer_id: 'lead-1', role: 'lead', due_cents: 20000, payout_status: 'owed' },
+    { easer_id: 'helper-1', role: 'helper', due_cents: 10000, payout_status: 'owed' },
+  ];
+  const ok = await call(held, { bookingId: 'b1', amountCents: 3000, reason: 'Hard-to-fill', reasonKind: 'price' }, { crew, routeReady: true });
+  assert.equal(ok.res.statusCode, 200, JSON.stringify(ok.res.body));
+  // JSON: the handler runs in its own vm realm.
+  assert.deepEqual(JSON.parse(JSON.stringify(ok.res.body.crewSplit)), [
+    { easerId: 'lead-1', role: 'lead', bonusCents: 2000 },
+    { easerId: 'helper-1', role: 'helper', bonusCents: 1000 },
+  ], 'two thirds and one third, as the pay');
+  assert.equal(ok.emails.length, 2, 'each pro is told once');
+  assert.match(ok.emails[0].subject, /\$20\.00 bonus/);
+  assert.match(ok.emails[1].subject, /\$10\.00 bonus/);
+  assert.ok(ok.emails.every(e => !/\$30\.00 bonus/.test(e.subject)), 'never the whole boost to one pro');
+  const partial = await call({ ...held, status: 'completed', payout_status: 'partial' }, { bookingId: 'b1', amountCents: 3000, reason: 'Hard-to-fill', reasonKind: 'price' }, { crew, routeReady: true });
+  assert.equal(partial.res.statusCode, 409, 'a crew job with a pro already paid keeps its boost');
+  assert.equal(partial.res.body.code, 'PAYOUT_ALREADY_SENT');
 });
 console.log(`job boost: ${passed} checks passed`);

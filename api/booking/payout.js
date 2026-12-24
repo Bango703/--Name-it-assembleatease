@@ -11,6 +11,9 @@ import {
 import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-payment-truth.js';
 import { loadCurrentCompletionEvidence } from './_completion-evidence.js';
 import { loadPayoutRouteHolds } from './_payout-route-hold.js';
+import { loadCrew } from './_crew.js';
+import { perProRouteApplies } from './_crew-payout-route.js';
+import { recordCrewPayout } from '../owner/_crew-payout.js';
 import {
   releaseBookingFinancialOperation,
   reserveBookingFinancialOperation,
@@ -29,7 +32,7 @@ export default async function handler(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
   const payload = (req.body && typeof req.body === 'object') ? req.body : {};
-  const { bookingId, ref, amount, notes, method } = payload;
+  const { bookingId, ref, amount, notes, method, easerId } = payload;
   if (!bookingId && !ref) return res.status(400).json({ error: 'bookingId or ref is required' });
 
   const sb = getSupabase();
@@ -158,6 +161,42 @@ export default async function handler(req, res) {
   const routeHolds = completedPayout
     ? ((await loadPayoutRouteHolds(sb, [booking])).get(booking.id) || [])
     : [];
+  // One manual record per pro (P0 CREW-PAYOUT-ROUTE): naming the pro records
+  // that pro through the same record as the crew panel's Pay, with its own
+  // ledger row, amount and gates (api/owner/_crew-payout.js). Without a pro
+  // the job stays held, with the reason below.
+  if (completedPayout && easerId && perProRouteApplies(routeHolds)) {
+    let crew;
+    try {
+      crew = (await loadCrew([booking.id], { sb, strict: true })).get(booking.id) || [];
+    } catch (crewError) {
+      console.error('Payout crew read failed:', crewError?.message || crewError);
+      return res.status(503).json({ error: 'The crew on this job could not be read, so nothing was recorded. Try again in a minute.', code: 'CREW_UNAVAILABLE' });
+    }
+    const { data: payee } = await sb.from('profiles').select('id, full_name, email').eq('id', easerId).maybeSingle();
+    const recorded = await recordCrewPayout(sb, {
+      booking,
+      crew,
+      easerId,
+      method: String(method || 'manual').trim().toLowerCase(),
+      notes,
+      easer: payee || null,
+    });
+    if (!recorded.ok) {
+      return res.status(recorded.status || 409).json({ error: recorded.error, code: recorded.code, holdReasons: recorded.holdReasons || undefined });
+    }
+    return res.status(200).json({
+      success: true,
+      perPro: true,
+      alreadyRecorded: recorded.alreadyRecorded === true,
+      bookingRef: booking.ref,
+      assemblerId: easerId,
+      payoutAmount: recorded.amountCents,
+      role: recorded.role || null,
+      bookingPayoutStatus: recorded.bookingPayoutStatus ?? null,
+      notificationDelivered: recorded.emailDelivered ?? null,
+    });
+  }
   const readiness = deriveManualPayoutReadiness(booking, {
     owed: derivedDue,
     hasCurrentCompletionEvidence: !booking.evidence_requested_at || hasEvidence,

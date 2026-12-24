@@ -9218,24 +9218,40 @@ window.intelQuick = intelQuick;
     // (b._payout_route_holds); this lists them and records what the owner paid.
     var routeHolds = Array.isArray(b._payout_route_holds) ? b._payout_route_holds : [];
     var payable = Array.isArray(b._crew_payable) ? b._crew_payable : [];
-    var oversizeSolo = !hasHelper && routeHolds.some(function(h) { return h && h.code === 'payout_exceeds_source_charge'; });
-    if (b.status === 'completed' && (hasHelper || oversizeSolo) && b.payout_status !== 'paid') {
+    var oversizeSolo = !hasHelper && (b._payout_per_pro === true
+      || routeHolds.some(function(h) { return h && h.code === 'payout_exceeds_source_charge'; }));
+    // Each pro's row is the server's verdict (crewProState): their amount,
+    // where it comes from, whether Stripe sent it, and what happens next. Pay
+    // shows only where the server says the owner may record this pro.
+    var anyOpen = payable.some(function(c) { return !c.paid; });
+    if (b.status === 'completed' && (hasHelper || oversizeSolo) && (b.payout_status !== 'paid' || payable.length > 1)) {
       panel.style.display = '';
-      var paidHtml = '<div style="font-size:0.78rem;font-weight:600;color:var(--soft);margin-bottom:0.2rem">' + (hasHelper ? 'Pay each pro' : 'Record the payout') + '</div>';
-      if (routeHolds.length) {
+      var auto = b._payout_per_pro_auto === true;
+      var paidHtml = '<div style="font-size:0.78rem;font-weight:600;color:var(--soft);margin-bottom:0.2rem">'
+        + (auto ? 'Each pro is paid on their own' : (hasHelper ? 'Pay each pro' : 'Record the payout')) + '</div>';
+      if (routeHolds.length && anyOpen) {
         paidHtml += '<div style="font-size:0.74rem;color:var(--muted);margin-bottom:0.4rem">'
           + routeHolds.map(function(h) { return esc(h.reason || ''); }).join('. ')
-          + (oversizeSolo ? '. Send it from the Stripe Dashboard, then record it here.' : '')
+          + (oversizeSolo && !auto ? '. Send it from the Stripe Dashboard, then record it here.' : '')
           + '</div>';
       }
       payable.forEach(function(c) {
-        paidHtml += '<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;padding:0.28rem 0">'
+        var mayPay = !c.paid && c.owner_may_record !== false;
+        var chargeText = c.source_charge_id ? 'From ' + esc(String(c.source_charge_id).split(',').join(' and ')) : '';
+        var transferText = c.stripe_transfer_id ? 'Transfer ' + esc(String(c.stripe_transfer_id).split(',').join(' and ')) : '';
+        paidHtml += '<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;padding:0.28rem 0 0.05rem">'
           + '<span>' + esc(c.easer_name || 'Easer') + (c.role === 'lead' ? ' <span style="color:var(--muted);font-size:0.72rem">(lead)</span>' : '') + '</span>'
           + '<span style="display:flex;align-items:center;gap:8px"><strong>' + crewMoney(c.payable_cents) + '</strong>'
-          + (c.paid
-            ? '<span style="font-size:0.72rem;color:var(--muted)">Paid</span>'
-            : '<button class="btn" style="font-size:0.7rem;padding:2px 8px" onclick="openCrewPayout(\'' + c.easer_id + '\')">Record payout</button>')
+          + (c.state_label ? '<span style="font-size:0.72rem;color:var(--muted)">' + esc(c.state_label) + '</span>' : (c.paid ? '<span style="font-size:0.72rem;color:var(--muted)">Paid</span>' : ''))
+          + (mayPay
+            ? '<button class="btn" style="font-size:0.7rem;padding:2px 8px" onclick="openCrewPayout(\'' + c.easer_id + '\')">Pay</button>'
+            : '')
           + '</span></div>'
+          + '<div style="font-size:0.72rem;color:var(--muted);padding:0 0 0.28rem">'
+          + [Number(c.bonus_cents || 0) > 0 ? 'Includes ' + crewMoney(c.bonus_cents) + ' boost' : '', chargeText, transferText,
+            (!c.paid && c.waiting_reason) ? esc(c.waiting_reason) : '', c.next_action && !c.paid ? esc(c.next_action) : '']
+            .filter(Boolean).join(' · ')
+          + '</div>'
           + '<div id="crew-pay-' + esc(c.easer_id) + '" style="display:none"></div>';
       });
       panel.innerHTML = paidHtml;
@@ -9334,7 +9350,7 @@ window.intelQuick = intelQuick;
     var original = btn.textContent;
     btn.disabled = true; btn.textContent = 'Recording...';
     try {
-      var r = await ownerPost('/crew', { bookingId: crewState.bookingId, easerId: easerId, action: 'record_payout', method: method, notes: String(notes).trim() });
+      var r = await ownerPost('/crew', { bookingId: crewState.bookingId, easerId: easerId, action: 'pay', method: method, notes: String(notes).trim() });
       toast((r.alreadyRecorded ? 'Already recorded: ' : 'Recorded: ') + crewMoney(r.amountCents) + '.'
         + (r.shareCapped ? " The lead's share was capped at the job's pay less the helpers'." : ''), 'success');
       await openBooking(crewState.bookingId);

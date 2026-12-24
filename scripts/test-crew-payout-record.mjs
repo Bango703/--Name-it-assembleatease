@@ -225,12 +225,16 @@ await check('the owner panel offers it, with the amount that will be recorded', 
   const page = readFileSync(new URL('../owner/index.html', import.meta.url), 'utf8');
   assert.match(page, /b\.status === 'completed' && \(hasHelper \|\| oversizeSolo\)/);
   assert.match(page, /crewMoney\(c\.payable_cents\)/, 'the row shows the server\'s payable amount, not the crew row');
-  assert.match(page, /action: 'record_payout'/);
+  // PR-0b: the panel's per-pro button is Pay; the server takes 'pay' as the same record.
+  assert.match(page, /action: 'pay'/);
+  assert.match(readFileSync(new URL('../api/owner/crew.js', import.meta.url), 'utf8'), /action === 'record_payout' \|\| action === 'pay'/);
   assert.match(page, /<option value="manual">Manual<\/option><option value="stripe_dashboard">Stripe Dashboard<\/option>/);
   assert.match(page, /Transfer ID or payment reference/);
   const list = readFileSync(new URL('../api/booking/list.js', import.meta.url), 'utf8');
   assert.match(list, /booking\._crew_payable = /);
-  assert.match(list, /booking\._payout_route_holds = payoutRouteHolds\(/);
+  // PR-0b: the holds are the same verdict, less the ones the per-pro route takes (migration 151).
+  assert.match(list, /const rawHolds = payoutRouteHolds\(/);
+  assert.match(list, /booking\._payout_route_holds = effectiveRouteHolds\(booking, rawHolds, \{ routeReady \}\)/);
 });
 
 // ── record_crew_payout itself (migration 150) ──────────────────────────────

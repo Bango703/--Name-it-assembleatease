@@ -7,6 +7,20 @@ import { isStripeConnectEnabled, getAssemblerConnectAccount } from '../_stripe-c
 import { logCron } from './_cron-logger.js';
 import { PAYOUT_HOLD_HOURS, easerPayoutDueCents } from '../_source-of-truth.js';
 import { loadPayoutRouteHolds } from '../booking/_payout-route-hold.js';
+import { loadCrew } from '../booking/_crew.js';
+import {
+  CREW_TRANSFER_STATUS,
+  LEAD_ROW_REVIEW_TEXT,
+  MIGRATION_151_REQUIRED,
+  chargeSourcesFor,
+  crewPayoutRouteReady,
+  crewProPayouts,
+  listBookingTransfers,
+  perProRouteApplies,
+  planCrewTransfers,
+  proAlreadySettled,
+  resolveCrewCharges,
+} from '../booking/_crew-payout-route.js';
 import {
   releaseBookingFinancialOperation,
   reserveBookingFinancialOperation,
@@ -107,7 +121,9 @@ export default async function handler(req, res) {
     .from('bookings')
     .select(columns)
     .in('status', ['completed', 'cancelled'])
-    .eq('payout_status', 'pending')
+    // 'partial' is a crew job part-way through being paid one pro at a time;
+    // only the per-pro route below ever takes one.
+    .in('payout_status', ['pending', 'partial'])
     .eq('payout_mode_snapshot', 'stripe_connect')
     .is('financial_reconciliation_required_at', null)
     // An owner pause (api/_payout-pause.js) holds this Easer's money only.
@@ -149,10 +165,20 @@ export default async function handler(req, res) {
   // cannot go out as one transfer to the lead (api/booking/_payout-route-hold.js).
   // Held before any reservation, so nothing is locked or sent; the owner sees
   // the reason on the payout.
+  //
+  // Once migration 151 is recorded, a job with a helper, or a one-pro job whose
+  // pay is larger than its own charge, is paid one pro at a time instead
+  // (releaseCrewConnectPayout). Before it, or when 151 cannot be read, those
+  // holds stand and the run says why (MIGRATION_151_REQUIRED). A one-pro job
+  // whose pay fits its own charge is never touched by either.
   const routeHolds = await loadPayoutRouteHolds(sb, eligible);
-  const held = eligible.filter(b => routeHolds.has(b.id))
-    .map(b => `${b.ref} (${routeHolds.get(b.id).map(h => h.reason).join('; ')})`);
-  const due = eligible.filter(b => !routeHolds.has(b.id)).slice(0, 25);
+  const routeReady = routeHolds.size ? await crewPayoutRouteReady(sb) : null;
+  const perPro = eligible.filter(b => routeHolds.has(b.id) && routeReady === true && perProRouteApplies(routeHolds.get(b.id)));
+  const heldRows = eligible.filter(b => routeHolds.has(b.id) && !perPro.includes(b));
+  const held = heldRows.map(b => `${b.ref} (${routeHolds.get(b.id).map(h => h.reason).join('; ')})`);
+  const routeRefused = routeReady === true ? [] : heldRows.filter(b => perProRouteApplies(routeHolds.get(b.id))).map(b => b.ref);
+  // A 'partial' job without a route hold is not the one-payee path's to send.
+  const due = eligible.filter(b => !routeHolds.has(b.id) && b.payout_status === 'pending').slice(0, 25);
 
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -166,7 +192,7 @@ export default async function handler(req, res) {
     runBalance = null;
   }
 
-  const run = { runBalance, fundingFeatures, released: [], waited: [], waitedUnmarked: [], failed: [], skipped: [], held };
+  const run = { runBalance, fundingFeatures, released: [], waited: [], waitedUnmarked: [], failed: [], skipped: [], held, routeRefused };
   for (const b of due) {
     try {
       await releaseOneConnectPayout({ sb, stripe, booking: b, run });
@@ -174,6 +200,15 @@ export default async function handler(req, res) {
       // releaseOneConnectPayout handles its own failures; this only stops one
       // booking's surprise from ending the whole run.
       console.error('[release-payouts] unexpected failure for ' + b.ref + ':', unexpected?.message || unexpected);
+      run.failed.push(b.ref);
+    }
+  }
+  // After the one-payee payouts, so a crew job never delays them.
+  for (const b of perPro.slice(0, 10)) {
+    try {
+      await releaseCrewConnectPayout({ sb, stripe, booking: b, run });
+    } catch (unexpected) {
+      console.error('[release-payouts] unexpected crew failure for ' + b.ref + ':', unexpected?.message || unexpected);
       run.failed.push(b.ref);
     }
   }
@@ -186,7 +221,10 @@ export default async function handler(req, res) {
     errorText: note,
     duration: Date.now() - t,
   });
-  return res.status(200).json({ released: released.length, refs: released, waiting: waited, waitingUnmarked: run.waitedUnmarked, failed, skipped, held });
+  return res.status(200).json({
+    released: released.length, refs: released, waiting: waited, waitingUnmarked: run.waitedUnmarked, failed, skipped, held,
+    ...(routeRefused.length ? { routeRefused: { code: MIGRATION_151_REQUIRED.code, reason: MIGRATION_151_REQUIRED.reason, refs: routeRefused } } : {}),
+  });
 }
 
 /**
@@ -215,6 +253,7 @@ export function releaseRunLog(run = {}) {
     failed.length ? `failed: ${failed.join(', ')}` : '',
     skipped.length ? `Easer Stripe account not ready: ${skipped.join(', ')}` : '',
     held.length ? `held for the owner: ${held.join(', ')}` : '',
+    list('routeRefused').length ? `per-pro transfers need migration 151 (${MIGRATION_151_REQUIRED.code}): ${list('routeRefused').join(', ')}` : '',
   ].filter(Boolean).join('; ') || null;
   return { status: (failed.length || skipped.length || unmarked.length) ? 'partial' : 'ok', note };
 }
@@ -529,6 +568,359 @@ export async function releaseOneConnectPayout({ sb, stripe, booking: b, run }) {
   }
 }
 
+// ── Per-pro payouts (migration 151, api/booking/_crew-payout-route.js) ──────
+
+const CREW_OPERATION_PREFIX = 'payout:crew:';
+const money2 = c => `$${(Number(c || 0) / 100).toFixed(2)}`;
+
+/**
+ * One Connect transfer per pro (and per charge when one charge has no room for
+ * all of a pro's pay), for a job with a helper or a one-pro job whose pay is
+ * larger than its own charge. Exported for the tests.
+ *
+ * Every gate of the one-payee path runs first: the hold window and the
+ * booking-level holds (the run's eligible filter), the photo rule, and the
+ * same post-reservation re-read. Then each pro on their own: their Stripe
+ * account must be ready, a settled charge must be covered by the available
+ * balance, and a pro already recorded (by this run or by the owner) is never
+ * sent again. A pro who cannot be sent waits with their own reason on their
+ * own crew row; the others are still sent.
+ *
+ * Before any transfer, the booking's transfer group is read from Stripe. A
+ * crew transfer Stripe already holds for a pro is adopted, so a run that
+ * stopped between Stripe and the database never pays twice; a transfer that
+ * does not fit the plan holds the job for the owner. The booking's lock is
+ * released at the end of every run: the next run reads Stripe again, and an
+ * unanswered request is retried under its same key, which Stripe replays.
+ *
+ * Returns released | partial | waiting | held | locked | stale_lock |
+ * evidence_hold | nothing_owed | failed.
+ */
+export async function releaseCrewConnectPayout({ sb, stripe, booking: b, run }) {
+  const operationKey = `${CREW_OPERATION_PREFIX}${b.id}`;
+  const dueCents = easerPayoutDueCents(b);
+  if (b.evidence_requested_at) {
+    const evidence = await evidenceHoldActive(sb, b);
+    if (evidence.held) return 'evidence_hold';
+  }
+  const lockState = classifyConnectPayoutLock(b, operationKey);
+  if (lockState === 'active_foreign') return 'locked';
+  if (lockState === 'stale_foreign') {
+    await holdStaleConnectPayoutLock(sb, b, { dueCents, cancellationPayout: false });
+    return 'stale_lock';
+  }
+
+  let reservationHeld = false;
+  const letGo = async () => {
+    if (!reservationHeld) return;
+    await releaseReservedConnectPayout(sb, b, operationKey);
+    reservationHeld = false;
+  };
+  let outcome = 'nothing_owed';
+  try {
+    await reserveBookingFinancialOperation(sb, {
+      bookingId: b.id,
+      operationKey,
+      operationType: 'payout_connect',
+      expectedStatuses: [b.status],
+      expectedAssemblerId: b.assembler_id,
+      expectedBooking: b,
+    });
+    reservationHeld = true;
+
+    const verify = () => verifyConnectPayoutReleaseState(sb, b, operationKey, dueCents, { allowPartial: true });
+    const post = await verify();
+    if (!post.ok) {
+      console.error(`release-payouts crew post-reservation hold for ${b.ref}: ${post.reason}`);
+      await letGo();
+      return 'held';
+    }
+
+    // The whole booking, the crew, its change orders and what is already
+    // recorded, read under the lock.
+    const { data: full, error: fullErr } = await sb.from('bookings').select('*').eq('id', b.id).maybeSingle();
+    if (fullErr || !full) throw new Error(`booking unreadable: ${fullErr?.message || 'missing'}`);
+    const crew = (await loadCrew([b.id], { sb, strict: true })).get(b.id) || [];
+    const { data: changeOrders, error: coErr } = await sb.from('booking_change_orders')
+      .select('id, booking_id, status, stripe_payment_intent_id, total_cents, captured_amount_cents, refunded_cents, captured_at, created_at')
+      .eq('booking_id', b.id);
+    if (coErr && !['42P01', 'PGRST205'].includes(String(coErr.code || ''))) throw new Error(`change orders unreadable: ${coErr.message || coErr.code}`);
+    const { data: ledger, error: ledgerErr } = await sb.from('payout_ledger').select('assembler_id').eq('booking_id', b.id);
+    if (ledgerErr) throw new Error(`payout ledger unreadable: ${ledgerErr.message || ledgerErr.code}`);
+    const recorded = new Set((ledger || []).map(r => r.assembler_id).filter(Boolean));
+
+    const pros = crewProPayouts(full, crew, { splitBoost: true })
+      .filter(p => p.amountCents > 0 && !proAlreadySettled(p) && !recorded.has(p.easerId));
+    if (!pros.length) {
+      await letGo();
+      return 'nothing_owed';
+    }
+    // A lead with no crew row on a job with a helper: the lead's share is a
+    // cap, not a recorded figure. Nobody on it is sent; the owner checks the
+    // split and pays each pro.
+    if (pros.some(p => p.reviewHold)) {
+      await markCrewPros(sb, b, pros, { status: CREW_TRANSFER_STATUS.HELD, error: LEAD_ROW_REVIEW_TEXT });
+      await letGo();
+      run?.held?.push(`${b.ref} (${LEAD_ROW_REVIEW_TEXT})`);
+      return 'held';
+    }
+
+    const charges = await resolveCrewCharges(stripe, chargeSourcesFor(full, changeOrders || []));
+    const unreadable = charges.filter(c => !c.chargeId);
+    if (!charges.length || unreadable.length) {
+      const why = `The card charges on this job could not be read from Stripe${unreadable[0]?.error ? ` (${unreadable[0].error})` : ''}. It is checked again on the next run.`;
+      await markCrewPros(sb, b, pros, { error: why });
+      await letGo();
+      run?.failed?.push(b.ref);
+      return 'held';
+    }
+
+    const existing = await listBookingTransfers(stripe, b.id);
+    // A one-payee transfer on a job that is now paid per pro is the owner's to
+    // reconcile, never something to pay on top of.
+    const single = existing.find(t => t.type !== 'crew_payout');
+    const plan = single
+      ? { mismatch: `Stripe already holds transfer ${single.id} of ${money2(single.amountCents)} for ${b.ref} that was not sent to one pro. Reconcile it before paying the crew.` }
+      : planCrewTransfers({
+        bookingId: b.id,
+        pros: pros.map(p => ({ easerId: p.easerId, amountCents: p.amountCents, revision: p.row?.transfer_revision || 0 })),
+        charges,
+        existing,
+      });
+    if (plan.mismatch) {
+      await holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout: false, operationKey, reason: plan.mismatch });
+      reservationHeld = false;
+      run?.failed?.push(b.ref);
+      return 'held';
+    }
+    if (plan.shortfallCents > 0) {
+      // The charges on the job hold less than its pay: never drawn on someone
+      // else's money. The owner decides.
+      const why = `The charges on this job hold ${money2(plan.shortfallCents)} less than the pay owed. Pay the rest by hand and record it.`;
+      await markCrewPros(sb, b, pros, { status: CREW_TRANSFER_STATUS.HELD, error: why });
+      await letGo();
+      run?.held?.push(`${b.ref} (${why})`);
+      return 'held';
+    }
+
+    const chargeById = new Map(charges.map(c => [c.chargeId, c]));
+    let sent = 0;
+    let waiting = 0;
+    for (const pro of pros) {
+      const parts = plan.parts.filter(p => p.easerId === pro.easerId);
+      const label = `${b.ref}/${pro.role}`;
+      const connect = await getAssemblerConnectAccount(sb, pro.easerId);
+      if (!connect.ok) {
+        await markCrewPros(sb, b, [pro], { status: CREW_TRANSFER_STATUS.WAITING_CONNECT, error: CONNECT_NOT_READY_ERROR });
+        await writeFinancialAuditOnce(sb, {
+          eventType: 'transfer_skipped_connect_not_ready', eventSource: 'cron_release_payouts',
+          bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id,
+          idempotencyKey: `crew-transfer-skip-${b.id}-${pro.easerId}-${ownerDayKey(new Date().toISOString())}`,
+          status: 'deferred',
+          metadata: { ref: b.ref, easerId: pro.easerId, role: pro.role, amount: pro.amountCents, reason: connect.reason || 'not-ready' },
+        });
+        run?.skipped?.push(label);
+        waiting++;
+        continue;
+      }
+      const fresh = parts.filter(p => !p.existing);
+      const settledNeed = fresh.filter(p => chargeById.get(p.chargeId)?.settled === true).reduce((sum, p) => sum + p.amountCents, 0);
+      if (settledNeed > 0 && run?.runBalance && run.runBalance.availableCents < settledNeed) {
+        await markCrewPros(sb, b, [pro], { status: CREW_TRANSFER_STATUS.WAITING_FUNDS, error: `Stripe available ${money(run.runBalance.availableCents)} of ${money(settledNeed)}` });
+        run?.waited?.push(label);
+        waiting++;
+        continue;
+      }
+
+      const made = parts.filter(p => p.existing).map(p => ({ id: p.existing.id, chargeId: p.chargeId, amountCents: p.amountCents, created: p.existing.created }));
+      let refused = false;
+      for (const part of fresh) {
+        await writeFinancialAudit(sb, {
+          eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+          bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: part.key,
+          status: 'processing',
+          metadata: { ref: b.ref, easerId: pro.easerId, role: pro.role, destinationAccount: connect.accountId, amount: part.amountCents, sourceCharge: part.chargeId, crew: true },
+        });
+        // Immediately before the Stripe call, as on the one-payee path.
+        const last = await verify();
+        if (!last.ok) {
+          console.error(`release-payouts crew final hold for ${b.ref}: ${last.reason}`);
+          await letGo();
+          return sent ? 'partial' : 'held';
+        }
+        let transfer;
+        try {
+          transfer = await stripe.transfers.create({
+            amount: part.amountCents,
+            currency: 'usd',
+            destination: connect.accountId,
+            transfer_group: `booking_${b.id}`,
+            source_transaction: part.chargeId,
+            metadata: {
+              bookingId: b.id,
+              bookingRef: b.ref,
+              type: 'crew_payout',
+              easerId: pro.easerId,
+              role: pro.role,
+              sourceCharge: part.chargeId,
+              // Part of this pro's pay that repays an approved expense, not pay.
+              reimbursementCents: String(pro.reimbursementCents || 0),
+            },
+          }, { idempotencyKey: part.key });
+        } catch (err) {
+          const code = err?.code || err?.raw?.code || null;
+          const definitive = isDefinitiveStripeRefusal(err);
+          await writeFinancialAudit(sb, {
+            eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+            bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: part.key,
+            status: 'failed',
+            metadata: { ref: b.ref, easerId: pro.easerId, amount: part.amountCents, sourceCharge: part.chargeId, code, definitive, crew: true },
+            error: err?.message || 'transfer failed',
+          });
+          if (!definitive) {
+            // No answer: the next run reads Stripe and sends this same key,
+            // which Stripe replays if the transfer was made.
+            await letGo();
+            run?.failed?.push(label);
+            return 'failed';
+          }
+          // Refused for certain: a new key next time, after checking Stripe
+          // holds nothing for this pro.
+          const after = await listBookingTransfers(stripe, b.id);
+          if (after.some(t => t.type === 'crew_payout' && t.easerId === pro.easerId && t.sourceChargeId === part.chargeId)) {
+            await letGo();
+            run?.failed?.push(label);
+            return 'failed';
+          }
+          await markCrewPros(sb, b, [pro], {
+            status: code === 'balance_insufficient' ? CREW_TRANSFER_STATUS.WAITING_FUNDS : CREW_TRANSFER_STATUS.REFUSED,
+            error: String(code || err?.message || 'refused').slice(0, 500),
+            bumpRevision: true,
+          });
+          if (code === 'balance_insufficient') run?.waited?.push(label); else run?.failed?.push(label);
+          refused = true;
+          waiting++;
+          break;
+        }
+        if (chargeById.get(part.chargeId)?.settled === true && run?.runBalance) run.runBalance.availableCents -= part.amountCents;
+        made.push({ id: transfer.id, chargeId: part.chargeId, amountCents: part.amountCents, created: transfer.created });
+      }
+      if (refused) continue;
+
+      // Every part of this pro's pay is in Stripe: one ledger row, under the lock.
+      const createdMs = Math.min(...made.map(m => (m.created ? m.created * 1000 : Date.now())));
+      const ids = made.map(m => m.id).join(',');
+      const { error: recErr } = await sb.rpc('record_crew_payout', {
+        p_booking_id: b.id,
+        p_easer_id: pro.easerId,
+        p_amount_cents: pro.amountCents,
+        p_notes: `Stripe Connect transfer ${ids} created after ${PAYOUT_HOLD_HOURS}h hold; bank payout not yet verified`,
+        p_recorded_by: 'cron_release_payouts',
+        p_payout_method: 'stripe_connect',
+        p_bonus_cents: pro.bonusCents,
+        p_operation_key: operationKey,
+        p_transfer_id: ids,
+        p_source_charge_id: made.map(m => m.chargeId).join(','),
+        p_transfer_created_at: new Date(createdMs).toISOString(),
+      });
+      if (recErr) {
+        const { data: now } = await sb.from('payout_ledger').select('assembler_id').eq('booking_id', b.id).eq('assembler_id', pro.easerId).maybeSingle();
+        if (!now) {
+          // The money moved and the record did not: the next run adopts the
+          // transfers from Stripe and records them.
+          await writeFinancialAudit(sb, {
+            eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+            bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: `crew-payout-record-${b.id}-${pro.easerId}`,
+            status: 'failed',
+            metadata: { ref: b.ref, easerId: pro.easerId, transferIds: ids, amount: pro.amountCents, crew: true },
+            error: `Transfer created but crew payout record failed: ${recErr.message || recErr.code}`,
+          });
+          await letGo();
+          run?.failed?.push(label);
+          return 'failed';
+        }
+      } else {
+        await writeFinancialAudit(sb, {
+          eventType: 'transfer_attempt', eventSource: 'cron_release_payouts',
+          bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id, idempotencyKey: `crew-payout-record-${b.id}-${pro.easerId}`,
+          status: 'processed',
+          metadata: { ref: b.ref, easerId: pro.easerId, role: pro.role, transferIds: ids, sourceCharges: made.map(m => m.chargeId), amount: pro.amountCents, transferStatus: 'succeeded', bankPayoutStatus: 'pending', crew: true },
+        });
+        await notifyCrewProTransferred({ sb, stripe, b: full, pro, accountId: connect.accountId, charges: made.map(m => chargeById.get(m.chargeId)) });
+      }
+      sent++;
+      run?.released?.push(label);
+    }
+    outcome = waiting ? (sent ? 'partial' : 'waiting') : (sent ? 'released' : 'nothing_owed');
+    await letGo();
+    return outcome;
+  } catch (err) {
+    console.error('release-payouts crew payout error for ' + b.ref + ':', err?.message || err);
+    if (reservationHeld) await letGo();
+    run?.failed?.push(b.ref);
+    return 'failed';
+  }
+}
+
+/**
+ * Each pro's own state on their crew row (migration 151). A failed write is
+ * logged: the next run decides again, and the money has not moved.
+ */
+async function markCrewPros(sb, b, pros, { status = null, error = null, bumpRevision = false } = {}) {
+  for (const pro of pros) {
+    if (!pro.row?.id) continue;
+    const patch = { transfer_last_error: error ? String(error).slice(0, 500) : null };
+    if (status) patch.transfer_status = status;
+    if (bumpRevision) patch.transfer_revision = Math.min(50, (Number(pro.row.transfer_revision) || 0) + 1);
+    const { error: writeErr } = await sb.from('booking_crew').update(patch)
+      .eq('id', pro.row.id)
+      .eq('payout_status', 'owed');
+    if (writeErr) console.error(`[release-payouts] could not record the crew state for ${b.ref}:`, writeErr.message || writeErr);
+  }
+}
+
+/** The pro is told once, when their own pay reaches their Stripe account. Never the customer total. */
+async function notifyCrewProTransferred({ sb, stripe, b, pro, accountId, charges }) {
+  try {
+    const { data: profile } = await sb.from('profiles').select('email, full_name').eq('id', pro.easerId).maybeSingle();
+    if (!profile?.email) return;
+    let delayDays = null;
+    try {
+      const acct = await stripe.accounts.retrieve(accountId);
+      delayDays = acct?.settings?.payouts?.schedule?.delay_days ?? null;
+    } catch { /* the copy stays non-specific rather than inventing a figure */ }
+    const settleTimes = (charges || []).map(c => c?.availableAt?.getTime?.()).filter(Number.isFinite);
+    const arrivalAt = settleTimes.length ? expectedPayoutArrival(new Date(Math.max(...settleTimes)), delayDays) : null;
+    const payoutDisplay = money2(pro.amountCents);
+    await sendEmail({
+      to: profile.email,
+      subject: `Your payment is on the way — ${payoutDisplay}` + (b.service ? ` for ${b.service}` : ''),
+      html: buildPayoutEmail({
+        firstName: (profile.full_name || 'there').split(' ')[0],
+        ref: b.ref,
+        service: b.service || 'your job',
+        date: b.completed_at ? String(b.completed_at).slice(0, 10) : '',
+        payoutDisplay,
+        notes: '',
+        method: 'stripe',
+        viaStripeConnect: true,
+        delayDays,
+        arrivalAt,
+      }),
+      replyTo: ownerEmail(),
+      meta: {
+        bookingId: b.id,
+        notificationType: 'easer_payout_transferred',
+        recipientType: 'easer',
+        recipientUserId: pro.easerId,
+        disableDedupe: true,
+      },
+    });
+  } catch (notifyErr) {
+    console.error('[release-payouts] crew payout notice failed for ' + b.ref + ':', notifyErr?.message || notifyErr);
+  }
+}
+
 /**
  * The transfer for this booking that Stripe already holds, if any. A
  * transfer with a different amount is not adopted: it is a reconciliation.
@@ -753,12 +1145,16 @@ async function recordConnectNotReady(sb, b, { dueCents, cancellationPayout, conn
  */
 async function holdAmbiguousConnectPayout(sb, b, { dueCents, cancellationPayout, operationKey, auditError, reason: givenReason }) {
   const reason = givenReason || `Automatic payout could not confirm a Stripe transfer for more than ${AMBIGUOUS_LOCK_HOLD_HOURS} hours. Last error: ${String(auditError || 'unknown').slice(0, 300)}. Check Stripe for a transfer in transfer group booking_${b.id} before retrying.`;
-  const { data, error } = await sb.from('bookings').update({
+  let query = sb.from('bookings').update({
     financial_reconciliation_required_at: new Date().toISOString(),
     financial_reconciliation_reason: reason,
   })
-    .eq('id', b.id)
-    .eq('payout_status', 'pending')
+    .eq('id', b.id);
+  // A crew job part-way through being paid is 'partial' (releaseCrewConnectPayout).
+  query = String(operationKey || '').startsWith(CREW_OPERATION_PREFIX)
+    ? query.in('payout_status', ['pending', 'partial'])
+    : query.eq('payout_status', 'pending');
+  const { data, error } = await query
     .eq('financial_operation_key', operationKey)
     .is('financial_reconciliation_required_at', null)
     .select('id');
@@ -802,9 +1198,11 @@ async function holdStaleConnectPayoutLock(sb, booking, { dueCents, cancellationP
     financial_reconciliation_required_at: new Date().toISOString(),
     financial_reconciliation_reason: reason,
   })
-    .eq('id', booking.id)
-    .eq('payout_status', 'pending')
-    .is('financial_reconciliation_required_at', null);
+    .eq('id', booking.id);
+  query = booking.payout_status === 'partial'
+    ? query.in('payout_status', ['partial'])
+    : query.eq('payout_status', 'pending');
+  query = query.is('financial_reconciliation_required_at', null);
   query = booking.financial_operation_key
     ? query.eq('financial_operation_key', booking.financial_operation_key)
     : query.is('financial_operation_key', null);
@@ -832,7 +1230,7 @@ async function holdStaleConnectPayoutLock(sb, booking, { dueCents, cancellationP
   return true;
 }
 
-export async function verifyConnectPayoutReleaseState(sb, expected, operationKey, expectedDueCents) {
+export async function verifyConnectPayoutReleaseState(sb, expected, operationKey, expectedDueCents, { allowPartial = false } = {}) {
   const { data: current, error } = await sb.from('bookings')
     .select(CONNECT_PAYOUT_RECHECK_FIELDS)
     .eq('id', expected.id)
@@ -848,7 +1246,9 @@ export async function verifyConnectPayoutReleaseState(sb, expected, operationKey
       || !current.financial_operation_started_at) {
     return { ok: false, reason: 'connect_payout_reservation_missing' };
   }
-  if (current.payout_status !== 'pending'
+  // A crew job part-way through being paid is 'partial' (the per-pro route).
+  const payoutOpen = current.payout_status === 'pending' || (allowPartial && current.payout_status === 'partial');
+  if (!payoutOpen
       || current.payout_mode_snapshot !== 'stripe_connect'
       || current.stripe_transfer_id
       || current.paid_out_at) {
