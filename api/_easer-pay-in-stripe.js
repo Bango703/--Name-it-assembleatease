@@ -47,7 +47,7 @@ import { writeFinancialAudit } from './_financial-audit.js';
 import { evidenceHoldActive } from './booking/_completion-evidence.js';
 import { loadPayoutRouteHolds } from './booking/_payout-route-hold.js';
 import { loadCrew } from './booking/_crew.js';
-import { crewPayoutRouteReady, crewProPayouts, perProRouteApplies, CREW_TRANSFER_STATUS, LEAD_ROW_REVIEW_TEXT } from './booking/_crew-payout-route.js';
+import { crewPayoutRouteReady, crewProPayouts, loadCrewLedger, perProRouteApplies, CREW_TRANSFER_STATUS, LEAD_ROW_REVIEW_TEXT } from './booking/_crew-payout-route.js';
 import {
   isSchemaMissingError, classifyTopupRefusal, isBankPullReason, topupIdempotencyKey, topupKeyPaymentMethod,
   TOPUP_PAYMENT_METHOD_API_VERSION, readTopupFundingSource, recordTopupSourceRefusal, sourceUsable,
@@ -143,7 +143,7 @@ const DISPUTE_CLOSED_FOR_PAYOUT = ['won', 'warning_closed', 'prevented'];
 export const EASER_PAY_IN_STRIPE_SELECT = [
   'id', 'ref', 'status', 'assembler_id', 'assembler_name', 'assembler_due',
   'cancellation_easer_due_cents', 'cancellation_easer_payout_status',
-  'easer_bonus_cents', 'easer_reimbursement_cents', 'completed_at', 'cancelled_at', 'job_started_at',
+  'easer_bonus_cents', 'easer_bonus_added_at', 'easer_reimbursement_cents', 'completed_at', 'cancelled_at', 'job_started_at',
   'payment_status', 'payout_status', 'payout_mode_snapshot', 'payout_review_status',
   'stripe_dispute_id', 'stripe_dispute_status', 'damage_review_status',
   'evidence_requested_at', 'financial_operation_key', 'financial_operation_type',
@@ -440,7 +440,8 @@ async function loadEvidenceVerdicts(sb, bookings) {
   return out;
 }
 
-async function loadConnectReadiness(sb, assemblerIds) {
+/** Each Easer's Stripe account can take a transfer, from their profile. Unknown ids are absent. */
+export async function loadConnectReadiness(sb, assemblerIds) {
   const out = new Map();
   if (!assemblerIds.length) return out;
   try {
@@ -508,11 +509,14 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
   // what the hourly run will do for that pro.
   const perProIds = candidates.filter(b => perProRouteApplies(routeHolds.get(b.id))).map(b => b.id);
   let perProCrew = new Map();
+  let perProLedger = new Map();
   let routeReady = false;
   if (perProIds.length) {
     try {
       perProCrew = await loadCrew(perProIds, { sb, strict: true });
       routeReady = (await crewPayoutRouteReady(sb)) === true;
+      // What each recorded pro was paid: the boost part still owed depends on it.
+      if (routeReady) perProLedger = await loadCrewLedger(sb, perProIds);
     } catch (err) {
       console.warn('[easer-pay-in-stripe] crew unreadable; showing the job as one held payout:', err?.message || err);
       perProCrew = new Map();
@@ -539,7 +543,7 @@ export async function loadEaserPayInStripe(sb, stripe, { now, lookaheadHours, ma
     if (!include) continue;
     const reasonBase = owedReason(b, { connectReady: readiness.has(b.assembler_id) ? readiness.get(b.assembler_id) : null, evidence: evidence.get(b.id) });
     if (perProCrew.has(b.id)) {
-      for (const pro of crewProPayouts(b, perProCrew.get(b.id) || [], { splitBoost: routeReady })) {
+      for (const pro of crewProPayouts(b, perProCrew.get(b.id) || [], { splitBoost: routeReady, ledger: perProLedger.get(b.id) || [] })) {
         if (pro.paid || pro.row?.stripe_transfer_id || pro.amountCents <= 0) continue;
         rows.push({
           bookingId: b.id,

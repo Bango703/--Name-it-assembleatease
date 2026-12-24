@@ -106,12 +106,15 @@ async function crewBoostBlock(sb, booking) {
 /**
  * Each pro's part of a boost on a crew job, in the proportions their pay is
  * divided. A completed job reads the split it is paid by (crewPayable); before
- * completion the crew rows' current shares are the estimate.
+ * completion the crew rows' current shares are the estimate. A helper who
+ * joins after the boost is set does not share it (boostShareEligible), so the
+ * part each pro is told here is the part they are paid.
  * @returns Array<{ easerId, role, baseDueCents, bonusCents }>
  */
 function crewBoostParts(booking, crew, amountCents) {
   if (booking.status === 'completed') {
-    const payable = crewPayable({ ...booking, easer_bonus_cents: amountCents }, crew, { splitBoost: true });
+    // The boost being set now: every pro on the job now shares it.
+    const payable = crewPayable({ ...booking, easer_bonus_cents: amountCents, easer_bonus_added_at: new Date().toISOString() }, crew, { splitBoost: true });
     return [payable.lead, ...payable.helpers].filter(Boolean)
       .map(p => ({ easerId: p.easerId, role: p.role, baseDueCents: p.shareCents, bonusCents: p.bonusCents }));
   }

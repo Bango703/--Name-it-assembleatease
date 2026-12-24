@@ -30,7 +30,7 @@
 // scripts/lib/fake-supabase.mjs, the PostgREST stand-in or PGlite.
 import './lib/owner-crew-harness.mjs';
 import assert from 'node:assert/strict';
-import { withCrewStandIn, captureResponse, IDS } from './lib/owner-crew-harness.mjs';
+import { withCrewStandIn, captureResponse, ownerRequest, IDS } from './lib/owner-crew-harness.mjs';
 import { createFakeSupabase } from './lib/fake-supabase.mjs';
 import { createFakeStripe } from './lib/fake-stripe.mjs';
 import { crewRouteRpc, crewRouteStandInRpcs } from './lib/crew-payout-fakes.mjs';
@@ -360,6 +360,13 @@ await check('before migration 151 the crew is read without the new columns', asy
   const crew = (await loadCrew([BOOKING], { sb, strict: true })).get(BOOKING);
   assert.equal(crew.length, 1);
   assert.equal(sb.log.filter(l => l.table === 'booking_crew' && l.op === 'select').length, 1, 'the second, plain read succeeded');
+  // PostgREST's answer for a column its schema cache does not have.
+  const selects = [];
+  const pgrst = { from: () => ({ select(cols) { selects.push(cols); const q = { in: () => q, is: () => q, then: (ok, bad) => Promise.resolve(selects.length === 1 ? { data: null, error: { code: 'PGRST204', message: "Could not find the 'transfer_status' column of 'booking_crew' in the schema cache" } } : { data: [crewRow(LEAD, 'lead', 9106)], error: null }).then(ok, bad) }; return q; } }) };
+  const viaPostgrest = (await loadCrew([BOOKING], { sb: pgrst, strict: true })).get(BOOKING);
+  assert.equal(viaPostgrest.length, 1, 'PGRST204 falls back to the plain read');
+  assert.match(selects[0], /transfer_status/);
+  assert.doesNotMatch(selects[1], /transfer_status/);
   assert.equal(await route.crewPayoutRouteReady(createFakeSupabase({ tables: { platform_schema_state: [] } })), false);
   assert.equal(await route.crewPayoutRouteReady(createFakeSupabase({ tables: { platform_schema_state: [{ migration_number: 151 }] } })), true);
   assert.equal(await route.crewPayoutRouteReady(createFakeSupabase({ failOn: { platform_schema_state: { select: { code: '42P01', message: 'missing' } } } })), null,
@@ -511,6 +518,234 @@ await check('migration 151: lead rows for settled jobs and oversize one-pro jobs
   ]);
   const state = await db.query('SELECT migration_number FROM platform_schema_state WHERE migration_number = 151');
   assert.equal(state.rows.length, 1);
+});
+
+// ── 9. The boost, the ceiling and the lead row (review of PR-0b) ─────────────
+const { PAYOUT_ROUTE_HOLD } = await import('../api/booking/_payout-route-hold.js');
+const { recordCrewPayout } = await import('../api/owner/_crew-payout.js');
+const { default: crewHandler } = await import('../api/owner/crew.js');
+const { toEaserEarningDto } = await import('../api/assembler/_earnings.js');
+const { readFileSync } = await import('node:fs');
+const source = rel => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const paidRow = (easerId, role, due) => crewRow(easerId, role, due, { payout_status: 'paid', transfer_status: 'manual', paid_at: iso(Date.now() - H) });
+const ledgerTotal = w => w.ledger().reduce((s, l) => s + l.payout_amount, 0);
+
+await check('a lead recorded with the whole boost before 151 leaves the helper their share only; the job is paid what it owes', async () => {
+  const w = world({ b: booking({ easer_bonus_cents: 3000, payout_status: 'partial' }), crew: [paidRow(LEAD, 'lead', 9106), crewRow(HELPER, 'helper', 9000)] });
+  w.sb.db.payout_ledger.push({ id: 'l-l', booking_id: BOOKING, assembler_id: LEAD, payout_amount: 9106 + 3000, payout_method: 'zelle' });
+  const { outcome } = await w.release();
+  assert.equal(outcome, 'released');
+  assert.deepEqual(w.transfersTo('acct_help0001').map(t => t.amount), [9000], 'the boost was already paid to the lead');
+  assert.equal(w.transfersTo('acct_lead0001').length, 0);
+  assert.equal(w.b().payout_status, 'paid');
+  assert.equal(ledgerTotal(w), 9106 + 9000 + 3000);
+});
+
+await check('a helper recorded with no boost before 151 leaves the whole boost to the lead; the job is paid what it owes', async () => {
+  const w = world({ b: booking({ easer_bonus_cents: 3000, payout_status: 'partial' }), crew: [crewRow(LEAD, 'lead', 9106), paidRow(HELPER, 'helper', 9000)] });
+  w.sb.db.payout_ledger.push({ id: 'l-h', booking_id: BOOKING, assembler_id: HELPER, payout_amount: 9000, payout_method: 'zelle' });
+  assert.equal((await w.release()).outcome, 'released');
+  assert.deepEqual(w.transfersTo('acct_lead0001').map(t => t.amount), [9106 + 3000]);
+  assert.equal(w.b().payout_status, 'paid');
+  assert.equal(ledgerTotal(w), 9106 + 9000 + 3000, 'the lead is not short the boost they were told of');
+  // The same figure the owner's Pay would record.
+  const gate = crewPayoutGate({ booking: booking({ easer_bonus_cents: 3000, payout_status: 'partial', payout_mode_snapshot: 'manual' }), crew: [crewRow(LEAD, 'lead', 9106), paidRow(HELPER, 'helper', 9000)], easerId: LEAD, method: 'manual', notes: 'ACH 1', hasCurrentCompletionEvidence: true, routeHolds: [PAYOUT_ROUTE_HOLD.CREW], migrationReady: true, routeReady: true, ledger: [{ assembler_id: HELPER, payout_amount: 9000 }] });
+  assert.equal(gate.ok, true, JSON.stringify(gate));
+  assert.equal(gate.amountCents, 12106);
+  assert.equal(gate.bonusCents, 3000);
+});
+
+await check('recorded pay plus pay still owed that passes what the job owes is held before any transfer', async () => {
+  const w = world({ b: booking({ easer_bonus_cents: 3000, payout_status: 'partial' }), crew: [crewRow(LEAD, 'lead', 9106), paidRow(HELPER, 'helper', 9000)] });
+  w.sb.db.payout_ledger.push({ id: 'l-h', booking_id: BOOKING, assembler_id: HELPER, payout_amount: 15000, payout_method: 'zelle' });
+  const { outcome, run } = await w.release();
+  assert.equal(outcome, 'held');
+  assert.equal(w.creates().length, 0, 'nothing is sent');
+  assert.equal(w.row(LEAD).transfer_status, 'held');
+  assert.match(w.row(LEAD).transfer_last_error, /is more than the job owes its pros \(\$211\.06\)\. Nothing was sent\./);
+  assert.match(run.held[0], /AAE-ROUTE1/);
+  assert.equal(w.b().financial_operation_key, null, 'the lock is let go');
+  const gate = crewPayoutGate({ booking: booking({ easer_bonus_cents: 3000, payout_status: 'partial', payout_mode_snapshot: 'manual' }), crew: [crewRow(LEAD, 'lead', 9106), paidRow(HELPER, 'helper', 9000)], easerId: LEAD, method: 'manual', notes: 'ACH 1', hasCurrentCompletionEvidence: true, routeHolds: [PAYOUT_ROUTE_HOLD.CREW], migrationReady: true, routeReady: true, ledger: [{ assembler_id: HELPER, payout_amount: 15000 }] });
+  assert.equal(gate.code, 'PAYOUT_CEILING');
+  assert.match(gate.error, /Nothing was recorded\./);
+  // A lead row that disagrees with the booking is never sent either.
+  const m = world({ crew: [crewRow(LEAD, 'lead', 9500), crewRow(HELPER, 'helper', 9000)] });
+  assert.equal((await m.release()).outcome, 'held');
+  assert.equal(m.creates().length, 0);
+  assert.match(m.row(HELPER).transfer_last_error, /\$91\.06 on the booking and \$95\.00 on the crew/);
+});
+
+await check('a boost set before a helper joined stays with the lead; one set after is split by pay', async () => {
+  const before = booking({ easer_bonus_cents: 3000, easer_bonus_added_at: '2026-12-20T00:30:00Z' });
+  const after = booking({ easer_bonus_cents: 3000, easer_bonus_added_at: '2026-12-20T02:00:00Z' });
+  const crew = [crewRow(LEAD, 'lead', 9106), crewRow(HELPER, 'helper', 9000)];
+  assert.deepEqual(route.crewProPayouts(before, crew, { splitBoost: true }).map(p => p.bonusCents), [3000, 0], 'the helper joined at 01:00, after the boost');
+  assert.deepEqual(route.crewProPayouts(after, crew, { splitBoost: true }).map(p => p.bonusCents), [1509, 1491]);
+  const w = world({ b: before });
+  assert.equal((await w.release()).outcome, 'released');
+  assert.deepEqual(w.transfersTo('acct_lead0001').map(t => t.amount), [12106], 'the lead is paid the boost they were told of');
+  assert.deepEqual(w.transfersTo('acct_help0001').map(t => t.amount), [9000]);
+});
+
+await check('a one-pro job paid per pro gets its lead row, so waiting, refusal and the key revision are kept between runs', async () => {
+  const co1 = { id: 'co1', booking_id: BOOKING, status: 'captured', stripe_payment_intent_id: 'pi_co1', total_cents: 50000, captured_amount_cents: 50000, refunded_cents: 0, captured_at: '2026-12-21T00:00:00Z', created_at: '2026-12-21T00:00:00Z' };
+  let refuseNext = false;
+  const w = world({
+    b: booking({ amount_charged: 55000, total_price: 55000, assembler_due: 34000 }), crew: [], changeOrders: [co1],
+    charges: { pi_base: { id: 'ch_base', amount: 5000 }, pi_co1: { id: 'ch_co1', amount: 50000 } },
+    onCreate: () => (refuseNext ? (refuseNext = false, { error: { code: 'account_invalid', statusCode: 400 } }) : undefined),
+  });
+  const lead = w.sb.db.profiles.find(p => p.id === LEAD);
+  Object.assign(lead, { stripe_connect_payouts_enabled: false });
+  const first = await w.release();
+  assert.equal(first.outcome, 'waiting');
+  assert.equal(w.creates().length, 0);
+  const row = w.row(LEAD);
+  assert.ok(row, 'the lead row was written');
+  assert.deepEqual([row.role, row.due_cents, row.payout_status, row.added_by, row.transfer_status], ['lead', 34000, 'owed', 'cron_release_payouts', 'waiting_connect']);
+  // The owner can pay them by hand; the panel never says it sends itself.
+  const ownerView = route.crewProPayouts(w.b(), w.sb.db.booking_crew, { splitBoost: true, ledger: [] });
+  assert.equal(route.crewProState(ownerView[0], { routeReady: true, connectMode: true, connectReady: false }).label, 'Their Stripe account is not ready');
+  const gate = crewPayoutGate({ booking: w.b(), crew: w.sb.db.booking_crew, easerId: LEAD, method: 'manual', notes: 'ACH 9', hasCurrentCompletionEvidence: true, routeHolds: [PAYOUT_ROUTE_HOLD.SOURCE_CHARGE], migrationReady: true, routeReady: true, ledger: [], connectReady: false });
+  assert.equal(gate.ok, true, JSON.stringify(gate));
+  assert.equal(gate.amountCents, 34000);
+  // Before the first run marks a row, an account that is not ready still lets the owner pay.
+  const noRow = crewPayoutGate({ booking: w.b(), crew: [], easerId: LEAD, method: 'manual', notes: 'ACH 9', hasCurrentCompletionEvidence: true, routeHolds: [PAYOUT_ROUTE_HOLD.SOURCE_CHARGE], migrationReady: true, routeReady: true, ledger: [], connectReady: false });
+  assert.equal(noRow.ok, true, JSON.stringify(noRow));
+  // Ready, then refused for certain once: the revision is kept on the row.
+  Object.assign(lead, { stripe_connect_payouts_enabled: true });
+  refuseNext = true;
+  assert.equal((await w.release()).outcome, 'waiting');
+  assert.equal(w.row(LEAD).transfer_status, 'refused');
+  assert.equal(w.row(LEAD).transfer_revision, 1);
+  assert.equal((await w.release()).outcome, 'released');
+  assert.deepEqual(w.creates().map(c => c.key), [`crew-payout-${BOOKING}-${LEAD}-ch_co1`, `crew-payout-${BOOKING}-${LEAD}-ch_co1-r1`], 'a new key after a refusal, never the refused one again');
+  assert.equal(w.b().payout_status, 'paid');
+  assert.equal(w.sb.db.booking_crew.length, 1, 'one lead row, never a second');
+});
+
+await check('the owner record refuses, never guesses, when migration 151 cannot be read', async () => {
+  const base = createFakeSupabase({ tables: { bookings: [booking()], booking_crew: [crewRow(LEAD, 'lead', 9106), crewRow(HELPER, 'helper', 9000)], booking_change_orders: [], payout_ledger: [], booking_evidence: [] } });
+  const schema = { v: null, select() { return this; }, eq(_c, v) { this.v = v; return this; }, async maybeSingle() { return this.v === 150 ? { data: { migration_number: 150 }, error: null } : { data: null, error: { code: '57014', message: 'timeout' } }; } };
+  const sb = new Proxy(base, { get: (t, k) => (k === 'from' ? name => (name === 'platform_schema_state' ? Object.create(schema) : t.from(name)) : t[k]) });
+  const out = await recordCrewPayout(sb, { booking: booking(), crew: [crewRow(LEAD, 'lead', 9106), crewRow(HELPER, 'helper', 9000)], easerId: HELPER, method: 'manual', notes: 'ACH 4' });
+  assert.equal(out.ok, false);
+  assert.equal(out.status, 503);
+  assert.equal(out.code, 'SCHEMA_STATE_UNAVAILABLE');
+  assert.equal(base.log.filter(l => l.rpc === 'record_crew_payout').length, 0, 'nothing recorded under 150 rules');
+});
+
+await check('a Stripe transfer id the owner enters is stored only once Stripe confirms it', async () => {
+  const run = async (notes, seed = []) => {
+    const s = standInState({ with151: true, crew: [crewRow(LEAD, 'lead', 9106), crewRow(HELPER, 'helper', 9000, { transfer_status: 'refused' })] });
+    s.platform_schema_state.push({ migration_number: 150 });
+    const stripe = createFakeStripe({ charges: BASE_CHARGE });
+    stripe.state.transfers.push(...seed);
+    stripe.install();
+    try {
+      const res = captureResponse();
+      await withCrewStandIn(s, crewRouteStandInRpcs, () => crewHandler(ownerRequest({ bookingId: BOOKING, action: 'pay', easerId: HELPER, method: 'stripe_dashboard', notes }), res));
+      return { res, s };
+    } finally {
+      stripe.uninstall();
+    }
+  };
+  const dash = (id, amount, destination = 'acct_help0001') => ({ id, amount, destination, transfer_group: null, source_transaction: null, metadata: {}, reversed: false, amount_reversed: 0, created: 1 });
+  const missing = await run('tr_typo12345');
+  assert.equal(missing.res.statusCode, 409);
+  assert.equal(missing.res.body.code, 'TRANSFER_NOT_FOUND');
+  assert.equal(missing.s.payout_ledger.length, 0, 'nothing recorded');
+  const wrong = await run('tr_other12345', [dash('tr_other12345', 9000, 'acct_lead0001')]);
+  assert.equal(wrong.res.body.code, 'TRANSFER_NOT_THIS_PRO');
+  const short = await run('tr_short12345', [dash('tr_short12345', 8000)]);
+  assert.equal(short.res.body.code, 'TRANSFER_AMOUNT_MISMATCH');
+  const ok = await run('Sent from the dashboard, tr_good12345', [dash('tr_good12345', 9000)]);
+  assert.equal(ok.res.statusCode, 200, JSON.stringify(ok.res.body));
+  const helperRow = ok.s.booking_crew.find(r => r.easer_id === HELPER);
+  assert.deepEqual([helperRow.stripe_transfer_id, helperRow.transfer_status], ['tr_good12345', 'transferred']);
+  const plain = await run('Sent from the dashboard on Monday');
+  assert.equal(plain.res.statusCode, 200, JSON.stringify(plain.res.body));
+  const plainRow = plain.s.booking_crew.find(r => r.easer_id === HELPER);
+  assert.deepEqual([plainRow.stripe_transfer_id, plainRow.transfer_status], [null, 'manual'], 'without a confirmed transfer it is a manual record');
+  assert.equal(route.crewProState({ row: plainRow, paid: true }, {}).label, 'Recorded as paid');
+});
+
+await check('the shortfall and the hourly-run refusal say what happened and what to do', async () => {
+  assert.equal(route.shortfallText(5000), 'The card charges on this job hold $50.00 less than the pay owed. Nothing was sent. Pay each pro by hand, then record it here.');
+  const sends = crewPayoutGate({ booking: booking(), crew: [crewRow(LEAD, 'lead', 9106), crewRow(HELPER, 'helper', 9000)], easerId: HELPER, method: 'manual', notes: 'ACH 1', hasCurrentCompletionEvidence: true, routeHolds: [PAYOUT_ROUTE_HOLD.CREW], migrationReady: true, routeReady: true, ledger: [], connectReady: true });
+  assert.equal(sends.error, "The hourly run sends this pro's pay. Nothing was recorded.");
+  assert.doesNotMatch(sends.error, /None\./);
+});
+
+await check('pay that has left the platform on a part-paid crew job is sized for recovery; the refund and dispute paths read it', async () => {
+  const sb = createFakeSupabase({ tables: { payout_ledger: [{ booking_id: BOOKING, assembler_id: LEAD, payout_amount: 9106 }, { booking_id: 'other', assembler_id: HELPER, payout_amount: 5 }] } });
+  assert.deepEqual(await route.easerPayMovedOut(sb, booking({ payout_status: 'partial' })), { moved: true, movedCents: 9106 });
+  assert.deepEqual(await route.easerPayMovedOut(sb, booking({ payout_status: 'pending' })), { moved: false, movedCents: 0 });
+  assert.deepEqual(await route.easerPayMovedOut(sb, booking({ payout_status: 'transferred', payout_amount: 9106 })), { moved: true, movedCents: 9106 });
+  const broken = createFakeSupabase({ failOn: { payout_ledger: { select: { code: '57014', message: 'timeout' } } } });
+  assert.deepEqual(await route.easerPayMovedOut(broken, booking({ payout_status: 'partial' })), { moved: true, movedCents: null }, 'unreadable still counts as moved');
+  const refund = source('api/booking/refund.js');
+  assert.equal((refund.match(/easerPayMovedOut\(sb, booking\)/g) || []).length, 3, 'all three refund clawback paths');
+  assert.doesNotMatch(refund, /\['paid', 'transferred'\]\.includes\(booking\.payout_status\)/);
+  const webhook = source('api/assembler/stripe-webhook.js');
+  assert.match(webhook, /const movedOut = await easerPayMovedOut\(sb, booking\);/);
+  assert.match(webhook, /payoutAlreadyReleased: payoutStatusMeansPayMoved\(/);
+  assert.match(webhook, /\$\{payoutStatusMeansPayMoved\(hold\.payout_status \|\| disputeBk\.payout_status\) \? 'Funds may already have left the platform/);
+});
+
+await check('a per-pro Connect transfer reads as processing to the Easer, never as complete', async () => {
+  const row = { bookingId: BOOKING, ref: 'AAE-ROUTE1', paidOut: true, payoutStatus: 'paid', payoutDisposition: 'paid', ledgerPayoutMethod: 'stripe_connect' };
+  const dto = toEaserEarningDto(row);
+  assert.equal(dto.payout.status_code, 'processing');
+  assert.equal(dto.payout.status_label, 'Processing');
+  assert.doesNotMatch(dto.payout.status_message, /payout is complete/);
+  assert.equal(dto.expected_bank_arrival_at, null, 'no bank day is promised for a transfer nobody tracks yet');
+  assert.equal(toEaserEarningDto({ ...row, ledgerPayoutMethod: 'zelle' }).payout.status_code, 'paid', 'a payment the owner made by hand is complete');
+});
+
+await check('every transfer in the group is read, and a partly reversed transfer counts only what stayed', async () => {
+  const pages = [
+    { data: [{ id: 'tr_a', amount: 5000, amount_reversed: 0, reversed: false, metadata: { bookingId: BOOKING, type: 'crew_payout', easerId: LEAD } }], has_more: true },
+    { data: [{ id: 'tr_b', amount: 9000, amount_reversed: 4000, reversed: false, metadata: { bookingId: BOOKING, type: 'crew_payout', easerId: HELPER } }], has_more: false },
+  ];
+  const seen = [];
+  const stripe = { transfers: { async list(params) { seen.push(params); return pages[seen.length - 1]; } } };
+  const list = await route.listBookingTransfers(stripe, BOOKING);
+  assert.deepEqual(list.map(t => [t.id, t.amountCents]), [['tr_a', 5000], ['tr_b', 5000]]);
+  assert.equal(seen[1].starting_after, 'tr_a');
+});
+
+await check('the owner panels pass each pro\'s Stripe readiness and the ledger to the one split', async () => {
+  for (const rel of ['api/booking/list.js', 'api/owner/_finance-ledger.js']) {
+    const text = source(rel);
+    assert.match(text, /crewProState\(p, \{[^}]*connectReady:/, `${rel}: connectReady`);
+    assert.match(text, /splitBoost: routeReady, ledger/, `${rel}: ledger`);
+  }
+  assert.match(source('api/_easer-pay-in-stripe.js'), /splitBoost: routeReady, ledger: perProLedger/);
+  assert.match(source('api/_easer-pay-in-stripe.js'), /'easer_bonus_added_at'/);
+  assert.match(source('api/owner/_finance-ledger.js'), /easer_bonus_added_at/);
+});
+
+await check('migration 151: the lead row of a one-pro job is written only under the run\'s lock, once, and never beside a helper', async () => {
+  const db = await crewDb({ with151: true });
+  await db.exec(`${insertBooking(B1)}`);
+  const ensure = key => db.query('SELECT * FROM public.ensure_crew_payout_lead_row($1, $2)', [B1, key]);
+  await assert.rejects(ensure(`payout:crew:${B1}`), /payout lock on this booking changed/);
+  await db.exec(`UPDATE bookings SET financial_operation_key = 'payout:crew:${B1}' WHERE id = '${B1}'`);
+  const first = await ensure(`payout:crew:${B1}`);
+  assert.deepEqual([first.rows[0].role, first.rows[0].due_cents, first.rows[0].payout_status, first.rows[0].added_by], ['lead', 9106, 'owed', 'cron_release_payouts']);
+  const again = await ensure(`payout:crew:${B1}`);
+  assert.equal(again.rows[0].id, first.rows[0].id, 'a second call returns the same row');
+  const B3 = sqlIds.booking(3);
+  await db.exec(`${insertBooking(B3)} UPDATE bookings SET financial_operation_key = 'payout:crew:${B3}' WHERE id = '${B3}';
+    INSERT INTO booking_crew (booking_id, easer_id, role, due_cents) VALUES ('${B3}', '${sqlIds.helper}', 'helper', 9000);`);
+  await assert.rejects(db.query('SELECT * FROM public.ensure_crew_payout_lead_row($1, $2)', [B3, `payout:crew:${B3}`]), /This job has a helper/);
+  // A Stripe Dashboard record without a transfer id is a manual record.
+  const B4 = sqlIds.booking(4);
+  await db.exec(`${insertBooking(B4)} INSERT INTO booking_crew (booking_id, easer_id, role, due_cents) VALUES ('${B4}', '${sqlIds.lead}', 'lead', 9106), ('${B4}', '${sqlIds.helper}', 'helper', 9000);`);
+  await db.query('SELECT * FROM public.record_crew_payout($1, $2, $3, $4, $5, $6, $7)', [B4, sqlIds.helper, 9000, 'Dashboard', 'owner', 'stripe_dashboard', 0]);
+  const { rows } = await db.query(`SELECT transfer_status, stripe_transfer_id FROM booking_crew WHERE booking_id = $1 AND role = 'helper'`, [B4]);
+  assert.deepEqual([rows[0].transfer_status, rows[0].stripe_transfer_id], ['manual', null]);
 });
 
 if (failures.length) {

@@ -250,7 +250,8 @@ await check('when the charges hold less than the pay, nothing is sent and the ow
   assert.equal(outcome, 'held');
   assert.equal(stripe.state.creates.length, 0);
   assert.equal(sb.db.booking_crew[0].transfer_status, 'held');
-  assert.match(sb.db.booking_crew[0].transfer_last_error, /hold \$50\.00 less than the pay owed\. Pay the rest by hand and record it\./);
+  assert.match(sb.db.booking_crew[0].transfer_last_error, /hold \$50\.00 less than the pay owed\. Nothing was sent\. Pay each pro by hand, then record it here\./);
+  assert.doesNotMatch(sb.db.booking_crew[0].transfer_last_error, /the rest/, 'nothing was sent, so there is no rest to pay');
   assert.match(run.held[0], /AAE-CAP001/);
   assert.equal(sb.db.bookings[0].financial_operation_key, null);
 });

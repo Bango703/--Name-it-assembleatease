@@ -6,6 +6,7 @@ import { writeFinancialAudit } from '../_financial-audit.js';
 import { releaseBookingFinancialOperation, reserveBookingFinancialOperation } from './_financial-operation.js';
 import { bookingPaymentIntentIds, loadBookingStripeRefundTruth, refundAllRemainingBookingCharges } from './_stripe-refund-truth.js';
 import { reconcileRefundAssembleCash } from './_refund-credits.js';
+import { easerPayMovedOut } from './_crew-payout-route.js';
 
 /**
  * POST /api/booking/refund
@@ -84,10 +85,14 @@ export default async function handler(req, res) {
           message: 'The refund is recorded, but rewards reconciliation is still open. Do not retry the refund or issue a payout.',
         });
       }
-      if (['paid', 'transferred'].includes(booking.payout_status)) {
+      // Easer pay already sent: a one-payee payout, or some pros on a crew
+      // job ('partial'), sized from their recorded rows (easerPayMovedOut).
+      const movedOut = await easerPayMovedOut(sb, booking);
+      if (movedOut.moved) {
         const clawback = await ensureClawbackAudit({
           sb,
           booking,
+          movedOut,
           eventSource: 'booking_refund_reconciliation',
           cumulativeRefundCents: priorRefundedCents,
           refundAmountCents: priorRefundedCents,
@@ -161,11 +166,13 @@ export default async function handler(req, res) {
         fullyRefunded: recoveredStatus === 'refunded',
       });
       let clawbackReconciliationRequired = false;
-      if (['paid', 'transferred'].includes(booking.payout_status)) {
+      const movedOut = await easerPayMovedOut(sb, booking);
+      if (movedOut.moved) {
         const newlyReconciledCents = priorRefundedCents - dbRefundedCents;
         const clawback = await ensureClawbackAudit({
           sb,
           booking,
+          movedOut,
           eventSource: 'booking_refund_reconciliation',
           cumulativeRefundCents: priorRefundedCents,
           refundAmountCents: newlyReconciledCents,
@@ -464,13 +471,18 @@ export default async function handler(req, res) {
     });
   }
 
-  const payoutReviewRequired = ['paid', 'transferred'].includes(booking.payout_status);
+  // Easer pay already sent: a one-payee payout, or some pros on a crew job
+  // part-way through being paid ('partial'), whose transfers have left the
+  // platform (easerPayMovedOut sizes it from their recorded rows).
+  const movedOut = await easerPayMovedOut(sb, booking);
+  const payoutReviewRequired = movedOut.moved;
+  const movedOutCents = movedOut.movedCents ?? Number(booking.payout_amount || booking.assembler_due || 0);
   let clawbackAuditReconciliationRequired = false;
   if (payoutReviewRequired) {
     // Durable clawback record — money owed back by the Easer after a post-payout
     // refund. Persisted (not just emailed) so it surfaces in the owner dashboard
     // until recovered. Recovery/set-off stays manual until Stripe Connect.
-    const clawbackOwedCents = Math.min(stripeRefund.amount, booking.payout_amount || booking.assembler_due || 0);
+    const clawbackOwedCents = Math.min(stripeRefund.amount, movedOutCents);
     const clawbackKey = `clawback:${booking.id}:refund-total:${cumulativeRefundCents}`;
     const { data: existingClawback, error: clawbackLookupError } = await sb.from('financial_event_audit')
       .select('id')
@@ -492,6 +504,8 @@ export default async function handler(req, res) {
         refundAmountCents: stripeRefund.amount,
         assemblerDueCents: booking.assembler_due || 0,
         payoutAmountCents: booking.payout_amount || 0,
+        payoutStatus: booking.payout_status || null,
+        easerPaySentCents: movedOut.movedCents,
         clawbackOwedCents,
       },
     }) : { ok: false, error: clawbackLookupError.message });
@@ -511,13 +525,16 @@ export default async function handler(req, res) {
     }
     try {
       const refundDisplay = `$${(stripeRefund.amount / 100).toFixed(2)}`;
+      const partialSentText = booking.payout_status === 'partial'
+        ? `but some of the Easer pay on this crew job has already been sent${movedOut.movedCents != null ? ` (<strong>$${(movedOut.movedCents / 100).toFixed(2)}</strong>)` : ''}`
+        : 'but payout status is already <strong>paid</strong>';
       await sendEmail({
         to: ownerEmail(),
         subject: `Payout Review Required — Refund after payout — ${esc(booking.ref)}`,
         html: `
           <div style="font-family:Inter,Arial,sans-serif;max-width:620px;margin:0 auto;padding:24px;color:#18181b">
             <h2 style="margin:0 0 12px">Refund issued after Easer payout was marked paid</h2>
-            <p style="margin:0 0 16px;line-height:1.6">Booking <strong>${esc(booking.ref)}</strong> has been refunded for <strong>${refundDisplay}</strong>, but payout status is already <strong>paid</strong>.</p>
+            <p style="margin:0 0 16px;line-height:1.6">Booking <strong>${esc(booking.ref)}</strong> has been refunded for <strong>${refundDisplay}</strong>, ${partialSentText}.</p>
             <p style="margin:0;line-height:1.6">Review whether this needs an Easer recovery, owner adjustment, or manual ledger note before closing the job financially.</p>
           </div>`,
       });
@@ -690,7 +707,7 @@ async function reserveRefundOperation(sb, booking, operationKey) {
   });
 }
 
-async function ensureClawbackAudit({ sb, booking, eventSource, cumulativeRefundCents, refundAmountCents }) {
+async function ensureClawbackAudit({ sb, booking, movedOut = null, eventSource, cumulativeRefundCents, refundAmountCents }) {
   const idempotencyKey = `clawback:${booking.id}:refund-total:${cumulativeRefundCents}`;
   const { data: existing, error: lookupError } = await sb.from('financial_event_audit')
     .select('id')
@@ -714,9 +731,11 @@ async function ensureClawbackAudit({ sb, booking, eventSource, cumulativeRefundC
       refundAmountCents,
       cumulativeRefundAmountCents: cumulativeRefundCents,
       payoutAmountCents: booking.payout_amount || 0,
+      payoutStatus: booking.payout_status || null,
+      easerPaySentCents: movedOut?.movedCents ?? null,
       clawbackOwedCents: Math.min(
         cumulativeRefundCents,
-        Number(booking.payout_amount || booking.assembler_due || 0),
+        Number(movedOut?.movedCents ?? (booking.payout_amount || booking.assembler_due || 0)),
       ),
     },
   });

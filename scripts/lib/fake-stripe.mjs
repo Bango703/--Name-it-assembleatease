@@ -2,7 +2,7 @@
 //
 // One backend, two ways in:
 //   - client: the object shape the server code calls (paymentIntents.retrieve,
-//     transfers.create / list, accounts.retrieve, balance.retrieve), for tests
+//     transfers.create / list / retrieve, accounts.retrieve, balance.retrieve), for tests
 //     that hand a stripe object to an exported function;
 //   - install(): replaces node:https request for api.stripe.com, so a handler
 //     that builds its own `new Stripe(key)` talks to the same backend. Any other
@@ -82,6 +82,12 @@ export function createFakeStripe({ charges = {}, available = 10_000_000, onCreat
     url: '/v1/transfers',
   });
 
+  const retrieveTransfer = id => {
+    const t = state.transfers.find(x => x.id === id);
+    if (!t) throw stripeError({ code: 'resource_missing', statusCode: 404, message: `No such transfer: '${id}'` });
+    return { ...t };
+  };
+
   const client = {
     paymentIntents: {
       async retrieve(id) { state.retrieves.push(id); return intentFor(id); },
@@ -89,6 +95,7 @@ export function createFakeStripe({ charges = {}, available = 10_000_000, onCreat
     transfers: {
       async create(params, opts = {}) { return createTransfer(params, opts.idempotencyKey || null); },
       async list(params = {}) { return listTransfers(params); },
+      async retrieve(id) { return retrieveTransfer(id); },
     },
     accounts: {
       async retrieve(id) { return { id, object: 'account', settings: { payouts: { schedule: { delay_days: 2 } } } }; },
@@ -124,6 +131,8 @@ export function createFakeStripe({ charges = {}, available = 10_000_000, onCreat
         const key = headers['Idempotency-Key'] || headers['idempotency-key'] || null;
         return [200, createTransfer(parseForm(body), key)];
       }
+      m = /^\/v1\/transfers\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && m) return [200, retrieveTransfer(m[1])];
       if (method === 'GET' && url.pathname === '/v1/transfers') {
         return [200, listTransfers({ transfer_group: url.searchParams.get('transfer_group') })];
       }

@@ -1,4 +1,4 @@
-// The two RPCs the per-pro payout route calls, as migration 151 defines them,
+// The RPCs the per-pro payout route calls, as migration 151 defines them,
 // over plain in-memory tables ({ bookings: [], booking_crew: [], payout_ledger: [] }).
 // Shared by the fake query builder (scripts/lib/fake-supabase.mjs) and the
 // PostgREST stand-in (scripts/lib/owner-crew-harness.mjs). The SQL itself is
@@ -94,7 +94,7 @@ export function recordCrewPayout(args, db) {
   const owed = db.booking_crew.filter(r => r.booking_id === b.id && !r.removed_at && r.payout_status !== 'void').reduce((s, r) => s + r.due_cents, 0);
   const total = db.payout_ledger.filter(l => l.booking_id === b.id).reduce((s, l) => s + l.payout_amount, 0) + amount;
   if (total > owed + jobExtra) return fail('22000', 'The pros on this job would be paid more than the job owes. Nothing was recorded.');
-  db.payout_ledger.push({ id: newId(), booking_id: b.id, assembler_id: args.p_easer_id, payout_amount: amount, payout_method: method, payout_notes: args.p_notes, recorded_by: args.p_recorded_by });
+  db.payout_ledger.push({ id: newId(), booking_id: b.id, assembler_id: args.p_easer_id, payout_amount: amount, assembler_due: row.due_cents, reimbursement_cents: row.role === 'lead' ? reimb : 0, payout_method: method, payout_notes: args.p_notes, recorded_by: args.p_recorded_by });
   const transferId = String(args.p_transfer_id || '').trim() || null;
   Object.assign(row, {
     payout_status: 'paid',
@@ -102,11 +102,37 @@ export function recordCrewPayout(args, db) {
     stripe_transfer_id: transferId || row.stripe_transfer_id || null,
     source_charge_id: String(args.p_source_charge_id || '').trim() || row.source_charge_id || null,
     transfer_created_at: transferId ? (args.p_transfer_created_at || new Date().toISOString()) : row.transfer_created_at || null,
-    transfer_status: ['stripe_connect', 'stripe_dashboard'].includes(method) ? 'transferred' : 'manual',
+    transfer_status: ['stripe_connect', 'stripe_dashboard'].includes(method) && transferId ? 'transferred' : 'manual',
     transfer_last_error: null,
   });
   const state = recompute(db, b.id);
   return { data: [{ out_booking_id: b.id, out_easer_id: args.p_easer_id, out_payout_amount: amount, out_booking_state: state }], error: null };
+}
+
+/** ensure_crew_payout_lead_row (151): the owed lead row of a one-pro job, under the run's lock. */
+export function ensureCrewPayoutLeadRow(args, db) {
+  const b = (db.bookings || []).find(r => r.id === args.p_booking_id);
+  if (!b) return fail('P0002', 'Booking not found');
+  const key = String(args.p_operation_key || '').trim();
+  if (!key || b.financial_operation_key !== key) return fail('55P03', 'The payout lock on this booking changed. Nothing was written.');
+  if (b.status !== 'completed') return fail('22000', 'Only a completed booking gets a lead row here.');
+  if (!b.assembler_id) return fail('22000', 'This booking has no lead.');
+  if (!['pending', 'partial'].includes(b.payout_status)) return fail('22000', 'payout settled');
+  db.booking_crew = db.booking_crew || [];
+  const rows = db.booking_crew.filter(r => r.booking_id === b.id);
+  if (rows.some(r => r.role === 'helper' && !r.removed_at && r.payout_status !== 'void')) return fail('22000', 'This job has a helper.');
+  const mine = rows.find(r => r.easer_id === b.assembler_id);
+  if (mine) return mine.role === 'lead' && !mine.removed_at ? { data: [mine], error: null } : fail('22000', 'earlier crew row');
+  if (rows.some(r => r.role === 'lead' && !r.removed_at)) return fail('22000', 'Another Easer holds the lead row.');
+  if (b.assembler_due == null || b.assembler_due < 0) return fail('22000', 'Cannot determine the lead share');
+  const row = {
+    id: newId(), booking_id: b.id, easer_id: b.assembler_id, role: 'lead', due_cents: b.assembler_due, fee_pct_snapshot: null,
+    funded_from: 'labor_pool', payout_status: 'owed', added_by: 'cron_release_payouts', added_reason: 'Lead row written for a job paid one pro at a time',
+    added_at: new Date().toISOString(), removed_at: null, removed_reason: null,
+    stripe_transfer_id: null, transfer_status: null, transfer_created_at: null, source_charge_id: null, paid_at: null, transfer_last_error: null, transfer_revision: 0,
+  };
+  db.booking_crew.push(row);
+  return { data: [row], error: null };
 }
 
 /** For createFakeSupabase({ rpc }). */
@@ -114,6 +140,7 @@ export const crewRouteRpc = {
   reserve_booking_financial_operation: reserveFinancialOperation,
   release_booking_financial_operation: releaseFinancialOperation,
   record_crew_payout: recordCrewPayout,
+  ensure_crew_payout_lead_row: ensureCrewPayoutLeadRow,
 };
 
 /** For withCrewStandIn(state, rpcs): an error becomes a PostgREST 400. */

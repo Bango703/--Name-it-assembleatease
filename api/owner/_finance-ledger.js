@@ -10,7 +10,7 @@ import {
 import { normalizeOwnerOfflinePaymentMethod } from './_offline-payment.js';
 import { payoutPauseHoldReason } from '../_payout-pause.js';
 import { usesOwnerCreatedStripePayment } from '../_owner-easer.js';
-import { OWED_REASON_LABELS, waitingForStripeFunds } from '../_easer-pay-in-stripe.js';
+import { OWED_REASON_LABELS, loadConnectReadiness, waitingForStripeFunds } from '../_easer-pay-in-stripe.js';
 import { loadPayoutRouteHolds } from '../booking/_payout-route-hold.js';
 import {
   crewPayoutRouteReady,
@@ -153,7 +153,7 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
 
   let bookingsQuery = sb
     .from('bookings')
-    .select('id, ref, is_test_booking, source, payment_method, stripe_payment_intent_id, payment_collected, payment_collected_at, payment_collected_by, status, created_at, completed_at, cancelled_at, date, service, customer_name, customer_email, assembler_id, assembler_name, assembler_tier, amount_charged, total_price, assembler_due, easer_bonus_cents, easer_reimbursement_cents, easer_fee_pct_snapshot, review_reward_discount_cents, payout_status, payout_amount, paid_out_at, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, evidence_requested_at, job_started_at, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope, financial_operation_key, financial_reconciliation_required_at, stripe_transfer_id, stripe_transfer_status, stripe_transfer_created_at, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_bank_payout_status, stripe_bank_payout_id, stripe_bank_payout_paid_at, expected_bank_arrival_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_hold, platform_fee, platform_revenue, payment_status, refund_amount, tax_amount, stripe_fee, bundle_slug, assemblecash_earned_cents, assemblecash_redeemed_cents, gift_card_applied_cents, cancellation_fee, cancellation_easer_due_cents, cancellation_easer_payout_status, payout_paused_at, payout_pause_reason, payout_paused_by, payout_pause_category')
+    .select('id, ref, is_test_booking, source, payment_method, stripe_payment_intent_id, payment_collected, payment_collected_at, payment_collected_by, status, created_at, completed_at, cancelled_at, date, service, customer_name, customer_email, assembler_id, assembler_name, assembler_tier, amount_charged, total_price, assembler_due, easer_bonus_cents, easer_bonus_added_at, easer_reimbursement_cents, easer_fee_pct_snapshot, review_reward_discount_cents, payout_status, payout_amount, paid_out_at, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, evidence_requested_at, job_started_at, return_visit_required, return_visit_date, return_visit_time, return_visit_remaining_scope, financial_operation_key, financial_reconciliation_required_at, stripe_transfer_id, stripe_transfer_status, stripe_transfer_created_at, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_bank_payout_status, stripe_bank_payout_id, stripe_bank_payout_paid_at, expected_bank_arrival_at, stripe_dispute_id, stripe_dispute_status, stripe_dispute_hold, platform_fee, platform_revenue, payment_status, refund_amount, tax_amount, stripe_fee, bundle_slug, assemblecash_earned_cents, assemblecash_redeemed_cents, gift_card_applied_cents, cancellation_fee, cancellation_easer_due_cents, cancellation_easer_payout_status, payout_paused_at, payout_pause_reason, payout_paused_by, payout_pause_category')
     .in('status', ['completed', 'cancelled']);
 
   if (assemblerId) bookingsQuery = bookingsQuery.eq('assembler_id', assemblerId);
@@ -282,6 +282,13 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
     ledgerRowsByBooking.get(id).push(row);
   }
   const bookingById = new Map(financeBookings.map(b => [b.id, b]));
+  // Whether each pro on a job paid one pro at a time can take a transfer, so
+  // the owner is never told a pro's pay sends automatically when the hourly
+  // run will skip them.
+  const connectByPro = routeReady
+    ? await loadConnectReadiness(sb, [...new Set(financeBookings.filter(b => b.status === 'completed' && routeHoldsByBooking.has(b.id))
+      .flatMap(b => [b.assembler_id, ...(crewByBooking.get(b.id) || []).map(r => r.easer_id)]).filter(Boolean))])
+    : new Map();
   const crewFacts = new Map();
   for (const b of financeBookings) {
     const crew = crewByBooking.get(b.id) || [];
@@ -487,7 +494,7 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
       // Each pro on a job paid one pro at a time: their amount, where it comes
       // from, the transfer, and what happens next (crewProState).
       crewPros: (crewJob || rawRouteHolds.length) && b.status === 'completed'
-        ? crewProPayouts(b, crewByBooking.get(b.id) || [], { splitBoost: routeReady }).map(p => ({
+        ? crewProPayouts(b, crewByBooking.get(b.id) || [], { splitBoost: routeReady, ledger: ledgerRowsByBooking.get(b.id) || [] }).map(p => ({
           easerId: p.easerId,
           role: p.role,
           amountCents: p.amountCents,
@@ -497,10 +504,13 @@ export async function loadLedgerFirstFinanceRows(sb, { from, to, assemblerId } =
           stripeTransferId: p.row?.stripe_transfer_id || null,
           sourceChargeId: p.row?.source_charge_id || null,
           waitingReason: p.row?.transfer_last_error || null,
-          ...crewProState(p, { routeReady, connectMode: b.payout_mode_snapshot === 'stripe_connect' }),
+          ...crewProState(p, { routeReady, connectMode: b.payout_mode_snapshot === 'stripe_connect', connectReady: connectByPro.has(p.easerId) ? connectByPro.get(p.easerId) : null }),
         }))
         : null,
       paidOutAt: b.paid_out_at || ledger?.recorded_at || null,
+      // How the lead's own ledger row was paid. 'stripe_connect' is a per-pro
+      // transfer (151): a transfer, not a bank payout (api/assembler/_earnings.js).
+      ledgerPayoutMethod: ledger?.payout_method || null,
       stripeTransferStatus: b.stripe_transfer_status || null,
       stripeTransferCreatedAt: b.stripe_transfer_created_at || null,
       stripeBankPayoutStatus: b.stripe_bank_payout_status || null,

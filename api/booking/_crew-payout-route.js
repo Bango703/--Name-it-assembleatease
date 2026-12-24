@@ -62,6 +62,14 @@ export const MIGRATION_151_REQUIRED = Object.freeze({
 /** A job with a helper whose lead has no crew row: the owner checks the split first. */
 export const LEAD_ROW_REVIEW_TEXT = 'The lead has no crew row on this job. Check the split, then pay each pro here.';
 
+/** The owner's Pay on a pro the hourly run will send. */
+export const SENDS_AUTOMATICALLY_TEXT = "The hourly run sends this pro's pay. Nothing was recorded.";
+
+/** The card charges on a job hold less than its pay: nothing is sent, the owner pays each pro. */
+export function shortfallText(shortfallCents) {
+  return `The card charges on this job hold $${(cents(shortfallCents) / 100).toFixed(2)} less than the pay owed. Nothing was sent. Pay each pro by hand, then record it here.`;
+}
+
 const cents = value => Math.max(0, Math.round(Number(value) || 0));
 
 /** Migration 151 is applied: true, false, or null when it could not be read. */
@@ -108,13 +116,15 @@ export function crewTransferIdempotencyKey(bookingId, easerId, chargeId, revisio
 
 /**
  * Pure. What each pro on the job is owed, in pay order (lead first, then
- * helpers by when they joined). splitBoost once 151 is applied.
+ * helpers by when they joined). splitBoost once 151 is applied; ledger is the
+ * booking's payout_ledger rows, so a pro still owed is paid only the part of
+ * the boost that earlier records left (crewPayable).
  * reviewHold: the lead has no crew row on a job with a helper (crewPayable);
  * nobody on the job is sent automatically.
  * @returns Array<{ easerId, role, row, shareCents, bonusCents, reimbursementCents, amountCents, paid, reviewHold }>
  */
-export function crewProPayouts(booking, crew, { splitBoost = false } = {}) {
-  const payable = crewPayable(booking, crew, { splitBoost });
+export function crewProPayouts(booking, crew, { splitBoost = false, ledger = null } = {}) {
+  const payable = crewPayable(booking, crew, { splitBoost, ledger });
   return [payable.lead, ...payable.helpers].filter(Boolean).map(p => ({
     easerId: p.easerId,
     role: p.role,
@@ -126,6 +136,89 @@ export function crewProPayouts(booking, crew, { splitBoost = false } = {}) {
     paid: Boolean(p.paid),
     reviewHold: Boolean(p.reviewHold),
   }));
+}
+
+/**
+ * Pure. Checked before any money moves: what is already recorded on the job
+ * plus what is about to be paid never passes what the job owes every pro
+ * (each pro's share, the Job Boost and the reimbursement), and a lead row
+ * agrees with the booking. record_crew_payout (151) refuses the same records,
+ * but only after a Stripe transfer exists, so the run asks first.
+ *
+ * all: every pro on the job (crewProPayouts). sending: the pros about to be
+ * paid. ledger: the booking's payout_ledger rows.
+ * @returns {{ ok: true, recordedCents, plannedCents, ceilingCents } | { ok: false, reason, recordedCents, plannedCents, ceilingCents }}
+ */
+export function crewPayoutCeiling(booking, all, sending, ledger) {
+  const pros = Array.isArray(all) ? all : [];
+  const lead = pros.find(p => p.role === CREW_ROLE.LEAD) || null;
+  const reimbursementCents = lead ? cents(lead.reimbursementCents) : 0;
+  const ceilingCents = pros.reduce((sum, p) => sum + cents(p.shareCents), 0)
+    + cents(booking?.easer_bonus_cents) + reimbursementCents;
+  const recordedCents = (Array.isArray(ledger) ? ledger : []).reduce((sum, l) => sum + cents(l?.payout_amount), 0);
+  const plannedCents = (Array.isArray(sending) ? sending : []).reduce((sum, p) => sum + cents(p.amountCents), 0);
+  const facts = { recordedCents, plannedCents, ceilingCents };
+  if (lead?.row && cents(lead.row.due_cents) !== cents(lead.shareCents)) {
+    return { ok: false, ...facts, reason: `The lead's pay is $${(cents(lead.shareCents) / 100).toFixed(2)} on the booking and $${(cents(lead.row.due_cents) / 100).toFixed(2)} on the crew. Nothing was sent. Check the split, then pay each pro here.` };
+  }
+  if (recordedCents + plannedCents > ceilingCents) {
+    return { ok: false, ...facts, reason: `Recorded pay on this job ($${(recordedCents / 100).toFixed(2)}) plus the pay still owed ($${(plannedCents / 100).toFixed(2)}) is more than the job owes its pros ($${(ceilingCents / 100).toFixed(2)}). Nothing was sent. Check each pro's payout here.` };
+  }
+  return { ok: true, ...facts };
+}
+
+/**
+ * The payout_ledger rows of these bookings (one per pro paid), by booking.
+ * Strict: a failed read throws, because "nothing recorded" would pay a
+ * recorded pro's part of the boost a second time.
+ * @returns {Promise<Map<string, Array<{ booking_id, assembler_id, payout_amount, payout_method }>>>}
+ */
+export async function loadCrewLedger(sb, bookingIds) {
+  const ids = [...new Set((Array.isArray(bookingIds) ? bookingIds : []).filter(Boolean))];
+  const out = new Map(ids.map(id => [id, []]));
+  if (!ids.length) return out;
+  const { data, error } = await sb.from('payout_ledger')
+    .select('booking_id, assembler_id, payout_amount, payout_method')
+    .in('booking_id', ids);
+  if (error) throw new Error(`payout ledger unreadable: ${error.message || error.code}`);
+  for (const row of data || []) {
+    if (out.has(row.booking_id)) out.get(row.booking_id).push(row);
+  }
+  return out;
+}
+
+/**
+ * Pure. A booking payout status that means some Easer pay has been sent: a
+ * one-payee payout ('paid', 'transferred'), or a crew job with at least one
+ * pro recorded ('partial').
+ */
+export function payoutStatusMeansPayMoved(status) {
+  return ['paid', 'transferred', 'partial'].includes(String(status || '').toLowerCase());
+}
+
+/**
+ * Whether any Easer pay on this booking has left the platform, and how much:
+ * a one-payee payout ('paid' or 'transferred'), or a crew job part-way
+ * through being paid ('partial'), whose recorded rows are real transfers or
+ * payments. The refund and dispute paths size what may need recovering
+ * from it. A ledger that cannot be read on a partial job still counts as
+ * moved, with the amount unknown.
+ * @returns {Promise<{ moved: boolean, movedCents: number|null }>}
+ */
+export async function easerPayMovedOut(sb, booking) {
+  const status = String(booking?.payout_status || '').toLowerCase();
+  if (!payoutStatusMeansPayMoved(status)) return { moved: false, movedCents: 0 };
+  if (status === 'paid' || status === 'transferred') {
+    return { moved: true, movedCents: cents(booking.payout_amount || booking.assembler_due || 0) };
+  }
+  try {
+    const { data, error } = await sb.from('payout_ledger').select('payout_amount').eq('booking_id', booking.id);
+    if (error) return { moved: true, movedCents: null };
+    const total = (data || []).reduce((sum, r) => sum + cents(r.payout_amount), 0);
+    return { moved: total > 0, movedCents: total };
+  } catch {
+    return { moved: true, movedCents: null };
+  }
 }
 
 /**
@@ -263,12 +356,16 @@ export async function resolveCrewCharges(stripe, sources, { now = Date.now() } =
   return out;
 }
 
-/** Pure. One live transfer from Stripe in the shape the planner reads. */
+/**
+ * Pure. One live transfer from Stripe in the shape the planner reads. A partly
+ * reversed transfer counts only what is still with the pro, so the rest of
+ * their pay is sent rather than taken as paid.
+ */
 export function transferFact(t) {
   const source = typeof t?.source_transaction === 'string' ? t.source_transaction : t?.source_transaction?.id;
   return {
     id: t?.id,
-    amountCents: cents(t?.amount),
+    amountCents: Math.max(0, cents(t?.amount) - cents(t?.amount_reversed)),
     sourceChargeId: source || t?.metadata?.sourceCharge || null,
     easerId: t?.metadata?.easerId || null,
     type: t?.metadata?.type || null,
@@ -276,18 +373,72 @@ export function transferFact(t) {
   };
 }
 
-/** Every live transfer Stripe holds for this booking (its transfer group). */
+/** Every live transfer Stripe holds for this booking (its transfer group), every page. */
 export async function listBookingTransfers(stripe, bookingId) {
-  const list = await stripe.transfers.list({ transfer_group: `booking_${bookingId}`, limit: 100 });
-  return (list?.data || [])
+  const all = [];
+  let startingAfter = null;
+  for (let page = 0; page < 20; page++) {
+    const list = await stripe.transfers.list({
+      transfer_group: `booking_${bookingId}`,
+      limit: 100,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    const data = list?.data || [];
+    all.push(...data);
+    if (!list?.has_more || !data.length) break;
+    startingAfter = data[data.length - 1].id;
+    if (page === 19) throw new Error(`more than 2000 transfers in group booking_${bookingId}`);
+  }
+  return all
     .filter(t => !t.reversed && t?.metadata?.bookingId === bookingId)
-    .map(transferFact);
+    .map(transferFact)
+    .filter(t => t.amountCents > 0);
 }
 
 /** A transfer id written in the owner's reference, for a Stripe Dashboard payment. */
 export function transferIdFromNotes(notes) {
   const m = /\btr_[A-Za-z0-9]{6,}\b/.exec(String(notes || ''));
   return m ? m[0] : null;
+}
+
+/**
+ * The owner entered a Stripe transfer id for a pro they paid from the Stripe
+ * Dashboard. It is stored as that pro's transfer only when Stripe has it, not
+ * reversed, to this pro's account, for this pro's amount. Otherwise nothing is
+ * recorded and the owner is told which fact did not match.
+ * @returns {Promise<{ ok: true } | { ok: false, status, code, error }>}
+ */
+export async function verifyOwnerTransfer(stripe, transferId, { accountId, amountCents }) {
+  const refuse = (status, code, error) => ({ ok: false, status, code, error });
+  if (!accountId) {
+    return refuse(409, 'TRANSFER_NOT_THIS_PRO', `This pro has no Stripe account, so ${transferId} cannot be their transfer. Nothing was recorded.`);
+  }
+  let client = stripe;
+  if (!client) {
+    if (!process.env.STRIPE_SECRET_KEY) {
+      return refuse(503, 'STRIPE_UNAVAILABLE', `Stripe could not be asked about ${transferId}, so nothing was recorded. Try again in a minute.`);
+    }
+    const { default: Stripe } = await import('stripe');
+    client = new Stripe(process.env.STRIPE_SECRET_KEY);
+  }
+  let t;
+  try {
+    t = await client.transfers.retrieve(transferId);
+  } catch (err) {
+    if (err?.statusCode === 404 || err?.code === 'resource_missing') {
+      return refuse(409, 'TRANSFER_NOT_FOUND', `Stripe has no transfer ${transferId}. Check the transfer ID. Nothing was recorded.`);
+    }
+    return refuse(503, 'STRIPE_UNAVAILABLE', `Stripe could not be asked about ${transferId}, so nothing was recorded. Try again in a minute.`);
+  }
+  const destination = typeof t?.destination === 'string' ? t.destination : t?.destination?.id || null;
+  if (destination !== accountId) {
+    return refuse(409, 'TRANSFER_NOT_THIS_PRO', `Stripe sent ${transferId} to a different account than this pro's. Nothing was recorded.`);
+  }
+  const live = t?.reversed ? 0 : Math.max(0, cents(t?.amount) - cents(t?.amount_reversed));
+  if (live !== cents(amountCents)) {
+    return refuse(409, 'TRANSFER_AMOUNT_MISMATCH', `Stripe shows $${(live / 100).toFixed(2)} still sent on ${transferId}, and this pro is owed $${(cents(amountCents) / 100).toFixed(2)}. Nothing was recorded.`);
+  }
+  return { ok: true };
 }
 
 /**
@@ -302,7 +453,9 @@ export function crewProState(pro, { routeReady = false, connectMode = false, con
   const row = pro?.row || {};
   const status = row.transfer_status || null;
   if (pro?.paid) {
-    if (status === CREW_TRANSFER_STATUS.TRANSFERRED || row.stripe_transfer_id) {
+    // A transfer id on the row is one Stripe confirmed: the hourly run's own,
+    // or one the owner entered that Stripe was asked about.
+    if (row.stripe_transfer_id) {
       return { state: 'transferred', label: 'Sent to their Stripe account', nextAction: 'None. Their bank payout follows on their Stripe schedule.', ownerMayRecord: false };
     }
     return { state: 'paid', label: 'Recorded as paid', nextAction: 'None.', ownerMayRecord: false };

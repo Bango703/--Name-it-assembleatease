@@ -6,10 +6,16 @@ import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.j
 import { loadPayoutRouteHolds, PAYOUT_ROUTE_HOLD } from '../booking/_payout-route-hold.js';
 import { deriveManualPayoutReadiness } from './_finance-ledger.js';
 import { buildPayoutEmail } from '../booking/payout.js';
+import { getAssemblerConnectAccount } from '../_stripe-connect.js';
 import {
+  SENDS_AUTOMATICALLY_TEXT,
+  crewPayoutCeiling,
   crewPayoutRouteReady,
+  crewProPayouts,
   crewProState,
+  loadCrewLedger,
   transferIdFromNotes,
+  verifyOwnerTransfer,
 } from '../booking/_crew-payout-route.js';
 
 /**
@@ -56,12 +62,15 @@ const MIGRATION_REQUIRED_TEXT = 'Recording a payout here needs database migratio
  * Pure. Whether this pro can be recorded as paid, and for how much.
  * routeHolds: the booking's payout-route holds (loadPayoutRouteHolds).
  * migrationReady: migration 150 is recorded in platform_schema_state.
+ * routeReady: migration 151 is recorded. ledger: the booking's payout_ledger
+ * rows (what each recorded pro was paid). connectReady: this pro's Stripe
+ * account can take a transfer (true, false, or null when unknown).
  * @returns {{ ok: true, amountCents: number, role: string, shareCapped: boolean, leadRowMissing: boolean }
  *          | { ok: false, status: number, code: string, error: string, holdReasons?: string[] }}
  */
 export function crewPayoutGate({
   booking, crew = [], easerId, method, notes, hasCurrentCompletionEvidence = false, routeHolds = [], migrationReady = true,
-  routeReady = false,
+  routeReady = false, ledger = null, connectReady = null,
 } = {}) {
   const refuse = (status, code, error, extra = {}) => ({ ok: false, status, code, error, ...extra });
   if (!booking?.id) return refuse(404, 'BOOKING_NOT_FOUND', 'Booking not found.');
@@ -90,7 +99,7 @@ export function crewPayoutGate({
 
   const isLead = easerId === booking.assembler_id;
   // With migration 151 the job boost is split between the pros by their pay.
-  const payable = crewPayable(booking, crew, { splitBoost: routeReady === true });
+  const payable = crewPayable(booking, crew, { splitBoost: routeReady === true, ledger });
   const target = isLead ? payable.lead : payable.helpers.find(h => h.easerId === easerId) || null;
   if (!target) return refuse(409, 'NOT_ON_JOB', 'That pro is not on this job.');
   if (target.paid) return refuse(409, 'ALREADY_RECORDED', 'This pro is already recorded as paid.');
@@ -102,9 +111,9 @@ export function crewPayoutGate({
   // owner records a pro by hand only when that run has stopped for them, so
   // the run and the owner never both pay one pro.
   if (routeReady === true && booking.payout_mode_snapshot === 'stripe_connect') {
-    const state = crewProState({ ...target, paid: false }, { routeReady: true, connectMode: true });
+    const state = crewProState({ ...target, paid: false }, { routeReady: true, connectMode: true, connectReady });
     if (!state.ownerMayRecord) {
-      return refuse(409, 'SENDS_AUTOMATICALLY', `${state.label}. ${state.nextAction} Nothing was recorded.`);
+      return refuse(409, 'SENDS_AUTOMATICALLY', SENDS_AUTOMATICALLY_TEXT);
     }
   }
 
@@ -114,6 +123,12 @@ export function crewPayoutGate({
   }
   const amountCents = target.payableCents;
   if (amountCents <= 0) return refuse(409, 'NOTHING_OWED', 'Nothing is owed to this pro on this job.');
+  // With 151, what is recorded plus this pro never passes what the job owes.
+  if (routeReady === true && Array.isArray(ledger)) {
+    const everyone = crewProPayouts(booking, crew, { splitBoost: true, ledger });
+    const ceiling = crewPayoutCeiling(booking, everyone, [{ amountCents }], ledger);
+    if (!ceiling.ok) return refuse(409, 'PAYOUT_CEILING', ceiling.reason.replace('Nothing was sent.', 'Nothing was recorded.'));
+  }
 
   if (!migrationReady) return refuse(409, 'MIGRATION_150_REQUIRED', MIGRATION_REQUIRED_TEXT);
 
@@ -165,7 +180,7 @@ async function findLedgerRow(sb, bookingId, easerId) {
  * Record one pro's payout. Idempotent: an existing ledger row for this pro on
  * this booking is returned as alreadyRecorded, before or after the RPC.
  */
-export async function recordCrewPayout(sb, { booking, crew, easerId, method, notes, easer = null }) {
+export async function recordCrewPayout(sb, { booking, crew, easerId, method, notes, easer = null, stripe = null }) {
   const cleanNotes = String(notes || '').trim().slice(0, 300);
 
   let existing;
@@ -202,12 +217,48 @@ export async function recordCrewPayout(sb, { booking, crew, easerId, method, not
   // the Connect rail with 151 they are a route rather than a hold, and
   // crewProState decides, per pro, whether the owner may record.
   const routeHolds = (await loadPayoutRouteHolds(sb, [booking])).get(booking.id) || [];
-  // Migration 151 (per-pro transfers). Unreadable reads as not applied: the
-  // 150 record, which every database that got this far can take.
-  const routeReady = migrationReady ? (await crewPayoutRouteReady(sb)) === true : false;
+  // Migration 151 (per-pro transfers). Unreadable is refused, never guessed:
+  // 150's rules would put the whole boost on the lead of a job that 151 pays
+  // by its split.
+  let routeReady = false;
+  if (migrationReady) {
+    const ready = await crewPayoutRouteReady(sb);
+    if (ready == null) {
+      return { ok: false, status: 503, code: 'SCHEMA_STATE_UNAVAILABLE', error: 'The database version could not be checked, so nothing was recorded. Try again in a minute.' };
+    }
+    routeReady = ready;
+  }
+  // What each recorded pro was paid, so this pro's part of the boost is what
+  // the others' records left (crewPayable).
+  let ledger = null;
+  if (routeReady) {
+    try {
+      ledger = (await loadCrewLedger(sb, [booking.id])).get(booking.id) || [];
+    } catch (ledgerError) {
+      console.error('[crew-payout] ledger read failed:', ledgerError?.message || ledgerError);
+      return { ok: false, status: 503, code: 'LEDGER_UNAVAILABLE', error: 'The payout record could not be read, so nothing was recorded. Try again in a minute.' };
+    }
+  }
+  const connect = routeReady && booking.payout_mode_snapshot === 'stripe_connect'
+    ? await getAssemblerConnectAccount(sb, easerId)
+    : null;
+  const connectReady = connect ? (connect.ok ? true : connect.reason === 'profile-query-failed' ? null : false) : null;
 
-  const gate = crewPayoutGate({ booking, crew, easerId, method, notes: cleanNotes, hasCurrentCompletionEvidence, routeHolds, migrationReady, routeReady });
+  const gate = crewPayoutGate({ booking, crew, easerId, method, notes: cleanNotes, hasCurrentCompletionEvidence, routeHolds, migrationReady, routeReady, ledger, connectReady });
   if (!gate.ok) return gate;
+
+  // A transfer id in the reference is stored as this pro's transfer only once
+  // Stripe confirms it went to their account for this amount.
+  let transferId = null;
+  if (routeReady && method === 'stripe_dashboard') {
+    const typed = transferIdFromNotes(cleanNotes);
+    if (typed) {
+      const account = connect || await getAssemblerConnectAccount(sb, easerId);
+      const checked = await verifyOwnerTransfer(stripe, typed, { accountId: account?.accountId || null, amountCents: gate.amountCents });
+      if (!checked.ok) return checked;
+      transferId = typed;
+    }
+  }
 
   const { data, error } = await sb.rpc('record_crew_payout', {
     p_booking_id: booking.id,
@@ -219,7 +270,7 @@ export async function recordCrewPayout(sb, { booking, crew, easerId, method, not
     // 151's arguments, sent only once it is applied: 150's function has six.
     ...(routeReady ? {
       p_bonus_cents: gate.bonusCents,
-      p_transfer_id: method === 'stripe_dashboard' ? transferIdFromNotes(cleanNotes) : null,
+      p_transfer_id: transferId,
     } : {}),
   });
   if (error) {
@@ -246,7 +297,7 @@ export async function recordCrewPayout(sb, { booking, crew, easerId, method, not
     const sent = await sendEmail({
       to: easer.email,
       replyTo: ownerEmail(),
-      subject: `Your payment is on the way — ${money(gate.amountCents)} for ${booking.service || 'your job'}`,
+      subject: `Your payment is on the way: ${money(gate.amountCents)} for ${booking.service || 'your job'}`,
       // The one payout email (api/booking/payout.js), so a crew pro reads the
       // same notice as a solo Easer.
       html: buildPayoutEmail({

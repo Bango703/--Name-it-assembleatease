@@ -32,6 +32,7 @@ import { isStripeConnectEnabled } from '../_stripe-connect.js';
 import { finalizeEaserApplicationSubmission } from './apply.js';
 import { loadBookingStripeRefundTruth, refundPaymentStatus } from '../booking/_stripe-refund-truth.js';
 import { reconcileRefundAssembleCash } from '../booking/_refund-credits.js';
+import { easerPayMovedOut, payoutStatusMeansPayMoved } from '../booking/_crew-payout-route.js';
 import { normalizeBookingPaymentMethod } from '../booking/_payment-method.js';
 import { findTipByPaymentIntent, settleTip, syncTipDispute, syncTipRefund } from '../booking/_tips.js';
 
@@ -1124,7 +1125,10 @@ export default async function handler(req, res) {
         });
         if (!refundAudit?.ok) throw new Error(`Refund financial audit failed: ${refundAudit?.error || 'unknown error'}`);
 
-        if (['paid', 'transferred'].includes(booking.payout_status)) {
+        // Easer pay already sent: a one-payee payout, or some pros on a crew
+        // job part-way through being paid ('partial', easerPayMovedOut).
+        const movedOut = await easerPayMovedOut(sb, booking);
+        if (movedOut.moved) {
           const clawbackKey = `clawback:${booking.id}:refund-total:${cumulativeRefund}`;
           const { data: existingClawback, error: clawbackLookupError } = await sb.from('financial_event_audit')
             .select('id')
@@ -1133,7 +1137,7 @@ export default async function handler(req, res) {
             .maybeSingle();
           if (clawbackLookupError) throw new Error(`Clawback audit lookup failed: ${clawbackLookupError.message}`);
           if (!existingClawback) {
-            const clawbackOwedCents = Math.min(cumulativeRefund, Number(booking.payout_amount || booking.assembler_due || 0));
+            const clawbackOwedCents = Math.min(cumulativeRefund, Number(movedOut.movedCents ?? (booking.payout_amount || booking.assembler_due || 0)));
             const clawbackAudit = await writeFinancialAudit(sb, {
               eventType: 'clawback_required',
               eventSource: 'stripe_webhook',
@@ -1376,7 +1380,7 @@ export default async function handler(req, res) {
             paymentIntentId,
             chargeId: charge.id,
             payoutStatus: hold.payout_status || disputeBk.payout_status || null,
-            payoutAlreadyReleased: ['paid', 'transferred'].includes(hold.payout_status || disputeBk.payout_status),
+            payoutAlreadyReleased: payoutStatusMeansPayMoved(hold.payout_status || disputeBk.payout_status),
           },
         });
 
@@ -1384,7 +1388,7 @@ export default async function handler(req, res) {
         await sendEmail({
           to: ownerEmail(),
           subject: `URGENT: Chargeback Dispute - ${disputeAmount} - ${esc(disputeBk.ref)}`,
-          html: `${buildOwnerDisputeEmail(liveDispute, disputeAmount, disputeBk)}<p><strong>Easer payout hold:</strong> Active. Do not pay externally. ${['paid', 'transferred'].includes(hold.payout_status || disputeBk.payout_status) ? 'Funds may already have left the platform; review recovery immediately.' : 'Use owner dispute resolution only after fresh Stripe truth is resolved and any withdrawn funds are reinstated.'}</p>`,
+          html: `${buildOwnerDisputeEmail(liveDispute, disputeAmount, disputeBk)}<p><strong>Easer payout hold:</strong> Active. Do not pay externally. ${payoutStatusMeansPayMoved(hold.payout_status || disputeBk.payout_status) ? 'Funds may already have left the platform; review recovery immediately.' : 'Use owner dispute resolution only after fresh Stripe truth is resolved and any withdrawn funds are reinstated.'}</p>`,
           meta: { bookingId: disputeBk.id, notificationType: 'stripe_dispute_owner', recipientType: 'owner' },
         }).catch(error => console.error('Dispute owner email error:', error?.message || error));
 

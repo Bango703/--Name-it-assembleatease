@@ -13,6 +13,7 @@ import {
   LEAD_ROW_REVIEW_TEXT,
   MIGRATION_151_REQUIRED,
   chargeSourcesFor,
+  crewPayoutCeiling,
   crewPayoutRouteReady,
   crewProPayouts,
   listBookingTransfers,
@@ -20,6 +21,7 @@ import {
   planCrewTransfers,
   proAlreadySettled,
   resolveCrewCharges,
+  shortfallText,
 } from '../booking/_crew-payout-route.js';
 import {
   releaseBookingFinancialOperation,
@@ -117,18 +119,26 @@ export default async function handler(req, res) {
 
   // The one release order (inReleaseOrder): the planner's FIFO and every
   // "paid at the start of the next hour" read it too.
-  const selectPendingPayouts = columns => inReleaseOrder(sb
+  const selectPayouts = (columns, payoutStatus, limit) => inReleaseOrder(sb
     .from('bookings')
     .select(columns)
     .in('status', ['completed', 'cancelled'])
-    // 'partial' is a crew job part-way through being paid one pro at a time;
-    // only the per-pro route below ever takes one.
-    .in('payout_status', ['pending', 'partial'])
+    .eq('payout_status', payoutStatus)
     .eq('payout_mode_snapshot', 'stripe_connect')
     .is('financial_reconciliation_required_at', null)
     // An owner pause (api/_payout-pause.js) holds this Easer's money only.
     .is('payout_paused_at', null))
-    .limit(100);
+    .limit(limit);
+  // 'partial' is a crew job part-way through being paid one pro at a time;
+  // only the per-pro route below ever takes one. Read on its own, so crew
+  // jobs that wait never push a one-pro payout out of the first read.
+  const selectPendingPayouts = async columns => {
+    const pending = await selectPayouts(columns, 'pending', 100);
+    if (pending.error) return pending;
+    const partial = await selectPayouts(columns, 'partial', 25);
+    if (partial.error) return partial;
+    return { data: [...(pending.data || []), ...(partial.data || [])], error: null };
+  };
 
   // Payouts must never stop because migration 141 is missing. Without it the
   // run uses the old select, writes no funding columns, and keeps revision 0.
@@ -640,16 +650,30 @@ export async function releaseCrewConnectPayout({ sb, stripe, booking: b, run }) 
     // recorded, read under the lock.
     const { data: full, error: fullErr } = await sb.from('bookings').select('*').eq('id', b.id).maybeSingle();
     if (fullErr || !full) throw new Error(`booking unreadable: ${fullErr?.message || 'missing'}`);
-    const crew = (await loadCrew([b.id], { sb, strict: true })).get(b.id) || [];
+    let crew = (await loadCrew([b.id], { sb, strict: true })).get(b.id) || [];
+    // A one-pro job paid this way (its pay is larger than its own charge) has
+    // no crew row unless migration 151's backfill wrote one. Its lead row is
+    // written here, under the lock, so this pro's waiting state, refusal and
+    // key revision are kept between runs (ensure_crew_payout_lead_row, 151).
+    const hasHelper = crew.some(r => r.role === 'helper' && !r.removed_at && r.payout_status !== 'void');
+    if (!hasHelper && full.assembler_id && !crew.some(r => r.role === 'lead' && r.easer_id === full.assembler_id && !r.removed_at)) {
+      const { error: leadErr } = await sb.rpc('ensure_crew_payout_lead_row', { p_booking_id: b.id, p_operation_key: operationKey });
+      if (leadErr) throw new Error(`lead row not written: ${leadErr.message || leadErr.code}`);
+      crew = (await loadCrew([b.id], { sb, strict: true })).get(b.id) || [];
+    }
     const { data: changeOrders, error: coErr } = await sb.from('booking_change_orders')
       .select('id, booking_id, status, stripe_payment_intent_id, total_cents, captured_amount_cents, refunded_cents, captured_at, created_at')
       .eq('booking_id', b.id);
     if (coErr && !['42P01', 'PGRST205'].includes(String(coErr.code || ''))) throw new Error(`change orders unreadable: ${coErr.message || coErr.code}`);
-    const { data: ledger, error: ledgerErr } = await sb.from('payout_ledger').select('assembler_id').eq('booking_id', b.id);
+    // What each recorded pro was paid, not only who: a pro recorded under
+    // other rules (the whole boost on the lead, or none on a helper) changes
+    // the part of the boost the others are still owed (crewPayable).
+    const { data: ledger, error: ledgerErr } = await sb.from('payout_ledger').select('assembler_id, payout_amount').eq('booking_id', b.id);
     if (ledgerErr) throw new Error(`payout ledger unreadable: ${ledgerErr.message || ledgerErr.code}`);
     const recorded = new Set((ledger || []).map(r => r.assembler_id).filter(Boolean));
 
-    const pros = crewProPayouts(full, crew, { splitBoost: true })
+    const everyone = crewProPayouts(full, crew, { splitBoost: true, ledger: ledger || [] });
+    const pros = everyone
       .filter(p => p.amountCents > 0 && !proAlreadySettled(p) && !recorded.has(p.easerId));
     if (!pros.length) {
       await letGo();
@@ -662,6 +686,23 @@ export async function releaseCrewConnectPayout({ sb, stripe, booking: b, run }) 
       await markCrewPros(sb, b, pros, { status: CREW_TRANSFER_STATUS.HELD, error: LEAD_ROW_REVIEW_TEXT });
       await letGo();
       run?.held?.push(`${b.ref} (${LEAD_ROW_REVIEW_TEXT})`);
+      return 'held';
+    }
+    // Before any transfer: recorded plus planned never passes what the job
+    // owes, and the lead row agrees with the booking. record_crew_payout
+    // refuses both too, but only after the money has moved.
+    const ceiling = crewPayoutCeiling(full, everyone, pros, ledger || []);
+    if (!ceiling.ok) {
+      await markCrewPros(sb, b, pros, { status: CREW_TRANSFER_STATUS.HELD, error: ceiling.reason });
+      await writeFinancialAuditOnce(sb, {
+        eventType: 'transfer_skipped_ceiling', eventSource: 'cron_release_payouts',
+        bookingId: b.id, paymentIntentId: b.stripe_payment_intent_id,
+        idempotencyKey: `crew-transfer-ceiling-${b.id}-${ownerDayKey(new Date().toISOString())}`,
+        status: 'deferred',
+        metadata: { ref: b.ref, recordedCents: ceiling.recordedCents, plannedCents: ceiling.plannedCents, ceilingCents: ceiling.ceilingCents, crew: true },
+      });
+      await letGo();
+      run?.held?.push(`${b.ref} (${ceiling.reason})`);
       return 'held';
     }
 
@@ -696,7 +737,7 @@ export async function releaseCrewConnectPayout({ sb, stripe, booking: b, run }) 
     if (plan.shortfallCents > 0) {
       // The charges on the job hold less than its pay: never drawn on someone
       // else's money. The owner decides.
-      const why = `The charges on this job hold ${money2(plan.shortfallCents)} less than the pay owed. Pay the rest by hand and record it.`;
+      const why = shortfallText(plan.shortfallCents);
       await markCrewPros(sb, b, pros, { status: CREW_TRANSFER_STATUS.HELD, error: why });
       await letGo();
       run?.held?.push(`${b.ref} (${why})`);
@@ -894,7 +935,7 @@ async function notifyCrewProTransferred({ sb, stripe, b, pro, accountId, charges
     const payoutDisplay = money2(pro.amountCents);
     await sendEmail({
       to: profile.email,
-      subject: `Your payment is on the way — ${payoutDisplay}` + (b.service ? ` for ${b.service}` : ''),
+      subject: `Your payment is on the way: ${payoutDisplay}` + (b.service ? ` for ${b.service}` : ''),
       html: buildPayoutEmail({
         firstName: (profile.full_name || 'there').split(' ')[0],
         ref: b.ref,

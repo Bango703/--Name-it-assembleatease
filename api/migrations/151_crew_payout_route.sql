@@ -26,7 +26,14 @@
 --    and refuses when every pro together would be paid more than the crew rows
 --    plus the boost and reimbursement. It writes the pro's transfer facts and
 --    paid_at on their crew row. Without the new arguments it behaves as 150.
---    The old signature is dropped first so PostgREST never sees two.
+--    The old signature is dropped first so PostgREST never sees two. A pro's
+--    row reads 'transferred' only with a transfer id (the hourly run's, or one
+--    the owner entered that Stripe confirmed); any other record is 'manual'.
+-- 3b. ensure_crew_payout_lead_row: under the hourly run's lock, writes the
+--    owed lead row of a completed one-pro job the per-pro route pays (its pay
+--    is larger than its own charge), so that pro's waiting state, refusal and
+--    key revision have a row to live on. Never on a job with a helper (the
+--    owner checks that split), never on an open job (trigger 101).
 -- 4. Lead rows, written deterministically from assembler_id and the booking's
 --    due (assembler_due, else the accepted estimate):
 --      - every COMPLETED booking whose payout is settled (paid or transferred)
@@ -56,7 +63,8 @@
 --
 -- Rollback: re-run reserve_booking_financial_operation from 092 and
 -- record_crew_payout from 150 (after DROP FUNCTION of the 11-argument
--- record_crew_payout), then
+-- record_crew_payout), DROP FUNCTION public.ensure_crew_payout_lead_row(UUID, TEXT),
+-- then
 -- DELETE FROM public.platform_schema_state WHERE migration_number = 151;
 -- The columns can stay: nothing reads them until 151 is recorded. Lead rows
 -- written here carry added_by = 'migration_151'.
@@ -547,7 +555,8 @@ BEGIN
            ELSE transfer_created_at
          END,
          transfer_status = CASE
-           WHEN COALESCE(p_payout_method, 'manual') IN ('stripe_connect', 'stripe_dashboard') THEN 'transferred'
+           WHEN COALESCE(p_payout_method, 'manual') IN ('stripe_connect', 'stripe_dashboard')
+                AND NULLIF(BTRIM(COALESCE(p_transfer_id, '')), '') IS NOT NULL THEN 'transferred'
            ELSE 'manual'
          END,
          transfer_last_error = NULL
@@ -572,6 +581,84 @@ REVOKE ALL ON FUNCTION public.record_crew_payout(
 GRANT EXECUTE ON FUNCTION public.record_crew_payout(
   UUID, UUID, INTEGER, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TIMESTAMPTZ
 ) TO service_role;
+
+-- ── 3b. The lead row of a one-pro job paid one pro at a time ────────────────
+CREATE OR REPLACE FUNCTION public.ensure_crew_payout_lead_row(
+  p_booking_id    UUID,
+  p_operation_key TEXT
+)
+RETURNS SETOF public.booking_crew
+LANGUAGE plpgsql
+AS $fn$
+DECLARE
+  booking_row public.bookings%ROWTYPE;
+  crew_row    public.booking_crew%ROWTYPE;
+BEGIN
+  SELECT * INTO booking_row FROM public.bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Booking not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF NULLIF(BTRIM(COALESCE(p_operation_key, '')), '') IS NULL
+     OR booking_row.financial_operation_key IS DISTINCT FROM BTRIM(p_operation_key) THEN
+    RAISE EXCEPTION 'The payout lock on this booking changed. Nothing was written.'
+      USING ERRCODE = '55P03';
+  END IF;
+  IF booking_row.status <> 'completed' THEN
+    RAISE EXCEPTION 'Only a completed booking gets a lead row here. Current status: %', booking_row.status
+      USING ERRCODE = '22000';
+  END IF;
+  IF booking_row.assembler_id IS NULL THEN
+    RAISE EXCEPTION 'This booking has no lead.' USING ERRCODE = '22000';
+  END IF;
+  IF booking_row.payout_status NOT IN ('pending', 'partial') THEN
+    RAISE EXCEPTION 'This booking''s payout is %, so no lead row is written.', booking_row.payout_status
+      USING ERRCODE = '22000';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.booking_crew
+     WHERE booking_id = p_booking_id AND role = 'helper' AND removed_at IS NULL AND payout_status <> 'void'
+  ) THEN
+    RAISE EXCEPTION 'This job has a helper. Check the split, then pay each pro.' USING ERRCODE = '22000';
+  END IF;
+
+  SELECT * INTO crew_row
+    FROM public.booking_crew
+   WHERE booking_id = p_booking_id AND easer_id = booking_row.assembler_id
+     FOR UPDATE;
+  IF FOUND THEN
+    IF crew_row.role = 'lead' AND crew_row.removed_at IS NULL THEN
+      RETURN NEXT crew_row;
+      RETURN;
+    END IF;
+    RAISE EXCEPTION 'This pro has an earlier crew row on this booking. Check the crew, then pay them.'
+      USING ERRCODE = '22000';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.booking_crew
+     WHERE booking_id = p_booking_id AND role = 'lead' AND removed_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'Another Easer holds the lead row on this booking. Nothing was written.'
+      USING ERRCODE = '22000';
+  END IF;
+  IF booking_row.assembler_due IS NULL OR booking_row.assembler_due < 0 THEN
+    RAISE EXCEPTION 'Cannot determine the lead''s share on this booking' USING ERRCODE = '22000';
+  END IF;
+
+  INSERT INTO public.booking_crew (
+    booking_id, easer_id, role, due_cents, fee_pct_snapshot,
+    funded_from, payout_status, added_by, added_reason
+  ) VALUES (
+    p_booking_id, booking_row.assembler_id, 'lead', booking_row.assembler_due,
+    CASE WHEN booking_row.easer_fee_pct_snapshot BETWEEN 10 AND 30 THEN booking_row.easer_fee_pct_snapshot ELSE NULL END,
+    'labor_pool', 'owed', 'cron_release_payouts', 'Lead row written for a job paid one pro at a time'
+  )
+  RETURNING * INTO crew_row;
+  RETURN NEXT crew_row;
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION public.ensure_crew_payout_lead_row(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.ensure_crew_payout_lead_row(UUID, TEXT) TO service_role;
 
 -- ── 4. Lead rows ─────────────────────────────────────────────────────────────
 -- Settled completed jobs with no lead row: written as paid.
@@ -678,8 +765,8 @@ NOTIFY pgrst, 'reload schema';
 --                          'source_charge_id', 'paid_at', 'transfer_last_error', 'transfer_revision');
 --   SELECT conname FROM pg_constraint WHERE conname = 'booking_crew_transfer_status_check';
 --
--- 3. One record_crew_payout, with 11 arguments:
---   SELECT oid::regprocedure FROM pg_proc WHERE proname = 'record_crew_payout';
+-- 3. One record_crew_payout, with 11 arguments, and the lead-row function:
+--   SELECT oid::regprocedure FROM pg_proc WHERE proname IN ('record_crew_payout', 'ensure_crew_payout_lead_row');
 --
 -- 4. The lead rows this migration wrote:
 --   SELECT b.ref, b.status, b.payout_status, c.due_cents, c.payout_status, c.transfer_status
