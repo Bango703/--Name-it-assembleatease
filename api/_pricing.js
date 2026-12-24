@@ -30,7 +30,11 @@ export function calculateBookingPricing({ services, itemsByService, zip, sameDay
   const servicesWithPricedItems = new Set();
   const normalizedItems = {};
   const invalidItems = [];
+  // Lines no longer sold (catalog.retiredItems): also in invalidItems, so every
+  // caller refuses them; booking and the price check say retiredItems[0].message.
+  const retiredItems = [];
   let hasCustomQuote = false;
+  let requiredCrewSize = 1;
 
   for (const serviceName of serviceSet) {
     const serviceCatalog = catalogByService.get(cleanKey(serviceName));
@@ -46,9 +50,12 @@ export function calculateBookingPricing({ services, itemsByService, zip, sameDay
       const itemName = cleanKey(submitted?.name);
       if (!itemName) continue;
 
-      const catalogItem = serviceCatalog.items.get(itemName);
+      const catalogItem = serviceCatalog.items.get(itemName)
+        || serviceCatalog.items.get(serviceCatalog.aliases.get(itemName));
       if (!catalogItem) {
         invalidItems.push(`${serviceName}: ${submitted?.name || 'unknown item'}`);
+        const retired = serviceCatalog.retired.get(itemName);
+        if (retired) retiredItems.push({ service: serviceName, name: retired.name, chooseFrom: retired.chooseFrom || null, message: retired.message });
         continue;
       }
 
@@ -56,6 +63,8 @@ export function calculateBookingPricing({ services, itemsByService, zip, sameDay
       const unitPriceCents = catalogItem.customQuote ? 0 : dollarsToCents(catalogItem.price);
       const lineTotal = unitPriceCents * qty;
       if (catalogItem.customQuote) hasCustomQuote = true;
+      const crew = itemCrewSize(catalogItem);
+      requiredCrewSize = Math.max(requiredCrewSize, crew);
       itemSubtotalCents += lineTotal;
       if (!catalogItem.customQuote && unitPriceCents > 0) {
         if (catalogItem.addon === true) {
@@ -75,6 +84,8 @@ export function calculateBookingPricing({ services, itemsByService, zip, sameDay
         priceMax: catalogItem.priceMax || 0,
         addon: catalogItem.addon === true,
         customQuote: catalogItem.customQuote === true,
+        crew,
+        outdoor: catalogItem.outdoor === true,
         unitPriceCents,
         lineTotal,
       });
@@ -117,19 +128,78 @@ export function calculateBookingPricing({ services, itemsByService, zip, sameDay
     isAddonOnly: addonItemSubtotalCents > 0 && baseItemSubtotalCents === 0,
     normalizedItems,
     invalidItems,
+    retiredItems,
+    // The most pros any line needs: what api/booking.js snapshots as
+    // bookings.required_crew_size, and what dispatch holds a solo offer on.
+    requiredCrewSize,
   };
+}
+
+/** Pros a catalog item needs (1 to 4). */
+function itemCrewSize(item) {
+  const n = parseInt(item?.crew, 10);
+  return Number.isInteger(n) ? Math.min(4, Math.max(1, n)) : 1;
+}
+
+/**
+ * The catalog item a line names, through the catalog's aliases. Null for an
+ * unknown or retired name.
+ */
+let catalogIndexCache = null;
+function catalogIndex() {
+  const catalog = getBookingCatalog();
+  if (!catalogIndexCache || catalogIndexCache.catalog !== catalog) catalogIndexCache = { catalog, index: buildCatalogIndex(catalog) };
+  return catalogIndexCache.index;
+}
+
+export function catalogItemFor(serviceName, itemName) {
+  const service = catalogIndex().get(cleanKey(serviceName));
+  if (!service) return null;
+  const key = cleanKey(itemName);
+  return service.items.get(key) || service.items.get(service.aliases.get(key)) || null;
+}
+
+/**
+ * The most pros a set of stored lines needs, from the catalog: the fallback
+ * for a booking saved before bookings.required_crew_size existed (migration
+ * 149). Lines are { service, name }. Unknown and retired names count as one pro.
+ */
+/** Names of the services with at least one line sold for more than one pro. */
+export function servicesSellingCrew() {
+  const names = [];
+  for (const service of catalogIndex().values()) {
+    if ([...service.items.values()].some(item => itemCrewSize(item) > 1)) names.push(service.name);
+  }
+  return names;
+}
+
+export function requiredCrewSizeForLines(lines = []) {
+  let size = 1;
+  for (const line of lines || []) {
+    const item = catalogItemFor(line?.service, line?.name);
+    if (item) size = Math.max(size, itemCrewSize(item));
+  }
+  return size;
 }
 
 function buildCatalogIndex(catalog) {
   const byService = new Map();
   for (const [serviceName, groups] of Object.entries(catalog.subcategories || {})) {
-    const service = { name: serviceName, items: new Map() };
+    const service = { name: serviceName, items: new Map(), aliases: new Map(), retired: new Map() };
     for (const group of groups || []) {
       for (const item of group.items || []) {
         service.items.set(cleanKey(item.name), { ...item, group: group.group });
       }
     }
     byService.set(cleanKey(serviceName), service);
+  }
+  for (const alias of catalog.itemAliases || []) {
+    const service = byService.get(cleanKey(alias.service));
+    if (service && service.items.has(cleanKey(alias.to))) service.aliases.set(cleanKey(alias.from), cleanKey(alias.to));
+  }
+  for (const retired of catalog.retiredItems || []) {
+    const service = byService.get(cleanKey(retired.service));
+    if (service && !service.items.has(cleanKey(retired.name))) service.retired.set(cleanKey(retired.name), retired);
   }
   return byService;
 }

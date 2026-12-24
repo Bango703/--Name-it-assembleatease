@@ -156,6 +156,25 @@ const app = Object.values(customer).join('\n');
   for (const field of ['price_cents', 'add_on', 'custom_quote', 'popular', 'today_open_slots', 'first_date', 'last_date', 'terms_version', 'privacy_notice_version']) {
     assert.ok(catalogApi.includes(field) && models.includes(`"${field}"`), `catalog field ${field}`);
   }
+  // Pros, time and the item note come from the catalog's own labor rule
+  // (2026-12-24, playset sizes). The server sends them; an app that does not
+  // read them yet still books by item name, and the server holds a two-pro job.
+  {
+    const { default: catalogHandler } = await import('../api/booking/catalog.js');
+    let body = null;
+    catalogHandler({ method: 'GET' }, { setHeader() {}, status() { return this; }, json(b) { body = b; return this; } });
+    const items = body.services.flatMap(s => s.groups.flatMap(g => g.items));
+    for (const field of ['crew', 'hours_text', 'blurb']) {
+      assert.ok(items.every(item => field in item), `catalog field ${field} on every item`);
+    }
+    const twoPro = items.find(item => item.name === 'Playset, two pros (manual says 9 hours or more): custom quote');
+    assert.ok(twoPro && twoPro.crew === 2 && twoPro.custom_quote === true, 'the two-pro playset size is a quote for two pros');
+    assert.match(twoPro.hours_text, /^Two pros, about /);
+    const oneProSize = items.find(item => item.name === 'Swing set, playset or playhouse (manual says up to 3 hours)');
+    assert.equal(oneProSize.crew, 1);
+    assert.equal(oneProSize.hours_text, 'One pro, about 2 to 3½ hours');
+    assert.ok(!items.some(item => item.name === 'Swing set / backyard playset assembly'), 'the retired flat line is not offered');
+  }
 
   // The windows offered are exactly the ones a new booking accepts.
   const { BOOKING_TIME_SLOTS, openBookingSlots } = await import('../api/booking/_booking-slots.js');

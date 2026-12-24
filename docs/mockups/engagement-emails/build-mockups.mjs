@@ -373,7 +373,7 @@ export const MOCKUPS = [
       p('It has been a few months since your last service. If your spring plans include the backyard, here are three projects at set prices.'),
       photo(img('real-outdoor-covered-patio.jpg'), 'A covered patio with outdoor furniture assembled by an AssembleAtEase pro.'),
       priceList([
-        { label: 'Swing set or backyard playset', price: '$349' },
+        { label: 'Swing set or playset, sized by the hours printed on the manual', price: 'From $219' },
         { label: 'Trampoline, up to 10 ft', price: '$319' },
         { label: 'Deck box or outdoor storage bench', price: '$109' },
       ]),

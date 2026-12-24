@@ -31,6 +31,9 @@ try {
     'scripts/lib/seo-title.mjs',
     'scripts/lib/site-governance.mjs',
     'scripts/lib/texas-cities.mjs',
+    // The playset rows and title price are read from the booking catalog.
+    'scripts/lib/catalog-prices.mjs',
+    'assets/js/booking-source-of-truth.js',
     'business-artifacts/page-governance/site-governance.json',
     'locations.html',
   ];

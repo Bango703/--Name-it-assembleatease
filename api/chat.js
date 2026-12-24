@@ -39,6 +39,23 @@ const PRICING_LINE = [
   `Outdoor and playsets from $${STARTS['Outdoor & Playsets'] || 89}`,
 ].join(', ');
 
+// Playsets are sold by size, read from the catalog's own sizes, labor rule and
+// site line (assets/js/booking-source-of-truth.js), so a size or price change
+// reaches the assistant with no second copy here.
+function playsetSizesLine() {
+  const catalog = getBookingCatalog();
+  const groups = catalog.subcategories?.['Outdoor & Playsets'] || [];
+  const sized = groups.flatMap(group => group.items || []).filter(item => item.family);
+  if (!sized.length) return '';
+  const parts = sized.map(item => {
+    const price = item.customQuote ? 'custom quote' : `$${item.price}`;
+    const hours = typeof catalog.hoursText === 'function' ? catalog.hoursText(item) : '';
+    return `${item.name}, ${price}${hours ? ` (${hours})` : ''}`;
+  });
+  return `PLAYSET SIZES: Swing sets, playsets and playhouses are priced by size, chosen by the assembly hours printed on the manual: ${parts.join('; ')}. ${catalog.outdoorSiteLine || ''} Anchoring is a separate add-on, and the customer supplies the anchor kit. For outdoor items, /book shows only the arrival windows that leave time to finish in daylight.`.replace(/\s{2,}/g, ' ').trim();
+}
+const PLAYSET_SIZES_LINE = playsetSizesLine();
+
 const ROOT_ROUTES = Object.freeze({
   book: '/book',
   pricing: '/pricing',
@@ -260,6 +277,8 @@ ASSEMBLECASH: Customers earn 5% in AssembleCash only after a booking is complete
 SETUP CLUB AND MOVE-IN PASS: These plans are launching soon and cannot be purchased yet. Customers do not need a membership to book; flat pricing and 5% AssembleCash currently apply to everyone. Point them to /setup-club.
 
 PRICING: ${PRICING_LINE}. A flat $${SERVICE_CALL_FEE_DOLLARS} service-call fee and Texas sales tax are added and shown separately before confirmation. Never invent an exact price, discount, fee, or total. The server-calculated checkout total is authoritative. For an exact total, use /book; for general pricing, use /pricing.
+
+${PLAYSET_SIZES_LINE}
 
 SAME-VISIT SAVINGS: When a priced booking includes qualifying items across at least two service categories, the booking flow may calculate a 10% or 15% same-visit discount. Never promise a discount before checkout calculates it.
 

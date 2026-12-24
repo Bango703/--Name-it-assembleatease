@@ -613,6 +613,15 @@ export function computeCancellationFee({ serviceSubtotalCents = 0, hoursUntilApp
 }
 
 /**
+ * The labor floor: Easer pay per pro divided by the high on-site hours must be
+ * at least this, $45 per person-hour, the bottom of the owner's $45-$65 labor
+ * band (pricing-model-v1 section 4). One owner (Article 1): the quote pricer
+ * (api/booking/_quote-draft.js) and the catalog guard
+ * (scripts/test-catalog-labor-floor.mjs) import it.
+ */
+export const CREW_FLOOR_CENTS = 4500;
+
+/**
  * Estimated Stripe processing fee (2.9% + $0.30). This is an ESTIMATE for
  * projections only — the authoritative fee comes from the Stripe balance
  * transaction at capture. One canonical estimator so the rate never diverges.

@@ -193,17 +193,19 @@ Prepared from the live customer booking catalog in assets/js/booking-source-of-t
 
 | Group | Item | Price | Add-on | Popular | Custom quote |
 | --- | --- | --- | --- | --- | --- |
-| Playsets & Backyard Structures | Swing set / backyard playset assembly | $249 | No | Yes | No |
+| Playsets & Backyard Structures | Swing set, playset or playhouse (manual says up to 3 hours) | $219 | No | No | No |
+| Playsets & Backyard Structures | Swing set or playset (manual says 4 to 8 hours) | $549 | No | No | No |
+| Playsets & Backyard Structures | Playset, two pros (manual says 9 hours or more): custom quote | Custom quote | No | No | Yes |
 | Playsets & Backyard Structures | Trampoline assembly | $165 | No | No | No |
 | Playsets & Backyard Structures | Pergola / gazebo kit assembly | $275-$375 | No | No | No |
 | Playsets & Backyard Structures | Storage shed (small kit) | $249-$349 | No | No | No |
 | Playsets & Backyard Structures | Monkey bars / climbing frame | $225 | No | No | No |
-| Playsets & Backyard Structures | Sandbox / outdoor playhouse | $145 | No | No | No |
+| Playsets & Backyard Structures | Sandbox or small playhouse (manual says up to 2 hours) | $199 | No | No | No |
 | Sports & Recreation | Basketball hoop assembly | $179 | No | No | No |
 | Sports & Recreation | Outdoor swing / glider set | $145 | No | No | No |
 | Sports & Recreation | Patio swing / hanging chair | $125 | No | No | No |
 | Sports & Recreation | Portable pickleball / sports net setup | $95 | No | No | No |
-| Add-ons | Anchoring / leveling / safety hardware | $75 | Yes | No | No |
+| Add-ons | Anchoring (anchor kit not included) | $119 | Yes | No | No |
 | Add-ons | Disassembly before move or pickup | $95 | Yes | No | No |
 | Add-ons | Same-day / rush outdoor assembly | $75 | Yes | No | No |
 | Add-ons | Heavy-duty material haul-away | $85 | Yes | No | No |

@@ -131,17 +131,19 @@ Smart Home,Add-ons,App setup + walkthrough (per platform),25,25,$25,Yes,No,No,Tr
 Smart Home,Add-ons,Voice assistant integration (Alexa / Google),25,25,$25,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
 Smart Home,Add-ons,Automation / routine programming (per device),15,15,$15,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
 Smart Home,Add-ons,Device migration (old to new system),35,35,$35,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
-Outdoor & Playsets,Playsets & Backyard Structures,Swing set / backyard playset assembly,249,249,$249,No,Yes,No,Model standalone profitability and minimum booking impact.
+Outdoor & Playsets,Playsets & Backyard Structures,"Swing set, playset or playhouse (manual says up to 3 hours)",219,219,$219,No,No,No,Sized by the hours printed on the manual (2026-12-24); one pro.
+Outdoor & Playsets,Playsets & Backyard Structures,Swing set or playset (manual says 4 to 8 hours),549,549,$549,No,No,No,Sized by the hours printed on the manual (2026-12-24); one pro.
+Outdoor & Playsets,Playsets & Backyard Structures,"Playset, two pros (manual says 9 hours or more): custom quote",0,0,Custom quote,No,No,Yes,Two pros; never offered to one pro (required_crew_size 2).
 Outdoor & Playsets,Playsets & Backyard Structures,Trampoline assembly,165,165,$165,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Playsets & Backyard Structures,Pergola / gazebo kit assembly,275,375,$275-$375,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Playsets & Backyard Structures,Storage shed (small kit),249,349,$249-$349,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Playsets & Backyard Structures,Monkey bars / climbing frame,225,225,$225,No,No,No,Model standalone profitability and minimum booking impact.
-Outdoor & Playsets,Playsets & Backyard Structures,Sandbox / outdoor playhouse,145,145,$145,No,No,No,Model standalone profitability and minimum booking impact.
+Outdoor & Playsets,Playsets & Backyard Structures,Sandbox or small playhouse (manual says up to 2 hours),199,199,$199,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Sports & Recreation,Basketball hoop assembly,179,179,$179,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Sports & Recreation,Outdoor swing / glider set,145,145,$145,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Sports & Recreation,Patio swing / hanging chair,125,125,$125,No,No,No,Model standalone profitability and minimum booking impact.
 Outdoor & Playsets,Sports & Recreation,Portable pickleball / sports net setup,99,99,$99,No,No,No,"Raised to $99 standalone minimum for profitability; model travel, CAC, support, and payment processing impact."
-Outdoor & Playsets,Add-ons,Anchoring / leveling / safety hardware,75,75,$75,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
+Outdoor & Playsets,Add-ons,Anchoring (anchor kit not included),119,119,$119,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
 Outdoor & Playsets,Add-ons,Disassembly before move or pickup,95,95,$95,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
 Outdoor & Playsets,Add-ons,Same-day / rush outdoor assembly,75,75,$75,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.
 Outdoor & Playsets,Add-ons,Heavy-duty material haul-away,85,85,$85,Yes,No,No,Treat as same-visit add-on unless bundled into minimum booking.

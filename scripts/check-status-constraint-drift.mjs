@@ -121,6 +121,16 @@ function allowedValues() {
       if (prior && prior.file === file) values.forEach(v => prior.values.add(v));
       else allowed.set(k, { table, column, values: new Set(values), file });
     }
+    // A whole-number range, `col BETWEEN 1 AND 4` (migration 149,
+    // bookings.required_crew_size). Numeric literals written to it are checked
+    // against the range; anything computed gets no opinion.
+    const between = /\b([a-z_][a-z0-9_]*)\s+BETWEEN\s+(-?\d+)\s+AND\s+(-?\d+)/gi;
+    while ((c = between.exec(clause)) !== null) {
+      const column = c[1].toLowerCase();
+      allowed.set(key(table, column), {
+        table, column, values: new Set(), range: { lo: Number(c[2]), hi: Number(c[3]) }, file,
+      });
+    }
   };
 
   for (const file of walk(MIGRATIONS, '.sql').sort()) {
@@ -160,6 +170,7 @@ function usedValues(allowed) {
     if (!wanted.has(table)) wanted.set(table, new Set());
     wanted.get(table).add(column);
   }
+  const ranged = new Set([...allowed.entries()].filter(([, v]) => v.range).map(([k]) => k));
 
   const files = walk(CODE_ROOT, '.js');
   // A table named through a constant (`.from(INTAKE_RISK_TABLE)`) resolves the
@@ -199,7 +210,10 @@ function usedValues(allowed) {
       for (const column of columns) {
         // Capture a quoted literal OR a bare identifier; identifiers are then
         // resolved through the module's string constants, and skipped if unknown.
-        const patterns = [
+        const patterns = ranged.has(key(table, column)) ? [
+          new RegExp(`\\b${column}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)(?![\\w.])`, 'g'),
+          new RegExp(`\\.(?:eq|neq)\\(\\s*'${column}'\\s*,\\s*(-?\\d+(?:\\.\\d+)?)\\s*\\)`, 'g'),
+        ] : [
           new RegExp(`\\b${column}\\s*:\\s*(?:'([a-z0-9_]+)'|([A-Za-z_$][\\w$]*))`, 'g'),
           new RegExp(`\\.(?:eq|neq)\\(\\s*'${column}'\\s*,\\s*(?:'([a-z0-9_]+)'|([A-Za-z_$][\\w$]*))\\s*\\)`, 'g'),
         ];
@@ -233,15 +247,22 @@ if (!allowed.size) {
 
 const used = usedValues(allowed);
 const violations = [];
-for (const [k, { table, column, values, file }] of allowed) {
+const inRange = (range, value) => {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= range.lo && n <= range.hi;
+};
+const describeAllowed = ({ values, range }) => (range
+  ? `${range.lo} to ${range.hi}`
+  : [...values].sort().map(x => `'${x}'`).join(', '));
+for (const [k, { table, column, values, range, file }] of allowed) {
   const byValue = used.get(k);
   if (!byValue) continue;
   for (const [value, locations] of byValue) {
-    if (values.has(value)) continue;
+    if (range ? inRange(range, value) : values.has(value)) continue;
     violations.push({
       table, column, value,
       constraintFile: rel(file),
-      allowed: [...values].sort(),
+      allowed: describeAllowed({ values, range }),
       locations: [...locations].sort(),
     });
   }
@@ -252,7 +273,7 @@ if (violations.length) {
   for (const v of violations) {
     console.error(`  ${v.table}.${v.column} = '${v.value}'  is NOT permitted`);
     console.error(`    constraint : ${v.constraintFile}`);
-    console.error(`    allows     : ${v.allowed.map(x => `'${x}'`).join(', ')}`);
+    console.error(`    allows     : ${v.allowed}`);
     console.error(`    written at : ${v.locations.join(', ')}`);
     console.error('');
   }
@@ -263,6 +284,6 @@ if (violations.length) {
 
 const covered = [...allowed.entries()].filter(([k]) => used.has(k));
 console.log(`Status constraint drift: PASS — ${covered.length} constrained column(s) verified against the code that writes them:`);
-for (const [k, { values }] of covered) {
-  console.log(`  ${k} → ${[...values].sort().map(v => `'${v}'`).join(', ')}`);
+for (const [k, entry] of covered) {
+  console.log(`  ${k} → ${describeAllowed(entry)}`);
 }

@@ -662,7 +662,7 @@ function phraseConcept(phrase) {
 
 /**
  * The one concept a catalog item (or a phone request's item line) names:
- * "Bed frame — queen" -> bed, "Swing set / backyard playset assembly" -> play,
+ * "Bed frame — queen" -> bed, "Swing set or playset (manual says 4 to 8 hours)" -> play,
  * "Dresser (up to 6 drawers)" -> dresser. Returns { concept, words } or null.
  */
 export function itemHeadConcept(name) {

@@ -92,8 +92,8 @@ const householdBooking = {
   id: u(21), ref: 'AAE-WWWTOIWDQH', status: 'completed', payment_status: 'captured', payment_method_type: 'card',
   is_test_booking: false, customer_name: 'Bianca Rowe', customer_email: 'bianca.fixture@gmail.com', customer_phone: '+15125550123',
   service: 'Outdoor & Playsets', service_city: 'Fischer', service_zip: '78623', created_at: '2026-11-05T00:03:00.000Z',
-  items: ['Swing set / backyard playset assembly', 'Monkey bars / climbing frame'],
-  itemText: 'Swing set / backyard playset assembly / Monkey bars / climbing frame',
+  items: ['Swing set or playset (manual says 4 to 8 hours)', 'Monkey bars / climbing frame'],
+  itemText: 'Swing set or playset (manual says 4 to 8 hours) / Monkey bars / climbing frame',
 };
 const startedQuote = {
   id: u(31), request_ref: 'MR-E2E1', source: 'quote_started', status: 'new', customer_name: 'Lindsay Phillips',

@@ -110,7 +110,8 @@ export function catalogFactsFor(service, catalog = getBookingCatalog()) {
   for (const group of catalog?.subcategories?.[service] || []) {
     for (const item of group.items || []) {
       if (item.customQuote || !(item.price > 0)) continue;
-      items.push({ name: item.name, price: item.price, addon: !!item.addon });
+      const hours = typeof catalog.hoursText === 'function' ? catalog.hoursText(item) : '';
+      items.push({ name: item.name, price: item.price, addon: !!item.addon, ...(hours ? { hours } : {}) });
     }
   }
   const bookable = items.filter((i) => !i.addon);
@@ -119,7 +120,7 @@ export function catalogFactsFor(service, catalog = getBookingCatalog()) {
 }
 
 export function buildArticlePrompt(topic, facts) {
-  const itemLines = facts.items.map((i) => `- ${i.name}: $${i.price}${i.addon ? ' (add-on to a booked item)' : ''}`).join('\n');
+  const itemLines = facts.items.map((i) => `- ${i.name}: $${i.price}${i.addon ? ' (add-on to a booked item)' : ''}${i.hours ? ` (${i.hours})` : ''}`).join('\n');
   const system = `You write practical guides for AssembleAtEase, a home-setup service in Texas: furniture assembly, TV and wall mounting, smart home device setup, fitness equipment, office furniture, and outdoor and playset assembly. Customers book online and pay once the job is done.
 
 Write for someone about to do this job or book it. Be specific: steps, what to measure or check, what to have ready, what changes the time or the price, and what is outside the job. Plain, confident and calm. No fear openings ("can cost you thousands"), no hype, no filler, no rhetorical questions.

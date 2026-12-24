@@ -152,8 +152,8 @@ const householdBooking = {
   service_city: 'Fischer',
   service_zip: '78623',
   created_at: '2026-11-05T00:03:00.000Z',
-  items: ['Swing set / backyard playset assembly', 'Monkey bars / climbing frame'],
-  itemText: 'Swing set / backyard playset assembly / Monkey bars / climbing frame',
+  items: ['Swing set or playset (manual says 4 to 8 hours)', 'Monkey bars / climbing frame'],
+  itemText: 'Swing set or playset (manual says 4 to 8 hours) / Monkey bars / climbing frame',
 };
 // A neighbour: the same city, ZIP, items and day, another family.
 const neighbourBooking = {
@@ -167,7 +167,7 @@ const neighbourBooking = {
 const householdGroups = [{
   label: 'Outdoor & Playsets',
   items: [
-    { name: 'Swing set / backyard playset assembly', isAddOn: false, subgroup: null },
+    { name: 'Swing set or playset (manual says 4 to 8 hours)', isAddOn: false, subgroup: null },
     { name: 'Monkey bars / climbing frame', isAddOn: false, subgroup: null },
     { name: 'Anchoring / leveling / safety hardware', isAddOn: true, subgroup: null },
   ],
@@ -481,7 +481,7 @@ const byKey = (queue, key) => queue.leads.find(l => l.key === key);
   assert.equal(b.household.booking.ref, 'AAE-WAITBOOKED1');
   assert.equal(b.pages, false);
   assert.deepEqual(booked.startedQuotesToTell, [], 'and it is not in the daily email');
-  const other = computeLeadQueue({ now: NOW, startedQuotes: [wait({ id: 'w-other' })], candidates: [sameCustomerBooked({ service: 'Outdoor & Playsets', items: ['Swing set / backyard playset assembly'], itemText: 'Swing set / backyard playset assembly' })] });
+  const other = computeLeadQueue({ now: NOW, startedQuotes: [wait({ id: 'w-other' })], candidates: [sameCustomerBooked({ service: 'Outdoor & Playsets', items: ['Swing set or playset (manual says 4 to 8 hours)'], itemText: 'Swing set or playset (manual says 4 to 8 hours)' })] });
   const o = byKey(other, 'market_request:w-other');
   assert.equal(o.state, 'needs_you', 'another kind of job is never silenced');
   assert.equal(o.household, null);
@@ -694,7 +694,7 @@ async function agree(label, caseRow, bookings) {
   const strangerDesk = { ...householdBooking, id: 's-desk', ref: 'AAE-STRANGERDK1', customer_name: 'Dan Other', customer_email: 'dan.fixture@outlook.com', customer_phone: '+15125550998', service: 'Office Assembly', service_city: 'Austin', service_zip: '78745', created_at: at(2), items: ['Standing desk', 'Office chair'], itemText: 'Standing desk / Office chair' };
   await notSilenced('a stranger in the same city with a desk and a chair', deskRequest, [strangerDesk], { hintRef: 'AAE-STRANGERDK1', reasons: ['Same city Austin'] });
   await notSilenced("Mark's neighbour: the same city, ZIP, items and day, another family", markCase, [neighbourBooking], { hintRef: 'AAE-NEIGHBOUR01', reasons: ['Same city Fischer'] });
-  const oneWord = { ...neighbourBooking, id: 'x7', ref: 'AAE-ONEWORD0001', items: ['Swing set / backyard playset assembly'], itemText: 'Swing set / backyard playset assembly' };
+  const oneWord = { ...neighbourBooking, id: 'x7', ref: 'AAE-ONEWORD0001', items: ['Swing set or playset (manual says 4 to 8 hours)'], itemText: 'Swing set or playset (manual says 4 to 8 hours)' };
   await notSilenced('one shared item in the same city', markCase, [oneWord], { hintRef: 'AAE-ONEWORD0001' });
   const twin = { ...neighbourBooking, id: 'x8', ref: 'AAE-TWINBOOKING', created_at: '2026-11-06T15:00:00Z' };
   const twins = await notSilenced('two bookings at the same place with the same items', markCase, [neighbourBooking, twin], { hintRef: 'AAE-NEIGHBOUR01' });
@@ -928,6 +928,9 @@ async function agree(label, caseRow, bookings) {
   assert.deepEqual([...itemConcepts('a queen bed and a 6-drawer dresser').keys()], ['bed', 'dress'], 'the bed size is not an item');
   assert.equal(itemHeadConcept('Bed frame — queen').concept, 'bed');
   assert.equal(itemHeadConcept('Swing set / backyard playset assembly').concept, 'play');
+  // The current sizes name the same thing; a past booking keeps the retired name.
+  assert.equal(itemHeadConcept('Swing set or playset (manual says 4 to 8 hours)').concept, 'play');
+  assert.equal(itemHeadConcept('Playset, two pros (manual says 9 hours or more): custom quote').concept, 'play');
   const intake = requestFields('Phone request', [
     'Sora Customer request. Read before acting.',
     INTAKE_SYSTEM_LINES[0],

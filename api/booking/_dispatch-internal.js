@@ -15,6 +15,8 @@ import { loadEaserStrikes } from '../_easer-reliability.js';
 import { loadDemoEaserIds, withoutDemoEasers } from '../_demo-accounts.js';
 import { loadWorkPreferences, easerTakesBooking, loadTravelRadii } from '../_easer-work-preferences.js';
 import { dispatchRatingPoints } from '../_reviews-truth.js';
+import { requiredCrewSizeForLines, servicesSellingCrew } from '../_pricing.js';
+import { loadBookingItems } from './_booking-items.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -84,6 +86,59 @@ async function sendSoftJobNudges(sb, offeredEaserIds, bookingZip) {
   }
 }
 
+export const CREW_ASSIGNMENT_REQUIRED = 'CREW_ASSIGNMENT_REQUIRED';
+
+/** The owner's words for a booking that needs more than one pro. */
+export function crewAssignmentMessage(crewSize) {
+  return crewSize === 2 ? '2-person job: assign both pros' : `${crewSize}-person job: assign all ${crewSize} pros`;
+}
+
+export const CREW_SIZE_UNREADABLE = 'CREW_SIZE_UNREADABLE';
+export const CREW_SIZE_UNREADABLE_MESSAGE = 'Crew size could not be read: assign by hand';
+
+/**
+ * The pros a booking needs: bookings.required_crew_size as sold, or, for a
+ * booking read before migration 149 (no such column), the most any of its
+ * lines needs in the catalog. The line read is tried twice. If it still fails,
+ * a booking for a service that sells a line for two or more pros is
+ * `unreadable` (held for the owner, never offered to one pro); any other
+ * booking is one pro, so an ordinary job is never held by a lookup error.
+ * Returns { crewSize, unreadable }.
+ */
+export async function readBookingCrew(sb, booking) {
+  const stored = Number(booking?.required_crew_size);
+  if (Number.isInteger(stored) && stored >= 1) return { crewSize: Math.min(4, stored), unreadable: false };
+  if (!booking?.id) return { crewSize: 1, unreadable: false };
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const groups = (await loadBookingItems(booking.id, { sb })).get(booking.id) || [];
+      return { crewSize: requiredCrewSizeForLines(groups.flatMap(group => group.items.map(item => ({ service: group.label, name: item.name })))), unreadable: false };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  console.error('[dispatch] crew size read failed:', lastError?.message || lastError);
+  const service = String(booking.service || '');
+  const mayNeedCrew = servicesSellingCrew().some(name => service.includes(name));
+  return { crewSize: 1, unreadable: mayNeedCrew };
+}
+
+/**
+ * The owner hold for a crew answer, or null when one pro may be offered the
+ * job: { code, message }. One place for the words dispatch and Retry show.
+ */
+export function crewHoldFor({ crewSize, unreadable } = {}) {
+  if (unreadable) return { code: CREW_SIZE_UNREADABLE, message: CREW_SIZE_UNREADABLE_MESSAGE };
+  if (crewSize > 1) return { code: CREW_ASSIGNMENT_REQUIRED, message: crewAssignmentMessage(crewSize) };
+  return null;
+}
+
+/** The crew a booking needs, as a number (see readBookingCrew). */
+export async function bookingRequiredCrewSize(sb, booking) {
+  return (await readBookingCrew(sb, booking)).crewSize;
+}
+
 /**
  * Dispatch a confirmed booking to the best available Easers.
  * Writes per-Easer offer records to dispatch_offers table.
@@ -114,6 +169,37 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
   if (booking.selected_quote_offer_id && booking.quote_offer_crew_size > 1) {
     if (!dryRun) await sb.from('bookings').update({ needs_manual_dispatch: true }).eq('id', booking.id).is('assembler_id', null);
     return { dispatched: 0, message: 'Selected quote requires a crew. Assign and confirm each crew member before dispatch.', code: 'QUOTE_CREW_ASSIGNMENT_REQUIRED' };
+  }
+  // A booking sold as a job for two or more pros (bookings.required_crew_size,
+  // migration 149) is never offered to one pro: not by an automatic round and
+  // not by the owner's Dispatch Now. It comes to the owner once, who assigns
+  // the lead and adds the second pro. Approving a quote does not clear this.
+  const crew = await readBookingCrew(sb, booking);
+  const requiredCrewSize = crew.crewSize;
+  const crewHold = crewHoldFor(crew);
+  if (crewHold) {
+    const { message, code } = crewHold;
+    if (!dryRun) {
+      const { data: flagged } = await sb.from('bookings')
+        .update({ needs_manual_dispatch: true })
+        .eq('id', booking.id)
+        .is('assembler_id', null)
+        .not('needs_manual_dispatch', 'is', true)
+        .select('id');
+      if ((flagged || []).length) {
+        await logActivity(sb, {
+          bookingId: booking.id,
+          eventType: 'dispatch_crew_required',
+          actorType: 'system',
+          actorName: 'dispatch',
+          description: `${booking.ref || booking.id} was not offered automatically. ${message}`,
+          metadata: { code, requiredCrewSize },
+        });
+        await notifyOwnerManualDispatch(sb, { booking, reason: message, source: 'dispatch-crew-size' })
+          .catch(error => console.error('[dispatch] crew owner alert failed:', error?.message || error));
+      }
+    }
+    return { dispatched: 0, message, code, requiredCrewSize };
   }
   if (booking.dispatch_paused) return { dispatched: 0, message: 'Dispatch paused by owner' };
   if (booking.needs_manual_dispatch) return { dispatched: 0, message: 'Flagged for manual dispatch' };

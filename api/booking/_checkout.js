@@ -1,7 +1,7 @@
 import { needsScheduledAuthorization } from './_booking-window.js';
 import { SALES_TAX_RATE } from '../_source-of-truth.js';
 import { appointmentTimestampMs } from './_appt-date.js';
-import { meetsSameDayLeadTime, sameDayLeadTimeMessage } from './_booking-slots.js';
+import { meetsSameDayLeadTime, outdoorWindowProblem, sameDayLeadTimeMessage } from './_booking-slots.js';
 
 /**
  * How a cart is paid for, decided by the server for any client that books
@@ -70,6 +70,9 @@ export function bookingRequestProblem({ pricing, date, time = null, isQuoteReque
     if (!isQuoteRequest && !meetsSameDayLeadTime(date, startsAt, now)) {
       return { code: 'SAME_DAY_LEAD_TIME', error: sameDayLeadTimeMessage() };
     }
+    // Outdoor structures finish in daylight (quote requests included).
+    const daylight = outdoorWindowProblem({ pricing: p, date, time, now: new Date(now) });
+    if (daylight) return daylight;
   }
   return null;
 }

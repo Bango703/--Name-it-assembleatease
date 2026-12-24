@@ -25,14 +25,14 @@ import { createHash } from 'crypto';
 import { calculateBookingPricing, catalogKey, getBookingCatalog } from '../_pricing.js';
 import { applyPromotionToPricing } from '../_promotions.js';
 import { customerQuoteForEarnings, quoteMinContributionCents } from './_quote-offers.js';
-import { SALES_TAX_RATE, computeBookingSplit, estimateStripeFeeCents, getPlatformFeePct, isTexasZip } from '../_source-of-truth.js';
+import { CREW_FLOOR_CENTS, SALES_TAX_RATE, computeBookingSplit, estimateStripeFeeCents, getPlatformFeePct, isTexasZip } from '../_source-of-truth.js';
 import { ZONE_SAMPLE_ZIPS } from '../_mcp-tools.js';
 
 export const QUOTE_PRICING_VERSION = 'quote-draft-v1-2026-12-21';
 /** The owner's labor guidance band, $45-$65 per person-hour (pricing-model-v1 section 4). */
-export const LABOR_RATE_BAND_CENTS = Object.freeze({ min: 4500, max: 6500, default: 5500 });
-/** Two-person jobs pay two people: Easer pay per person-hour must reach this. */
-export const CREW_FLOOR_CENTS = LABOR_RATE_BAND_CENTS.min;
+export const LABOR_RATE_BAND_CENTS = Object.freeze({ min: CREW_FLOOR_CENTS, max: 6500, default: 5500 });
+/** Two-person jobs pay two people: Easer pay per person-hour must reach the floor (api/_source-of-truth.js). */
+export { CREW_FLOOR_CENTS };
 export const QUOTE_DRAFT_LIMITS = Object.freeze({
   minHours: 0.5,
   maxHours: 24,

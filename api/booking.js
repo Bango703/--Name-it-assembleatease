@@ -5,6 +5,7 @@ import { checkLimits, clientIp, limitOrRespond, refundLimits, sendRateLimited } 
 import { quoteSpamReason } from './booking/_quote-spam.js';
 import { recordWaitLead, markWaitLeadConverted } from './booking/_wait-lead.js';
 import { bookingRequestProblem, unavailableItemsMessage } from './booking/_checkout.js';
+import { outdoorWindowProblem } from './booking/_booking-slots.js';
 import { markQuoteLeadConverted } from './booking/quote-lead.js';
 import { sendEmail, ownerEmail, esc, formatAddress, EMAIL_SIGN_OFF_SLOT } from './_email.js';
 import { guardCustomerFacing } from './_customer-error-alert.js';
@@ -235,6 +236,15 @@ export default async function handler(req, res) {
   // ── Supabase: save booking ──────────────────────────────────
   const sb = getSupabase();
   const pricing = calculateBookingPricing({ services: serviceList, itemsByService: items, zip, sameDayFeeCents: sameDayFeeCentsForDate });
+  // A line no longer sold (the flat playset line, 2026-12-24) says what to
+  // choose instead; an app or a link saved before the change sends it.
+  if (pricing.retiredItems?.length) {
+    return res.status(400).json({
+      error: pricing.retiredItems[0].message,
+      code: 'ITEM_RETIRED',
+      retiredItems: pricing.retiredItems,
+    });
+  }
   if (pricing.invalidItems.length) {
     return res.status(400).json({
       error: unavailableItemsMessage(pricing.invalidItems),
@@ -442,6 +452,12 @@ export default async function handler(req, res) {
   const cartProblem = bookingRequestProblem({ pricing: { ...pricingWithPromo, totalCents: amount }, date, isQuoteRequest: quoteRequested });
   if (cartProblem) {
     return res.status(400).json({ error: cartProblem.error, code: cartProblem.code, callZone: pricingWithPromo.callZone });
+  }
+  // Outdoor structures only in windows that finish in daylight, quote requests
+  // included (api/booking/_booking-slots.js); the sentence names the windows.
+  const daylightProblem = outdoorWindowProblem({ pricing: pricingWithPromo, date, time });
+  if (daylightProblem) {
+    return res.status(400).json({ error: daylightProblem.error, code: daylightProblem.code, allowedWindows: daylightProblem.allowedWindows });
   }
 
   // ── Saved-card retry guard: the scheduled card path ───────────────────────
@@ -726,6 +742,9 @@ export default async function handler(req, res) {
     same_day_fee_cents: appliedSameDayFeeCents,
     same_day_easer_bonus_cents: sameDayEaserBonusCents,
     call_zone: pricingWithPromo.callZone,
+    // The most pros any line needs, kept as sold (migration 149): dispatch never
+    // sends a booking that needs two pros to one pro.
+    required_crew_size: pricingWithPromo.requiredCrewSize || 1,
     // A saved card is staffed now; work and capture wait for the hold.
     dispatch_paused: false,
     needs_manual_dispatch: requiresOwnerAssignment,
@@ -772,6 +791,16 @@ export default async function handler(req, res) {
     ? { data: { id: reusedScheduledBooking.id }, error: null }
     : await sb.from('bookings').insert(activeBookingInsertPayload).select('id').single();
 
+  // Before migration 149 the booking saves without required_crew_size; dispatch
+  // then reads the crew from the booking's lines (requiredCrewSizeForLines).
+  const retryWithoutCrewSize = async () => {
+    if (!insertErr || !isMissingCrewSizeColumn(insertErr) || !('required_crew_size' in activeBookingInsertPayload)) return;
+    const { required_crew_size, ...withoutCrewSize } = activeBookingInsertPayload;
+    activeBookingInsertPayload = withoutCrewSize;
+    ({ data: savedBooking, error: insertErr } = await sb.from('bookings').insert(activeBookingInsertPayload).select('id').single());
+  };
+  await retryWithoutCrewSize();
+
   if (insertErr && isMissingColumnError(insertErr) && /service_(?:city|state|zip)/i.test(String(insertErr.message || ''))) {
     const { service_city, service_state, service_zip, ...withoutLocationColumns } = activeBookingInsertPayload;
     activeBookingInsertPayload = withoutLocationColumns;
@@ -807,6 +836,8 @@ export default async function handler(req, res) {
     activeBookingInsertPayload = withoutAttribution;
     ({ data: savedBooking, error: insertErr } = await sb.from('bookings').insert(activeBookingInsertPayload).select('id').single());
   }
+
+  await retryWithoutCrewSize();
 
   if (insertErr && isMissingColumnError(insertErr) && /customer_terms_|customer_privacy_notice_/i.test(String(insertErr.message || ''))) {
     await releaseGiftCard('reverse:legal_consent_schema_missing');
@@ -1285,6 +1316,12 @@ export default async function handler(req, res) {
     console.error('Booking saved; a notification step failed:', e?.message || e);
     return res.status(200).json(successBody());
   }
+}
+
+/** bookings.required_crew_size not there yet: Postgres 42703 or PostgREST PGRST204. */
+function isMissingCrewSizeColumn(error) {
+  const text = `${error?.code || ''} ${error?.message || ''}`;
+  return /required_crew_size/i.test(text) && (/42703|PGRST204/.test(text) || /column|schema cache/i.test(text));
 }
 
 function buildBookingItemRows({ bookingId, itemsByService }) {

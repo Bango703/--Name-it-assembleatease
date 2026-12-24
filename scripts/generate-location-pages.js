@@ -12,9 +12,22 @@ import { buildPublicNavBlock } from './lib/public-nav.mjs';
 import { governanceConfig } from './lib/site-governance.mjs';
 import { fitTitle } from './lib/seo-title.mjs';
 import { isIndexedLocationPage } from './lib/texas-cities.mjs';
+import { loadBookingSource } from './lib/catalog-prices.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
+// The playset sizes and their prices come from the booking catalog, so these
+// rows cannot drift from what /book charges (scripts/test-playset-size-tiers.mjs).
+const PLAYSET_SIZE_ITEMS = (loadBookingSource(ROOT).subcategories['Outdoor & Playsets'] || [])
+  .flatMap((group) => group.items || [])
+  .filter((item) => item.family === 'playset' && Array.isArray(item.printedHours))
+  .sort((a, b) => a.printedHours[0] - b.printedHours[0]);
+const PLAYSET_SIZE_ROWS = PLAYSET_SIZE_ITEMS.map((item) => ({
+  name: item.name.replace(/:\s*custom quote$/i, ''),
+  price: item.customQuote ? 'Custom quote' : `$${item.price}`,
+  popular: false,
+}));
+const PLAYSET_FROM_PRICE = `$${Math.min(...PLAYSET_SIZE_ITEMS.filter((item) => !item.customQuote && item.price > 0).map((item) => item.price))}`;
 const TODAY = new Date().toISOString().slice(0, 10);
 const FLAGSHIP_AUSTIN_PAGES = new Set(governanceConfig.services.flagshipAustinPages || []);
 const MAX_COMMON_JOBS = 4;
@@ -497,17 +510,17 @@ const SERVICES = [
     heroAlt: 'Assembler building a backyard playset frame with the completed set behind him',
     heroSummary: 'Playsets, trampolines, pergolas, gazebos, and backyard builds assembled safely and checked before we leave.',
     fromPrice: '$109',
-    titleFromPrice: '$349',
+    titleFromPrice: PLAYSET_FROM_PRICE,
     pricingHighlights: [
       { name: 'Deck box / outdoor storage bench', price: '$109', popular: false },
       { name: 'Patio umbrella + base', price: '$109', popular: false },
       { name: 'Trampoline Assembly (up to 10 ft)', price: '$319', popular: true },
-      { name: 'Swing Set / Backyard Playset', price: '$349', popular: false },
+      ...PLAYSET_SIZE_ROWS,
       { name: 'Pergola / Gazebo Kit', price: 'Custom quote', popular: false },
     ],
     faqs: [
-      { q: 'Do you anchor the playset to the ground?', a: 'Yes. we anchor and level to the manufacturer\'s spec and check stability before play. If your kit or ground needs extra anchoring, coordinate with your pro.' },
-      { q: 'How long does playset assembly take?', a: 'Small outdoor items may take a couple of hours. Large modular playsets, gazebos, and sheds often take longer and may need a custom quote.' },
+      { q: 'Do you anchor the playset to the ground?', a: 'With the anchoring add-on, yes, using the anchor kit you provide. We level to the manufacturer\'s spec and check stability before play.' },
+      { q: 'How long does playset assembly take?', a: 'Check the assembly time printed on the instruction manual and choose the size that matches it: up to 3 hours, 4 to 8 hours, or 9 hours or more for two pros. Gazebos and sheds are priced by custom quote.' },
       { q: 'Do you work on concrete pads or grass?', a: 'Both. Grass, concrete, paver, and deck installs are supported. Tell us your surface type when booking.' },
     ],
     relatedService: 'furniture-assembly',

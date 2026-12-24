@@ -5,7 +5,7 @@
 //
 //   node .claude/skills/aae-easer-recruiting-post/scripts/pay_examples.mjs 78745
 //
-// Prints JSON: { easerSharePct, serviceFeeCents, examples:[{item, earn}], fee }
+// Prints JSON: { easerSharePct, serviceFeeCents, examples:[{item, pros, earnPerPro}], fee }
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
@@ -27,13 +27,15 @@ const fee = SERVICE_CALL_ZONES.austin_core.fee;
 const money = (c) => (c % 100 === 0 ? `$${c / 100}` : `$${(c / 100).toFixed(2)}`);
 const pick = [
   'TV 56"–65" (standard wall)', 'Bed frame — king / cal king', 'Treadmill assembly',
-  'Swing set / backyard playset assembly', 'Smart lock — deadbolt replacement', 'Bunk bed / loft bed',
+  'Swing set or playset (manual says 4 to 8 hours)', 'Smart lock — deadbolt replacement', 'Bunk bed / loft bed',
 ];
 const examples = pick.map((name) => {
   const item = items.find((i) => i.name === name);
   if (!item) return { item: name, missing: true };
   const job = Math.round(item.price * 100) + fee;
-  return { item: name, earn: money(Math.round(job * share / 100)) };
+  // Per pro, per job: a crew job is shared between its pros.
+  const crew = Math.max(1, parseInt(item.crew, 10) || 1);
+  return { item: name, pros: crew, earnPerPro: money(Math.floor(Math.round(job * share / 100) / crew)) };
 });
 
 let feeAnswer = null;

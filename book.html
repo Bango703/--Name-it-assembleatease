@@ -821,6 +821,7 @@
     .subcat-item-cb svg { display: none; width: 11px; height: 11px; fill: #fff; }
 
     .subcat-item-name { font-size: 0.85rem; color: var(--ink); line-height: 1.35; }
+    .subcat-item-hours { display: block; font-size: 0.75rem; color: var(--ink-soft); margin-top: 0.1rem; }
 
     .subcat-item-badge {
 
@@ -4373,7 +4374,35 @@ function isPublishedSlotAvailable(isoDate, slot) {
     var leadMin = Math.max(0, Number(sdCfg.minLeadMinutes || 0));
     if (startMinutes == null || startMinutes <= getChicagoMinutesNow() + leadMin) return false;
   }
+  if (!outdoorSlotFitsCart(isoDate, slot)) return false;
   return true;
+}
+// An outdoor job's window must leave its hours before the month's latest
+// finish (outdoorSlotFits in the catalog). The server refuses the same windows
+// (outdoorWindowProblem, api/booking/_booking-slots.js), so only these show.
+function outdoorCartLines() {
+  var selected = BOOK.selectedItems || {};
+  var lines = [];
+  Object.keys(selected).forEach(function(svc) {
+    (selected[svc] || []).forEach(function(line) {
+      lines.push({ item: findCatalogItem(svc, line.name), qty: line.qty });
+    });
+  });
+  return lines;
+}
+function outdoorSlotFitsCart(isoDate, slot) {
+  var fits = AAE_BOOKING_SOURCE.outdoorCartFits;
+  if (typeof fits !== 'function') return true;
+  return fits(isoDate, slot, outdoorCartLines());
+}
+// A day with no window: the server's sentence when the cart's outdoor work
+// fits no single visit (outdoorTooLongForOneVisit), otherwise NO_WINDOWS_LEFT.
+function noWindowsSentence() {
+  var src = AAE_BOOKING_SOURCE;
+  if (typeof src.outdoorCartFitsOneVisit === 'function' && !src.outdoorCartFitsOneVisit(outdoorCartLines(), TIME_SLOTS[0])) {
+    return src.outdoorTooLongForOneVisit;
+  }
+  return NO_WINDOWS_LEFT;
 }
 // The server's sentence for a window today inside the lead time
 // (sameDayLeadTimeMessage in api/booking/_booking-slots.js), from the same
@@ -4399,6 +4428,10 @@ function itemRowHtml(svc, item) {
 
   var badge = item.popular ? '<span class="subcat-item-badge">Popular</span>' : '';
 
+  var hoursText = typeof AAE_BOOKING_SOURCE.hoursText === 'function' ? AAE_BOOKING_SOURCE.hoursText(item) : '';
+
+  var hours = hoursText ? '<span class="subcat-item-hours">' + esc(hoursText) + '</span>' : '';
+
   var price = '<span class="subcat-item-price' + (item.addon ? ' addon' : '') + '">' + esc(fmtPrice(item)) + '</span>';
 
   return '<div class="subcat-item' + (sel ? ' selected' : '') + '"'
@@ -4419,7 +4452,7 @@ function itemRowHtml(svc, item) {
 
     + '<div class="subcat-item-cb">' + CHECK_SVG + '</div>'
 
-    + '<span class="subcat-item-name">' + esc(item.name) + '</span>'
+    + '<span class="subcat-item-name">' + esc(item.name) + hours + '</span>'
 
     + badge
 
@@ -5009,7 +5042,7 @@ var SVC_DETAILS = {
     placeholder: 'Brand/model, room, floor level, stairs/elevator, box location, or clearance notes.'
   },
   'Outdoor & Playsets': {
-    placeholder: 'Kit size, yard access, surface type, shade, box location, or photos you can send.'
+    placeholder: 'Brand and model, hours printed on the manual, yard access, surface type, box location, or photos you can send.'
   },
   'Office Assembly': {
     placeholder: 'Number of desks/chairs, rooms, delivery timing, access, or business-site notes.'
@@ -5027,6 +5060,7 @@ var SUBCAT_NOTES = {
   'Living Room': 'Entertainment centers, coffee tables, and bookcases can be bundled.',
   'Storage & Entryway': 'Shelving and entry pieces may need wall space or anchoring notes.',
   'Outdoor & Patio': 'Outdoor kits depend on size, access, and where the boxes are located.',
+  'Playsets & Backyard Structures': 'Pick the size by the hours printed on the manual. Add the brand and model in the details.',
   'Add-ons': 'Add-ons are for the same visit after a main item is selected.'
 };
 
@@ -5294,7 +5328,26 @@ function normalizeItemLabel(value) {
     .trim();
 }
 
+// An old name that still means a current item (catalog itemAliases).
+function catalogAliasTarget(svc, itemName) {
+  var target = normalizeItemLabel(itemName);
+  var alias = (AAE_BOOKING_SOURCE.itemAliases || []).find(function(a) {
+    return a.service === svc && normalizeItemLabel(a.from) === target;
+  });
+  return alias ? alias.to : '';
+}
+
+// A line no longer sold (catalog retiredItems): /book opens its size section.
+function retiredCatalogItem(svc, itemName) {
+  var target = normalizeItemLabel(itemName);
+  return (AAE_BOOKING_SOURCE.retiredItems || []).find(function(r) {
+    return r.service === svc && normalizeItemLabel(r.name) === target;
+  }) || null;
+}
+
 function findCatalogItem(svc, itemName) {
+  var aliasTo = catalogAliasTarget(svc, itemName);
+  if (aliasTo) itemName = aliasTo;
   var groups = SUBCATS[svc] || [];
   var target = normalizeItemLabel(itemName);
 
@@ -5924,7 +5977,11 @@ function openQuickPick(svc, itemName) {
   if (!itemName) return;
 
   var item = findCatalogItem(svc, itemName);
-  if (!item) return;
+  if (!item) {
+    var retired = retiredCatalogItem(svc, itemName);
+    if (retired && retired.chooseFrom) jumpToGroup(retired.chooseFrom);
+    return;
+  }
 
   BOOK.currentGroup = findItemGroup(svc, item.name);
 
@@ -7445,7 +7502,7 @@ function renderS5TimeButtons(dateValue) {
       return '<button type="button" class="s5-time-btn' + (_s5SelTime === slot ? ' selected' : '') + '"'
         + ' data-time="' + escAttr(slot) + '" onclick="s5SelectTime(this.dataset.time)">' + esc(slot) + '</button>';
     }).join('')
-    : '<p class="s5-times-empty" style="margin:0;font-size:0.8rem;color:var(--ink-soft)">' + esc(NO_WINDOWS_LEFT) + '</p>';
+    : '<p class="s5-times-empty" style="margin:0;font-size:0.8rem;color:var(--ink-soft)">' + esc(noWindowsSentence()) + '</p>';
 }
 
 function s5SelectTime(t) {
@@ -7477,7 +7534,8 @@ async function saveDtEdit() {
       var isToday = dateInp.value === getChicagoTodayIso();
       var anyOpen = TIME_SLOTS.some(function(slot) { return isPublishedSlotAvailable(dateInp.value, slot); });
       var scheduleMsg;
-      if (isToday && !anyOpen) scheduleMsg = NO_WINDOWS_LEFT;
+      if (!anyOpen && noWindowsSentence() !== NO_WINDOWS_LEFT) scheduleMsg = noWindowsSentence();
+      else if (isToday && !anyOpen) scheduleMsg = NO_WINDOWS_LEFT;
       else if (isToday && chosenTime) scheduleMsg = sameDayLeadTimeSentence();
       else if (anyOpen) scheduleMsg = 'Choose an arrival window.';
       else scheduleMsg = 'Choose a date within the next 30 days. We book every day, 8 AM–8 PM.';
@@ -7819,11 +7877,15 @@ function saveContactEdit() {
   if (cartLines.length) {
     if (!BOOK.selectedServices) BOOK.selectedServices = [];
     var cartLead = '';
+    var cartRetired = null;
     cartLines.slice(0, 20).forEach(function(line) {
       var parts = String(line || '').split('|');
       var cartService = parts[0];
       var item = parts.length >= 2 && SUBCATS[cartService] ? findCatalogItem(cartService, parts[1]) : null;
-      if (!item) return;
+      if (!item) {
+        if (!cartRetired && parts.length >= 2) cartRetired = retiredCatalogItem(cartService, parts[1]);
+        return;
+      }
       var cartQty = Math.min(99, Math.max(1, parseInt(parts[2], 10) || 1));
       if (BOOK.selectedServices.indexOf(cartService) === -1) BOOK.selectedServices.push(cartService);
       if (!BOOK.selectedItems[cartService]) BOOK.selectedItems[cartService] = [];
@@ -7832,6 +7894,11 @@ function saveContactEdit() {
       else BOOK.selectedItems[cartService].push({ name: item.name, price: item.price, priceMax: item.priceMax, addon: !!item.addon, customQuote: !!item.customQuote, qty: cartQty });
       if (!cartLead) cartLead = cartService;
     });
+    if (cartRetired) {
+      showItemScreen(cartRetired.service, 'items');
+      if (cartRetired.chooseFrom) jumpToGroup(cartRetired.chooseFrom);
+      return;
+    }
     if (cartLead) {
       showItemScreen(cartLead, 'items');
       return;
@@ -8002,7 +8069,7 @@ function saveContactEdit() {
 
       return '<button type="button" class="dt-time-btn'+(BOOK.time===slot ? ' selected' : '')+'" data-time="'+slot+'">'+slot+'</button>';
 
-    }).join('') : '<p class="dt-times-empty" style="grid-column:1/-1;margin:0;color:var(--ink-soft);font-size:0.9rem">'+NO_WINDOWS_LEFT+'</p>';
+    }).join('') : '<p class="dt-times-empty" style="grid-column:1/-1;margin:0;color:var(--ink-soft);font-size:0.9rem">'+esc(noWindowsSentence())+'</p>';
 
     timesEl.querySelectorAll('.dt-time-btn:not([disabled])').forEach(function(btn) {
 

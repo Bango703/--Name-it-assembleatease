@@ -24,11 +24,12 @@ assert.equal(cityPages.length, 54);
   const share = 100 - getPlatformFeePct(false);
   const fee = SERVICE_CALL_ZONES.austin_core.fee;
   const money = (c) => (c % 100 === 0 ? `$${c / 100}` : `$${(c / 100).toFixed(2)}`);
-  for (const name of ['TV 56"–65" (standard wall)', 'Treadmill assembly', 'Swing set / backyard playset assembly']) {
+  for (const name of ['TV 56"–65" (standard wall)', 'Treadmill assembly', 'Swing set or playset (manual says 4 to 8 hours)']) {
     const item = items.find((i) => i.name === name);
     assert.ok(item, name);
     const job = Math.round(item.price * 100) + fee;
-    const earn = Math.round(job * share / 100);
+    // Per pro, per job: a crew job is shared between its pros.
+    const earn = Math.floor(Math.round(job * share / 100) / Math.max(1, parseInt(item.crew, 10) || 1));
     for (const [label, page] of [['hub', hub], ['Houston', houston]]) {
       assert.ok(!page.includes('Customer price'), `${label}: the customer's price is not shown`);
       assert.ok(page.includes(`<small>You earn</small>${money(earn)}`), `${label}: ${name} Easer pay ${money(earn)}`);

@@ -9,6 +9,41 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { fitTitle } from './lib/seo-title.mjs';
+import { loadBookingSource } from './lib/catalog-prices.mjs';
+
+// Playsets are sold by size (2026-12-24). Every size, price, time and the site
+// line come from the booking catalog (assets/js/booking-source-of-truth.js), so
+// the 54 playset pages cannot drift from what /book charges.
+// scripts/test-playset-size-tiers.mjs holds the pages to it.
+const BOOKING_SOURCE = loadBookingSource();
+export const PLAYSET_SIZES = Object.freeze((BOOKING_SOURCE.subcategories['Outdoor & Playsets'] || [])
+  .flatMap((group) => group.items || [])
+  .filter((item) => item.family && Array.isArray(item.printedHours))
+  .sort((a, b) => a.printedHours[0] - b.printedHours[0])
+  .map((item) => Object.freeze({
+    name: item.name,
+    // The price column says "Custom quote", so the quote size drops it from its name.
+    label: item.name.replace(/:\s*custom quote$/i, ''),
+    family: item.family,
+    price: item.customQuote ? null : item.price,
+    printedHigh: item.printedHours[1],
+    hours: BOOKING_SOURCE.hoursText(item),
+  })));
+export const PLAYSET_SITE_LINE = BOOKING_SOURCE.outdoorSiteLine;
+const playsetSize = (printedHigh) => {
+  const size = PLAYSET_SIZES.find((s) => s.printedHigh === printedHigh);
+  if (!size) throw new Error(`The catalog has no playset size whose manual says up to ${printedHigh} hours.`);
+  return size;
+};
+const PLAYSET_SMALL = playsetSize(3);
+const PLAYSET_LARGE = playsetSize(8);
+const PLAYSET_FROM = Math.min(...PLAYSET_SIZES.filter((s) => s.family === 'playset' && s.price).map((s) => s.price));
+const ANCHORING_PRICE = (BOOKING_SOURCE.subcategories['Outdoor & Playsets'] || [])
+  .flatMap((group) => group.items || [])
+  .find((item) => /^Anchoring\b/.test(item.name))?.price;
+if (!ANCHORING_PRICE) throw new Error('The catalog has no anchoring add-on.');
+const ANCHORING_LINE = `Anchoring is a $${ANCHORING_PRICE} add-on; the anchor kit is not included.`;
+const PLAYSET_PRICES = `a swing set or playset is $${PLAYSET_SMALL.price} when the manual says up to 3 hours and $${PLAYSET_LARGE.price} for 4 to 8 hours, and a set of 9 hours or more is a custom quote for two pros`;
 
 // Austin is the reference market. Every other Texas city reuses this exact
 // template through the same builders (see scripts/generate-location-pages.js),
@@ -107,9 +142,9 @@ const METRO_SERVICE_GUIDES = {
       faq: { q: 'Can a whole office be set up in one Austin visit?', a: 'List every desk, chair, cabinet and workstation with its quantity in one booking. Larger setups can need more than one pro or a longer visit, and that is confirmed before the appointment is scheduled.' },
     },
     'playset-assembly': {
-      description: 'Swing set, trampoline, basketball hoop and patio furniture assembly in Austin with prices up front: playsets $349, trampolines from $319.',
-      summary: 'Backyard assembly is priced by the item. A swing set or backyard playset is $349. Trampolines are $319 up to 10 feet, $389 from 11 to 14 feet and $449 at 15 feet and up. A portable basketball hoop is $249, a grill $129 and an outdoor dining set with four chairs $179. Pergolas, gazebos, sheds and in-ground hoops are priced by custom quote.',
-      preparation: 'Choose a level spot with the clearance the instructions list on every side, and check that the boxes can reach the yard through the gate. Summer afternoons are hot, so morning appointments suit long outdoor builds. Anchoring and leveling is a $119 add-on.',
+      description: `Swing set, trampoline, basketball hoop and patio furniture assembly in Austin with prices up front: playsets by size from $${PLAYSET_FROM}, trampolines from $319.`,
+      summary: `Backyard assembly is priced by the item, and a playset by the assembly hours printed on its manual: ${PLAYSET_PRICES}. Trampolines are $319 up to 10 feet, $389 from 11 to 14 feet and $449 at 15 feet and up. A portable basketball hoop is $249, a grill $129 and an outdoor dining set with four chairs $179. Pergolas, gazebos, sheds and in-ground hoops are priced by custom quote.`,
+      preparation: `Choose a level spot with the clearance the instructions list on every side, and check that the boxes can reach the yard through the gate. Summer afternoons are hot, so morning appointments suit long outdoor builds. ${ANCHORING_LINE}`,
       faq: { q: 'Can a trampoline be moved to a new house in Austin?', a: 'Trampoline relocation, with disassembly, transport and reassembly, is priced by custom quote. Disassembly only, when you handle the transport, is a $149 add-on.' },
     },
   },
@@ -146,10 +181,10 @@ const METRO_SERVICE_GUIDES = {
       faq: { q: 'Can a Dallas office be set up outside business hours?', a: 'Request the time you need in the booking and include building access, the loading dock and freight elevator. Larger setups with many workstations can need more than one pro, and that is confirmed before the appointment is scheduled.' },
     },
     'playset-assembly': {
-      description: 'Swing set, trampoline, sports goal and patio set assembly in Dallas with prices up front: playsets $349, trampolines up to 14 ft $389.',
-      summary: 'Backyard work in Dallas is priced per item. A swing set or backyard playset is $349, and a trampoline from 11 to 14 feet is $389. Soccer goals and portable pickleball nets are $119 each. On the patio, a dining set with six or more chairs is $219, a lounge set with a sofa and two chairs $199 and a patio umbrella with its base $109. Anchoring and leveling is a $119 add-on.',
+      description: `Swing set, trampoline, sports goal and patio set assembly in Dallas with prices up front: playsets by size from $${PLAYSET_FROM}, trampolines up to 14 ft $389.`,
+      summary: `Backyard work in Dallas is priced per item. A playset is priced by the assembly hours printed on its manual: ${PLAYSET_PRICES}. A trampoline from 11 to 14 feet is $389. Soccer goals and portable pickleball nets are $119 each. On the patio, a dining set with six or more chairs is $219, a lounge set with a sofa and two chairs $199 and a patio umbrella with its base $109. ${ANCHORING_LINE}`,
       preparation: 'Check the HOA rules on backyard structures before the kit arrives, and pick a level spot with the clearance the instructions list. Make sure the boxes can reach the yard through the gate, and say whether the ground is grass, turf or concrete. Pergolas, gazebos and sheds are priced by custom quote.',
-      faq: { q: 'Does a backyard playset in Dallas need HOA approval?', a: 'Some neighborhoods require it for structures above a set height or visible from the street. Check with the HOA before ordering, then book the playset assembly at $349 with the model and a photo of the spot.' },
+      faq: { q: 'Does a backyard playset in Dallas need HOA approval?', a: 'Some neighborhoods require it for structures above a set height or visible from the street. Check with the HOA before ordering, then book the playset size that matches the hours printed on its manual, with the model and a photo of the spot.' },
     },
   },
   houston: {
@@ -231,10 +266,10 @@ const METRO_SERVICE_GUIDES = {
       faq: { q: 'Can a small office in San Antonio be set up before opening day?', a: 'Book every desk, chair, cabinet and counter with its quantity and the date you need it done. Larger setups can need more than one pro, and that is confirmed before the appointment is scheduled.' },
     },
     'playset-assembly': {
-      description: 'Swing set, trampoline, basketball hoop and backyard furniture assembly in San Antonio with prices up front: playsets $349, trampolines from $319.',
-      summary: 'Backyard assembly in San Antonio is priced per item. A swing set or backyard playset is $349, monkey bars or a climbing frame $299 and a sandbox or outdoor playhouse $199. A 15 foot or larger trampoline is $449, an outdoor swing or glider $179, a patio swing $159 and a fire pit $119. Anchoring and leveling is a $119 add-on.',
+      description: `Swing set, trampoline, basketball hoop and backyard furniture assembly in San Antonio with prices up front: playsets by size from $${PLAYSET_FROM}, trampolines from $319.`,
+      summary: `Backyard assembly in San Antonio is priced per item. By the assembly hours printed on the manual, ${PLAYSET_PRICES}. Monkey bars or a climbing frame are $299 and a sandbox or small playhouse $${playsetSize(2).price}. A 15 foot or larger trampoline is $449, an outdoor swing or glider $179, a patio swing $159 and a fire pit $119. ${ANCHORING_LINE}`,
       preparation: 'Many yards here have rocky or caliche ground under the topsoil, so tell us whether the spot is soil, rock or turf, since that changes how a playset is anchored. Pick a level spot with the clearance the instructions list, and check that the boxes can reach the yard through the gate. Summer afternoons are hot, so morning appointments suit long builds.',
-      faq: { q: 'Can a playset be anchored in rocky San Antonio ground?', a: 'Usually, with anchors suited to the ground. Tell us whether the spot is soil, rock or caliche when you book the playset at $349, and add anchoring and leveling at $119. The anchors themselves come with the kit or are bought separately.' },
+      faq: { q: 'Can a playset be anchored in rocky San Antonio ground?', a: `Usually, with anchors suited to the ground. Tell us whether the spot is soil, rock or caliche when you book the playset size, and add anchoring at $${ANCHORING_PRICE}. The anchors come with the kit or are bought separately.` },
     },
   },
   'round-rock': {
@@ -495,7 +530,8 @@ function buildServiceSchema(cfg, city) {
         '@type': 'Offer',
         position: index + 1,
         name: decodeHtmlText(offer.n),
-        description: decodeHtmlText(offer.p),
+        description: decodeHtmlText(offer.size ? `${offer.p}. ${offer.size.hours}` : offer.p),
+        ...(offer.size && offer.size.price != null ? { price: String(offer.size.price), priceCurrency: 'USD' } : {}),
       })),
     },
   }).replace(/<\//g, '<\\/')}</script>`;
@@ -532,6 +568,33 @@ function upsertJsonLdSchema(html, type, schema) {
   const pattern = new RegExp(`<script type="application\\/ld\\+json">(?:(?!<\\/script>)[\\s\\S])*?"@type"\\s*:\\s*"${type}"(?:(?!<\\/script>)[\\s\\S])*?<\\/script>`);
   if (pattern.test(html)) return html.replace(pattern, () => schema);
   return html.replace('</head>', `${schema}\n</head>`);
+}
+
+function sizeOffer(size) {
+  return { n: size.label, p: size.price == null ? 'Custom quote' : `$${size.price}`, size };
+}
+
+/** The duration FAQ, in the catalog's own hours for each size. */
+export function playsetHoursAnswer() {
+  return `Check the assembly time printed on the instruction manual and choose the size that matches it. ${PLAYSET_SIZES.map((size) => `${size.label}: ${size.hours}.`).join(' ')} Each item in booking shows its own time.`;
+}
+
+/** Every playset size with its time and price, from the catalog. */
+function playsetSizeTable() {
+  const cell = 'padding:0.55rem 0.5rem;border-bottom:1px solid var(--border);vertical-align:top';
+  const rows = PLAYSET_SIZES.map((size) => `          <tr><td style="${cell}">${escapeHtml(size.label)}</td><td style="${cell}">${escapeHtml(size.hours)}</td><td style="${cell};text-align:right;white-space:nowrap;font-weight:700">${size.price == null ? 'Custom quote' : `$${size.price}`}</td></tr>`).join('\n');
+  return `    <div class="fa-size-table" style="margin-top:1.4rem">
+      <h3 style="font-size:1.05rem;margin:0 0 0.35rem">Playset sizes</h3>
+      <p class="fa-price-note" style="margin:0 0 0.6rem">Choose the size by the assembly hours printed on the manual.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:0.9rem">
+        <thead><tr><th scope="col" style="text-align:left;padding:0.5rem;border-bottom:1px solid var(--border)">Size</th><th scope="col" style="text-align:left;padding:0.5rem;border-bottom:1px solid var(--border)">Time</th><th scope="col" style="text-align:right;padding:0.5rem;border-bottom:1px solid var(--border)">Price</th></tr></thead>
+        <tbody>
+${rows}
+        </tbody>
+      </table>
+      <p class="fa-price-note" style="margin:0.6rem 0 0">${escapeHtml(PLAYSET_SITE_LINE)}</p>
+    </div>
+`;
 }
 
 function parseStartingPrice(label) {
@@ -784,7 +847,7 @@ ${gallerySection(cfg, city)}
 ${menu}
       </div>
     </div>
-    <div class="fa-price-foot">
+${cfg.sizeTable ? playsetSizeTable() : ''}    <div class="fa-price-foot">
       <div class="fa-price-copy">
         <strong>Need a different setup?</strong>
         <span>Tell us the exact items, wall conditions, or room layout and we will line up the right visit for the job.</span>
@@ -1055,9 +1118,10 @@ const SERVICES = [
   {
     slug: 'playset-assembly-austin-tx', prefix: 'playset-assembly', linkLabel: 'Playset Assembly',
     eyebrow: 'Outdoor & Playset Assembly', faqNoun: 'playset & outdoor assembly', bookingParam: 'Outdoor+%26+Playsets',
-    fromPrice: '$349', fromLabel: 'playsets, smaller outdoor items from $109', ctaVerb: 'Book outdoor assembly',
+    fromPrice: `$${PLAYSET_FROM}`, fromLabel: 'playsets by size, smaller outdoor items from $109', ctaVerb: 'Book outdoor assembly',
+    sizeTable: true,
     heroTitle: 'Playset Assembly in Austin,<br><em>ready for the backyard.</em>',
-    heroSub: 'Playsets, swing sets, trampolines, gazebos and patio sets, built to spec, anchored safe, and checked over before anyone climbs on. Tools and cleanup included.',
+    heroSub: 'Playsets, swing sets, trampolines, gazebos and patio sets, built to spec and checked over before anyone climbs on. Tools and cleanup included.',
     heroPhoto: 'service-outdoor-playsets.jpg', heroAlt: 'Assembler building a backyard playset frame with the completed set behind him',
     workHeadline: 'Built safe. Ready to play.',
     noteStrong: 'Outdoor assembly examples.', noteSpan: 'Swing sets, trampolines, playhouses and gazebos, built to spec, anchored, and safety-checked before play.',
@@ -1065,16 +1129,19 @@ const SERVICES = [
       { src: 'work-outdoor-playset.jpg', alt: 'Assembler working on a backyard playset frame', cap: 'Playset build in progress', sub: 'Frame squared up, hardware staged, setup underway' },
       { src: 'real-outdoor-gazebo.png', alt: 'Assembled backyard gazebo structure', cap: 'Completed gazebo kit', sub: 'Leveled, tightened, and ready for the backyard' },
     ],
+    // The first MAX_COMMON_JOBS rows show in the menu; every row, each playset
+    // size once, is an Offer in the Service schema.
     offers: [
+      sizeOffer(PLAYSET_SMALL),
+      { n: 'Trampoline Assembly (up to 10 ft)', p: '$319', popular: true },
       { n: 'Deck box / outdoor storage bench', p: '$109' },
       { n: 'Patio umbrella + base', p: '$109' },
-      { n: 'Trampoline Assembly (up to 10 ft)', p: '$319', popular: true },
-      { n: 'Swing Set / Backyard Playset', p: '$349' },
+      ...PLAYSET_SIZES.filter((size) => size !== PLAYSET_SMALL).map(sizeOffer),
       { n: 'Pergola / Gazebo Kit', p: 'Custom quote' },
     ],
     faqs: [
-      { q: 'How long does a playset take?', a: 'A trampoline or sandbox is often 1&ndash;2 hours; a large swing set or playset can take 3&ndash;5 hours or more. We&rsquo;ll give you a time estimate when we confirm your booking.' },
-      { q: 'Do you anchor it safely?', a: 'Yes. we build to the manufacturer&rsquo;s spec, anchor per the instructions, and check stability before anyone gets on.' },
+      { q: 'How long does a playset take?', a: playsetHoursAnswer() },
+      { q: 'Do you anchor it safely?', a: `With the anchoring add-on, yes. ${ANCHORING_LINE} We build to the manufacturer&rsquo;s spec and check stability before anyone gets on.` },
       { q: 'Can you assemble any brand?', a: 'Yes. Backyard Discovery, Gorilla, Lifetime, Rainbow, Springfree and more, plus pergola and gazebo kits and patio furniture.' },
       { q: 'Do you serve Round Rock too?', a: 'Yes. we currently serve participating ZIP codes in Round Rock, Cedar Park, Pflugerville, and Lakeway. Enter the service address during booking to confirm current availability.' },
     ],

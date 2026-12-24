@@ -307,7 +307,10 @@ withFee(false, () => {
   const times = book.slice(book.indexOf('function renderTimes()'), book.indexOf("document.getElementById('dt-prev').addEventListener"));
   assert.match(times, /var openSlots = TIME_SLOTS\.filter\(function\(slot\) \{ return isPublishedSlotAvailable\(BOOK\.date, slot\); \}\);/, 'step 3 shows only the windows the server takes');
   assert.doesNotMatch(times, /line-through/, 'nothing struck through to read as sold out');
-  assert.match(times, /NO_WINDOWS_LEFT/, 'and says when none is left');
+  assert.match(times, /noWindowsSentence\(\)/, 'and says when none is left');
+  // noWindowsSentence is NO_WINDOWS_LEFT unless the cart's outdoor work fits no
+  // single visit (scripts/test-long-job-windows.mjs holds that case).
+  assert.match(book, /function noWindowsSentence\(\) \{[\s\S]*?return src\.outdoorTooLongForOneVisit;\n  \}\n  return NO_WINDOWS_LEFT;\n\}/, 'otherwise the app\'s words for a day with nothing left');
   const cal = book.slice(book.indexOf('function renderCal()'), book.indexOf('function renderTimes()'));
   assert.match(cal, /var todayHasWindow = TIME_SLOTS\.some\(function\(slot\) \{ return isPublishedSlotAvailable\(todayIso, slot\); \}\);/);
   assert.match(cal, /\(dateStr === todayIso && !todayHasWindow\)/, 'today closes in the calendar once no window is left');
