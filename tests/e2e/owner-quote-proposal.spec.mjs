@@ -352,7 +352,7 @@ test('the Agent panel shows today\'s spend against the cap, and Pause and Resume
   const { posts } = await openLiveOps(page, sb, { gate });
   const panel = page.locator('#ops-quote-agent');
   await expect(panel.locator('.c-pill').first()).toHaveText('On');
-  await expect(panel.locator('[data-qa-agent-state]')).toHaveText('On. Drafts are prepared for you; nothing is sent without your tap.');
+  await expect(panel.locator('[data-qa-agent-state]')).toHaveText('Drafts are prepared for you; nothing is sent without your tap.');
   await expect(panel.locator('[data-qa-agent-facts]')).toContainText('Today $0.42 of the $5.00 daily cap');
   await expect(panel.locator('[data-qa-agent-facts]')).toContainText('Web research on');
 

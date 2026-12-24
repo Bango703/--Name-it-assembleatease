@@ -620,28 +620,37 @@
 
   // ── The agent panel on Live Ops ───────────────────────────────────────────
 
-  function panelPill(d) {
-    if (d.missing145) return pill('bad', 'Off');
-    if (!d.enabled) return pill('info', 'Off');
-    if (!d.pauseKnown) return pill('bad', 'Unknown');
-    if (d.paused) return pill('warn', 'Paused');
-    return pill('ok', 'On');
+  // The agent's one status: the pill and the sentence beside it both read it.
+  function panelStatus(d) {
+    if (d.missing145) return { tone: 'bad', text: 'Off' };
+    if (!d.enabled) return { tone: 'info', text: 'Off' };
+    if (!d.pauseKnown) return { tone: 'bad', text: 'Unknown' };
+    if (d.paused) return { tone: 'warn', text: 'Paused' };
+    return { tone: 'ok', text: 'On' };
+  }
+  // One status line: name, pill and sentence; a meta line under it; the
+  // actions grouped on the right.
+  function strip(line, meta, actions) {
+    return '<div class="qa-agent-row c-strip"><div class="c-strip-main">'
+      + '<div class="c-strip-line"><strong class="qa-agent-name">Quote agent</strong>' + line + '</div>'
+      + (meta ? '<div class="c-strip-meta">' + meta + '</div>' : '')
+      + '</div>' + (actions ? '<div class="c-strip-actions">' + actions + '</div>' : '') + '</div>';
   }
 
   function runsTable(runs) {
     if (!runs || !runs.length) return '<p class="qa-muted">No AI runs today.</p>';
-    return '<table class="qa-runs"><thead><tr><th>Started</th><th>What</th><th>Result</th><th class="qa-num">Cost</th></tr></thead><tbody>'
+    return '<table class="c-table qa-runs"><colgroup><col style="width:96px"><col><col style="width:112px"><col style="width:80px"></colgroup><thead><tr><th>Started</th><th>What</th><th>Result</th><th class="c-num qa-num">Cost</th></tr></thead><tbody>'
       + runs.map(function (r) {
         return '<tr><td>' + esc(r.startedLabel || '') + '</td><td>' + esc(r.label) + (r.capped ? ' <span class="qa-tag">Counts toward the cap</span>' : '')
-          + (r.fallbackServed ? ' <span class="qa-tag">Fallback model</span>' : '') + '</td><td>' + esc(r.statusLabel || '') + '</td><td class="qa-num">' + esc(r.cost) + '</td></tr>';
+          + (r.fallbackServed ? ' <span class="qa-tag">Fallback model</span>' : '') + '</td><td>' + esc(r.statusLabel || '') + '</td><td class="c-num qa-num">' + esc(r.cost) + '</td></tr>';
       }).join('') + '</tbody></table>';
   }
 
   function monthTable(month) {
     if (!month || !(month.byAgent || []).length) return '<p class="qa-muted">No AI runs this month.</p>';
-    return '<table class="qa-runs"><thead><tr><th>What</th><th class="qa-num">Runs</th><th class="qa-num">Cost</th></tr></thead><tbody>'
-      + month.byAgent.map(function (g) { return '<tr><td>' + esc(g.label) + '</td><td class="qa-num">' + esc(g.runs) + '</td><td class="qa-num">' + esc(g.cost) + '</td></tr>'; }).join('')
-      + '<tr class="qa-price-total"><td>Total</td><td class="qa-num">' + esc(month.runs) + '</td><td class="qa-num">' + esc(month.total) + '</td></tr>'
+    return '<table class="c-table qa-runs"><colgroup><col><col style="width:80px"><col style="width:96px"></colgroup><thead><tr><th>What</th><th class="c-num qa-num">Runs</th><th class="c-num qa-num">Cost</th></tr></thead><tbody>'
+      + month.byAgent.map(function (g) { return '<tr><td>' + esc(g.label) + '</td><td class="c-num qa-num">' + esc(g.runs) + '</td><td class="c-num qa-num">' + esc(g.cost) + '</td></tr>'; }).join('')
+      + '<tr class="qa-price-total"><td>Total</td><td class="c-num qa-num">' + esc(month.runs) + '</td><td class="c-num qa-num">' + esc(month.total) + '</td></tr>'
       + '</tbody></table>';
   }
 
@@ -659,12 +668,11 @@
 
   function panelHtml() {
     if (panel.error && !panel.data) {
-      return '<div class="qa-agent-row"><strong class="qa-agent-name">Quote agent</strong>' + pill('bad', 'Unknown')
-        + '<span class="qa-agent-state" data-qa-agent-state>' + esc(panel.error) + '</span>'
-        + '<button type="button" class="btn c-sm" data-qa-agent-reload>Try again</button></div>';
+      return strip(pill('bad', 'Unknown') + '<span class="qa-agent-state" data-qa-agent-state>' + esc(panel.error) + '</span>', '',
+        '<button type="button" class="btn c-sm" data-qa-agent-reload>Try again</button>');
     }
     var d = panel.data;
-    if (!d) return '<div class="qa-agent-row"><strong class="qa-agent-name">Quote agent</strong><span class="qa-muted">Loading...</span></div>';
+    if (!d) return strip('<span class="qa-muted">Loading...</span>', '', '');
     var today = d.today;
     var spend = today
       ? 'Today ' + today.quoteAgent + ' of the ' + (d.caps && d.caps.dailyCap) + ' daily cap'
@@ -679,14 +687,16 @@
         ? '<button type="button" class="btn c-sm" disabled aria-busy="true">' + (d.paused ? 'Resuming...' : 'Pausing...') + '</button>'
         : '<button type="button" class="btn c-sm" data-qa-agent-toggle="' + (d.paused ? 'resume' : 'pause') + '">' + (d.paused ? 'Resume' : 'Pause') + '</button>';
     }
-    var html = '<div class="qa-agent-row">'
-      + '<strong class="qa-agent-name">Quote agent</strong>' + panelPill(d)
-      + '<span class="qa-agent-state" data-qa-agent-state>' + esc(d.state || '') + '</span>'
-      + '<span class="qa-agent-facts" data-qa-agent-facts>' + esc(bits.join(' · ')) + '</span>'
-      + (today && today.budgetUsed ? pill('warn', 'Daily cap reached', ' data-qa-budget') : '')
-      + toggle
-      + '<button type="button" class="btn c-sm" data-qa-agent-details aria-expanded="' + (panel.open ? 'true' : 'false') + '">' + (panel.open ? 'Hide details' : 'Details') + '</button>'
-      + '</div>';
+    var st = panelStatus(d);
+    // The server's sentence may open with the pill's word ("On. Drafts are...");
+    // the pill already says it, so the sentence starts after it.
+    var state = String(d.state || '');
+    if (state.indexOf(st.text + '. ') === 0) state = state.slice(st.text.length + 2);
+    var html = strip(
+      pill(st.tone, st.text) + '<span class="qa-agent-state" data-qa-agent-state>' + esc(state) + '</span>',
+      '<span class="qa-agent-facts" data-qa-agent-facts>' + esc(bits.join(' · ')) + '</span>'
+        + (today && today.budgetUsed ? pill('warn', 'Daily cap reached', ' data-qa-budget') : ''),
+      toggle + '<button type="button" class="btn c-sm" data-qa-agent-details aria-expanded="' + (panel.open ? 'true' : 'false') + '">' + (panel.open ? 'Hide details' : 'Details') + '</button>');
     if (panel.notice) html += '<div class="qa-error" role="alert" data-qa-agent-error>' + esc(panel.notice) + '</div>';
     if ((d.notes || []).length) html += '<div class="qa-agent-notes">' + d.notes.map(function (n) { return note('warn', n); }).join('') + '</div>';
     if (panel.open) {

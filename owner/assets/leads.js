@@ -320,7 +320,7 @@
       var list = laneList(lane);
       return '<section class="lead-lane lead-lane--' + esc(lane) + '" data-lane="' + esc(lane) + '" aria-label="' + esc(labels[lane] || lane) + '">'
         + '<header class="lead-lane-head"><span>' + esc(labels[lane] || lane) + '</span><span class="lead-lane-count" data-lane-count="' + esc(lane) + '">' + list.length + '</span></header>'
-        + '<div class="lead-lane-body">' + (list.length ? list.map(card).join('') : '<p class="lead-lane-empty">None</p>') + '</div>'
+        + '<div class="lead-lane-body">' + (list.length ? list.map(card).join('') : '<p class="lead-lane-empty">No requests</p>') + '</div>'
         + '</section>';
     }).join('');
     var hours = leads.supportHours && leads.supportHours.label
