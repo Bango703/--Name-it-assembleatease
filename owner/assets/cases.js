@@ -15,6 +15,21 @@
     blocks: { open: false, loading: false, error: null, rows: null, attemptsKnown: true, unblockId: null, busyId: null, notice: null, adding: null },
   };
 
+  var SEVERITY_LABEL = { critical: 'Critical', high: 'High', normal: 'Normal', low: 'Low' };
+  function severityLabel(value) { return SEVERITY_LABEL[value] || (value ? String(value).charAt(0).toUpperCase() + String(value).slice(1) : ''); }
+  // The same hours, read as days and hours once they pass a day: 450.9 reads
+  // "18 days 19 hrs". Inputs are numbers from the server; nothing is escaped away.
+  function formatDuration(hours) {
+    var n = Number(hours);
+    if (!Number.isFinite(n)) return esc(hours);
+    if (n < 24) return esc(n + ' hrs');
+    var d = Math.floor(n / 24);
+    var h = Math.round(n - d * 24);
+    if (h === 24) { d += 1; h = 0; }
+    return d + ' <span class="kpi-unit">' + (d === 1 ? 'day' : 'days') + '</span>'
+      + (h ? ' ' + h + ' <span class="kpi-unit">' + (h === 1 ? 'hr' : 'hrs') + '</span>' : '');
+  }
+
   var TYPE_LABELS = {
     support: 'Support Request',
     damage: 'Damage Report',
@@ -129,7 +144,11 @@
     setText('cases-stat-resolved', summary.resolved || 0);
     if (resolution) {
       setText('cases-stat-resolved-sub', resolution.resolvedLast30Days + ' in the last 30 days');
-      setText('cases-stat-avg', resolution.avgHoursToResolve == null ? 'None yet' : resolution.avgHoursToResolve + ' hrs');
+      var avg = document.getElementById('cases-stat-avg');
+      if (avg) {
+        if (resolution.avgHoursToResolve == null) { avg.textContent = 'None yet'; avg.removeAttribute('title'); }
+        else { avg.innerHTML = formatDuration(resolution.avgHoursToResolve); avg.title = resolution.avgHoursToResolve + ' hours'; }
+      }
     }
     if (views) Object.keys(views).forEach(function(key) { setText('cases-view-' + key, views[key]); });
     Array.prototype.forEach.call(document.querySelectorAll('#cases-tabs [data-case-view]'), function(tab) {
@@ -265,7 +284,7 @@
         '<div class="cases-row-side">' +
           '<span class="cases-badge status-' + attr(item.status) + '">' + esc(item.statusLabel) + '</span>' +
           (item.closedByAi ? '<span class="cases-badge cases-badge-ai">Closed by AI</span>' : '') +
-          '<span class="cases-badge severity-' + attr(item.severity) + '">' + esc(item.severity) + '</span>' +
+          '<span class="cases-badge severity-' + attr(item.severity) + '">' + esc(severityLabel(item.severity)) + '</span>' +
           '<span class="cases-row-age">' + esc(relativeTime(item.updatedAt)) + '</span>' +
         '</div>' +
       '</button>';
@@ -286,15 +305,15 @@
       ? metaItem('Booking', item.booking.ref + ' - ' + (item.booking.service || 'Service'))
       : metaItem('Booking', 'Not linked');
     var contactHtml = customer.email
-      ? '<a href="mailto:' + attr(customer.email) + '">' + esc(customer.email) + '</a>'
+      ? '<a class="c-email" href="mailto:' + attr(customer.email) + '">' + esc(customer.email).replace('@', '@<wbr>') + '</a>'
       : 'Not provided';
     // Text plus a business-line Call button, never a tel: link: tel: dials from
     // the owner's own phone. The server reads the number from this case.
     var phoneHtml = customer.phone
-      ? esc(displayPhone(customer.phone)) + ' <button type="button" class="btn btn-teal" data-call-case="' + attr(item.id) + '" style="padding:0.25rem 0.7rem;font-size:0.75rem;margin-left:0.35rem">Call</button>'
+      ? '<span class="c-phone"><span class="c-phone-num">' + esc(displayPhone(customer.phone)) + '</span><button type="button" class="btn c-sm c-phone-call" data-call-case="' + attr(item.id) + '">Call</button></span>'
       : 'Not provided';
     var easerHtml = easer.email
-      ? esc(easer.name || 'Easer') + '<br><a href="mailto:' + attr(easer.email) + '">' + esc(easer.email) + '</a>'
+      ? esc(easer.name || 'Easer') + '<br><a class="c-email" href="mailto:' + attr(easer.email) + '">' + esc(easer.email).replace('@', '@<wbr>') + '</a>'
       : 'Not linked';
     var recipientOptions = '';
     if (customer.email) recipientOptions += '<option value="customer">Customer - ' + esc(customer.email) + '</option>';
@@ -307,8 +326,7 @@
     var quoteAgentHtml = '<div id="cases-quote-agent" class="cases-detail-section" hidden></div>';
     var communicationHtml = recipientOptions
       ? '<div class="cases-detail-section">' +
-          '<div class="cases-section-label">Send an update</div>' +
-          '<form id="cases-contact-form" class="cases-update-form" data-case-id="' + attr(item.id) + '" data-status="' + attr(item.status) + '">' +
+          '<form id="cases-contact-form" class="cases-update-form cases-contact-form" data-case-id="' + attr(item.id) + '" data-status="' + attr(item.status) + '">' +
             '<label for="cases-contact-recipient">Recipient</label>' +
             '<select id="cases-contact-recipient" name="recipientType">' + recipientOptions + '</select>' +
             '<label for="cases-contact-message">Message they will receive</label>' +
@@ -319,50 +337,44 @@
             '</div>' +
           '</form>' +
         '</div>'
-      : '<div class="cases-detail-section"><div class="cases-section-label">Send an update</div><div class="cases-resolution">Add or link a verified customer or Easer email before sending an update.</div></div>';
+      : '<div class="cases-detail-section"><div class="cases-resolution">Add or link a verified customer or Easer email before sending an update.</div></div>';
     var latestNotification = notification.latest
       ? notification.latest.status.charAt(0).toUpperCase() + notification.latest.status.slice(1)
       : 'No attempt logged';
-    var bookingWorkflow = item.booking
-      ? '<div class="cases-detail-section">' +
-          '<div class="cases-section-label">Linked booking action</div>' +
-          '<div class="cases-resolution">' +
-            (item.requiresBookingDamageResolution
-              ? 'This report has an active booking hold. Review its evidence and complete the documented acknowledgment there; the case will close automatically.'
-              : 'Open the linked booking to review its authoritative status, evidence, payment, and timeline.') +
-            '<div style="margin-top:0.75rem"><button type="button" class="btn btn-teal" data-open-case-booking="' + attr(item.booking.id) + '" data-booking-tab="' + (item.type === 'damage' ? 'evidence' : '') + '">' +
-              (item.requiresBookingDamageResolution ? 'Review Evidence and Close Alert' : 'Open Linked Booking') +
-            '</button></div>' +
-          '</div>' +
-        '</div>'
+    // The linked booking opens from the record head (same attributes as before).
+    var bookingAction = item.booking
+      ? '<div class="v2-actions"><button type="button" class="btn c-sm" data-open-case-booking="' + attr(item.booking.id) + '" data-booking-tab="' + (item.type === 'damage' ? 'evidence' : '') + '">' +
+          (item.requiresBookingDamageResolution ? 'Review evidence and close alert' : 'Open booking') +
+        '</button></div>'
       : '';
+    var testPill = item.booking && item.booking.isTest ? '<span class="cases-badge cases-badge-test">Test</span>' : '';
 
     detail.innerHTML =
-      '<div class="cases-detail-title-row">' +
-        '<div>' +
-          '<div class="cases-head-line"><span class="cases-list-ref">' + esc(item.ref) + '</span>' +
+      '<div class="cases-rec-head v2-card-head v2-rec-head">' +
+        '<div class="v2-rec-title">' +
+          '<div class="v2-rec-line cases-head-line"><span class="c-ref">' + esc(item.ref) + '</span>' +
             '<span class="cases-badge status-' + attr(item.status) + '">' + esc(item.statusLabel) + '</span>' +
-            '<span class="cases-badge severity-' + attr(item.severity) + '">' + esc(item.severity) + '</span></div>' +
+            '<span class="cases-badge severity-' + attr(item.severity) + '">' + esc(severityLabel(item.severity)) + '</span>' + testPill + '</div>' +
           '<h3>' + esc(item.subject) + '</h3>' +
-          '<div class="cases-head-sub">' + esc(item.typeLabel || TYPE_LABELS[item.type] || 'Operational Case') + ' &middot; Updated ' + esc(formatDate(item.updatedAt)) + '</div>' +
+          '<div class="v2-rec-sub">' + esc(item.typeLabel || TYPE_LABELS[item.type] || 'Operational Case') + ' &middot; Updated ' + esc(formatDate(item.updatedAt)) + '</div>' +
         '</div>' +
+        bookingAction +
       '</div>' +
+      '<div class="cases-tabs c-subtabs" role="tablist">' +
+        '<button type="button" class="cases-tab c-subtab active" data-case-tab="overview">Overview</button>' +
+        '<button type="button" class="cases-tab c-subtab" data-case-tab="communication">Communication</button>' +
+        '<button type="button" class="cases-tab c-subtab" data-case-tab="timeline">Timeline</button>' +
+      '</div>' +
+      '<div data-case-pane="overview" class="cases-pane cases-overview v2-scroll v2-pad">' +
       aiHtml +
       quoteAgentHtml +
-      '<div class="cases-tabs" role="tablist">' +
-        '<button type="button" class="cases-tab active" data-case-tab="overview">Overview</button>' +
-        '<button type="button" class="cases-tab" data-case-tab="communication">Communication</button>' +
-        '<button type="button" class="cases-tab" data-case-tab="timeline">Timeline</button>' +
-      '</div>' +
-      '<div data-case-pane="overview" class="cases-pane cases-overview">' +
-      '<div class="cases-col">' +
       '<div class="cases-detail-section">' +
         '<div class="cases-section-label">Request</div>' +
         '<div class="cases-description">' + renderRequestDescription(item.description) + '</div>' +
       '</div>' +
       '<div class="cases-detail-section">' +
         '<div class="cases-section-label">Case information</div>' +
-        '<div class="cases-meta-grid">' +
+        '<dl class="cases-meta-grid v2-facts">' +
           metaItem('Type', item.typeLabel || TYPE_LABELS[item.type] || 'Operational Case') +
           metaItem('Customer-visible status', item.customerStatus && item.customerStatus.label || 'In Progress') +
           metaItemHtml('Customer', esc(customer.name || 'Not provided') + '<br>' + contactHtml) +
@@ -372,41 +384,36 @@
           metaItem('Updated', formatDate(item.updatedAt)) +
           metaItemHtml('Notifications', '<span class="cases-badge' + ((notification.needsAttention || notification.failed) ? ' notification-failed' : '') + '">' + esc(latestNotification) + '</span><br>' + notification.attempts + ' attempt' + (notification.attempts === 1 ? '' : 's') + (notification.latest && notification.latest.ownerAction ? '<br>' + esc(notification.latest.ownerAction) : '')) +
           metaItem('Source', sourceLabel(item.source)) +
-        '</div>' +
+        '</dl>' +
       '</div>' +
       blockSectionHtml(item, customer) +
       (item.resolutionSummary ? '<div class="cases-detail-section"><div class="cases-section-label">Resolution</div><div class="cases-resolution">' + esc(item.resolutionSummary) + '</div></div>' : '') +
       '</div>' +
-      '<div class="cases-col">' +
-      bookingWorkflow +
+      '<div data-case-pane="communication" class="cases-pane v2-scroll v2-pad" hidden>' + communicationHtml + '</div>' +
+      '<div data-case-pane="timeline" class="cases-pane v2-scroll v2-pad" hidden>' +
       '<div class="cases-detail-section">' +
-        '<div class="cases-section-label">Update case</div>' +
-        '<form id="cases-update-form" class="cases-update-form" data-case-id="' + attr(item.id) + '" data-status="' + attr(item.status) + '">' +
-          '<label for="cases-action-select">Action</label>' +
-          '<select id="cases-action-select" name="action">' + actionOptions + '</select>' +
-          '<label for="cases-action-note">Internal note</label>' +
-          '<textarea id="cases-action-note" name="note" maxlength="4000" placeholder="Record what happened, what is needed, or how the case was resolved."></textarea>' +
-          '<div id="cases-wait-message-wrap" style="display:none;margin-top:0.75rem">' +
-            '<label for="cases-wait-message" id="cases-wait-message-label">Message to recipient</label>' +
-            '<textarea id="cases-wait-message" maxlength="2000" placeholder="Explain what is needed and what the recipient should do next."></textarea>' +
-            '<div class="cases-form-status" style="margin-top:0.35rem">The status changes only after this email is accepted for delivery.</div>' +
-          '</div>' +
-          '<label class="cases-confirm" id="cases-confirm-wrap"><input type="checkbox" id="cases-confirm-check"/> <span>I confirm this case status should be changed. This does not send money, issue a refund, change a booking, or release an Easer payout.</span></label>' +
-          '<div class="cases-form-actions">' +
-            '<div class="cases-form-status" id="cases-form-status">Updates are saved to the internal case timeline.</div>' +
-            '<button type="submit" class="btn btn-teal" id="cases-save-btn">Save Update</button>' +
-          '</div>' +
-        '</form>' +
-      '</div>' +
-      '</div>' +
-      '</div>' +
-      '<div data-case-pane="communication" class="cases-pane" hidden>' + communicationHtml + '</div>' +
-      '<div data-case-pane="timeline" class="cases-pane" hidden>' +
-      '<div class="cases-detail-section">' +
-        '<div class="cases-section-label">Timeline</div>' +
         (eventsTruncated ? '<div class="cases-form-status cases-timeline-truncated">Only the newest ' + events.length + ' events are shown. Older events are not shown.</div>' : '') +
         '<div class="cases-timeline">' + renderEvents(events) + '</div>' +
       '</div>' +
+      '</div>' +
+      // Update case: pinned under the Overview body.
+      '<div class="v2-compose cases-foot" data-case-foot="overview">' +
+        '<form id="cases-update-form" class="cases-update-form cases-foot-form" data-case-id="' + attr(item.id) + '" data-status="' + attr(item.status) + '">' +
+          '<div class="cases-foot-row">' +
+            '<label for="cases-action-select" class="sr-only">Action</label>' +
+            '<select id="cases-action-select" name="action">' + actionOptions + '</select>' +
+            '<label for="cases-action-note" class="sr-only">Internal note</label>' +
+            '<textarea id="cases-action-note" name="note" rows="1" maxlength="4000" placeholder="Internal note: what happened, what is needed, or how it was resolved."></textarea>' +
+            '<button type="submit" class="btn btn-teal" id="cases-save-btn">Save Update</button>' +
+          '</div>' +
+          '<div id="cases-wait-message-wrap" style="display:none">' +
+            '<label for="cases-wait-message" id="cases-wait-message-label">Message to recipient</label>' +
+            '<textarea id="cases-wait-message" maxlength="2000" placeholder="Explain what is needed and what the recipient should do next."></textarea>' +
+            '<div class="cases-form-status">The status changes only after this email is accepted for delivery.</div>' +
+          '</div>' +
+          '<label class="cases-confirm" id="cases-confirm-wrap"><input type="checkbox" id="cases-confirm-check"/> <span>I confirm this case status should be changed. This does not send money, issue a refund, change a booking, or release an Easer payout.</span></label>' +
+          '<div class="cases-form-status" id="cases-form-status" role="status"></div>' +
+        '</form>' +
       '</div>';
 
     updateConfirmationVisibility();
@@ -560,7 +567,7 @@
 
   function renderEmptyDetail() {
     var detail = document.getElementById('cases-detail');
-    if (detail) detail.innerHTML = '<div class="cases-empty">Choose a case to review its request, contact information, notifications, and timeline.</div>';
+    if (detail) detail.innerHTML = '<div class="v2-placeholder">Choose a case to see its record.</div>';
   }
 
   function renderLoadError(error) {
@@ -682,7 +689,7 @@
   }
 
   function metaItemHtml(label, html) {
-    return '<div class="cases-meta-item"><div class="cases-meta-label">' + esc(label) + '</div><div class="cases-meta-value">' + html + '</div></div>';
+    return '<div class="cases-meta-item"><dt class="cases-meta-label">' + esc(label) + '</dt><dd class="cases-meta-value">' + html + '</dd></div>';
   }
 
   function sourceLabel(source) {
@@ -1097,6 +1104,7 @@
       var pane = caseTab.getAttribute('data-case-tab');
       Array.prototype.forEach.call(document.querySelectorAll('[data-case-tab]'), function(t) { t.classList.toggle('active', t === caseTab); });
       Array.prototype.forEach.call(document.querySelectorAll('[data-case-pane]'), function(p) { p.hidden = p.getAttribute('data-case-pane') !== pane; });
+      Array.prototype.forEach.call(document.querySelectorAll('[data-case-foot]'), function(p) { p.hidden = p.getAttribute('data-case-foot') !== pane; });
       return;
     }
     var viewButton = event.target.closest('[data-case-view]');
