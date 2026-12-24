@@ -10870,6 +10870,9 @@ window.intelQuick = intelQuick;
       b.classList.toggle('active', b.getAttribute('data-fin-tab') === _finTab);
     });
     applyFinTab();
+    // The Expenses tab reads its own list. Until 2026-12-23 nothing loaded it
+    // on open, so the tab said "Loading expenses..." until an expense was saved.
+    if (_finTab === 'expenses') loadOwnerExpenses();
   }
   document.addEventListener('click', function(e) {
     var t = e.target && e.target.closest ? e.target.closest('[data-fin-tab]') : null;
@@ -11134,6 +11137,8 @@ window.intelQuick = intelQuick;
       renderClawbacks(d.clawbacks || {});
       setText('an-tip-fees', d.tips && d.tips.available === false ? 'Unavailable' : fmt$((d.summary && d.summary.tipProcessingFees) || 0));
       loadOwnerTipsPanel();
+      // Expenses reads the figures just loaded (period paid, gross per job).
+      loadOwnerExpenses();
     } catch (e) {
       if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:1rem;color:var(--red);font-size:0.85rem">Failed to load financial dashboard</td></tr>';
       ['fin-total-platform-gross', 'fin-gross-per-job', 'fin-gross-margin', 'fin-costed-gross-per-job',
