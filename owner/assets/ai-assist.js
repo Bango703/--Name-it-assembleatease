@@ -10,7 +10,7 @@
   var SCOPES = {
     booking: { param: 'bookingId', title: 'Suggested reply', use: 'Use this reply', foot: 'Written by AI from this booking. Nothing is sent until you press Send.' },
     sms: { param: 'smsConversationId', title: 'Suggested text', use: 'Use this reply', foot: 'Written by AI from this conversation. Nothing is sent until you press Send SMS.' },
-    case: { param: 'caseId', title: 'AI summary', use: 'Use this update', foot: 'Written by AI from this case. Nothing is sent until you press Send Update.' },
+    case: { param: 'caseId', title: 'AI summary', use: 'Use this update', foot: 'Written by AI from this case. Nothing is sent until you press Send update.' },
   };
   var WHO = { customer: 'Customer', assembler: 'Easer', easer: 'Easer' };
   var mounts = new WeakMap();
