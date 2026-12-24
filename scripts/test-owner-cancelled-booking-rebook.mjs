@@ -89,7 +89,7 @@ assert.match(ownerUi, /methodInput\.value = ''/);
 assert.match(ownerUi, /customerTerms\.checked = false/);
 assert.match(ownerUi, /d\.code === 'REBOOK_ALREADY_CREATED'/);
 assert.match(ownerUi, /selectBooking\(d\.existingBookingId\)/);
-assert.match(ownerUi, /Create and Email Payment Link/);
+assert.match(ownerUi, /Create and email payment link/);
 assert.match(ownerUi, /Resend Payment Method Link/);
 assert.match(ownerUi, /\/api\/owner\/send-rebook-payment/);
 assert.match(ownerUi, /b\.dispatch_status === 'payment_hold'[\s\S]*paymentLinkButton\(/);

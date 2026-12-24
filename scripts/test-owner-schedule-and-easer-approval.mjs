@@ -129,7 +129,7 @@ assert.match(ownerSource, /ownerBusinessDate/);
 assert.match(ownerSource, /America\/Chicago/);
 assert.match(ownerSource, /owner_manual_assignment/);
 assert.match(ownerSource, /Automatic marketplace dispatch is intentionally disabled/);
-assert.match(ownerSource, /MANUAL PAYOUT/);
+assert.match(ownerSource, /<span class="c-pill">Manual payout<\/span>/);
 assert.match(ownerSource, /Timeline is incomplete/);
 assert.match(ownerSource, /Service Subtotal/);
 assert.match(ownerSource, /Platform Gross/);

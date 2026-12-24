@@ -105,7 +105,8 @@
     }
     el('partners-list').innerHTML = list.slice(0, state.limit).map(function(p) {
       var isDue = inSet(due, p.id);
-      var right = isDue ? '<span class="partners-due">Follow up ' + esc(fmtDate(p.followUpOn)) + '</span>' : p.followUpOn ? '<span>Follow up ' + esc(fmtDate(p.followUpOn)) + '</span>' : '';
+      // Overdue (the server's list) is a pill; a later date is plain text.
+      var right = isDue ? '<span class="c-pill c-pill--bad partners-due">Follow up ' + esc(fmtDate(p.followUpOn)) + '</span>' : p.followUpOn ? '<span class="partners-follow">Follow up ' + esc(fmtDate(p.followUpOn)) + '</span>' : '';
       var booked = p.bookings ? '<span class="partners-booked">' + p.bookings + (p.bookings === 1 ? ' booking' : ' bookings') + '</span>' : '';
       return '<button type="button" class="partners-row" data-partner-id="' + esc(p.id) + '" aria-pressed="' + (state.selected === p.id) + '">' +
         '<span class="partners-stripe" data-stage="' + esc(p.stage) + '"></span>' +
@@ -114,7 +115,8 @@
     }).join('') + (list.length > state.limit ? '<button type="button" class="partners-button partners-more" data-partner-more>Show ' + Math.min(100, list.length - state.limit) + ' more of ' + (list.length - state.limit) + '</button>' : '');
   }
   function fact(name, html) { return '<div><dt>' + esc(name) + '</dt><dd>' + html + '</dd></div>'; }
-  function copyButton(text, what) { return ' <button type="button" class="partners-copy" data-partner-copy="' + esc(text) + '" data-partner-copy-what="' + esc(what) + '">Copy</button>'; }
+  function copyButton(text, what) { return ' <button type="button" class="btn c-sm partners-copy" data-partner-copy="' + esc(text) + '" data-partner-copy-what="' + esc(what) + '">Copy</button>'; }
+  function phoneText(v) { return typeof window.formatUsPhone === 'function' ? (window.formatUsPhone(v) || String(v || '')) : String(v || ''); }
   function renderDetail() {
     var box = el('partners-detail');
     var p = partners().find(function(x) { return x.id === state.selected; });
@@ -124,7 +126,7 @@
       : p.bookings ? p.bookings + (p.bookings === 1 ? ' booking' : ' bookings') + ', ' + p.completedJobs + ' completed' + (p.bookingRefs.length ? ' (' + p.bookingRefs.map(esc).join(', ') + ')' : '') : 'No bookings through this link yet';
     var html = '<div class="partners-detail-head"><div><div class="partners-eyebrow">' + esc(kind.label) + (p.rank ? ' &middot; Rank ' + esc(p.rank) : '') + (p.source === 'manual' ? ' &middot; Added by you' : '') + '</div><h3>' + esc(p.name) + '</h3></div></div>';
     html += '<dl class="partners-facts">';
-    if (p.phone) html += fact('Phone', esc(p.phone) + ' <button type="button" class="partners-copy" data-partner-call="' + esc(p.id) + '">Call</button>' + copyButton(p.phone, 'Phone'));
+    if (p.phone) html += fact('Phone', '<span class="c-phone"><span class="c-phone-num">' + esc(phoneText(p.phone)) + '</span><button type="button" class="btn c-sm c-phone-call" data-partner-call="' + esc(p.id) + '">Call</button></span>' + copyButton(p.phone, 'Phone'));
     if (p.email) html += fact('Email', esc(p.email) + copyButton(p.email, 'Email'));
     if (p.website) html += fact('Website', '<a href="' + esc(p.website) + '" target="_blank" rel="noopener">' + esc(p.website.replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/$/, '')) + '</a>');
     if (p.address) html += fact('Address', esc(p.address));
@@ -134,7 +136,7 @@
     html += '</dl>';
     html += '<section class="partners-section"><h4>Their booking link</h4><p class="partners-link">' + esc(p.bookingLink) + copyButton(p.bookingLink, 'Booking link') + '</p><p class="partners-muted">Bookings made through this link are counted here automatically. ' + esc(bookingsText) + '.</p></section>';
     html += accountSectionHtml(p);
-    html += '<section class="partners-section"><h4>Stage</h4><div class="partners-stagebtns">' + (state.data.stages || []).map(function(s) {
+    html += '<section class="partners-section"><h4>Stage</h4><div class="partners-stagebtns v2-actions">' + (state.data.stages || []).map(function(s) {
       return '<button type="button" data-partner-set-stage="' + esc(s.id) + '" aria-pressed="' + (p.stage === s.id) + '"><span class="partners-dot" data-stage="' + esc(s.id) + '"></span>' + esc(s.label) + '</button>';
     }).join('') + '</div>';
     html += '<div class="partners-row2"><label class="partners-field">Follow up on<input type="date" id="partners-followup" value="' + esc(p.followUpOn || '') + '"></label>' +
@@ -210,7 +212,7 @@
     return html;
   }
   function statTile(label, value, tone) {
-    return '<div class="partners-stat' + (tone ? ' is-' + tone : '') + '"><span>' + esc(label) + '</span><strong>' + value + '</strong></div>';
+    return '<div class="kpi is-static partners-stat' + (tone ? ' is-' + tone : '') + '"><span class="kpi-label">' + esc(label) + '</span><strong class="kpi-value">' + value + '</strong></div>';
   }
   // Partner account (api/_partners.js). The server decides the code, the
   // pricing it applies at checkout and every figure in the report; this
@@ -224,10 +226,10 @@
     html += '<div class="partners-account-head"><h4>Account</h4>'
       + (a ? '<span class="partners-account-pill is-' + esc(a.status) + '">' + (a.status === 'active' ? 'Active' : 'Paused') + (Number(a.discountPct) > 0 ? ', ' + esc(a.discountPct) + '% off' : '') + '</span>' : '')
       + '</div>';
-    if (!cfg.enabled) html += '<p class="partners-account-warn">Account pricing is switched off (COMMERCIAL_ACCOUNTS_ENABLED). The code does not apply at checkout until it is on.</p>';
+    if (!cfg.enabled) html += '<p class="v2-note is-warn">Account pricing is switched off (COMMERCIAL_ACCOUNTS_ENABLED). The code does not apply at checkout until it is on.</p>';
     if (a) {
       html += '<dl class="partners-facts partners-account-facts">'
-        + fact('Booking code', '<strong>' + esc(a.code) + '</strong>' + copyButton(a.code, 'Account code') + ' <button type="button" class="partners-copy" data-partner-account-code>Replace</button>')
+        + fact('Booking code', '<strong>' + esc(a.code) + '</strong>' + copyButton(a.code, 'Account code') + ' <button type="button" class="btn c-sm partners-copy" data-partner-account-code>Replace</button>')
         + fact('Booking link', '<span class="partners-account-link">' + esc(a.link) + '</span>' + copyButton(a.link, 'Account link'))
         + '</dl>';
       var r = a.report;
@@ -237,11 +239,11 @@
         + months.map(function(m) { return '<option value="' + m.id + '"' + (state.reportMonth === m.id ? ' selected' : '') + '>' + esc(m.label) + '</option>'; }).join('')
         + '</select></div>';
       if (r === null || r === undefined) {
-        html += '<p class="partners-account-warn">Account jobs could not be read. Refresh to try again.</p>';
+        html += '<p class="v2-note is-warn">Account jobs could not be read. Refresh to try again.</p>';
       } else if (!r.jobs) {
         html += '<p class="partners-muted">No jobs booked with this code' + (state.reportMonth ? ' in this month' : ' yet') + '.</p>';
       } else {
-        html += '<div class="partners-stats">'
+        html += '<div class="kpi-row is-inset partners-stats">'
           + statTile('Jobs', esc(r.jobs))
           + statTile('Completed', esc(r.completed))
           + statTile('Open', esc(r.open))
@@ -253,7 +255,7 @@
           + '</div>'
           + '<p class="partners-muted">Money is from completed jobs. Charged includes ' + money(r.taxCents) + ' sales tax. Refunds ' + money(r.refundedCents) + ', processing fees ' + money(r.processingFeeCents)
           + (r.estimatedFeeJobs ? ' (estimated for ' + r.estimatedFeeJobs + (r.estimatedFeeJobs === 1 ? ' job)' : ' jobs)') : '') + '.</p>';
-        if (r.unpaidCompleted) html += '<p class="partners-account-warn">' + r.unpaidCompleted + (r.unpaidCompleted === 1 ? ' completed job has' : ' completed jobs have') + ' no verified payment. Open ' + (r.unpaidCompleted === 1 ? 'it' : 'them') + ' below.</p>';
+        if (r.unpaidCompleted) html += '<p class="v2-note is-warn">' + r.unpaidCompleted + (r.unpaidCompleted === 1 ? ' completed job has' : ' completed jobs have') + ' no verified payment. Open ' + (r.unpaidCompleted === 1 ? 'it' : 'them') + ' below.</p>';
         if (r.bookings && r.bookings.length) html += '<details class="partners-account-jobs"><summary>View the ' + r.jobs + (r.jobs === 1 ? ' job' : ' jobs') + '</summary><ul>' + r.bookings.map(function(b) { return '<li><a href="/owner/?booking=' + encodeURIComponent(b.id) + '">' + esc(b.ref || b.id) + '</a><span>' + esc(b.status) + (b.paymentStatus ? ', ' + esc(b.paymentStatus) : '') + '</span></li>'; }).join('') + '</ul></details>';
       }
       html += '</div>';

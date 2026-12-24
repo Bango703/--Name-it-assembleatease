@@ -7,7 +7,7 @@
 
 /* ── The card ─────────────────────────────────────────────────────────────── */
 .qa-card { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--c-text); }
-.qa-card-title { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-soft); }
+.qa-card-title { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); }
 .qa-proposal { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--c-line); border-left: 3px solid var(--c-brand); border-radius: var(--c-radius); padding: 12px 14px; background: var(--c-surface); }
 .qa-proposal[data-qa-proposal-status="failed"] { border-left-color: var(--c-warn); }
 .qa-proposal[data-qa-proposal-status="dismissed"],
@@ -48,7 +48,7 @@
 
 .qa-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
 .qa-section { min-width: 0; }
-.qa-section-title { margin: 0 0 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--c-muted); }
+.qa-section-title { margin: 0 0 4px; font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); }
 .qa-list { margin: 0; padding-left: 18px; color: var(--c-soft); }
 .qa-list li { margin: 2px 0; overflow-wrap: anywhere; }
 .qa-message { white-space: pre-wrap; font-size: 13px; color: var(--c-text); background: var(--c-sunken); border: 1px solid var(--c-line); border-radius: 6px; padding: 8px 10px; }
@@ -82,10 +82,8 @@
 /* ── The agent panel on Live Ops ──────────────────────────────────────────── */
 .qa-agent { border-bottom: 1px solid var(--c-line); padding: 10px 16px; font-size: 13px; }
 .qa-agent:empty { display: none; }
-.qa-agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.qa-agent-name { font-size: 13px; color: var(--c-text); }
+.qa-agent-name { color: var(--c-text); }
 .qa-agent-state { color: var(--c-soft); }
-.qa-agent-facts { color: var(--c-muted); font-size: 12.5px; margin-right: auto; }
 .qa-agent-notes { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .qa-agent .btn.c-sm { white-space: nowrap; }
 .qa-agent > .qa-error { margin-top: 8px; }
@@ -94,11 +92,8 @@
 .qa-group + .qa-group { margin-top: 6px; }
 .qa-group-head { font-size: 12.5px; color: var(--c-soft); }
 .qa-linkbtn { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; color: var(--c-brand-ink); text-decoration: underline; text-underline-offset: 2px; }
-.qa-runs { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.qa-runs th { text-align: left; font-weight: 600; color: var(--c-muted); padding: 3px 6px 3px 0; border-bottom: 1px solid var(--c-line); }
-.qa-runs td { padding: 3px 6px 3px 0; border-bottom: 1px solid var(--c-line); color: var(--c-soft); vertical-align: top; }
-.qa-runs .qa-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.qa-runs .qa-price-total td { font-weight: 700; color: var(--c-text); border-bottom: 0; }
+.qa-runs { border: 1px solid var(--c-line); border-radius: var(--c-radius); }
+.qa-runs .qa-price-total td { font-weight: 700; color: var(--c-text); }
 
 @media (max-width: 900px) {
   .qa-money, .qa-grid, .qa-agent-details { grid-template-columns: minmax(0, 1fr); }

@@ -7,6 +7,7 @@
   var state = { data: null, loading: false, tab: 'all', badgeStarted: false, selectedSmsId: null, smsLoading: false, sendingSms: false };
   function el(id) { return document.getElementById(id); }
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function phone(v) { return typeof window.formatUsPhone === 'function' ? (window.formatUsPhone(v) || v || '') : (v || ''); }
   function headers() { return typeof window._ownerHeaders === 'function' ? window._ownerHeaders() : {}; }
   function when(iso) {
     if (!iso) return '';
@@ -81,17 +82,25 @@
       return;
     }
     el('inbox-list').innerHTML = list.map(function(c) {
-      var who = [esc(c.customerName || c.phone || 'Customer'), c.easerName ? 'Easer: ' + esc(c.easerName) : null].filter(Boolean).join(' &middot; ');
+      // The name leads; the number shows once, under it, only when a name exists.
+      var name = c.customerName || phone(c.phone) || 'Customer';
+      var sub = [c.customerName && c.phone ? esc(phone(c.phone)) : null, c.easerName ? 'Easer: ' + esc(c.easerName) : null].filter(Boolean).join(' &middot; ');
       var tags = '';
       if (c.needsReply) tags += '<span class="inbox-tag inbox-tag-reply">Waiting for you</span>';
       if (c.unreadForOwner) tags += '<span class="inbox-tag inbox-tag-unread">' + c.unreadForOwner + ' unread</span>';
       return '<button type="button" class="inbox-row' + (c.needsReply ? ' inbox-row-reply' : '') + (c.conversationId === state.selectedSmsId ? ' active' : '') + '" data-inbox-sms="' + esc(c.conversationId) + '">' +
-        '<span class="inbox-row-top"><strong>' + esc(c.ref || c.phone || 'SMS conversation') + '</strong><span class="inbox-who">' + who + '</span><span class="inbox-when">' + esc(when(c.lastMessage.at)) + '</span></span>' +
+        '<span class="inbox-row-top"><strong class="inbox-name">' + esc(name) + '</strong>' + (c.ref ? '<span class="c-ref">' + esc(c.ref) + '</span>' : '') + '<span class="inbox-when">' + esc(when(c.lastMessage.at)) + '</span></span>' +
+        (sub ? '<span class="inbox-who">' + sub + '</span>' : '') +
         '<span class="inbox-direction">' + esc(c.lastMessage.direction) + '</span>' +
-        '<span class="inbox-body">' + esc(c.lastMessage.body) + '</span>' +
-        '<span class="inbox-row-bottom">' + tags + '<span class="inbox-count">SMS conversation</span><span class="inbox-open">Open conversation</span></span>' +
+        '<span class="inbox-body" title="' + esc(c.lastMessage.body) + '">' + esc(c.lastMessage.body) + '</span>' +
+        (tags ? '<span class="inbox-row-bottom">' + tags + '</span>' : '') +
         '</button>';
     }).join('');
+  }
+  // The newest message stays in view (owner/index.html stickThreadToEnd).
+  function stickToEnd(scroll) {
+    if (typeof window.stickThreadToEnd === 'function') window.stickThreadToEnd(scroll);
+    else if (scroll) scroll.scrollTop = scroll.scrollHeight;
   }
   function smsStatusLabel(message) {
     if (message.status === 'suppressed') return 'Not sent — text consent is not recorded';
@@ -103,22 +112,23 @@
     var title = el('sms-thread-title');
     var meta = el('sms-thread-meta');
     var body = el('sms-thread-body');
+    var scroll = el('sms-scroll');
     var input = el('sms-reply-input');
     var send = el('sms-reply-send');
-    title.textContent = data.conversation.customer_name || data.conversation.profiles?.full_name || data.conversation.phone;
+    title.textContent = data.conversation.customer_name || data.conversation.profiles?.full_name || phone(data.conversation.phone);
     var booking = data.conversation.bookings;
     var profile = data.conversation.profiles;
     meta.textContent = [
-      data.conversation.phone,
+      phone(data.conversation.phone),
       booking ? 'Booking ' + booking.ref : null,
       profile && !booking ? 'Easer: ' + (profile.full_name || profile.email) : null,
-    ].filter(Boolean).join(' • ');
+    ].filter(Boolean).join(' · ');
     body.innerHTML = (data.messages || []).map(function(message) {
       var outbound = message.direction === 'outbound';
       var label = outbound ? 'You to SMS' : 'SMS to You';
       return '<div class="msg ' + (outbound ? 'owner' : 'customer') + '">' +
         '<div>' + esc(message.body) + '</div>' +
-        '<div class="msg-time">' + label + ' • ' + esc(when(message.occurred_at)) + (outbound ? ' • ' + esc(smsStatusLabel(message)) : '') + '</div>' +
+        '<div class="msg-time">' + label + ' · ' + esc(when(message.occurred_at)) + (outbound ? ' · ' + esc(smsStatusLabel(message)) : '') + '</div>' +
         '</div>';
     }).join('') || '<div class="inbox-empty">No SMS messages in this conversation.</div>';
     input.disabled = false;
@@ -126,7 +136,7 @@
     input.placeholder = data.replyEligibility && !data.replyEligibility.consentRecorded
       ? 'Text consent is not recorded for this number yet'
       : 'Reply by text...';
-    body.scrollTop = body.scrollHeight;
+    stickToEnd(scroll);
     // The AI's suggested text (owner/assets/ai-assist.js). Using it fills the
     // reply box; Send SMS (with its confirmation) still does the sending.
     var conversationId = data.conversation.id;
@@ -154,7 +164,7 @@
       row.classList.toggle('active', row.dataset.inboxSms === id);
     });
     el('sms-thread-body').innerHTML = '<div class="inbox-empty">Loading SMS conversation...</div>';
-    el('sms-thread-title').textContent = 'SMS conversation';
+    el('sms-thread-title').textContent = 'Loading conversation';
     el('sms-thread-meta').textContent = '';
     try {
       renderSmsThread(await requestSms(id));

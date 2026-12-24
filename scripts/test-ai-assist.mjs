@@ -274,14 +274,15 @@ console.log('PASS automatic replies: on unless switched off; routine replies to 
   const dash = read('owner/index.html');
   assert.match(dash, /<script src="\/owner\/assets\/ai-assist\.js" defer><\/script>\n  <script src="\/owner\/assets\/messages\.js" defer><\/script>/);
   assert.match(dash, /<link rel="stylesheet" href="\/owner\/assets\/ai-assist\.css" \/>/);
-  assert.match(dash, /<div id="msg-ai" hidden><\/div>\n\s+<div class="msg-compose">/);
-  assert.match(dash, /<div id="sms-ai" hidden><\/div>\n\s+<div class="msg-compose">/);
+  // The suggestion is the last block of the thread's scroll body, directly above the pinned compose.
+  assert.match(dash, /<div id="msg-ai" hidden><\/div>\n\s+<\/div>\n\s+<div class="v2-compose bk-msg-compose">/);
+  assert.match(dash, /<div id="sms-ai" hidden><\/div>\n\s+<\/div>\n\s+<div class="msg-compose v2-compose">/);
   assert.match(dash, /applyMsgTarget\(suggestion\.audience === 'assembler' \? 'assembler' : 'customer'\);\n\s+\$msgInput\.value = suggestion\.draft;/);
   assert.match(read('owner/assets/messages.js'), /input\.value = suggestion\.draft;/);
   const cases = read('owner/assets/cases.js');
   assert.match(cases, /message\.value = suggestion\.draft;/);
-  // The quote agent's draft (owner/assets/quote-agent.js) may sit between them; both stay above the tabs.
-  assert.match(cases, /aiHtml \+\n\s+(?:quoteAgentHtml \+\n\s+)?'<div class="cases-tabs" role="tablist">'/, 'the case summary sits above the tabs');
+  // The AI summary, then the quote agent's draft (owner/assets/quote-agent.js), are the first blocks of the Overview body.
+  assert.match(cases, /'<div data-case-pane="overview" class="cases-pane cases-overview v2-scroll v2-pad">' \+\n\s+aiHtml \+\n\s+(?:quoteAgentHtml \+\n\s+)?'<div class="cases-detail-section">'/, 'the case summary opens the Overview');
 }
 console.log('PASS dashboard: Use this reply fills the reply box on all three screens; the card itself sends nothing');
 

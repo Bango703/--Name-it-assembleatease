@@ -62,7 +62,7 @@ function assertUnverified(h) {
   assert.match(h.panel().innerHTML, /could not be verified/);
   assert.match(h.panel().innerHTML, /role="status"/);
   assert.match(h.panel().innerHTML, /Retry readiness check/);
-  assert.doesNotMatch(h.panel().innerHTML, /#d1fae5|>Complete<|>YES<|>NO<|Missing Job Requirements/);
+  assert.doesNotMatch(h.panel().innerHTML, /#d1fae5|>Complete<|>YES<|>NO<|Missing [Jj]ob [Rr]equirements/);
 }
 
 // Offline is a pause in new offers, not an unmet job requirement.
@@ -72,7 +72,7 @@ assert.equal(offline.chip().textContent, 'Offline');
 assert.equal(offline.chip().style.background, 'var(--elevated)');
 assert.match(summary(offline.panel().innerHTML), /Job requirements[\s\S]*>Complete</);
 assert.match(summary(offline.panel().innerHTML), /Job requirements are complete/);
-assert.doesNotMatch(offline.panel().innerHTML, /Action required|ACTION REQUIRED|Missing Job Requirements/);
+assert.doesNotMatch(offline.panel().innerHTML, /Action required|ACTION REQUIRED|Missing [Jj]ob [Rr]equirements/);
 const offlineDetails = details(offline.panel().innerHTML);
 assert.equal(offlineDetails.length, 2);
 for (const section of offlineDetails) assert.doesNotMatch(section[1], /\bopen\b/, 'Details start collapsed');
@@ -99,8 +99,8 @@ missing.context.renderOnboardingReadinessPanel(payload({
   taxReadinessStatus: '<b>tax</b>', w9Status: '<i>not_requested</i>',
 }));
 assert.equal(missing.chip().textContent, 'Requirements need attention');
-assert.match(summary(missing.panel().innerHTML), />Action required<|Missing Job Requirements/);
-assert.match(missing.panel().innerHTML, /Missing Job Requirements[\s\S]*Valid phone on file/);
+assert.match(summary(missing.panel().innerHTML), />Action required<|Missing [Jj]ob [Rr]equirements/);
+assert.match(missing.panel().innerHTML, /Missing [Jj]ob [Rr]equirements[\s\S]*Valid phone on file/);
 assert.match(missing.panel().innerHTML, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
 assert.match(missing.panel().innerHTML, /&lt;script&gt;agreement&lt;\/script&gt;/);
 assert.match(missing.panel().innerHTML, /&lt;svg onload=&quot;alert\(2\)&quot;&gt;/);
@@ -132,7 +132,7 @@ for (const connectVerified of [true, false]) {
   }));
   assert.equal(payout.chip().textContent, 'Offline');
   assert.match(summary(payout.panel().innerHTML), />Complete</);
-  assert.doesNotMatch(summary(payout.panel().innerHTML), /Action required|Missing Job Requirements/);
+  assert.doesNotMatch(summary(payout.panel().innerHTML), /Action required|Missing [Jj]ob [Rr]equirements/);
   const sections = details(payout.panel().innerHTML);
   assert.doesNotMatch(sections[0][2], /Stripe Connect|W-9|Payout Setup/);
   assert.match(sections[1][2], connectVerified ? /Payout and tax setup[^<]*Action required/ : /Payout and tax setup[^<]*Unverified/);

@@ -26,8 +26,13 @@
   function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   // One date style on this screen (list and detail), and phone numbers as the rest of the dashboard shows them.
   function time(value) { return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not available'; }
-  function phone(value) { var d = String(value || '').replace(/\D/g, ''); if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1); return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : (value || ''); }
+  function phone(value) {
+    if (typeof window.formatUsPhone === 'function') return window.formatUsPhone(value) || value || '';
+    var d = String(value || '').replace(/\D/g, ''); if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1); return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : (value || '');
+  }
   function cap(value) { var t = String(value || ''); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+  // Case status and severity as words: "waiting_on_customer" reads "Waiting on customer".
+  function words(value) { return cap(String(value || '').replace(/_/g, ' ').trim()); }
   function shortTime(value) { return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not available'; }
   function label(call) { return labels[call.status] || 'Outcome not known'; }
   async function request(suffix, options) {
@@ -91,25 +96,32 @@
     var requestText = call.requestState === 'saved' ? 'Confirmed request linked below. See the Case for the caller-provided details and permitted follow-up.'
       : call.requestState === 'unavailable' ? 'Request lookup unavailable. Do not assume the caller has no Case.'
       : 'No confirmed request found at this check. A request can arrive later. This does not prove why the caller ended the call.';
-    var html = '<h2>' + esc(label(call)) + '</h2><p class="voice-muted">Caller ID is unverified. A call record is not a booking or permission to contact someone.</p>';
+    var html = '<div class="voice-call-head"><h2>' + esc(label(call)) + '</h2>' + reviewPill(call) + '</div>'
+      + '<p class="voice-muted">Caller ID is unverified. A call record is not a booking or permission to contact someone.</p>';
     html += '<dl class="voice-call-facts v2-facts">' + fact('From', call.from ? phone(call.from) : 'Unavailable') + fact('To', call.to ? phone(call.to) : 'Unavailable') +
       fact('Direction', cap(call.direction)) + fact('First event observed', time(call.firstObservedAt)) +
-      fact('Latest event observed', time(call.lastObservedAt)) + fact('Provider-reported call duration', call.durationSeconds == null ? 'Not supplied' : call.durationSeconds + ' seconds') + '</dl>';
+      fact('Latest event observed', time(call.lastObservedAt)) + fact('Provider-reported call duration', call.durationSeconds == null ? 'Not supplied' : call.durationSeconds + ' seconds') +
+      '<div class="is-wide"><dt>Call ID</dt><dd><span class="c-ref voice-call-ref">' + esc(call.reference) + '</span></dd></div></dl>';
+    if (call.parentReference) html += '<p class="voice-call-parent">This is a separate leg of a parent call. <button type="button" class="btn c-sm" data-voice-call="' + esc(call.parentReference) + '">View parent call</button></p>';
     if (!call.terminalObserved) html += '<p class="voice-calls-note">No end event has been received. This is the last observed state, not proof that the call is still active.</p>';
-    if (!call.complete) html += '<p class="voice-calls-error">This call exceeds the event display limit. Review the provider history; marking it reviewed is disabled.</p>';
-    html += '<button type="button" class="btn btn-teal c-sm" data-voice-review' + (!call.complete || call.reviewed ? ' disabled' : '') + '>' + (call.reviewed ? 'Reviewed' : 'Mark activity reviewed') + '</button>';
-    html += '<p class="voice-muted">Reviewing only clears the call-history indicator. It sends nothing and does not close a Case. New call events require another review.</p>';
+    // Reviewed: the pill in the head says so. Partial history: the button stays, disabled, with the reason.
+    if (!call.complete) {
+      html += '<p class="voice-calls-error">This call exceeds the event display limit. Review the provider history; marking it reviewed is disabled.</p>';
+      html += '<div class="voice-call-review"><button type="button" class="btn btn-teal c-sm" data-voice-review disabled title="This call exceeds the event display limit.">Mark activity reviewed</button></div>';
+    } else if (!call.reviewed) {
+      html += '<div class="voice-call-review"><button type="button" class="btn btn-teal c-sm" data-voice-review>Mark activity reviewed</button><span class="voice-muted">Marking reviewed sends nothing and does not close a Case.</span></div>';
+    }
     html += '<section class="voice-call-section"><h3>Request and owner notification</h3><p>' + esc(requestText) + '</p><p>' + esc(noticeLabels[call.notificationState] || 'Email status unavailable') + '</p>';
     (call.cases || []).forEach(function(item) {
-      html += '<div class="voice-call-case"><strong>' + esc(item.ref) + '</strong><p>' + esc(item.subject) + '<br>' + esc(item.status) + ' &middot; ' + esc(item.severity) + '</p><button type="button" class="btn c-sm" data-voice-case="' + esc(item.id) + '">Open this Case</button></div>';
+      var meta = [words(item.status), words(item.severity)].filter(Boolean).join(' &middot; ');
+      html += '<div class="voice-call-case"><div class="voice-call-case-main"><span class="c-ref">' + esc(item.ref) + '</span><span class="voice-call-case-subject">' + esc(item.subject) + '</span>'
+        + (meta ? '<span class="v2-item-sub">' + meta + '</span>' : '') + '</div><button type="button" class="btn c-sm" data-voice-case="' + esc(item.id) + '">Open this Case</button></div>';
     });
     html += '</section><section class="voice-call-section"><h3>Call timeline</h3><ol class="voice-call-timeline">';
     call.events.forEach(function(event) {
       html += '<li>' + esc(event.status === 'in-progress' ? 'Call answered' : labels[event.status] || event.status) + '<span>Occurred: ' + esc(time(event.occurredAt)) + '</span><span>Received: ' + esc(time(event.receivedAt)) + ' &middot; ' + esc(event.source === 'texml' ? 'TeXML' : 'Voice API') + '</span></li>';
     });
-    html += '</ol></section><section class="voice-call-section"><h3>Call reference</h3><p class="voice-muted" style="overflow-wrap:anywhere">' + esc(call.reference) + '</p>';
-    if (call.parentReference) html += '<p>This is a separate leg of a parent call.</p><button type="button" class="btn c-sm" data-voice-call="' + esc(call.parentReference) + '">View parent call</button>';
-    html += '</section>';
+    html += '</ol></section>';
     el('voice-calls-detail').innerHTML = html;
   }
   async function select(reference, focusDetail) {

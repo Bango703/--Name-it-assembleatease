@@ -160,7 +160,7 @@ const readinessSource = await read('api/_easer-readiness.js');
 assert.match(readinessSource, /jobTextsEnabled: Boolean\(/);
 assert.match(readinessSource, /missingItems\.push\('Job texts enabled'\)/);
 const ownerPage = await read('owner/index.html');
-assert.match(ownerPage, /SMS Job Offers/);
+assert.match(ownerPage, /<th class="asm-c-sms">SMS job offers<\/th>/, 'the roster has a column for the job-text preference');
 assert.match(ownerPage, /data-send-sms-optin/);
 assert.match(ownerPage, /key: 'sms_job_texts'/);
 const ownerAnnouncement = await read('api/owner/announcement-adoption.js');

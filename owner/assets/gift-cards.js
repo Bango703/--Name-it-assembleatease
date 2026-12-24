@@ -41,17 +41,36 @@
     n.className = 'giftcards-note' + (isError ? ' giftcards-note-error' : '');
   }
 
-  function tile(label, value, hint) {
-    return '<div class="giftcards-tile"><div class="giftcards-tile-label">' + esc(label) + '</div><div class="giftcards-tile-value">' + esc(value) + '</div>' + (hint ? '<div class="giftcards-tile-hint">' + esc(hint) + '</div>' : '') + '</div>';
+  // The table's columns: px for the fixed ones, none for the three that share
+  // the rest. Below the floor the table scrolls inside its card.
+  var COLS = [
+    { t: 'Bought', w: '112px', c: 'c-nowrap' }, { t: 'Card' }, { t: 'Paid', w: '96px', c: 'c-num' }, { t: 'Left', w: '150px', c: 'c-num' },
+    { t: 'To' }, { t: 'From' }, { t: 'Email', w: '140px' }, { t: 'Actions', w: '208px', c: 'c-actions-col giftcards-actions', sr: true },
+  ];
+  // A table with no rows fits its card: the floor only applies to rows.
+  function tableOpen(empty) {
+    return '<table class="giftcards-table c-table' + (empty ? ' is-empty' : '') + '"><colgroup>' + COLS.map(function (c) { return '<col' + (c.w && !empty ? ' style="width:' + c.w + '"' : '') + '>'; }).join('')
+      + '</colgroup><thead><tr>' + COLS.map(function (c) { return '<th' + (c.c ? ' class="' + c.c + '"' : '') + '>' + (c.sr ? '<span class="sr-only">' + esc(c.t) + '</span>' : esc(c.t)) + '</th>'; }).join('')
+      + '</tr></thead><tbody>';
   }
+  function emptyRow(text) { return '<tr><td colspan="' + COLS.length + '" class="v2-empty">' + esc(text) + '</td></tr>'; }
 
   function render() {
     var body = el('giftcards-body');
+    var foot = el('giftcards-foot');
     if (!body) return;
+    if (foot) foot.innerHTML = '';
     var d = state.data;
-    if (!d) { body.innerHTML = state.error ? '' : '<p class="giftcards-muted">Loading gift cards</p>'; return; }
-    var status = d.enabled ? 'On sale' : (d.configured ? 'Not on sale: checkout cannot take codes yet' : 'Not on sale: GIFT_CARD_CODE_SECRET or Stripe is not set');
-    el('giftcards-status').textContent = status;
+    if (!d) { body.innerHTML = state.error ? '' : '<div class="v2-empty">Loading gift cards</div>'; return; }
+    // One short state in the pill; the reason, when there is one, on its own line.
+    var statusEl = el('giftcards-status');
+    statusEl.textContent = d.enabled ? 'On sale' : 'Not on sale';
+    statusEl.className = 'c-pill c-pill--' + (d.enabled ? 'ok' : 'warn');
+    var saleNote = el('giftcards-sale-note');
+    if (saleNote) {
+      saleNote.textContent = d.enabled ? '' : (d.configured ? 'Not on sale: checkout cannot take codes yet' : 'Not on sale: GIFT_CARD_CODE_SECRET or Stripe is not set');
+      saleNote.hidden = !!d.enabled;
+    }
     if (d.tableMissing) { body.innerHTML = '<p class="giftcards-note">' + esc(d.message) + '</p>'; return; }
     var s = d.summary;
     var counts = {};
@@ -68,16 +87,16 @@
       ]);
       el('giftcards-tabs').innerHTML = F.tabs(TABS.map(function (t) { return { key: t.key, label: t.label, count: counts[t.key] }; }), state.tab, 'data-gc-tab');
     }
-    var html = '';
     if (!d.cards.length) {
-      body.innerHTML = '<div class="v2-empty">No gift cards or Move-In Passes sold yet.</div>';
+      body.innerHTML = tableOpen(true) + emptyRow('No gift cards or Move-In Passes sold yet.') + '</tbody></table>';
       return;
     }
     var rows = d.cards.filter(function (c) { return inTab(c, state.tab); });
-    html += '<div class="v2-scroll"><table class="giftcards-table c-table"><colgroup><col style="width:9%"><col style="width:15%"><col style="width:7%"><col style="width:12%"><col style="width:15%"><col style="width:15%"><col style="width:11%"><col style="width:16%"></colgroup><thead><tr><th>Bought</th><th>Card</th><th>Paid</th><th>Left</th><th>To</th><th>From</th><th>Email</th><th></th></tr></thead><tbody>';
-    if (!rows.length) html += '<tr><td colspan="8" class="v2-empty">No cards in this tab.</td></tr>';
+    var html = tableOpen(!rows.length);
+    if (!rows.length) html += emptyRow('No cards in this tab.');
     rows.forEach(function (c) {
-      var left = c.status === 'void' ? 'Void' : money(c.balancePaidCents + c.balanceBonusCents) + (c.balanceBonusCents ? ' (' + money(c.balanceBonusCents) + ' bonus, ends ' + day(c.bonusExpiresAt) + ')' : '');
+      var left = c.status === 'void' ? 'Void' : money(c.balancePaidCents + c.balanceBonusCents);
+      var leftBonus = c.status !== 'void' && c.balanceBonusCents ? money(c.balanceBonusCents) + ' bonus, ends ' + day(c.bonusExpiresAt) : '';
       var mail = c.deliveredAt ? 'Sent ' + day(c.deliveredAt) : (c.deliveryError ? 'Failed: ' + c.deliveryError : 'Not sent yet');
       var actions = c.status === 'active'
         ? '<button type="button" class="btn c-sm" data-resend="' + esc(c.id) + '">Resend code</button>' +
@@ -86,19 +105,25 @@
             : ' <button type="button" class="btn c-sm" data-void="' + esc(c.id) + '">Void</button>')
         : '';
       html += '<tr' + (c.status === 'void' ? ' class="giftcards-void"' : '') + '>' +
-        '<td>' + esc(day(c.createdAt)) + '</td>' +
-        '<td>' + esc(c.name) + '<div class="giftcards-muted">ending ' + esc(c.last4) + (c.priorityUntil && new Date(c.priorityUntil) > new Date() ? ', priority to ' + esc(day(c.priorityUntil)) : '') + '</div></td>' +
-        '<td>' + esc(money(c.paidCents)) + '</td>' +
-        '<td>' + esc(left) + '</td>' +
-        '<td>' + esc(c.recipientName || '') + '<div class="giftcards-muted">' + esc(c.recipientEmail) + '</div></td>' +
-        '<td>' + esc(c.purchaserName || '') + '<div class="giftcards-muted">' + esc(c.purchaserEmail) + '</div></td>' +
+        '<td class="c-nowrap">' + esc(day(c.createdAt)) + '</td>' +
+        '<td>' + esc(c.name) + '<span class="c-sub">ending ' + esc(c.last4) + (c.priorityUntil && new Date(c.priorityUntil) > new Date() ? ', priority to ' + esc(day(c.priorityUntil)) : '') + '</span></td>' +
+        '<td class="c-num">' + esc(money(c.paidCents)) + '</td>' +
+        '<td class="c-num">' + esc(left) + (leftBonus ? '<span class="c-sub giftcards-bonus">' + esc(leftBonus) + '</span>' : '') + '</td>' +
+        '<td>' + esc(c.recipientName || '') + '<span class="c-sub">' + emailBreak(c.recipientEmail) + '</span></td>' +
+        '<td>' + esc(c.purchaserName || '') + '<span class="c-sub">' + emailBreak(c.purchaserEmail) + '</span></td>' +
         '<td class="' + (c.deliveredAt ? '' : 'giftcards-warn') + '">' + esc(mail) + '</td>' +
-        '<td class="giftcards-actions">' + actions + '</td></tr>';
+        '<td class="c-actions-col giftcards-actions">' + (actions ? '<span class="c-actions">' + actions + '</span>' : '') + '</td></tr>';
     });
-    html += '</tbody></table></div>';
-    html += '<div class="v2-foot">' + returnCreditForm()
-      + (state.confirmVoid ? '<span class="giftcards-muted">Voiding stops any remaining credit on the card from being used. Use it for a refunded or disputed purchase.</span>' : '') + '</div>';
+    html += '</tbody></table>';
     body.innerHTML = html;
+    if (foot) foot.innerHTML = returnCreditForm()
+      + (state.confirmVoid ? '<span class="giftcards-muted">Voiding stops any remaining credit on the card from being used. Use it for a refunded or disputed purchase.</span>' : '');
+  }
+  // An email breaks only after the @ when its cell is narrow.
+  function emailBreak(email) {
+    var v = String(email || '');
+    var at = v.lastIndexOf('@');
+    return at <= 0 ? esc(v) : esc(v.slice(0, at)) + '@<wbr>' + esc(v.slice(at + 1));
   }
 
   function returnCreditForm() {
