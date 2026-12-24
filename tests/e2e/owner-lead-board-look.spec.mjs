@@ -14,13 +14,16 @@
 //   - the excerpt is two lines at most, so no card grows with a long request;
 //   - the card is the one target that opens its record, by click anywhere on
 //     it and by Enter, with a visible focus ring; there is no separate Open
-//     button, and the card's other controls still take their own clicks;
+//     button; the card's other controls, the gaps between them, the ref and a
+//     text selection never open it, and every hover title still shows;
+//   - a board that was only partly read never shows a lane as a confirmed
+//     zero (as on the chip: "unknown", or "at least N");
 //   - a step that only repeats the lane (the server's nextStepIsLane) is not
 //     drawn, and every other step is;
 //   - nothing in a lane spills out of it.
 // No request leaves this machine: /api/* is answered here.
 import { test, expect } from '@playwright/test';
-import { BOARDS, NOW, liveOpsFor } from './fixtures/lead-board-fixtures.mjs';
+import { BOARDS, NOW, liveOpsFor, partialEmptyBoard, partialPairBoard } from './fixtures/lead-board-fixtures.mjs';
 
 const VIEWPORTS = [{ width: 1920, height: 1080 }, { width: 1536, height: 864 }, { width: 1280, height: 720 }];
 const SHOTS = process.env.LEAD_BOARD_SHOTS || '';
@@ -29,8 +32,8 @@ function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function openBoard(page, name, viewport = VIEWPORTS[0]) {
-  const leads = BOARDS[name]();
+async function openBoard(page, name, viewport = VIEWPORTS[0], build = BOARDS[name]) {
+  const leads = build();
   const sent = [];
   await page.setViewportSize(viewport);
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -175,8 +178,7 @@ test('the card opens its case on a click anywhere on it, and on Enter, with a vi
   const lead = leads.lanes.waiting_customer[0];
   const card = page.locator(`#ops-leads .lead-card[data-lead-key="${lead.key}"]`);
   await expect(card).toHaveClass(/is-openable/);
-  // A click on the customer's words, away from the title, opens the case
-  // (the title's hit area covers the card, so the mouse lands on it there).
+  // A click on the customer's words, away from the title, opens the case.
   await card.scrollIntoViewIfNeeded();
   const words = await card.locator('.lead-detail').boundingBox();
   await page.mouse.click(words.x + words.width / 2, words.y + words.height / 2);
@@ -202,7 +204,7 @@ test('the card opens its case on a click anywhere on it, and on Enter, with a vi
 
 test('a card\'s own controls take their own clicks; a request with no record keeps Email', async ({ page }) => {
   const { leads } = await openBoard(page, 'spread');
-  // Every control on an openable card is on top of the card's hit area.
+  // Every control on an openable card is the element under the pointer.
   const covered = await page.locator('#ops-leads .lead-card.is-openable').evaluateAll(cards => cards.flatMap(card => [...card.querySelectorAll('.lead-actions .btn, .lead-link')].filter(el => {
     el.scrollIntoView({ block: 'center' });
     const r = el.getBoundingClientRect();
@@ -222,4 +224,89 @@ test('a card\'s own controls take their own clicks; a request with no record kee
   // Review draft still opens the draft window, not the booking.
   await page.locator(`#ops-leads .lead-card[data-lead-key="${quote.key}"]`).getByRole('button', { name: 'Review draft' }).click();
   await expect(page.locator('.topbar-title')).not.toHaveText('Bookings');
+});
+
+test('a near miss between buttons, the ref, or selecting the words never opens the case; hover titles show', async ({ page }) => {
+  const { sent } = await openBoard(page, 'spread');
+  const opened = () => sent.filter(p => p.startsWith('/api/owner/cases?caseId=')).length;
+  const stays = async what => {
+    await expect(page.locator('.topbar-title'), what).not.toHaveText('Cases');
+    expect(opened(), what).toBe(0);
+  };
+
+  // Every element that carries a hover title is the element under the
+  // pointer, so its title shows (the exact time, the full words, the due time).
+  const hidden = await page.locator('#ops-leads .lead-card.is-openable').evaluateAll(cards => cards.flatMap(card => [...card.querySelectorAll('[title]')].filter(el => {
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 20), r.top + r.height / 2);
+    return !(hit && el.contains(hit));
+  }).map(el => `${card.dataset.leadKey}: ${el.className}`)));
+  expect(hidden).toEqual([]);
+
+  // The gap between two buttons in a row of actions.
+  const gaps = await page.locator('#ops-leads .lead-card.is-openable .lead-actions').evaluateAll(rows => rows.flatMap(row => {
+    const kids = [...row.children];
+    const out = [];
+    for (let i = 1; i < kids.length; i++) {
+      const a = kids[i - 1].getBoundingClientRect();
+      const b = kids[i].getBoundingClientRect();
+      if (Math.abs(a.top - b.top) < 2 && b.left - a.right >= 2) out.push({ key: row.closest('.lead-card').dataset.leadKey, i });
+    }
+    return out;
+  }));
+  expect(gaps.length, 'the spread board has buttons side by side').toBeGreaterThan(0);
+  for (const gap of gaps) {
+    const row = page.locator(`#ops-leads .lead-card[data-lead-key="${gap.key}"] .lead-actions`);
+    await row.scrollIntoViewIfNeeded();
+    const point = await row.evaluate((el, i) => {
+      const a = el.children[i - 1].getBoundingClientRect();
+      const b = el.children[i].getBoundingClientRect();
+      return { x: (a.right + b.left) / 2, y: (a.top + a.bottom) / 2 };
+    }, gap.i);
+    await page.mouse.click(point.x, point.y);
+    await stays(`the gap before button ${gap.i} on ${gap.key}`);
+  }
+
+  // The ref is selected for copying, not opened.
+  const ref = page.locator('#ops-leads .lead-card.is-openable .lead-ref').first();
+  await ref.click();
+  await stays('a click on the ref');
+  expect(await page.evaluate(() => String(window.getSelection()))).toMatch(/^AAE-/);
+
+  // Dragging across the customer's words selects them and stays on the board.
+  const words = page.locator('#ops-leads .lead-card.is-openable .lead-detail').first();
+  await words.scrollIntoViewIfNeeded();
+  const r = await words.boundingBox();
+  await page.mouse.move(r.x + 2, r.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(r.x + r.width / 2, r.y + 6, { steps: 5 });
+  await page.mouse.up();
+  await stays('a text selection on the words');
+  expect((await page.evaluate(() => String(window.getSelection()))).length).toBeGreaterThan(3);
+});
+
+test('a board that was only partly read never shows a lane as a confirmed zero', async ({ page }) => {
+  const { leads } = await openBoard(page, 'partial-empty', VIEWPORTS[0], partialEmptyBoard);
+  expect(leads.complete).toBe(false);
+  await expect(page.locator('#ops-leads-chips [data-lead-chip="needs_you"]')).toHaveText('Needs you: unknown');
+  for (const lane of leads.laneOrder) {
+    const count = page.locator(`#ops-leads [data-lane-count="${lane}"]`);
+    await expect(count, lane).toHaveText('unknown');
+    await expect(count, lane).toHaveAttribute('data-count', '0');
+  }
+  await expect(page.locator('#ops-leads .c-empty')).toHaveText('No requests found in the lists that loaded. This is not a confirmed zero.');
+  if (SHOTS) await page.locator('#ops-leads-panel').screenshot({ path: `${SHOTS}/lead-board-partial-empty-1920.png` });
+});
+
+test('a partly read board with requests counts each lane as at least its cards', async ({ page }) => {
+  const { leads } = await openBoard(page, 'partial-pair', VIEWPORTS[0], partialPairBoard);
+  for (const lane of leads.laneOrder) {
+    const list = leads.lanes[lane];
+    const count = page.locator(`#ops-leads [data-lane-count="${lane}"]`);
+    await expect(count, lane).toHaveText(list.length ? `at least ${list.length}` : 'unknown');
+    await expect(count, lane).toHaveAttribute('data-count', String(list.length));
+    await expect(page.locator(`#ops-leads [data-lane="${lane}"] .lead-card`)).toHaveCount(list.length);
+  }
 });

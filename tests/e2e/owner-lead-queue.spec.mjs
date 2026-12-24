@@ -591,7 +591,7 @@ test('a held request is never drawn overdue: "Overdue: N" is the red cards', asy
 });
 
 for (const width of [1366, 1440]) {
-  test(`the board fits ${width}px wide with all five lanes, and every button holds its label`, async ({ page }) => {
+  test(`the board fits ${width}px wide with a row for each of the five lanes, and every button holds its label`, async ({ page }) => {
     const w = world();
     // An agent draft in progress, so the fifth lane is drawn too.
     const withAgent = cur => liveOps(leadBoardPayload(queueFor(cur, {

@@ -57,8 +57,9 @@
   .lead-lane { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* The card: the title is the one button, and its hit area covers the card.
-   Other controls on the card sit above it. */
+/* The card: the title is the one button that opens the record, and a click
+   elsewhere on the card opens it too (leads.js openCard). No overlay, so the
+   hover titles, text selection and the card's other controls keep working. */
 .lead-card {
   position: relative;
   background: var(--c-surface);
@@ -75,7 +76,7 @@
 .lead-card:has(.lead-open:focus-visible) { outline: 2px solid var(--c-brand); outline-offset: 2px; }
 .lead-card.is-overdue { box-shadow: inset 3px 0 0 var(--c-bad); }
 .lead-card-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.lead-name { min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--c-soft); }
+.lead-name { min-width: 0; font-size: var(--c-fs-sm); font-weight: 500; color: var(--c-soft); }
 .lead-age { flex: none; margin-left: auto; font-size: var(--c-fs-xs); color: var(--c-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lead-open, .lead-item {
   font-size: var(--c-fs-md); line-height: var(--c-lh-md); font-weight: 600; color: var(--c-text);
@@ -85,9 +86,7 @@
   font-family: inherit; text-align: left; cursor: pointer;
 }
 .lead-open:focus-visible { outline: none; }
-.lead-open::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
 .lead-card.is-openable:hover .lead-open { color: var(--c-brand-ink); }
-.lead-card .lead-actions > *, .lead-card .lead-link, .lead-card .lead-ref { position: relative; z-index: 1; }
 /* What the customer asked for, in their words: two lines, the rest in the case. */
 .lead-detail {
   font-size: 12.5px; color: var(--c-soft);
@@ -112,7 +111,7 @@
 .lead-signals li { margin: 1px 0; }
 .lead-evidence { display: block; font-size: 11.5px; color: var(--c-muted); }
 .lead-proposal { display: flex; align-items: center; gap: 6px; }
-.lead-match { border: 1px solid var(--c-line); border-left: 3px solid var(--c-ok); border-radius: 4px; padding: 6px 8px; background: var(--c-ok-wash); }
+.lead-match { cursor: default; border: 1px solid var(--c-line); border-left: 3px solid var(--c-ok); border-radius: 4px; padding: 6px 8px; background: var(--c-ok-wash); }
 .lead-match.is-hint { border-left-color: var(--c-warn); background: var(--c-warn-wash); }
 .lead-match-summary { font-weight: 500; color: var(--c-text); }
 .lead-match-head { font-size: 12.5px; font-weight: 600; color: var(--c-text); }
@@ -126,7 +125,7 @@
 .lead-error { font-size: 12px; color: var(--c-bad); background: var(--c-bad-wash); border-radius: 4px; padding: 6px 8px; }
 /* Two buttons a row; an odd last button takes the row. */
 /* Two buttons a line while each label fits on one line; one a line in a narrow lane. */
-.lead-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: 6px; margin-top: 4px; }
+.lead-actions { cursor: default; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: 6px; margin-top: 4px; }
 .lead-actions > :only-child, .lead-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 /* .lead-actions .btn.c-sm outranks console.css .btn.c-sm (fixed 28px height,
    loaded after this file), so a two-line label grows the button instead of

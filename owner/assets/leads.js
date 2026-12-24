@@ -226,8 +226,9 @@
   }
 
   // One card, each fact once: who and when, what they asked for (the title
-  // opens the record, and its hit area is the whole card), their words in two
-  // lines, then where it came from and its ref on one quiet line.
+  // is the button that opens the record; a click elsewhere on the card opens
+  // it too, see openCard), their words in two lines, then where it came from
+  // and its ref on one quiet line.
   function card(lead) {
     var name = (lead.customer && lead.customer.displayName) || 'Name not given';
     var where = [lead.city, lead.zip].filter(Boolean).join(' ');
@@ -342,8 +343,11 @@
     // cards. A lane with no requests is its name and a zero, one thin line.
     var lanes = order.map(function (lane) {
       var list = laneList(lane);
+      // A partial read is a floor here too, as on the chip: zero is
+      // "unknown", any other number is "at least".
+      var count = partial ? (list.length ? 'at least ' + list.length : 'unknown') : String(list.length);
       return '<section class="lead-lane lead-lane--' + esc(lane) + (list.length ? '' : ' is-empty') + '" data-lane="' + esc(lane) + '" aria-label="' + esc(labels[lane] || lane) + '">'
-        + '<header class="lead-lane-head"><span class="lead-lane-name">' + esc(labels[lane] || lane) + '</span><span class="lead-lane-count" data-lane-count="' + esc(lane) + '">' + list.length + '</span></header>'
+        + '<header class="lead-lane-head"><span class="lead-lane-name">' + esc(labels[lane] || lane) + '</span><span class="lead-lane-count" data-lane-count="' + esc(lane) + '" data-count="' + list.length + '"' + (partial ? ' title="Some requests could not be read"' : '') + '>' + count + '</span></header>'
         + (list.length ? '<div class="lead-lane-body">' + list.map(card).join('') + '</div>' : '')
         + '</section>';
     }).join('');
@@ -436,6 +440,20 @@
     });
   }
 
+  // A click anywhere else on an openable card opens its record, through the
+  // title's own button. A click inside the card's controls, on the ref, or at
+  // the end of a text selection stays where it is, so hover titles, copying
+  // and near misses between buttons never open the case.
+  function openCard(event) {
+    var cardEl = event.target.closest('.lead-card.is-openable');
+    if (!cardEl || event.button > 0) return;
+    if (event.target.closest('.lead-actions, .lead-match, .lead-ref, a, button, input, textarea, select, label')) return;
+    var selection = window.getSelection && window.getSelection();
+    if (selection && !selection.isCollapsed && cardEl.contains(selection.anchorNode)) return;
+    var open = cardEl.querySelector('.lead-open');
+    if (open) open.click();
+  }
+
   document.addEventListener('click', function (event) {
     var root = document.getElementById('ops-leads');
     if (!root || !root.contains(event.target)) return;
@@ -451,7 +469,8 @@
       return;
     }
     var button = event.target.closest('[data-lead-action]');
-    if (!button || button.disabled) return;
+    if (!button) { openCard(event); return; }
+    if (button.disabled) return;
     var lead = findLead(button.getAttribute('data-lead-key'));
     if (!lead) { toast('This request is no longer on the board. Refresh Live Ops.', 'error'); return; }
     var action = button.getAttribute('data-lead-action');

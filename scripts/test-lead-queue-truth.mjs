@@ -1592,7 +1592,10 @@ const { items: _nItems, itemText: _nItemText, ...neighbourRow } = neighbourBooki
     'the board never re-filters or re-orders a lane');
   assert.match(board, /var needsYou = laneList\('needs_you'\);/);
   assert.match(board, /data-lead-chip="needs_you"' \+ \(partial \? ' title="Some requests could not be read"' : ''\) \+ '>Needs you: ' \+ \(partial \? 'at least ' : ''\) \+ needsYou\.length/, 'the chip is the needs_you list length');
-  assert.match(board, /data-lane-count="' \+ esc\(lane\) \+ '">' \+ list\.length/, 'each lane count is its list length');
+  assert.match(board, /data-lane-count="' \+ esc\(lane\) \+ '" data-count="' \+ list\.length \+ '"/, 'each lane count is its list length');
+  // A partial read is a floor on each lane too (review, 2026-12-24: a centred
+  // row of zeros sat under "Needs you: unknown").
+  assert.match(board, /var count = partial \? \(list\.length \? 'at least ' \+ list\.length : 'unknown'\) : String\(list\.length\);/, 'a lane from a partial read never reads as a confirmed zero');
   assert.match(board, /Array\.isArray\(leads\.overdueKeys\) \? leads\.overdueKeys : \[\]/, 'overdue is the server\'s list');
   assert.doesNotMatch(board, /Date\.now\(\)|getTime\(\)\s*[<>-]|dueAt\)?\s*[<>]/, 'the browser never decides a deadline or overdue from its own clock');
   assert.match(board, /Needs you: unknown/, 'a board that could not load never reads as zero');

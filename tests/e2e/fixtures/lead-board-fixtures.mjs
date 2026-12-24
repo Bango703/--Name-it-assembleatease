@@ -34,6 +34,7 @@ function board(world) {
     now: NOW_MS, hours: supportHours({}), ownerAddress: 'owner@example.test',
     bookings: world.bookings || [], cases: world.cases || [], caseEvents: [], startedQuotes: world.startedQuotes || [],
     candidates: world.candidates || [], risks: world.risks || [], proposals: world.proposals || [],
+    unavailable: world.unavailable || [],
     migration145: { applied: true, missing: [] },
   }));
 }
@@ -45,7 +46,10 @@ export function emptyBoard() {
 
 /** The owner's 2026-12-24 screenshot: two contact-form requests waiting on the customer, every other lane empty. */
 export function waitingPairBoard() {
-  return board({
+  return board(pairWorld());
+}
+function pairWorld() {
+  return {
     cases: [
       contactCase({
         id: u(1), case_ref: 'AAE-CS-LOOKWAIT1', status: 'waiting_customer', subject: 'Crib and changing table for the nursery',
@@ -60,7 +64,7 @@ export function waitingPairBoard() {
         customer_name: 'Priya Sample', customer_email: 'priya@example.test', created_at: ago(DAY + 5 * HOUR),
       }),
     ],
-  });
+  };
 }
 
 /** About a dozen requests across every lane, with long titles and excerpts. */
@@ -99,6 +103,17 @@ export function spreadBoard() {
 }
 
 export const BOARDS = { empty: emptyBoard, pair: waitingPairBoard, spread: spreadBoard };
+
+// A board where one source was not read: its numbers are a floor, not a count.
+const NOT_READ = [{ source: 'Contact-form cases', reason: 'timed out' }];
+/** Nothing came back and one source was not read. */
+export function partialEmptyBoard() {
+  return board({ unavailable: NOT_READ });
+}
+/** The owner's two waiting requests, with one source not read. */
+export function partialPairBoard() {
+  return board({ ...pairWorld(), unavailable: NOT_READ });
+}
 
 /** Live Ops as api/owner/live-ops.js sends it, around one board. */
 export function liveOpsFor(leads) {
