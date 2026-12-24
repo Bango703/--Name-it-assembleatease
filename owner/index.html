@@ -9522,7 +9522,7 @@ window.intelQuick = intelQuick;
     });
     alertsEl.innerHTML = '<div class="ops-panel"><div class="ops-panel-header"><div class="ops-panel-title">Needs you now</div><small class="c-sub" style="margin:0">' + (alerts.length ? alerts.length + ' waiting' : 'Nothing waiting') + '</small></div>'
       + (alerts.length
-        ? cTable([{ t: 'Priority', w: '12%' }, { t: 'What happened', w: '68%' }, { t: 'Action', w: '20%', c: 'c-right' }], alertRows)
+        ? cTable([{ t: 'Priority', w: '112px' }, { t: 'What happened' }, { t: 'Actions', sr: true, w: '184px', c: 'c-actions-col' }], alertRows)
         : cEmpty('Nothing needs you right now.'))
       + '</div>';
 
@@ -9545,7 +9545,7 @@ window.intelQuick = intelQuick;
         });
         bankEl.innerHTML = '<div class="ops-panel"><div class="ops-panel-header"><div class="ops-panel-title">Waiting on the bank</div><small class="c-sub" style="margin:0">'
           + onBank.length + (onBank.length === 1 ? ' payout' : ' payouts') + ' &middot; nothing needed from you</small></div>'
-          + cTable([{ t: 'Status', w: '12%' }, { t: 'What is happening', w: '68%' }, { t: '', w: '20%', c: 'c-right' }], bankRows)
+          + cTable([{ t: 'Status', w: '112px' }, { t: 'What is happening' }, { t: 'Actions', sr: true, w: '184px', c: 'c-actions-col' }], bankRows)
           + '</div>';
         bankEl.style.display = '';
       }
@@ -9590,7 +9590,7 @@ window.intelQuick = intelQuick;
     var active = d.activeJobs || [];
     // Stage, label and colour are the server's (booking/_booking-stage.js).
     activeEl.innerHTML = !active.length ? cEmpty('No active jobs right now.') : cTable(
-      [{ t: 'Job', w: '44%' }, { t: 'When', w: '22%' }, { t: 'Status', w: '34%' }],
+      [{ t: 'Job' }, { t: 'When', w: '136px', c: 'c-nowrap' }, { t: 'Status', w: '176px' }],
       active.map(function(b) {
         var when = (b._stage_date ? formatDate(b._stage_date) : 'No date');
         // Did they actually get there? The server decides; this only renders it.
@@ -9622,15 +9622,18 @@ window.intelQuick = intelQuick;
       return [esc(e.full_name), easerTierBadge(e.tier), status];
     });
     easersEl.innerHTML = (easers.length
-      ? cTable([{ t: 'Name', w: '46%' }, { t: 'Level', w: '24%' }, { t: 'Status', w: '30%' }], easerRows)
+      ? cTable([{ t: 'Name' }, { t: 'Level', w: '136px' }, { t: 'Status', w: '160px' }], easerRows)
       : cEmpty('No Easers online right now.'))
       + (d.offlineCount > 0 ? '<div class="c-empty" style="border-top:1px solid var(--c-line)">' + d.offlineCount + ' Easer' + (d.offlineCount > 1 ? 's' : '') + ' unavailable or not yet eligible</div>' : '');
 
     // Today schedule
     var todayEl = document.getElementById('ops-today');
-    var todayJobs = d.todaySchedule || [];
+    // Earliest first, the same order as the Today screen (order only).
+    var todayJobs = (d.todaySchedule || []).slice().sort(function (a, b) {
+      return scheduleMinutes(a.time) - scheduleMinutes(b.time) || String(a.time || '').localeCompare(String(b.time || ''));
+    });
     todayEl.innerHTML = !todayJobs.length ? cEmpty('No jobs scheduled today.') : cTable(
-      [{ t: 'Time', w: '20%' }, { t: 'Job', w: '50%' }, { t: 'Status', w: '30%' }],
+      [{ t: 'Time', w: '168px', c: 'c-nowrap' }, { t: 'Job' }, { t: 'Status', w: '160px' }],
       todayJobs.map(function(b) {
         return [
           esc(b.time || 'Time TBD'),
@@ -9646,13 +9649,13 @@ window.intelQuick = intelQuick;
     if (!failures.length) {
       errorsEl.innerHTML = cEmpty('No recent platform errors in the last 24 hours.');
     } else {
-      errorsEl.innerHTML = cTable([{ t: 'What happened', w: '58%' }, { t: 'When', w: '14%' }, { t: 'State', w: '13%' }, { t: '', w: '15%', c: 'c-right' }], failures.map(function(item) {
+      errorsEl.innerHTML = cTable([{ t: 'What happened' }, { t: 'When', w: '136px', c: 'c-nowrap' }, { t: 'State', w: '120px' }, { t: 'Actions', sr: true, w: '160px', c: 'c-actions-col' }], failures.map(function(item) {
         var inactive = item.state === 'historical' || item.state === 'resolved';
         var kind = inactive ? 'info' : (item.severity === 'high' ? 'bad' : 'warn');
         var when = item.when ? new Date(item.when).toLocaleString('en-US', { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) : '';
         var safeFailureBookingId = /^[0-9a-f-]{36}$/i.test(String(item.bookingId || '')) ? item.bookingId : '';
         var failureAction = item.kind === 'notification' && safeFailureBookingId
-          ? '<button class="btn c-sm" onclick="opsAction(\'review_timeline\',\'' + safeFailureBookingId + '\',\'' + jsAttr(encodeURIComponent(item.recipient || '')) + '\')">Review Booking</button>'
+          ? '<button class="btn c-sm" onclick="opsAction(\'review_timeline\',\'' + safeFailureBookingId + '\',\'' + jsAttr(encodeURIComponent(item.recipient || '')) + '\')">Review booking</button>'
           : '';
         var stateLabel = item.state === 'resolved' ? 'Resolved' : (item.state === 'historical' ? 'Historical' : (item.kind ? item.kind.charAt(0).toUpperCase() + item.kind.slice(1) : 'Error'));
         return [
@@ -9674,7 +9677,7 @@ window.intelQuick = intelQuick;
     if (!damageReports.length) {
       damageEl.innerHTML = cEmpty('No recent damage or rework reports.');
     } else {
-      damageEl.innerHTML = cTable([{ t: 'Booking', w: '18%' }, { t: 'Report', w: '50%' }, { t: 'When', w: '14%' }, { t: '', w: '18%', c: 'c-right' }], damageReports.map(function(report) {
+      damageEl.innerHTML = cTable([{ t: 'Booking', w: '140px' }, { t: 'Report' }, { t: 'When', w: '136px' }, { t: 'Actions', sr: true, w: '200px', c: 'c-actions-col' }], damageReports.map(function(report) {
         var when = report.created_at || report.when;
         var safeDamageBookingId = /^[0-9a-f-]{36}$/i.test(String(report.booking_id || report.bookingId || ''))
           ? (report.booking_id || report.bookingId)
@@ -9777,7 +9780,7 @@ window.intelQuick = intelQuick;
     }), opsActionTab, 'data-ops-tab');
     var rows = rowsFor[opsActionTab] || [];
     document.getElementById('ops-unassigned').innerHTML = rows.length
-      ? cTable([{ t: 'Booking', w: '30%' }, { t: 'Ref', w: '20%' }, { t: 'When', w: '15%' }, { t: 'Status', w: '19%' }, { t: '', w: '16%', c: 'c-right' }], rows)
+      ? cTable([{ t: 'Booking' }, { t: 'Ref', w: '128px' }, { t: 'When', w: '120px' }, { t: 'Status', w: '184px' }, { t: 'Actions', sr: true, w: '136px', c: 'c-actions-col' }], rows)
       : cEmpty(opsActionTab === 'all' ? 'No payment, quote or assignment actions are waiting.' : 'Nothing in this group right now.');
   }
   // A card opens the list it counts; a tab narrows the action list.
@@ -9989,7 +9992,7 @@ window.intelQuick = intelQuick;
       panel.style.display = '';
       body.innerHTML = '<div class="c-note c-note--warn" style="border:0;border-bottom:1px solid var(--c-line)">'
         + '<strong>' + list.length + ' customer' + (list.length === 1 ? '' : 's') + '</strong> saved a card, but no booking was created, so they never reached your queue. Reach out and quote them.</div>'
-        + cTable([{ t: 'Customer', w: '34%' }, { t: 'Saved', w: '22%' }, { t: 'Waiting', w: '18%' }, { t: '', w: '26%', c: 'c-right' }], list.map(function(o) {
+        + cTable([{ t: 'Customer' }, { t: 'Saved', w: '136px' }, { t: 'Waiting', w: '104px' }, { t: 'Actions', sr: true, w: '200px', c: 'c-actions-col' }], list.map(function(o) {
           var when = o.savedAt ? new Date(o.savedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'unknown date';
           var waited = (typeof o.ageDays === 'number')
             ? o.ageDays + ' day' + (o.ageDays === 1 ? '' : 's')

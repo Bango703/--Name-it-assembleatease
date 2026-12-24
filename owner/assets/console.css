@@ -165,6 +165,8 @@ body { background: var(--c-bg); color: var(--c-text); }
 :where(.c-table, .pro-table, #asm-table, #wl-table, #cust-table, .finance-table, .giftcards-table) th.c-actions-col { background: var(--c-sunken) !important; z-index: 2; }
 .c-table tr.c-click:hover td.c-actions-col, .c-table tr.is-selected td.c-actions-col { background: var(--c-sunken); }
 .c-actions-col .btn, .c-actions .btn { height: var(--c-h-sm); padding: 0 10px; font-size: 12.5px; }
+/* A pill in a fixed-width cell wraps inside the cell instead of running under the next one. */
+.c-table td .c-pill { white-space: normal; }
 .c-actions { display: inline-flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
 
 /* ── Phone cell: the number in tabular figures, Call at one x on every row ─ */
@@ -470,8 +472,9 @@ body { background: var(--c-bg); color: var(--c-text); }
   white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word;
 }
 .kpi-unit { font-size: var(--c-fs-sm); font-weight: 600; color: var(--c-soft); letter-spacing: 0; }
-@container kpi (width < 210px) { .kpi-icon { display: none; } }
-@container kpi (width < 190px) { .kpi .kpi-value { font-size: var(--c-fs-xl); line-height: var(--c-lh-xl); } }
+/* Container size is the card's content box (card width less 34px). */
+@container kpi (width < 176px) { .kpi-icon { display: none; } }
+@container kpi (width < 150px) { .kpi .kpi-value { font-size: var(--c-fs-xl); line-height: var(--c-lh-xl); } }
 /* Financials keeps label-first markup; the value is drawn first. */
 .fin-kpi .kpi-value { order: -1; }
 .kpi.stat::before { display: none !important; }
