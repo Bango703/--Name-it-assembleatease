@@ -3,6 +3,8 @@ import { loadBookingItems, countAddOns } from './_booking-items.js';
 import { summarizeQuoteOffers } from './_quote-offers.js';
 import { loadChangeOrders, summarizeChangeOrders, changeOrderEligibility } from './_change-orders.js';
 import { loadCrew, summarizeCrew } from './_crew.js';
+import { crewPayable } from './_completion-split.js';
+import { payoutRouteHolds, payoutRouteFactsFrom } from './_payout-route-hold.js';
 import { attachArrivalVerdict } from '../_geocode.js';
 import { verifyOwner } from '../_email.js';
 import {
@@ -259,8 +261,9 @@ export default async function handler(req, res) {
     // crew loader so the owner panel and the Easer dashboard can never disagree
     // about a split. Optional enrichment, exactly like change orders below: a
     // crew lookup fault must not degrade a booking whose money is perfectly fine.
+    let crewReadOk = true;
     try {
-      const crewByBooking = await loadCrew(bookingIds, { sb });
+      const crewByBooking = await loadCrew(bookingIds, { sb, strict: true });
       // Names are resolved here rather than joined in SQL so the loader stays a
       // pure crew reader and this stays the only place that needs profiles.
       const crewEaserIds = [...new Set([...crewByBooking.values()].flat().map(c => c.easer_id))];
@@ -278,11 +281,13 @@ export default async function handler(req, res) {
       });
     } catch (crewError) {
       console.error('[list] crew load failed:', crewError?.message || crewError);
+      crewReadOk = false;
       data.forEach(booking => { booking._crew = []; });
     }
 
     // Approved change orders change what the customer owes and what the Easer is
     // paid on, so the owner must see them on the booking, not only in Stripe.
+    let changeOrdersReadOk = true;
     try {
       const ordersByBooking = await loadChangeOrders(bookingIds, { sb });
       data.forEach(booking => {
@@ -306,6 +311,7 @@ export default async function handler(req, res) {
       // shout from a place the owner cannot act on. A backend failure belongs in
       // the platform-errors panel, which is exactly where console.error puts it.
       console.error('Change-order lookup error:', changeOrderError?.message || changeOrderError);
+      changeOrdersReadOk = false;
       data.forEach(booking => {
         booking._change_orders = [];
         booking._change_order_summary = { count: 0, rows: [], billableTotalCents: 0, billableTaxCents: 0, capturedTotalCents: 0, refundedCents: 0, pendingTotalCents: 0, pendingCount: 0, openCount: 0 };
@@ -315,6 +321,28 @@ export default async function handler(req, res) {
         booking._change_order_blocked_reason = 'Additional work is unavailable right now.';
       });
     }
+
+    // A completed job's payout: what each pro is paid (crewPayable, the same
+    // amount "Record payout for this pro" records) and what holds it from the
+    // one-payee paths (payoutRouteHolds, the same verdict the hourly release
+    // and the finance views read). A crew or change-order read that failed
+    // holds and says so rather than showing a guess.
+    data.forEach(booking => {
+      if (booking.status !== 'completed') return;
+      const crew = booking._crew || [];
+      const payable = crewPayable(booking, crew);
+      booking._crew_payable = [payable.lead, ...payable.helpers].filter(Boolean).map(p => ({
+        easer_id: p.easerId,
+        easer_name: p.row ? (crew.find(c => c.id === p.row.id)?.easer_name || 'Easer') : (booking.assembler_name || 'Easer'),
+        role: p.role,
+        payable_cents: p.payableCents,
+        paid: p.paid,
+        has_crew_row: Boolean(p.row),
+      }));
+      booking._payout_route_holds = payoutRouteHolds(booking, crewReadOk && changeOrdersReadOk
+        ? payoutRouteFactsFrom(crew, booking._change_orders || [])
+        : null);
+    });
 
     // What Easers said about the customer after the job (migration 110). Optional:
     // without the table, or on a failed read, the booking shows nothing extra.

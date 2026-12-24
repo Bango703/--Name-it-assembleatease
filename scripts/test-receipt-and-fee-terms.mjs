@@ -59,7 +59,7 @@ ok('both completion paths use the one receipt', () => {
   for (const p of ['api/booking/complete.js', 'api/booking/assembler-complete.js']) {
     const src = read(p);
     assert.match(src, /import \{ buildReceiptHtml \} from '\.\/_receipt\.js';/);
-    assert.match(src, /const receiptBlock = await buildReceiptHtml\(sb, booking, \{ amountChargedCents: /);
+    assert.match(src, /const receiptBlock = await buildReceiptHtml\(sb, (?:booking|bookingForReceipt\(booking, completion\)), \{ amountChargedCents: /);
     assert.doesNotMatch(src, /Payment Receipt<\/p>/, `${p} still builds its own receipt card`);
     assert.doesNotMatch(src, /A Stripe receipt has been sent separately/);
   }

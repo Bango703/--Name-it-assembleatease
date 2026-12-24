@@ -1,5 +1,6 @@
 import { computeBookingSplitFromSnapshot, getPlatformFeePct, isAllowedPlatformFeePct } from '../_source-of-truth.js';
 import { hasEffectiveEaserMembership, isEaserMembershipEnabled } from '../_easer-membership.js';
+import { changeOrderSplitAddition, loadChangeOrders } from './_change-orders.js';
 
 export function validEaserFeePct(value) {
   return isAllowedPlatformFeePct(value) ? Number(value) : null;
@@ -18,6 +19,9 @@ export function bookingHasCurrentEaserFeeSnapshot(booking, assemblerId = booking
 
 export function buildEaserFeeSnapshot(booking, easer, {
   snapshottedAt = new Date().toISOString(),
+  // The booking's change orders: approved extra work adds its pay to the
+  // estimate, its tax never does. Omitted, the estimate is the base booking.
+  changeOrderRows = null,
 } = {}) {
   if (!booking?.id || !easer?.id) {
     const error = new Error('A booking and verified Easer profile are required before earnings can be snapshotted.');
@@ -41,9 +45,10 @@ export function buildEaserFeeSnapshot(booking, easer, {
     && booking.preferred_easer_ids?.includes(easer.id)
     ? validEaserFeePct(booking.quote_offer_fee_pct) : null;
   const feePct = quotedFee ?? getPlatformFeePct(hasEffectiveEaserMembership(easer));
+  const extra = changeOrderSplitAddition(booking, changeOrderRows);
   const estimate = computeBookingSplitFromSnapshot({
-    totalPriceCents: booking.total_price,
-    taxCents: booking.tax_amount || 0,
+    totalPriceCents: extra.totalCents ? Number(booking.total_price || 0) + extra.totalCents : booking.total_price,
+    taxCents: (booking.tax_amount || 0) + extra.taxCents,
     feePct,
     assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
     reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
@@ -64,6 +69,20 @@ export function buildEaserFeeSnapshot(booking, easer, {
     updates,
     source: 'verified_profile_assignment_snapshot',
   };
+}
+
+/**
+ * Change orders for an earnings estimate. A failed read returns none, so the
+ * estimate is the base booking: it can understate, never overstate, and
+ * completion figures the real pay from what was captured.
+ */
+export async function loadSnapshotChangeOrders(sb, bookingId) {
+  try {
+    return (await loadChangeOrders(bookingId, { sb })).get(bookingId) || [];
+  } catch (error) {
+    console.error('[easer-fee-snapshot] change orders unavailable; estimating the base booking:', error?.message || error);
+    return [];
+  }
 }
 
 export async function resolveOrCreateEaserFeeSnapshot(sb, booking, assemblerId = booking?.assembler_id) {

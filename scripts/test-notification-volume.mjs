@@ -80,4 +80,80 @@ assert.match(assignSource, /sendPushToUser\(assemblerId/, 'push still fires on e
 const smsAssignment = assignSource.slice(assignSource.indexOf('const smsResult = await sendSms'), assignSource.indexOf('// Push notification'));
 assert.match(smsAssignment, /dedupeWindowMin:\s*60/, 'the identical assignment SMS has the same one-hour repeat protection');
 
+// ── 6. A second pro adds at most one customer email, and the owner can skip it ─
+// The cap: no more than 3 customer emails before the visit on a crew job. The
+// customer is emailed when the booking is confirmed and when the Easer is
+// confirmed; the second-pro notice is the third, and the only customer email
+// any crew action sends. Removing a helper and recording a pro's payout send the
+// customer nothing.
+{
+  const harness = await import('./lib/owner-crew-harness.mjs');
+  const { CONTRACTOR_AGREEMENT_VERSION } = await import('../api/_assembler-onboarding.js');
+  const { default: crewHandler } = await import('../api/owner/crew.js');
+  const { withCrewStandIn, ownerRequest, captureResponse, IDS, readyEaser } = harness;
+  const crewState = () => ({
+    bookings: [{
+      id: IDS.booking, ref: 'AAE-VOLUME', status: 'confirmed', assembler_id: IDS.lead, assembler_name: 'Lead Pro',
+      assembler_accepted_at: '2026-12-20T00:00:00Z', total_price: 28000, amount_charged: null, tax_amount: 2134,
+      easer_fee_pct_snapshot: 30, payout_status: null, financial_operation_key: null, service: 'Outdoor & Playsets',
+      date: '2026-12-30', time: '9:00 AM', customer_name: 'Pat Customer', customer_email: 'pat@example.test',
+    }],
+    profiles: [readyEaser(IDS.helper, { contractor_agreement_version: CONTRACTOR_AGREEMENT_VERSION })],
+    booking_crew: [], booking_change_orders: [],
+  });
+  const rpcs = {
+    add_booking_crew_member: body => [{ out_crew_id: 'c1', out_headcount: 2, out_total_due: body.p_pool_cents, out_pool_cents: body.p_pool_cents }],
+    remove_booking_crew_member: () => [{ out_freed_cents: 9053, out_headcount: 0 }],
+  };
+  const customerEmails = async (body) => {
+    const res = captureResponse();
+    const { seen } = await withCrewStandIn(crewState(), rpcs, () => crewHandler(ownerRequest({ bookingId: IDS.booking, easerId: IDS.helper, ...body }), res));
+    return seen.notifications.filter(n => n.recipient_type === 'customer');
+  };
+  const allocations = [{ easerId: IDS.lead, dueCents: 9053 }, { easerId: IDS.helper, dueCents: 9053 }];
+  const added = await customerEmails({ action: 'add', allocations });
+  assert.equal(added.length, 1, 'adding a second pro sends the customer one email');
+  assert.equal(added[0].notification_type, 'crew_added');
+  assert.equal((await customerEmails({ action: 'add', allocations, notifyCustomer: false })).length, 0,
+    'and none when the owner has already told them');
+  assert.equal((await customerEmails({ action: 'remove', reason: 'not needed' })).length, 0, 'removing a helper emails the customer nothing');
+
+  const crewSource = await readFile(new URL('../api/owner/crew.js', import.meta.url), 'utf8');
+  assert.equal((crewSource.match(/recipientType: 'customer'/g) || []).length, 1, 'the crew path has one customer email');
+  const payoutSource = await readFile(new URL('../api/owner/_crew-payout.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(payoutSource, /recipientType: 'customer'/, 'recording a pro\'s payout emails the customer nothing');
+
+  // The whole sequence before the visit, counted send by send: the booking is
+  // confirmed (one email, keyed per booking, whichever of the confirmation
+  // page and the Stripe notice arrives first), the Easer is confirmed (one),
+  // and the second pro joins (one, driven above). Each sendEmail call that
+  // names the customer is counted; texts are not emails.
+  const customerEmailSends = (src) => {
+    const out = [];
+    for (let i = src.indexOf('sendEmail({'); i >= 0; i = src.indexOf('sendEmail({', i + 1)) {
+      let depth = 0; let j = i + 'sendEmail'.length;
+      for (; j < src.length; j++) {
+        if (src[j] === '(') depth++;
+        else if (src[j] === ')' && --depth === 0) break;
+      }
+      const call = src.slice(i, j);
+      if (/recipientType: 'customer'/.test(call)) out.push(/notificationType: '([a-z_]+)'/.exec(call)?.[1] || null);
+    }
+    return out;
+  };
+  const read = async rel => (await readFile(new URL(`../${rel}`, import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  const confirmedPage = customerEmailSends(await read('api/booking-confirmed.js'));
+  assert.deepEqual(confirmedPage, ['booking_confirmed'], 'the confirmation page sends the customer one email');
+  const confirmedSource = await read('api/booking-confirmed.js');
+  const webhookSource = await read('api/assembler/stripe-webhook.js');
+  const key = 'notificationKey: `booking_confirmed:${bookingId}:customer`';
+  assert.ok(confirmedSource.includes(key) && webhookSource.includes(key), 'the page and the Stripe notice share one key, so only one confirmation is sent');
+  const accepted = customerEmailSends(await read('api/booking/accept-dispatch.js'));
+  assert.deepEqual(accepted, ['job_accepted'], 'the Easer accepting sends the customer one email');
+  const crewSends = customerEmailSends(crewSource.replace(/\r\n/g, '\n'));
+  assert.deepEqual(crewSends, ['crew_added'], 'the crew path sends the customer one email');
+  const sequence = [...confirmedPage, ...accepted, ...added.map(n => n.notification_type)];
+  assert.ok(sequence.length <= 3, `no more than 3 customer emails before the visit on a crew job (got ${sequence.join(', ')})`);
+}
+
 console.log('Notification volume tests: PASS');

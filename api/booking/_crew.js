@@ -1,5 +1,6 @@
 import { computeBookingSplitFromSnapshot } from '../_source-of-truth.js';
 import { readinessError } from '../_easer-readiness.js';
+import { changeOrderSplitAddition } from './_change-orders.js';
 
 /**
  * THE crew module. Who is on a booking, and what each person earns.
@@ -15,8 +16,11 @@ import { readinessError } from '../_easer-readiness.js';
  *     shadowed. Dispatch, acceptance, completion, and acceptance-rate all
  *     continue to key off it, unchanged.
  *   - booking_crew answers "who else", and what each person is owed.
- *   - Every assigned booking has a lead crew row (migration 077 backfills them),
- *     so there is never a "does this booking use crew?" branch.
+ *   - A lead crew row exists only where one was written: migration 077
+ *     backfilled the bookings assigned at the time, and add_booking_crew_member
+ *     (migration 150) writes it when the first helper joins a booking that has
+ *     none. A booking with no helper usually has no crew rows at all, so every
+ *     reader treats "no lead row" as "the lead is assembler_id, owed the pool".
  *
  * THIS MODULE NEVER WRITES. It loads, it computes, it decides eligibility. The
  * handler performs the write and the RPC owns the money, so there is exactly one
@@ -169,13 +173,25 @@ export function crewRoleFor(booking, crew, userId) {
  * The labor pool for a booking — the whole amount available to pay people,
  * before it is divided. Reads the canonical split so the crew can never invent
  * its own fee maths.
+ *
+ * changeOrderRows: the booking's change orders. Authorized and captured extra
+ * work adds its subtotal to the pool at the same Easer share as the booking
+ * (the split itself decides that share; nothing here restates it), and its tax
+ * stays out. Omitted, the pool is the base booking alone, exactly as before.
+ * The crew panel, the add_booking_crew_member ceiling, the Easer app and
+ * completion all read the pool through here.
  */
-export function laborPoolCents(booking) {
+export function laborPoolCents(booking, changeOrderRows = null) {
   if (!booking) return 0;
+  const extra = changeOrderSplitAddition(booking, changeOrderRows);
+  // null stays null: the split reads total_price when nothing was charged yet,
+  // and turning null into a number would change which one it reads.
+  const charged = booking.amount_charged ?? null;
+  const total = booking.total_price ?? null;
   const split = computeBookingSplitFromSnapshot({
-    amountChargedCents: booking.amount_charged ?? null,
-    totalPriceCents: booking.total_price ?? null,
-    taxCents: booking.tax_amount || 0,
+    amountChargedCents: charged == null ? null : Number(charged) + extra.totalCents,
+    totalPriceCents: total == null ? (extra.totalCents ? extra.totalCents : null) : Number(total) + extra.totalCents,
+    taxCents: (booking.tax_amount || 0) + extra.taxCents,
     feePct: booking.easer_fee_pct_snapshot ?? null,
     assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
     reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
@@ -209,9 +225,15 @@ export function laborPoolCents(booking) {
  *   reducesExistingPay: boolean,
  * }}
  */
-export function proposeEvenSplit({ booking, crew = [], addingCount = 1 } = {}) {
-  const pool = laborPoolCents(booking);
+export function proposeEvenSplit({ booking, crew = [], addingCount = 1, changeOrderRows = null } = {}) {
+  const pool = laborPoolCents(booking, changeOrderRows);
   const active = (crew || []).filter(r => !r.removed_at && r.payout_status !== CREW_PAYOUT_STATUS.VOID);
+  // No lead row yet: the lead is still on the job and owed the whole pool, so
+  // they are counted. Without this the first helper was proposed the entire
+  // pool and the lead nothing. add_booking_crew_member writes the row.
+  if (booking?.assembler_id && !active.some(r => r.role === CREW_ROLE.LEAD)) {
+    active.unshift({ easer_id: booking.assembler_id, role: CREW_ROLE.LEAD, due_cents: pool, virtual: true });
+  }
   const headcount = active.length + Math.max(0, addingCount);
 
   if (headcount <= 0) {
@@ -343,9 +365,9 @@ export function crewEligibility({ booking, crew = [], easerId, readiness } = {})
  * feels underpaid declines the next one. This reports the number rather than
  * inventing a threshold to judge it by.
  */
-export function splitPressure({ booking, crew = [], addingCount = 1 } = {}) {
-  const proposal = proposeEvenSplit({ booking, crew, addingCount });
-  const soloPool = laborPoolCents(booking);
+export function splitPressure({ booking, crew = [], addingCount = 1, changeOrderRows = null } = {}) {
+  const proposal = proposeEvenSplit({ booking, crew, addingCount, changeOrderRows });
+  const soloPool = laborPoolCents(booking, changeOrderRows);
   return {
     perPersonCents: proposal.perPersonCents,
     headcount: proposal.headcount,

@@ -10,6 +10,7 @@ import {
 } from '../owner/_finance-ledger.js';
 import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-payment-truth.js';
 import { loadCurrentCompletionEvidence } from './_completion-evidence.js';
+import { loadPayoutRouteHolds } from './_payout-route-hold.js';
 import {
   releaseBookingFinancialOperation,
   reserveBookingFinancialOperation,
@@ -151,9 +152,16 @@ export default async function handler(req, res) {
   // _source-of-truth.js. A cancellation payout carries neither: no job ran.
   const derivedDue = easerPayoutDueCents(booking);
   if (!derivedDue || derivedDue <= 0) return res.status(409).json({ error: 'Canonical Easer earnings are missing. Reconcile completion before payout.' });
+  // A job with a helper is paid one pro at a time (api/owner/crew.js
+  // record_payout); this path pays only the lead's share and would mark the
+  // whole job paid. A failed read holds rather than guesses.
+  const routeHolds = completedPayout
+    ? ((await loadPayoutRouteHolds(sb, [booking])).get(booking.id) || [])
+    : [];
   const readiness = deriveManualPayoutReadiness(booking, {
     owed: derivedDue,
     hasCurrentCompletionEvidence: !booking.evidence_requested_at || hasEvidence,
+    routeHolds,
   });
   if (readiness.disposition !== 'pending') {
     return res.status(409).json({

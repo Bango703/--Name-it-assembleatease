@@ -1,0 +1,236 @@
+import { sendEmail, ownerEmail } from '../_email.js';
+import { logActivity } from '../booking/_activity.js';
+import { CREW_ROLE } from '../booking/_crew.js';
+import { activeHelpers, crewPayable } from '../booking/_completion-split.js';
+import { loadCurrentCompletionEvidence } from '../booking/_completion-evidence.js';
+import { loadPayoutRouteHolds, PAYOUT_ROUTE_HOLD } from '../booking/_payout-route-hold.js';
+import { deriveManualPayoutReadiness } from './_finance-ledger.js';
+import { buildPayoutEmail } from '../booking/payout.js';
+
+/**
+ * "Record payout for this pro": the owner's way to pay a job one person at a
+ * time, until per-pro Connect transfers exist (PR-0b).
+ *
+ * Two holds send a job here (api/booking/_payout-route-hold.js):
+ *   - crew_payout_route_pending: the job has a helper. Each one-payee path
+ *     would pay the lead and mark the whole job paid.
+ *   - payout_exceeds_source_charge on a one-pro Connect job: the pay is larger
+ *     than the card charge a transfer would be drawn on, so the hourly release
+ *     holds it. The owner sends it from the Stripe Dashboard and records it.
+ * The owner pays each pro outside the app (bank, or a transfer from the Stripe
+ * Dashboard) and records it here.
+ *
+ * The record goes through record_crew_payout (migration 150), which writes one
+ * payout_ledger row per pro and, for a lead with no crew row, writes that row
+ * first. Its unique key (booking_id, assembler_id) is the idempotency key: a
+ * second click, or a retry after a lost response, finds the row and reports it
+ * rather than paying twice (Article 6). Before migration 150 the function is
+ * 077's, which cannot write a lead row, stores no reimbursement and keeps tax
+ * in platform revenue, so nothing is recorded until 150 is applied.
+ *
+ * Every payout gate of the manual path applies (deriveManualPayoutReadiness):
+ * payment captured, no dispute, no owner pause, no open financial operation,
+ * completion evidence, no open return visit or damage review. Its rail holds
+ * describe the one-payee paths, not this one, and are not applied here.
+ */
+export const CREW_PAYOUT_METHODS = Object.freeze(['manual', 'stripe_dashboard']);
+export const CREW_PAYOUT_MIGRATION = 150;
+
+const RAIL_HOLDS = new Set(['stripe_connect_path', 'payout_mode_missing']);
+const money = cents => `$${(Number(cents || 0) / 100).toFixed(2)}`;
+const MIGRATION_REQUIRED_TEXT = 'Recording a payout here needs database migration 150. Run it, then record the payout. Nothing was recorded.';
+
+/**
+ * Pure. Whether this pro can be recorded as paid, and for how much.
+ * routeHolds: the booking's payout-route holds (loadPayoutRouteHolds).
+ * migrationReady: migration 150 is recorded in platform_schema_state.
+ * @returns {{ ok: true, amountCents: number, role: string, shareCapped: boolean, leadRowMissing: boolean }
+ *          | { ok: false, status: number, code: string, error: string, holdReasons?: string[] }}
+ */
+export function crewPayoutGate({
+  booking, crew = [], easerId, method, notes, hasCurrentCompletionEvidence = false, routeHolds = [], migrationReady = true,
+} = {}) {
+  const refuse = (status, code, error, extra = {}) => ({ ok: false, status, code, error, ...extra });
+  if (!booking?.id) return refuse(404, 'BOOKING_NOT_FOUND', 'Booking not found.');
+  if (!easerId) return refuse(400, 'EASER_REQUIRED', 'Choose the pro to record.');
+  if (!CREW_PAYOUT_METHODS.includes(method)) {
+    return refuse(400, 'PAYOUT_METHOD_INVALID', 'Choose how they were paid: manual or Stripe Dashboard.');
+  }
+  if (String(notes || '').trim().length < 3) {
+    return refuse(400, 'PAYOUT_REFERENCE_REQUIRED', 'Add the transfer ID or payment reference.');
+  }
+  if (booking.status !== 'completed') {
+    return refuse(409, 'NOT_COMPLETED', 'Only a completed job can be paid.');
+  }
+  const holds = Array.isArray(routeHolds) ? routeHolds : [];
+  if (holds.some(h => h?.code === PAYOUT_ROUTE_HOLD.UNCHECKED.code)) {
+    return refuse(503, PAYOUT_ROUTE_HOLD.UNCHECKED.code, 'The crew or extra work on this job could not be read, so nothing was recorded. Try again in a minute.');
+  }
+  const helpers = activeHelpers(crew);
+  const oversizeSolo = !helpers.length && holds.some(h => h?.code === PAYOUT_ROUTE_HOLD.SOURCE_CHARGE.code);
+  if (!helpers.length && !oversizeSolo) {
+    return refuse(409, 'NOT_A_CREW_JOB', 'This job has one pro. Record the payout from Payouts.');
+  }
+  if (String(booking.payout_status || '').toLowerCase() === 'paid') {
+    return refuse(409, 'ALREADY_PAID', 'Every pro on this job is already recorded as paid.');
+  }
+
+  const isLead = easerId === booking.assembler_id;
+  const payable = crewPayable(booking, crew);
+  const target = isLead ? payable.lead : payable.helpers.find(h => h.easerId === easerId) || null;
+  if (!target) return refuse(409, 'NOT_ON_JOB', 'That pro is not on this job.');
+  if (target.paid) return refuse(409, 'ALREADY_RECORDED', 'This pro is already recorded as paid.');
+
+  // A lead row that disagrees with the booking is not guessed at.
+  if (isLead && target.row && Number(target.row.due_cents || 0) !== target.shareCents) {
+    return refuse(409, 'LEAD_DUE_MISMATCH', `The lead's pay is ${money(target.shareCents)} on the booking and ${money(target.row.due_cents)} on the crew. Nothing was recorded.`);
+  }
+  const amountCents = target.payableCents;
+  if (amountCents <= 0) return refuse(409, 'NOTHING_OWED', 'Nothing is owed to this pro on this job.');
+
+  if (!migrationReady) return refuse(409, 'MIGRATION_150_REQUIRED', MIGRATION_REQUIRED_TEXT);
+
+  const readiness = deriveManualPayoutReadiness(booking, { owed: amountCents, hasCurrentCompletionEvidence });
+  const reasons = readiness.holdCodes
+    .map((code, i) => ({ code, reason: readiness.holdReasons[i] }))
+    .filter(({ code }) => !RAIL_HOLDS.has(code))
+    // pending or partial is exactly the state a crew job is in mid-payment.
+    .filter(({ code }) => !(code === 'payout_state_reconciliation'
+      && ['pending', 'partial'].includes(String(booking.payout_status || '').toLowerCase())));
+  if (reasons.length) {
+    return refuse(409, reasons[0].code, reasons[0].reason, { holdReasons: reasons.map(r => r.reason) });
+  }
+  return {
+    ok: true,
+    amountCents,
+    role: isLead ? CREW_ROLE.LEAD : CREW_ROLE.HELPER,
+    shareCapped: isLead && payable.shareCapped,
+    leadRowMissing: isLead && payable.leadRowMissing,
+  };
+}
+
+/** Migration 150 is applied: true, false, or null when it could not be read. */
+async function crewPayoutMigrationReady(sb) {
+  try {
+    const { data, error } = await sb.from('platform_schema_state')
+      .select('migration_number')
+      .eq('migration_number', CREW_PAYOUT_MIGRATION)
+      .maybeSingle();
+    if (error) return null;
+    return Boolean(data);
+  } catch {
+    return null;
+  }
+}
+
+async function findLedgerRow(sb, bookingId, easerId) {
+  const { data, error } = await sb.from('payout_ledger')
+    .select('booking_id, assembler_id, payout_amount, payout_method, payout_notes, recorded_at')
+    .eq('booking_id', bookingId)
+    .eq('assembler_id', easerId)
+    .maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+/**
+ * Record one pro's payout. Idempotent: an existing ledger row for this pro on
+ * this booking is returned as alreadyRecorded, before or after the RPC.
+ */
+export async function recordCrewPayout(sb, { booking, crew, easerId, method, notes, easer = null }) {
+  const cleanNotes = String(notes || '').trim().slice(0, 300);
+
+  let existing;
+  try {
+    existing = await findLedgerRow(sb, booking.id, easerId);
+  } catch (ledgerError) {
+    console.error('[crew-payout] ledger read failed:', ledgerError?.message || ledgerError);
+    return { ok: false, status: 503, code: 'LEDGER_UNAVAILABLE', error: 'The payout record could not be read, so nothing was recorded. Try again in a minute.' };
+  }
+  if (existing) return { ok: true, alreadyRecorded: true, ledger: existing, amountCents: Number(existing.payout_amount || 0) };
+
+  let evidence;
+  try {
+    evidence = await loadCurrentCompletionEvidence(sb, booking, {
+      select: 'id, evidence_type, uploaded_by, uploaded_on_behalf_of, created_at',
+      allowHistoricalOwnerManual: true,
+      requireAllPhotos: Boolean(booking.evidence_requested_at),
+      acceptSuppliedOnBehalf: true,
+    });
+  } catch (evidenceError) {
+    evidence = { error: evidenceError };
+  }
+  if (evidence?.error) {
+    return { ok: false, status: 503, code: 'EVIDENCE_UNAVAILABLE', error: 'Completion photos could not be checked, so nothing was recorded. Try again in a minute.' };
+  }
+  const hasCurrentCompletionEvidence = !booking.evidence_requested_at || Boolean(evidence?.satisfied);
+
+  const migrationReady = await crewPayoutMigrationReady(sb);
+  if (migrationReady == null) {
+    return { ok: false, status: 503, code: 'SCHEMA_STATE_UNAVAILABLE', error: 'The database version could not be checked, so nothing was recorded. Try again in a minute.' };
+  }
+  // Never throws: an unreadable crew or change order comes back as a hold.
+  const routeHolds = (await loadPayoutRouteHolds(sb, [booking])).get(booking.id) || [];
+
+  const gate = crewPayoutGate({ booking, crew, easerId, method, notes: cleanNotes, hasCurrentCompletionEvidence, routeHolds, migrationReady });
+  if (!gate.ok) return gate;
+
+  const { data, error } = await sb.rpc('record_crew_payout', {
+    p_booking_id: booking.id,
+    p_easer_id: easerId,
+    p_amount_cents: gate.amountCents,
+    p_notes: cleanNotes,
+    p_recorded_by: 'owner',
+    p_payout_method: method,
+  });
+  if (error) {
+    // A retry that lost the race to its own first attempt finds the row.
+    const after = await findLedgerRow(sb, booking.id, easerId).catch(() => null);
+    if (after) return { ok: true, alreadyRecorded: true, ledger: after, amountCents: Number(after.payout_amount || 0) };
+    return { ok: false, status: 409, code: error.code === '23505' ? 'ALREADY_RECORDED' : 'PAYOUT_NOT_RECORDED', error: error.message || 'The payout was not recorded.' };
+  }
+  const result = Array.isArray(data) ? data[0] : data;
+
+  const name = easer?.full_name || (gate.role === CREW_ROLE.LEAD ? booking.assembler_name : null) || 'Easer';
+  await logActivity(sb, {
+    bookingId: booking.id,
+    eventType: 'crew_payout_recorded',
+    actorType: 'owner',
+    actorName: 'Owner',
+    description: `Payout recorded: ${money(gate.amountCents)} to ${name} (${gate.role}, ${method === 'stripe_dashboard' ? 'Stripe Dashboard' : 'manual'}) — ${cleanNotes}`
+      + (gate.shareCapped ? " The lead's share was capped at the job's pay less the helpers'." : ''),
+    metadata: { easerId, role: gate.role, amountCents: gate.amountCents, method, bookingPayoutStatus: result?.out_booking_state ?? null, shareCapped: gate.shareCapped, leadRowWritten: gate.leadRowMissing },
+  }).catch(() => {});
+
+  let emailDelivered = null;
+  if (easer?.email) {
+    const sent = await sendEmail({
+      to: easer.email,
+      replyTo: ownerEmail(),
+      subject: `Your payment is on the way — ${money(gate.amountCents)} for ${booking.service || 'your job'}`,
+      // The one payout email (api/booking/payout.js), so a crew pro reads the
+      // same notice as a solo Easer.
+      html: buildPayoutEmail({
+        firstName: (easer.full_name || 'there').split(' ')[0],
+        ref: booking.ref,
+        service: booking.service,
+        date: booking.date,
+        payoutDisplay: money(gate.amountCents),
+        notes: cleanNotes,
+        method: method === 'stripe_dashboard' ? 'Stripe' : 'manual',
+      }),
+      meta: { bookingId: booking.id, notificationType: 'easer_payout_recorded', recipientType: 'easer', recipientUserId: easerId, disableDedupe: true },
+    }).catch(err => ({ ok: false, error: err?.message || String(err) }));
+    emailDelivered = sent?.ok === true;
+  }
+
+  return {
+    ok: true,
+    alreadyRecorded: false,
+    amountCents: gate.amountCents,
+    role: gate.role,
+    shareCapped: gate.shareCapped,
+    bookingPayoutStatus: result?.out_booking_state ?? null,
+    emailDelivered,
+  };
+}

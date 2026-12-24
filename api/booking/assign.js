@@ -12,7 +12,7 @@ import { describeAssignmentGuardFailure } from './_assignment-guard-reasons.js';
 import { CONTACT_RELEASE_LEAD_HOURS } from './_customer-contact-release.js';
 import { deriveOfferLocation } from './my-assignments.js';
 import { normalizeAssemblerTier } from '../_assembler-state.js';
-import { buildEaserFeeSnapshot } from './_easer-fee-snapshot.js';
+import { buildEaserFeeSnapshot, loadSnapshotChangeOrders } from './_easer-fee-snapshot.js';
 import { offlineMethodFeeCents } from '../owner/_offline-payment.js';
 import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-payment-truth.js';
 import { isOwnerManualLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
@@ -198,7 +198,7 @@ export default async function handler(req, res) {
   const assignedAt = new Date().toISOString();
   let feeSnapshot;
   try {
-    feeSnapshot = buildEaserFeeSnapshot(booking, assembler, { snapshottedAt: assignedAt });
+    feeSnapshot = buildEaserFeeSnapshot(booking, assembler, { changeOrderRows: await loadSnapshotChangeOrders(sb, booking.id), snapshottedAt: assignedAt });
   } catch (snapshotError) {
     console.error('Assign Easer fee snapshot error:', snapshotError);
     return res.status(503).json({ error: 'Easer membership status could not be verified. Assignment was not changed.' });

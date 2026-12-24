@@ -18,6 +18,8 @@ import { loadWorkPreferences, easerTakesBooking, loadTravelRadii } from '../_eas
 import { dispatchRatingPoints } from '../_reviews-truth.js';
 import { requiredCrewSizeForLines, servicesSellingCrew } from '../_pricing.js';
 import { loadBookingItems } from './_booking-items.js';
+import { changeOrderSplitAddition } from './_change-orders.js';
+import { loadSnapshotChangeOrders } from './_easer-fee-snapshot.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -462,6 +464,9 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
   // ── Send notifications (non-blocking) ────────────────────────────────────
   let notified = 0;
   const notificationFailures = [];
+  // Approved extra work is paid with the job, so the offer shows its pay (never
+  // its tax). A failed read offers the base booking's pay.
+  const offerExtra = changeOrderSplitAddition(booking, await loadSnapshotChangeOrders(sb, bookingId));
   for (const easer of top) {
     // Notifications/emails OPEN the offer in the app — they NEVER accept it. A job
     // is accepted only when the Easer taps Accept inside the app (source of truth).
@@ -473,8 +478,8 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
     // paid with the job, so the offer shows it: that is what it is for.
     const estPayCents = booking.total_price > 0
       ? computeBookingSplitFromSnapshot({
-          totalPriceCents: booking.total_price,
-          taxCents: booking.tax_amount || 0,
+          totalPriceCents: booking.total_price + offerExtra.totalCents,
+          taxCents: (booking.tax_amount || 0) + offerExtra.taxCents,
           isMember: hasEffectiveEaserMembership(easer),
           assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
           reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,
@@ -509,7 +514,7 @@ export async function dispatchBooking(bookingId, { dryRun = false, excludeEaserI
         // Ref in the subject for the same reason as assign.js: dedupe keys on
         // subject, so two same-service offers in one city collapsed into one.
         subject:  `New Job Available — ${booking.service || 'Service'} in ${bookingCity} (${booking.ref})`,
-        html:     buildOfferEmail(easer, booking, bookingCity, offerUrl, expiresAt),
+        html:     buildOfferEmail(easer, booking, bookingCity, offerUrl, expiresAt, offerExtra),
         replyTo:  'service@assembleatease.com',
         // A dispatch offer is time-boxed and job-specific — never collapse one
         // into an earlier offer. Retries after expiry are legitimate re-offers.
@@ -825,13 +830,13 @@ export async function findEligibleEasers(sb, booking, { excludeEaserId = null } 
 }
 
 // ── Offer email ───────────────────────────────────────────────────────────────
-function buildOfferEmail(easer, booking, city, offerUrl, expiresAt) {
+function buildOfferEmail(easer, booking, city, offerUrl, expiresAt, offerExtra = { totalCents: 0, taxCents: 0 }) {
   const firstName   = (easer.full_name || 'there').split(' ')[0];
   // Net take-home from the canonical split. AssembleCash is platform-funded, so
   // the offer must not look smaller just because the customer used a reward.
   const split = computeBookingSplitFromSnapshot({
-    totalPriceCents: booking.total_price || 0,
-    taxCents: booking.tax_amount || 0,
+    totalPriceCents: (booking.total_price || 0) + offerExtra.totalCents,
+    taxCents: (booking.tax_amount || 0) + offerExtra.taxCents,
     isMember: hasEffectiveEaserMembership(easer),
     assemblecashRedeemedCents: booking.assemblecash_redeemed_cents || 0,
     reviewRewardDiscountCents: booking.review_reward_discount_cents || 0,

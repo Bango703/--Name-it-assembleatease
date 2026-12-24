@@ -359,4 +359,92 @@ const ready = await getEaserReadiness(readyProfile, { connectRequired: false });
   console.log('PASS the crew panel calls /api/owner/crew, not /api/booking/owner/crew');
 }
 
+// ── The pay each Easer is shown (CREW-PAY-DISPLAY) ──────────────────────────
+// Through the real /api/booking/my-assignments handler: one pro sees the pool
+// plus the Easer share of approved extra work; on a crew job a helper sees
+// their row and no job boost, and the lead sees the pool less the helpers
+// (what completion pays them) plus the boost. Counted whether or not the lead
+// has a crew row of their own.
+{
+  const harness = await import('./lib/owner-crew-harness.mjs');
+  const { default: myAssignments } = await import('../api/booking/my-assignments.js');
+  const { buildEaserFeeSnapshot } = await import('../api/booking/_easer-fee-snapshot.js');
+  const { withCrewStandIn, captureResponse, readyEaser } = harness;
+  const job = (extra = {}) => ({
+    id: booking.id, ref: 'AAE-CREWPAY', status: 'confirmed', assembler_id: LEAD, assembler_accepted_at: '2026-12-20T00:00:00Z',
+    total_price: 28000, amount_charged: null, tax_amount: 2134, easer_fee_snapshot_easer_id: LEAD, easer_fee_pct_snapshot: 30,
+    date: '2026-12-30', time: '9:00 AM', address: '1 Main St, Austin, TX 78701', service: 'Furniture Assembly', ...extra,
+  });
+  const extraWork = { id: 'co-1', booking_id: booking.id, subtotal_cents: 10000, tax_cents: 825, total_cents: 10825, status: 'authorized', created_at: '2026-12-21T00:00:00Z' };
+  const helperCrew = { id: 'h', booking_id: booking.id, easer_id: HELPER, role: 'helper', due_cents: 8000, payout_status: 'owed', removed_at: null, added_at: '2026-12-21T00:00:00Z' };
+  const leadCrew = { id: 'l', booking_id: booking.id, easer_id: LEAD, role: 'lead', due_cents: 10106, payout_status: 'owed', removed_at: null, added_at: '2026-12-21T00:00:00Z' };
+  async function shown(asUser, { bookingExtra = {}, crew = [], changeOrders = [] } = {}) {
+    const res = captureResponse(); res.setHeader = () => {};
+    const state = {
+      authUser: { id: asUser, aud: 'authenticated', role: 'authenticated', email: 'pro@example.test' },
+      profiles: [readyEaser(asUser, { contractor_agreement_version: CONTRACTOR_AGREEMENT_VERSION })],
+      bookings: [job(bookingExtra)], booking_crew: crew, booking_change_orders: changeOrders,
+    };
+    await withCrewStandIn(state, {}, () => myAssignments({ method: 'GET', headers: { authorization: 'Bearer jwt' }, query: {} }, res));
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body).slice(0, 200));
+    return res.body.bookings.find(b => b.ref === 'AAE-CREWPAY');
+  }
+  const pool = laborPoolCents(job());
+
+  const solo = await shown(LEAD);
+  assert.equal(solo._pay_estimate_lo, pool, 'one pro, no extra work: the pool, exactly as before');
+  assert.equal(solo._crew_size, undefined);
+
+  const soloExtra = await shown(LEAD, { changeOrders: [extraWork] });
+  assert.equal(soloExtra._pay_estimate_lo, laborPoolCents(job(), [extraWork]), 'plus the Easer share of approved extra work');
+  assert.equal(soloExtra._pay_estimate_lo - pool, 7000, '70% of the $100 subtotal; its tax never');
+
+  const lead = await shown(LEAD, { crew: [leadCrew, helperCrew] });
+  assert.equal(lead._pay_estimate_lo, pool - 8000, 'the lead sees the pool less the helper');
+  assert.equal(lead._crew_size, 2);
+
+  const leadNoRow = await shown(LEAD, { crew: [helperCrew] });
+  assert.equal(leadNoRow._pay_estimate_lo, pool - 8000, 'with or without a lead row');
+  assert.equal(leadNoRow._crew_size, 2, 'the lead is counted');
+
+  const boosted = await shown(LEAD, { crew: [leadCrew, helperCrew], bookingExtra: { easer_bonus_cents: 1500 } });
+  assert.equal(boosted._pay_estimate_lo, pool - 8000 + 1500, 'the lead\'s boost is the lead\'s');
+
+  const helper = await shown(HELPER, { crew: [leadCrew, helperCrew], bookingExtra: { easer_bonus_cents: 1500 } });
+  assert.equal(helper._pay_estimate_lo, 8000, 'a helper sees their own row');
+  assert.equal(helper._bonus_cents, undefined, 'and not the lead\'s boost');
+
+  const loneLeadRow = await shown(LEAD, { crew: [leadCrew] });
+  assert.equal(loneLeadRow._pay_estimate_lo, pool, 'a lone lead row is still a one-person job');
+
+  // The accepted-pay snapshot and the offer read the same extra work.
+  const snap = buildEaserFeeSnapshot(job(), { id: LEAD, has_membership: false }, { changeOrderRows: [extraWork] });
+  assert.equal(snap.estimatedDueCents, soloExtra._pay_estimate_lo, 'the snapshot matches the app');
+  assert.equal(buildEaserFeeSnapshot(job(), { id: LEAD, has_membership: false }).estimatedDueCents, pool, 'and is unchanged without extra work');
+  const dispatch = (await fs.readFile(new URL('../api/booking/_dispatch-internal.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.match(dispatch, /totalPriceCents: booking\.total_price \+ offerExtra\.totalCents/, 'the offer push and text show the extra work\'s pay');
+  assert.match(dispatch, /buildOfferEmail\(easer, booking, bookingCity, offerUrl, expiresAt, offerExtra\)/, 'and so does the offer email');
+  const assign = (await fs.readFile(new URL('../api/booking/assign.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.match(assign, /buildEaserFeeSnapshot\(booking, assembler, \{ changeOrderRows: await loadSnapshotChangeOrders\(sb, booking\.id\)/, 'the assignment email reads the snapshot with the extra work');
+
+  // A boost cannot be set on a job with a helper.
+  const bonus = (await fs.readFile(new URL('../api/owner/easer-bonus.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.match(bonus, /CREW_BOOST_NOT_AVAILABLE/);
+  assert.match(bonus, /This job has a helper on it, so a boost cannot be set\./);
+  const { default: bonusHandler } = await import('../api/owner/easer-bonus.js');
+  const bonusState = { bookings: [job()], booking_crew: [leadCrew, helperCrew], dispatch_offers: [] };
+  const post = captureResponse();
+  await withCrewStandIn(bonusState, {}, () => bonusHandler(harness.ownerRequest({ bookingId: booking.id, amountCents: 1500, reason: 'Hard job' }), post));
+  assert.equal(post.statusCode, 409);
+  assert.equal(post.body.code, 'CREW_BOOST_NOT_AVAILABLE', 'a boost on a crew job is refused with its reason');
+  const get = captureResponse();
+  await withCrewStandIn(bonusState, {}, () => bonusHandler({ method: 'GET', headers: { 'x-owner-password': process.env.OWNER_PASSWORD }, query: { bookingId: booking.id } }, get));
+  assert.equal(get.body.canSet, false);
+  assert.equal(get.body.blockedReason, 'This job has a helper on it, so a boost cannot be set.');
+  const soloPost = captureResponse();
+  await withCrewStandIn({ bookings: [job()], booking_crew: [], dispatch_offers: [] }, {}, () => bonusHandler(harness.ownerRequest({ bookingId: booking.id, amountCents: 1500, reason: 'Hard job' }), soloPost));
+  assert.notEqual(soloPost.body?.code, 'CREW_BOOST_NOT_AVAILABLE', 'a one-pro job still takes a boost');
+  console.log('PASS each pro is shown their own pay: crew row, lead share, or pool plus extra work');
+}
+
 console.log('\nBooking crew split tests passed.');
