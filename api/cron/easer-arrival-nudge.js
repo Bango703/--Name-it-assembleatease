@@ -6,6 +6,7 @@ import { notificationAppointmentTimestampMs, appointmentTimeZone } from '../book
 import { logCron } from './_cron-logger.js';
 import { BOOKING_STATUS } from '../_source-of-truth.js';
 import { acquireNotificationLease, releaseNotificationLease, notificationDeliveryKey } from '../_notification-policy.js';
+import { sweepEnRouteLocations } from '../_en-route-location.js';
 
 /**
  * GET /api/cron/easer-arrival-nudge — runs every 15 minutes.
@@ -29,6 +30,10 @@ import { acquireNotificationLease, releaseNotificationLease, notificationDeliver
  * This NEVER changes booking state. It cannot mark a job arrived, started, or
  * complete — only the Easer can say they are there, and a cron guessing on their
  * behalf would be exactly the false assertion Article 16 forbids.
+ *
+ * It also ends on-the-way location shares that no longer count (the backstop
+ * in api/_en-route-location.js sweepEnRouteLocations). That touches only the
+ * share, never the booking.
  */
 
 const NUDGE_AT_MINUTES = 0;        // first ask: appointment start
@@ -71,6 +76,16 @@ export default async function handler(req, res) {
   let nudged = 0;
   let failed = 0;
   const skipped = [];
+
+  // Its own step: a failed sweep never stops a nudge, and a failed nudge run
+  // never stops the sweep. Fail-open, a no-op before migration 148.
+  let enRouteSharesEnded = 0;
+  try {
+    const sweep = await sweepEnRouteLocations(sb, { nowMs: now });
+    enRouteSharesEnded = sweep.ended || 0;
+  } catch (err) {
+    console.error('[easer-arrival-nudge] location sweep failed:', err?.message || err);
+  }
 
   try {
     // Accepted jobs that have not reached the site yet. A job the Easer has not
@@ -217,7 +232,7 @@ export default async function handler(req, res) {
     }
 
     await logCron('easer-arrival-nudge', { status: failed ? 'error' : 'ok', records: nudged, errorText: failed ? `${failed} arrival reminder(s) failed; retry required` : null, duration: Date.now() - startedAt });
-    return res.status(200).json({ ok: failed === 0, nudged, failed, skipped });
+    return res.status(200).json({ ok: failed === 0, nudged, failed, skipped, enRouteSharesEnded });
   } catch (err) {
     console.error('[easer-arrival-nudge] failed:', err?.message || err);
     await logCron('easer-arrival-nudge', { status: 'error', records: nudged, errorText: err?.message || String(err), duration: Date.now() - startedAt });

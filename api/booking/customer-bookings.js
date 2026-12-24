@@ -4,6 +4,7 @@ import { customerOwnsBooking, normalizeCustomerEmail } from './_customer-booking
 import { customerAccountBookings, customerAccountUser } from './_customer-access.js';
 import { customerCheckoutUnfinished, customerProgress, customerStatusLabel } from './_customer-status.js';
 import { quoteStatusContexts } from './_quote-turn.js';
+import { loadArrivalEstimates } from '../_en-route-location.js';
 
 /**
  * GET /api/booking/customer-bookings
@@ -28,7 +29,7 @@ export default async function handler(req, res) {
 
   const { status } = req.query;
 
-  const select = 'id, ref, service, customer_id, customer_name, customer_email, date, time, address, details, status, created_at, assembler_id, assembler_name, assembler_accepted_at, easer_no_show_confirmed_at, payment_status, payment_method_type, payment_collected, return_visit_required, return_visit_date, return_visit_time, stripe_payment_intent_id, decline_reason';
+  const select = 'id, ref, service, customer_id, customer_name, customer_email, date, time, address, details, status, created_at, en_route_at, assembler_id, assembler_name, assembler_accepted_at, easer_no_show_confirmed_at, payment_status, payment_method_type, payment_collected, return_visit_required, return_visit_date, return_visit_time, stripe_payment_intent_id, decline_reason';
   const applyStatus = query => (status && status !== 'all' ? query.eq('status', status) : query);
   const { bookings: owned, error: listError } = await customerAccountBookings(sb, user, select, applyStatus);
   // An abandoned card checkout stays visible to the owner as an attempt, not to the customer as a booking.
@@ -41,6 +42,9 @@ export default async function handler(req, res) {
   // What the customer sees of each booking: the same status words as the
   // booking page, and the pro's first name only once they have accepted.
   const quoteContexts = await quoteStatusContexts(sb, bookings);
+  // The same estimate the booking page shows (api/booking/track.js), so the
+  // list and the booking never disagree. Words only; absent when there is none.
+  const arrivalEstimates = await loadArrivalEstimates(sb, bookings, { nowMs: Date.now() });
   const enriched = bookings.map(b => {
     const status = customerStatusLabel(b, quoteContexts.get(b.id));
     return {
@@ -55,6 +59,7 @@ export default async function handler(req, res) {
       created_at: b.created_at,
       customer_status: status.label,
       customer_status_detail: status.detail,
+      arrival_estimate_text: arrivalEstimates.get(b.id) ?? null,
       customer_progress: customerProgress(b),
       pro_first_name: b.assembler_accepted_at && b.assembler_name ? String(b.assembler_name).split(' ')[0] : null,
     };

@@ -18,6 +18,7 @@ import { verifyOwnerManualCustomerFundsForPayout } from '../owner/_manual-paymen
 import { isOwnerManualLiveFlow, isThumbtackLiveFlow, isDemoTestLiveFlow } from '../_owner-easer.js';
 import { demoBookingBlock, isDemoEaser } from '../_demo-accounts.js';
 import { ARRIVAL_FIX_RESET } from '../_geocode.js';
+import { endEnRouteLocation } from '../_en-route-location.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -397,6 +398,11 @@ export default async function handler(req, res) {
       },
     });
   }
+
+  // Handing an in-flight job to another Easer ends the previous Easer's
+  // on-the-way location share (api/_en-route-location.js). After the CAS, as
+  // its own statement, and fail-open.
+  if (activeReassign) await endEnRouteLocation(sb, { bookingId, reason: 'reassigned' });
 
   // Cancel open auto-dispatch offers only after the assignment CAS succeeds. If
   // the CAS loses, this owner request must not cancel the winning Easer's offer.

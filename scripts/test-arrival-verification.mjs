@@ -410,6 +410,32 @@ async function apiSources(dir = new URL('../api/', import.meta.url)) {
   console.log('PASS the schema records milestone stamps and has nowhere to store a trail');
 }
 
+// ── On the way: still never a trail (migration 148, 2026-12-22) ─────────────
+// The optional share from On the way until Arrived keeps one row per booking:
+// the latest point replaces the one before, so there is still nowhere to store
+// a route. The 079 regex above (CREATE TABLE ... location) is not applied here,
+// because this table is about a location; what matters is its key.
+{
+  const sql = (await readText(new URL('../api/migrations/148_en_route_location_sharing.sql', import.meta.url)))
+    .split('-- ROLLBACK')[0].replace(/--[^\n]*/g, '');
+  const tables = [...sql.matchAll(/CREATE TABLE(?: IF NOT EXISTS)? ([\w.]+)/gi)].map(match => match[1]);
+  assert.deepEqual(tables, ['public.booking_en_route_location'], 'migration 148 creates one table and no other');
+  assert.match(sql, /booking_id\s+UUID PRIMARY KEY/, 'booking_id is its primary key: one point per booking, never a route');
+  assert.doesNotMatch(sql, /location_history|location_track|JSONB/i, 'no history column');
+
+  // Arrived ends the share, outside the arrival-capture block, so it can never
+  // block a check-in.
+  const src = await readText(new URL('../api/booking/easer-status.js', import.meta.url));
+  const end = src.indexOf("if (stage === EASER_STAGE.ARRIVED) await endEnRouteLocation(sb, { bookingId, reason: 'arrived'");
+  assert.ok(end > src.indexOf('let updateQuery'), 'Arrived ends the on-the-way share after the status write, outside the capture block');
+
+  const nudge = await readText(new URL('../api/cron/easer-arrival-nudge.js', import.meta.url));
+  assert.match(nudge, /sweepEnRouteLocations\(sb/, 'the nudge cron sweeps shares that no longer count');
+  assert.ok(!/status:\s*['"]arrived/.test(nudge) && !/checked_in_at:\s*(now|new Date)/.test(nudge),
+    'and still never changes a booking');
+  console.log('PASS on the way keeps one point per booking, and Arrived ends it without touching the check-in');
+}
+
 // ── The nudge ───────────────────────────────────────────────────────────────
 {
   const src = await fs.readFile(new URL('../api/cron/easer-arrival-nudge.js', import.meta.url), 'utf8');

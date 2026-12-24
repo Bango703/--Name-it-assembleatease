@@ -277,6 +277,23 @@ const app = Object.values(customer).join('\n');
   }
   assert.equal(state.step, 2);
   assert.equal(state.proName, 'Trapper', 'first name only on the lock screen');
+
+  // The arrival estimate while the pro shares their location on the way (owner, 2026-12-22):
+  // the server's sentence, on the booking page's line, read again while it can change, and
+  // on the lock screen only while its push is current. Never a coordinate.
+  assert.match(read('api/booking/track.js'), /arrival_estimate_text: arrivalEstimate,/, 'the booking reply carries the sentence');
+  assert.match(customer['CustomerModels.swift'], /arrivalEstimateText = c\.string\("arrival_estimate_text"\)/);
+  assert.match(customer['CustomerViews.swift'], /if let text = detail\.statusDetail \?\? detail\.arrivalEstimateText \{/, 'the same line as the booking page (track.html)');
+  assert.match(read('track.html'), /b\.customer_status_detail \|\| b\.arrival_estimate_text/);
+  assert.match(customer['CustomerViews.swift'], /private var onTheWayOnScreen: Bool \{ detail\?\.status == "en_route" && scenePhase == \.active \}/);
+  assert.match(customer['CustomerViews.swift'], /\.task\(id: onTheWayOnScreen\) \{[\s\S]{0,200}guard onTheWayOnScreen else \{ return \}[\s\S]{0,200}Task\.sleep\(nanoseconds: 30_000_000_000\)[\s\S]{0,80}await load\(\)/,
+    'read again every 30 seconds, only on the way and only while the screen is in front');
+  assert.doesNotMatch(app, /"(lat|lng|latitude|longitude|accuracy_m|eta_seconds)"/, 'the customer app never reads a position');
+  assert.equal(liveActivityState({ status: 'en_route' }).arrivalEstimate, null, 'a status push clears the estimate');
+  const widget = unwrapLocalized(read('mobile/ios/Customer/LiveActivity/BookingLiveActivity.swift'));
+  assert.match(widget, /guard !isStale, let text = state\.arrivalEstimate, !text\.isEmpty else \{ return nil \}/, 'past its stale time the line is gone');
+  assert.equal((widget.match(/arrivalEstimate\(context\.state, isStale: context\.isStale\)|isStale: context\.isStale\)/g) || []).length, 2, 'lock screen and Dynamic Island both hide it when stale');
+  assert.doesNotMatch(customer['CustomerPush.swift'], /arrivalEstimate:/, 'the app never starts a tracker with an estimate that has no stale time');
   assert.equal(customerPushCopy('cancelled', {}), null, 'a cancellation the customer made sends no notification');
   for (const [file, event] of [
     ['api/booking/accept-dispatch.js', "'accepted'"],

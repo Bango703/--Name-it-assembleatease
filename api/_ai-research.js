@@ -26,7 +26,9 @@ import { callTool } from './_mcp-tools.js';
 import { formatCents } from './booking/_quote-draft.js';
 
 const MAX_RESULT_CHARS = 6000;
-const NOISE_EVENTS = /email|notification|sms|push|reminder|viewed|tracking|ops_alert|terms|nudge|relay_sent|escalated/i;
+// en_route_location: whether an Easer shared their location on the way is never
+// AI input (the en-route location isolation guard holds this).
+const NOISE_EVENTS = /email|notification|sms|push|reminder|viewed|tracking|ops_alert|terms|nudge|relay_sent|escalated|en_route_location/i;
 const CLOSED = new Set(['completed', 'cancelled', 'declined', 'refunded']);
 
 const digits = (value) => String(value || '').replace(/\D/g, '');

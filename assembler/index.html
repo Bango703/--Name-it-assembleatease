@@ -23,6 +23,7 @@
   <script src="../config.js?v=20260818a" defer></script>
   <script src="../assets/js/app.js?v=20260818a" defer></script>
   <script src="../assets/js/native-app.js?v=20261008c" defer></script>
+  <script src="../assets/js/en-route-share.js?v=20261222a" defer></script>
   <script src="../assets/js/api.js?v=20260818a" defer></script>
   <script src="../assets/js/easer-notifications.js?v=20260818b" defer></script>
   <link rel="stylesheet" href="../assets/css/easer.css" />
@@ -714,6 +715,7 @@
       dashboardLoadState.retryCount = 0;
       dashboardLoadState.mode = 'success';
 
+      if (window.AAEEnRouteShare) AAEEnRouteShare.sync(bookings);
       renderDashboardPayload(bookings, { warnings: meta && Array.isArray(meta.warnings) ? meta.warnings : [] });
       return;
     })().catch(function(error) {
@@ -1072,6 +1074,7 @@
     +'</div>'
     +returnVisitHtml
     +buildPipeline(lj)
+    +(lj.status==='en_route' ? '<div id="eh-en-route-share" style="margin:0 0 0.75rem"></div>' : '')
     +'<div class="eh-action-row">'
       +'<a class="eh-dir-btn" href="'+mapsUrl+'" target="_blank" rel="noopener">'
         +'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>'
@@ -1094,6 +1097,10 @@
       : '');
 
     document.getElementById('active-job-card').innerHTML = html;
+    // Location on the way (Android app only on this page; the website shares
+    // from the Jobs page, the one page allowed to ask for a location).
+    var enRouteShareRow = document.getElementById('eh-en-route-share');
+    if (enRouteShareRow && window.AAEEnRouteShare) AAEEnRouteShare.renderRow(enRouteShareRow, lj);
 
     // Wire up time-on-site counter
     if(tosStartTs && lj.status==='in_progress') {
@@ -1121,6 +1128,7 @@
           });
           var d=await r.json();
           if(!r.ok||d.error){ctaBtn.disabled=false;ctaBtn.innerHTML=esc(ctaLabel)+'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>';return;}
+          if(ctaStage==='arrived'&&window.AAEEnRouteShare) AAEEnRouteShare.stop('arrived',{server:false,bookingId:lj.id});
           window.location.reload();
         } catch{ctaBtn.disabled=false;ctaBtn.textContent=ctaLabel;}
       });
@@ -1604,6 +1612,7 @@
       }
     });
     setDashboardStatus('loading');
+    if (window.AAEEnRouteShare) AAEEnRouteShare.init({ getToken: getFreshActionToken, canWatch: false });
 
     await Promise.all([
       loadDashboardData('initial_load'),

@@ -28,6 +28,7 @@ import {
 import { cancellationFeeSummaryHtml, customerCancellationResult } from './_cancellation-fee-summary.js';
 import { notifyCustomerApp } from '../_customer-push.js';
 import { sendPushToUser } from '../_push.js';
+import { endEnRouteLocation } from '../_en-route-location.js';
 
 async function cancelCustomerIntent(stripe, booking, row) {
   if (row.intent.status === 'canceled') return;
@@ -418,6 +419,10 @@ export default async function handler(req, res) {
       code: 'CANCELLATION_FINALIZE_FAILED',
     });
   }
+
+  // Ends an on-the-way location share (api/_en-route-location.js). After the
+  // cancellation is saved, as its own statement, and fail-open.
+  await endEnRouteLocation(sb, { bookingId: booking.id, reason: 'cancelled' });
 
   const cancellationCredits = await reconcileCancellationAssembleCash(sb, booking, 'booking_cancel_customer', operationKey);
 

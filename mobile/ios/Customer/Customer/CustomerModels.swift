@@ -151,6 +151,8 @@ struct BookingDetail: Decodable {
     let status: String
     let statusLabel: String
     let statusDetail: String?
+    /// "About 15 minutes away." while the pro shares their location on the way; nil otherwise.
+    let arrivalEstimateText: String?
     let service: String
     let date: String?
     let time: String?
@@ -211,6 +213,7 @@ struct BookingDetail: Decodable {
         status = c.string("status") ?? ""
         statusLabel = c.string("customer_status") ?? String(localized: "Booking received")
         statusDetail = c.string("customer_status_detail")
+        arrivalEstimateText = c.string("arrival_estimate_text")
         service = c.string("service") ?? String(localized: "Booking")
         date = c.string("date")
         time = c.string("time")

@@ -14,6 +14,10 @@ struct BookingActivityAttributes: ActivityAttributes {
         var stepCount: Int
         var proName: String
         var window: String
+        /// "About 15 minutes away." while the pro shares their location on the way,
+        /// the app's and the booking page's own sentence. Sent only with a stale
+        /// time (EN_ROUTE_ETA_TRACKER_ENABLED); nil in every other update.
+        var arrivalEstimate: String?
     }
 
     var ref: String

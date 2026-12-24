@@ -14,6 +14,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             Messaging.messaging().delegate = self
         }
         UNUserNotificationCenter.current().delegate = self
+        // A share on the way that iOS relaunched the app for carries on (EaserEnRoute.swift).
+        EnRouteSharer.shared.resumeAfterRelaunch()
         return true
     }
 

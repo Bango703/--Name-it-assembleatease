@@ -25,6 +25,7 @@ import { getTransitionError } from './_workflow-engine.js';
 import { guestManageUrl } from '../_payment-security.js';
 import { isOfflineLiveFlow } from '../_owner-easer.js';
 import { notifyCustomerApp } from '../_customer-push.js';
+import { endEnRouteLocation, enRouteConsentOnRecord } from '../_en-route-location.js';
 
 const STAGES = {
   [EASER_STAGE.EN_ROUTE]:    { status: BOOKING_STATUS.EN_ROUTE,    field: 'en_route_at',    label: 'On the way' },
@@ -157,7 +158,10 @@ export default async function handler(req, res) {
   //
   // Deliberately arrival only. A continuous trail would be behavioural control
   // over an independent contractor, which is a worker-classification risk; a
-  // single stamp against a contracted milestone is not.
+  // single stamp against a contracted milestone is not. The optional location
+  // an Easer may share on the way lives in api/_en-route-location.js (latest
+  // point only, ended at Arrived below); this handler still reads a location
+  // only at arrival.
   //
   // Each check-in stands on its own fix. Reassigning or rescheduling a job
   // clears the fix with checked_in_at (ARRIVAL_FIX_RESET); clearing it here too
@@ -198,10 +202,12 @@ export default async function handler(req, res) {
       if (consent && !consent.location_consent_at && !consent.location_declined_at) {
         try {
           // Only the first grant is stamped; a consent already on record keeps its date.
+          // An Easer who shares on the way gave the phone's permission in that sheet.
+          const source = (await enRouteConsentOnRecord(sb, user.id)) ? 'granted_with_en_route_sharing' : 'granted_at_checkin';
           const { error } = await sb.from('profiles')
             .update({
               location_consent_at: now,
-              location_consent_source: 'granted_at_checkin',
+              location_consent_source: source,
             })
             .eq('id', user.id)
             .is('location_consent_at', null);
@@ -261,6 +267,10 @@ export default async function handler(req, res) {
   if (updateErr || !updatedRows?.length) {
     return res.status(409).json({ error: 'Job status changed before this update. Refresh and try again.' });
   }
+
+  // Arrived ends an on-the-way location share. After the status write, as its
+  // own statement, and fail-open: it can never block or undo a check-in.
+  if (stage === EASER_STAGE.ARRIVED) await endEnRouteLocation(sb, { bookingId, reason: 'arrived', actor: 'easer' });
 
   const easerFirstName = (booking.assembler_name || 'Your Easer').split(' ')[0];
   const customerFirstName = (booking.customer_name || 'there').split(' ')[0];

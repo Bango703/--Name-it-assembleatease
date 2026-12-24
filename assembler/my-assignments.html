@@ -26,6 +26,7 @@
   <script src="../config.js?v=20260818a" defer></script>
   <script src="../assets/js/app.js?v=20260818a" defer></script>
   <script src="../assets/js/native-app.js?v=20261008c" defer></script>
+  <script src="../assets/js/en-route-share.js?v=20261222a" defer></script>
   <script src="../assets/js/easer-notifications.js?v=20260818b" defer></script>
   <style>
     /* Completion photos: a strip of thumbnails, one per item. */
@@ -470,6 +471,26 @@
     }
   }
 
+  // Location on the way (assets/js/en-route-share.js fills the sheet and owns
+  // its words; this page only opens and closes it). Dismissing records nothing.
+  function openEnRouteSheet(bookingId) {
+    var box = document.getElementById('en-route-sheet-box');
+    if (!box || !window.AAEEnRouteShare) return;
+    AAEEnRouteShare.renderSheet(box, bookingId, {
+      close: function() { setAssignmentSheetOpen('en-route-sheet', false); },
+    });
+    setAssignmentSheetOpen('en-route-sheet', true, 'en-route-sheet-share');
+  }
+
+  // A sharing notice (stopped, blocked, did not start) shows in the job's row;
+  // with the job closed, it shows here instead, once.
+  function onEnRouteShareChange(state, event) {
+    if (!event || event.type !== 'notice' || !event.text) return;
+    var modal = document.getElementById('asgn-modal');
+    if (modal && modal.classList.contains('open')) return;
+    APP.showAlert('page-alert', event.text, event.tone === 'error' ? 'error' : 'info');
+  }
+
   function openAssignmentModal() {
     var modal = document.getElementById('asgn-modal');
     if (!modal) return;
@@ -580,6 +601,7 @@
       allAssignments = fd.bookings || [];
       renderAssignments(filterList(allAssignments, currentFilter));
       updateFilterCounts(allAssignments);
+      if (window.AAEEnRouteShare) AAEEnRouteShare.sync(allAssignments);
     }).catch(function() {});
   }
 
@@ -1161,6 +1183,7 @@
 
     document.getElementById('sidebar-logout').addEventListener('click', async function(e) {
       e.preventDefault();
+      if (window.AAEEnRouteShare) AAEEnRouteShare.stop('signed_out', { server: true });
       if (window.APP && typeof APP.clearPrivateSessionData === 'function') APP.clearPrivateSessionData();
       await supabaseClient.auth.signOut();
       window.location.href = '/auth/login.html';
@@ -1188,6 +1211,21 @@
       renderAssignments(filterList(allAssignments, currentFilter));
     });
 
+    var enRouteSheet = document.getElementById('en-route-sheet');
+    if (enRouteSheet) {
+      enRouteSheet.addEventListener('click', function(e) {
+        if (e.target === enRouteSheet) setAssignmentSheetOpen('en-route-sheet', false);
+      });
+      enRouteSheet.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        setAssignmentSheetOpen('en-route-sheet', false);
+      });
+    }
+    if (window.AAEEnRouteShare) {
+      AAEEnRouteShare.init({ getToken: getToken, openSheet: openEnRouteSheet, onChange: onEnRouteShareChange });
+    }
+
     try {
       let token = await getToken();
       if (!token) { window.location.href = '/auth/login.html'; return; }
@@ -1214,6 +1252,7 @@
       if (!await earningsPromise) await refreshEarningsTruth(token);
       renderAssignments(allAssignments);
       updateFilterCounts(allAssignments);
+      if (window.AAEEnRouteShare) AAEEnRouteShare.sync(allAssignments);
       if (typeof window.loadReliabilityStanding === 'function') window.loadReliabilityStanding();
       if (initialOfferBookingId && typeof window.openDetail === 'function') {
         setTimeout(function(){ window.openDetail(initialOfferBookingId); }, 150);
@@ -1236,6 +1275,7 @@
         const cf = document.querySelector('.e-filter-pill.active').dataset.filter || 'all';
         renderAssignments(filterList(allAssignments, cf));
         updateFilterCounts(allAssignments);
+        if (window.AAEEnRouteShare) AAEEnRouteShare.sync(allAssignments);
         if (alertOnNew) APP.showAlert('page-alert', 'You have been assigned a new booking!', 'success');
       } catch {}
     }
@@ -2628,6 +2668,14 @@
       if (b.en_route_at && !b.checked_in_at)  stages.push({ stage: 'arrived',     label: 'Arrived',      color: 'var(--pro-teal)', hint: 'Tap when you\'ve arrived at the address.' });
       if (b.checked_in_at && !b.job_started_at) stages.push({ stage: 'in_progress', label: 'Start Job', color: '#059669', hint: 'Tap when you start the work.' });
       stages.forEach(function(s) {
+        // Location on the way: one status line and one button, above Arrived,
+        // for the lead Easer only. Optional; it never gates Arrived.
+        if (s.stage === 'arrived' && b.status === 'en_route' && b._crew_role !== 'helper' && window.AAEEnRouteShare) {
+          const shareRow = document.createElement('div');
+          shareRow.id = 'en-route-share-row';
+          pipeline.appendChild(shareRow);
+          AAEEnRouteShare.renderRow(shareRow, b);
+        }
         const stageBlock = document.createElement('div');
         stageBlock.style.cssText = 'display:grid;gap:0.4rem';
         const btn2 = document.createElement('button');
@@ -2712,6 +2760,10 @@
               if (alertEl && alertEl.textContent === savedNote) APP.hideAlert('page-alert');
             }, 6000);
             refreshAssignmentListQuietly();
+            if (window.AAEEnRouteShare) {
+              if (s.stage === 'en_route') AAEEnRouteShare.afterEnRoute(b.id, b);
+              if (s.stage === 'arrived') AAEEnRouteShare.stop('arrived', { server: false, bookingId: b.id });
+            }
           } catch {
             btn2.textContent = s.label;
             setStageButtonReady(true);
@@ -2962,6 +3014,11 @@
     </div>
     <button class="sheet-btn-cancel" id="decline-sheet-cancel" style="margin-top:0.5rem">Cancel</button>
   </div>
+</div>
+
+<!-- Location on the way: filled by assets/js/en-route-share.js -->
+<div class="sheet-overlay" id="en-route-sheet" role="dialog" aria-modal="true" aria-labelledby="en-route-sheet-title" aria-hidden="true">
+  <div class="sheet-box" id="en-route-sheet-box" tabindex="-1"></div>
 </div>
 </body>
 </html>

@@ -25,6 +25,7 @@
   <script src="../config.js?v=20260818a" defer></script>
   <script src="../assets/js/app.js?v=20260818a" defer></script>
   <script src="../assets/js/native-app.js?v=20261008c" defer></script>
+  <script src="../assets/js/en-route-share.js?v=20261222a" defer></script>
   <script src="../assets/js/api.js?v=20260818a" defer></script>
   <script src="../assets/js/easer-notifications.js?v=20260818b" defer></script>
   <style>body.easer-booting>*{visibility:hidden}
@@ -322,6 +323,24 @@
           </label>
         </div>
         <div id="sms-pref-status" role="status" aria-live="polite" style="font-size:0.8rem;margin-top:0.75rem;display:none"></div>
+      </div>
+      <!-- Location on the way (api/assembler/en-route-sharing.js). Hidden until
+           the server says it is available; the switch shows only the saved
+           choice. The words come from assets/js/en-route-share.js. -->
+      <div class="form-section" id="en-route-pref-section" style="display:none">
+        <div class="form-section-title" id="en-route-pref-title"></div>
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:1rem">
+          <div style="flex:1">
+            <div id="en-route-pref-label" style="font-size:0.9rem;font-weight:600;color:var(--pro-ink)"></div>
+            <p id="en-route-pref-desc" style="font-size:0.82rem;color:var(--pro-soft);line-height:1.55;margin:0.25rem 0 0"></p>
+          </div>
+          <label class="sms-switch" for="en-route-pref-toggle" style="flex-shrink:0;margin-top:2px">
+            <input type="checkbox" id="en-route-pref-toggle" />
+            <span class="sms-slider" aria-hidden="true"></span>
+            <span class="sr-only" id="en-route-pref-sr"></span>
+          </label>
+        </div>
+        <div id="en-route-pref-status" role="status" aria-live="polite" style="font-size:0.8rem;margin-top:0.75rem;display:none"></div>
       </div>
       <!-- The services an Easer takes, the hours they work and how far they travel
            (api/assembler/work-preferences.js). Dispatch reads the same settings;
@@ -811,6 +830,7 @@
 
     document.getElementById('sidebar-logout').addEventListener('click', async (e) => {
       e.preventDefault();
+      if (window.AAEEnRouteShare) AAEEnRouteShare.stop('signed_out', { server: true });
       if (window.APP && typeof APP.clearPrivateSessionData === 'function') APP.clearPrivateSessionData();
       await supabaseClient.auth.signOut();
       window.location.href='/auth/login.html';
@@ -927,6 +947,92 @@
             toggle.disabled = false;
             say("That could not be saved. Please try again.", "bad");
           });
+      });
+    })(session.access_token);
+
+    // Location on the way. Like job texts: the switch is set from the server's
+    // answer, never from the click.
+    (function initEnRoutePreference(fallbackToken) {
+      var section = document.getElementById('en-route-pref-section');
+      var toggle  = document.getElementById('en-route-pref-toggle');
+      var status  = document.getElementById('en-route-pref-status');
+      var share   = window.AAEEnRouteShare;
+      if (!section || !toggle || !status || !share) return;
+      var copy = share.copy.profile;
+      document.getElementById('en-route-pref-title').textContent = copy.title;
+      document.getElementById('en-route-pref-label').textContent = copy.label;
+      document.getElementById('en-route-pref-desc').textContent = copy.description;
+      document.getElementById('en-route-pref-sr').textContent = copy.label;
+
+      function say(message, tone) {
+        if (!message) { status.style.display = 'none'; return; }
+        status.textContent = message;
+        status.style.color = tone === 'bad' ? '#b91c1c' : tone === 'good' ? '#067647' : 'var(--pro-soft)';
+        status.style.display = 'block';
+      }
+
+      function render(state) {
+        if (!state || !state.available) { toggle.disabled = true; return false; }
+        toggle.checked = state.choice === 'on';
+        toggle.disabled = false;
+        section.style.display = '';
+        return true;
+      }
+
+      // Turning it on shows the same sheet as On My Way; the choice is saved there.
+      var sheet = document.getElementById('en-route-sheet');
+      var sheetBox = document.getElementById('en-route-sheet-box');
+      function closeSheet(saved) {
+        sheet.classList.remove('open');
+        sheet.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = '';
+        render(share.state());
+        if (saved) say(share.state().choice === 'on' ? copy.on : copy.off, 'good');
+        toggle.focus();
+      }
+      function openSheet() {
+        share.renderSheet(sheetBox, null, { close: function() { closeSheet(true); } });
+        sheet.classList.add('open');
+        sheet.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+        var first = document.getElementById('en-route-sheet-share');
+        if (first) first.focus();
+      }
+      if (sheet && sheetBox) {
+        sheet.addEventListener('click', function(event) { if (event.target === sheet) closeSheet(false); });
+        sheet.addEventListener('keydown', function(event) {
+          if (event.key === 'Escape') { event.preventDefault(); closeSheet(false); }
+        });
+      }
+
+      share.init({
+        canWatch: false,
+        getToken: function() {
+          return supabaseClient.auth.getSession().then(function(r) {
+            return r.data && r.data.session ? r.data.session.access_token : fallbackToken;
+          }).catch(function() { return fallbackToken; });
+        },
+      }).then(render).catch(function() { /* leave the section hidden rather than guess */ });
+
+      toggle.addEventListener('change', function() {
+        var wanted = toggle.checked;
+        if (wanted && share.state().choice !== 'on' && sheet && sheetBox) {
+          toggle.checked = false;
+          openSheet();
+          return;
+        }
+        toggle.disabled = true;
+        say(share.copy.saving);
+        share.setConsent(wanted).then(function(result) {
+          if (!result.ok) {
+            toggle.checked = !wanted;
+            toggle.disabled = !share.state().available;
+            say(result.error, 'bad');
+            return;
+          }
+          render(share.state());
+          say(result.message, 'good');
+        });
       });
     })(session.access_token);
 
@@ -1384,6 +1490,9 @@
       <button class="sheet-btn-cancel" id="delete-sheet-cancel">Cancel</button>
     </div>
   </div>
+</div>
+<div class="sheet-overlay" id="en-route-sheet" role="dialog" aria-modal="true" aria-labelledby="en-route-sheet-title" aria-hidden="true">
+  <div class="sheet-box" id="en-route-sheet-box" tabindex="-1"></div>
 </div>
 </body>
 </html>

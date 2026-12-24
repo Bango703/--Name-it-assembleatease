@@ -34,6 +34,7 @@ import { BOOKING_STAGE } from '../booking/_booking-stage.js';
 import { isQuoteAwaitingPrice } from '../booking/_quote-state.js';
 import { buildLeadQueue } from '../_lead-queue.js';
 import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../_review-alerts.js';
+import { loadEnRouteLocations, buildEnRouteMap } from '../_en-route-location.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -539,6 +540,11 @@ export default async function handler(req, res) {
   );
 
   const enRoute = operationalBookings.filter(b => b.status === 'en_route');
+  // Who on the way is sharing a location (api/_en-route-location.js). Off,
+  // or before migration 148, it reads nothing and every line is absent; a
+  // failed read marks the payload partial instead of claiming "not shared".
+  const enRouteLocations = await loadEnRouteLocations(sb, enRoute, { nowMs: now.getTime() });
+  if (enRouteLocations.error) optionalErrors.push(['Easer locations on the way', enRouteLocations.error]);
 
   // A booking is "arrived" when status = 'arrived' OR it has checked_in_at but no job_started_at
   // (easer-status.js sets status='arrived' when Easer checks in)
@@ -548,7 +554,10 @@ export default async function handler(req, res) {
 
   // The list Live Ops shows AND counts. One rule, in _active-jobs.js, so the
   // chip and the panel can never again describe different sets of jobs.
-  const activeJobs = buildActiveJobs(operationalBookings);
+  const activeJobs = buildActiveJobs(operationalBookings, { enRouteLocations, nowMs: now.getTime() });
+  // The On the way map: every active job at the en_route stage is a pin or a
+  // row without a location, so its count is its list.
+  const enRouteMap = buildEnRouteMap(activeJobs, enRouteLocations, now.getTime());
 
   // Not confirmed yet: an unpaid checkout, an open custom quote, or anything
   // else received. Stages from the shared rule, so this panel and the owner's
@@ -1213,6 +1222,9 @@ export default async function handler(req, res) {
       needsManual: needsManual.length,
       awaitingAcceptance: awaitingAcceptance.length,
       enRoute: enRoute.length,
+      // The map's own lists, as sent below.
+      enRouteOnMap: enRouteMap.pins.length,
+      enRouteWithoutLocation: enRouteMap.withoutLocation.length,
       arrived: arrived.length,
       inProgress: inProgress.length,
       returnVisitsOpen: operationalBookings.filter(booking => booking.return_visit_required).length,
@@ -1236,6 +1248,7 @@ export default async function handler(req, res) {
     }),
     waitingOnBank,
     activeJobs,
+    enRouteMap,
     unassigned,
     ownerManualNeedsAssignment,
     ownerManualReconciliation,

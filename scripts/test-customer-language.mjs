@@ -43,6 +43,9 @@ for (const safe of [
   'Please try again in 4 minutes. Nothing was charged.',
   "We email you your pro's name when they confirm.",
   'Online booking is available in this Texas ZIP.',
+  // Where the pro is, said the one way a customer is told it (2026-12-22).
+  'Your service pro is on the way. About 15 minutes away.',
+  'Track your booking here.',
 ]) {
   assert.deepEqual(findCustomerLanguageViolations(safe), [],
     `false positive on ordinary copy: ${safe}`);
@@ -62,6 +65,11 @@ for (const bad of [
   "We're matching you with a verified Easer.",
   'Our team is reviewing local Easer availability.',
   'Too many requests. Please wait a moment.',
+  // An Easer's location is never shown to a customer, only about how far away.
+  'See your pro on the live map.',
+  'Your pro is sharing GPS coordinates.',
+  'ETA 12 minutes.',
+  'Track your pro as they drive over.',
 ]) {
   assert.ok(findCustomerLanguageViolations(bad).length > 0, `missed: ${bad}`);
 }
@@ -515,6 +523,25 @@ function stringLiterals(src) {
       failures.push(`customerPaymentSummary(${row.status}/${row.payment_status || ''}) says "${hit.term}"`);
     }
   }
+  // Every sentence the arrival estimate can say (booking/_customer-status.js),
+  // over every whole minute from 0 to four hours, plus what it refuses.
+  const { arrivalEstimateText } = await import('../api/booking/_customer-status.js');
+  const estimateWords = new Set();
+  for (let minutes = 0; minutes <= 240; minutes += 1) {
+    const text = arrivalEstimateText(minutes);
+    if (minutes === 0) assert.equal(text, null, 'no minutes, no line');
+    else estimateWords.add(text);
+  }
+  for (const nothing of [null, undefined, -3, NaN, Infinity, '']) assert.equal(arrivalEstimateText(nothing), null, `${String(nothing)} gives no line`);
+  assert.ok(estimateWords.has('Almost there.') && estimateWords.has('About 5 minutes away.') && estimateWords.has('About 25 minutes away.') && estimateWords.has('More than an hour away.'));
+  for (const text of estimateWords) {
+    for (const hit of findCustomerLanguageViolations(text)) failures.push(`arrivalEstimateText says "${hit.term}": "${text}"`);
+    for (const hit of findJustifyingCopy(text)) failures.push(`arrivalEstimateText explains itself: "${hit.sentence}"`);
+    if (/\d{1,2}:\d{2}|\b(?:am|pm)\b/i.test(text)) failures.push(`arrivalEstimateText promises a clock time: "${text}"`);
+  }
+  // The en_route status still says only that the pro is on the way: the
+  // estimate is its own field, so an app that never refreshes cannot freeze it.
+  assert.deepEqual(customerStatusLabel({ status: 'en_route' }), { label: 'Your service pro is on the way', detail: null });
   for (const args of [
     { totalCents: 21650 }, { totalCents: 21650, paymentMethodType: 'klarna' }, { totalCents: 0 },
     { totalCents: 21650, giftCardAppliedCents: 5000, giftCardLast4: '1234' },
@@ -591,6 +618,8 @@ function stringLiterals(src) {
 // public photo routes keep their own and are listed here by name.
 const OWN_429 = new Set([
   'api/_ratelimit.js', 'api/mcp.js', 'api/job-photos.js', 'api/ai/receptionist.js', 'api/ai/support.js',
+  // An Easer's phone posting its location on the way; sendRateLimited records a customer.
+  'api/booking/en-route-location.js',
 ]);
 for (const file of await jsFiles(join(ROOT, 'api'))) {
   const rel = relative(ROOT, file).replace(/\\/g, '/');

@@ -33,6 +33,7 @@ import { closingEmailDecision } from './_customer-told.js';
 import { ownerCancellationPreview, ownerCancellationSummary } from './_owner-cancel-preview.js';
 import { customerCancellationResult } from './_cancellation-fee-summary.js';
 import { bookingStage, BOOKING_STAGE } from './_booking-stage.js';
+import { endEnRouteLocation } from '../_en-route-location.js';
 
 const SITE = 'https://www.assembleatease.com';
 // Services /book can preselect from a link; any other service opens the booking
@@ -589,6 +590,10 @@ export default async function handler(req, res) {
       code: 'CANCELLATION_FINALIZE_FAILED',
     });
   }
+
+  // Ends an on-the-way location share (api/_en-route-location.js). After the
+  // cancellation is saved, as its own statement, and fail-open.
+  await endEnRouteLocation(sb, { bookingId: booking.id, reason: 'cancelled' });
 
   const cancellationCredits = await reconcileCancellationAssembleCash(sb, booking, 'booking_cancel_owner', operationKey);
 
