@@ -213,7 +213,7 @@ if (!homepage.includes('conversationId:chatContext.conversationId') || !homepage
 }
 
 const ownerDashboard = readFileSync('owner/index.html', 'utf8');
-if (!ownerDashboard.includes('/api/owner/site-chat') || !ownerDashboard.includes('Website Chat Inbox')) {
+if (!ownerDashboard.includes('/api/owner/site-chat') || !ownerDashboard.includes('Website chat inbox')) {
   throw new Error('Owner dashboard must expose the website chat inbox');
 }
 if (!ownerDashboard.includes('/api/owner/promo') || !ownerDashboard.includes('Promo Control')) {

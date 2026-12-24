@@ -154,7 +154,7 @@ body{font-family:'DM Sans', 'DM Sans Fallback',sans-serif;background:var(--bg);c
 
 /* -- Website chat inbox -- */
 .site-chat-grid{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:1rem}
-.site-chat-list{display:flex;flex-direction:column;gap:0.65rem;max-height:430px;overflow-y:auto;padding-right:2px}
+.site-chat-list{display:flex;flex-direction:column;gap:0.65rem}
 .site-chat-row{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0.85rem 0.95rem;cursor:pointer;transition:border-color 0.15s,background 0.15s,box-shadow 0.15s}
 .site-chat-row:hover{border-color:var(--border-md);background:#fbfcfe}
 .site-chat-row.active{border-color:rgba(0,191,255,0.45);background:var(--teal-glow);box-shadow:0 8px 20px rgba(0,191,255,0.08)}

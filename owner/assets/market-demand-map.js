@@ -169,7 +169,7 @@
     var shown = known === false ? 'Unknown' : String(value);
     var open = known !== false && list ? ' data-md-list="' + esc(list) + '"' : '';
     var tag = open ? 'button type="button"' : 'div';
-    return '<' + tag + ' class="md-figure"' + open + '><span class="md-figure-value">' + esc(shown) + '</span><span class="md-figure-label">' + esc(label) + '</span></' + tag.split(' ')[0] + '>';
+    return '<' + tag + ' class="kpi md-figure' + (tag === 'div' ? ' is-static' : '') + '"' + open + '><span class="md-figure-value">' + esc(shown) + '</span><span class="md-figure-label">' + esc(label) + '</span></' + tag.split(' ')[0] + '>';
   }
 
   function areaRowHtml(market) {
@@ -195,7 +195,7 @@
     if (Array.isArray(data.warnings) && data.warnings.length) {
       html += '<div class="v2-note is-warn">' + esc(data.warnings.join(' ')) + ' Missing counts are not zero.</div>';
     }
-    html += '<div class="md-figures">'
+    html += '<div class="kpi-row is-inset md-figures">'
       + figure('Requests', rows(data, 'demand').length, 'demand', src.requests)
       + figure('Bookings', rows(data, 'bookings').length, 'bookings', true)
       + figure('You assign', rows(data, 'manualAssignment').length, 'manualAssignment', true)

@@ -379,7 +379,7 @@ test('Marketing and AI Intelligence: one row of number cards, titled cards, no r
   await page.locator('a[data-view="intelligence"]').first().click();
   await expect(page.locator('#intel-stats-row .kpi')).toHaveCount(4);
   await shot(page, 'intelligence');
-  await expect(page.locator('#intelligence-view .v2-card-head h3')).toHaveText(['Platform analysis', 'Active alerts', 'Ask the AI', 'Website Chat Inbox']);
+  await expect(page.locator('#intelligence-view .v2-card-head h3')).toHaveText(['Platform analysis', 'Active alerts', 'Ask the AI', 'Website chat inbox']);
   await page.click('#intel-stats-row [data-kpi="payouts"]');
   await expect(page.locator('.topbar-title')).toHaveText('Financials');
 });

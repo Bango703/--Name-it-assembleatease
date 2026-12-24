@@ -836,8 +836,8 @@
 
           <!-- AI Briefing -->
           <div class="v2-card v2-wide">
-            <div class="v2-card-head"><h3>Platform analysis</h3><button id="intel-refresh-btn" onclick="runIntelligence()" class="btn btn-teal c-sm">Run Analysis</button></div>
-            <div class="v2-card-body"><div id="intel-briefing" class="intel-briefing">Click "Run Analysis" to get a full AI analysis of your platform.</div></div>
+            <div class="v2-card-head"><h3>Platform analysis</h3><button id="intel-refresh-btn" onclick="runIntelligence()" class="btn btn-teal c-sm">Run analysis</button></div>
+            <div class="v2-card-body"><div id="intel-briefing" class="intel-briefing">Click "Run analysis" to get a full AI analysis of your platform.</div></div>
           </div>
 
           <!-- Alert Cards -->
@@ -871,7 +871,7 @@
 
           <div class="v2-card v2-wide">
             <div class="v2-card-head">
-              <div><h3>Website Chat Inbox</h3><p id="site-chat-summary">Loading recent Sora conversations from the last 48 hours...</p></div>
+              <div><h3>Website chat inbox</h3><p id="site-chat-summary">Loading recent Sora conversations from the last 48 hours...</p></div>
               
             </div>
             <div class="v2-card-body">
@@ -952,8 +952,8 @@
             <div class="v2-card-head"><div><h3 id="acquisition-heading">Acquisition and completed jobs</h3></div></div>
             <div class="v2-card-body">
             <div class="md-acq-controls">
-              <label for="acquisition-period">Bookings created</label>
-              <select id="acquisition-period"><option value="28">Last 28 complete days</option><option value="90">Last 90 complete days</option><option value="all" selected>All time</option></select>
+              <span class="md-acq-pair"><label for="acquisition-period">Bookings created</label>
+              <select id="acquisition-period"><option value="28">Last 28 complete days</option><option value="90">Last 90 complete days</option><option value="all" selected>All time</option></select></span>
               <button type="button" class="btn c-sm" id="acquisition-refresh">Refresh report</button>
             </div>
             <p id="acquisition-status" role="status" class="md-muted">Report has not loaded.</p>
@@ -970,8 +970,8 @@
             <div><h3>Social automation</h3><p>Buffer queue coverage for Facebook, Google Business, and founder-led LinkedIn posting.</p></div>
             <div class="v2-actions">
               
-              <button id="mk-social-dry-run" class="btn btn-amber c-sm" type="button">Dry Run Queue</button>
-              <button id="mk-social-run" class="btn btn-teal c-sm" type="button">Top Up Queue</button>
+              <button id="mk-social-dry-run" class="btn c-sm" type="button">Test the queue</button>
+              <button id="mk-social-run" class="btn btn-teal c-sm" type="button">Top up queue</button>
             </div>
           </div>
           <div class="v2-card-body">
@@ -1538,7 +1538,7 @@ async function runIntelligence() {
     document.getElementById('intel-briefing').textContent = 'Failed to run analysis. Check your connection.';
   } finally {
     _intelRunning = false;
-    if (btn) { btn.disabled = false; btn.textContent = 'Run Analysis'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Run analysis'; }
   }
 }
 
@@ -10704,8 +10704,8 @@ window.intelQuick = intelQuick;
     } finally {
       buttons.forEach(function(btn){ btn.disabled = false; });
       if (refreshBtn) refreshBtn.textContent = original.refresh || 'Refresh';
-      if (dryBtn) dryBtn.textContent = original.dry || 'Dry Run Queue';
-      if (runBtn) runBtn.textContent = original.run || 'Top Up Queue';
+      if (dryBtn) dryBtn.textContent = original.dry || 'Test the queue';
+      if (runBtn) runBtn.textContent = original.run || 'Top up queue';
     }
   }
 

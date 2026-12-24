@@ -844,7 +844,9 @@ button.fin-reserve:hover .fin-reserve-label, button.fin-reserve[aria-expanded="t
 .md-status { font-size: 12px; color: var(--c-muted); margin: -6px 0 0; }
 .md-muted { font-size: 12px; color: var(--c-muted); margin: 0; }
 .md-acq-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 12.5px; }
-.md-browser-setting { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; color: var(--c-muted); padding: 0 2px; }
+.md-acq-pair { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+/* The setting: the checkbox and its label as one group, its status one muted line under it. */
+.md-browser-setting { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; text-align: left; gap: 2px; font-size: var(--c-fs-xs); line-height: var(--c-lh-xs); color: var(--c-muted); }
 .md-browser-setting label { color: var(--c-soft); }
 /* Greater Houston dispatch card. */
 .dh-banner { padding: 9px 12px; border: 1px solid var(--c-line); border-radius: var(--c-radius); font-size: 13px; margin: 6px 0 8px; }
@@ -971,6 +973,8 @@ td.v2-empty, td.c-empty { padding: 16px !important; }
 
 .v2-grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--c-gap); align-items: start; }
 .v2-grid-2 > .v2-wide { grid-column: 1 / -1; }
+/* AI Intelligence: alerts and the chat share one row height. */
+#intelligence-view .v2-grid-2 { align-items: stretch; }
 .v2-note { border: 1px solid var(--c-line); border-left: 3px solid var(--c-brand); border-radius: var(--c-radius); background: var(--c-surface); padding: 9px 14px; font-size: 12.5px; line-height: 1.5; color: var(--c-soft); }
 .v2-note.is-warn { border-left-color: var(--c-warn); background: var(--c-warn-wash); }
 .v2-note.is-bad { border-left-color: var(--c-bad); background: var(--c-bad-wash); }
@@ -1111,8 +1115,9 @@ button.v2-item:hover, .v2-item.is-click:hover { background: var(--c-sunken); }
 /* ── Market Demand map (owner, 2026-11-30) ──────────────────────────────────
    The map of Texas beside the area panel (owner/assets/market-demand-map.js).
    Leaflet draws; every colour is a console token. */
-.md-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; min-height: 0; }
-.md-map-card { position: relative; min-height: 520px; }
+/* The panel grows with the window (360 to 520px); the map keeps a pane floor. */
+.md-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 26%, 520px); gap: 14px; min-height: 0; }
+.md-map-card { position: relative; min-height: var(--c-pane-min); }
 .md-map { position: absolute; inset: 0; background: var(--c-sunken); font-family: inherit; }
 .md-map .leaflet-tile-pane { filter: grayscale(1) contrast(0.92) brightness(1.04); }
 .md-map .leaflet-control-attribution { font-size: 10.5px; background: rgba(255, 255, 255, 0.85); }
@@ -1153,12 +1158,9 @@ path.md-request-closed { fill: var(--c-muted); fill-opacity: 0.8; }
 .md-panel { min-height: 0; padding: 12px 0 0; }
 .md-panel > .md-status { margin: 0; padding: 0 16px 10px; border-bottom: 1px solid var(--c-line); }
 .md-panel-body { overflow-y: auto; min-height: 0; flex: 1; padding: 12px 16px 16px; }
-.md-figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.md-figure { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 11px; border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-surface); font-family: inherit; text-align: left; min-width: 0; }
-button.md-figure { cursor: pointer; }
-button.md-figure:hover { border-color: var(--c-brand); }
-.md-figure-value { font-size: 19px; font-weight: 700; color: var(--c-text); line-height: 1.2; }
-.md-figure-label { font-size: 12px; color: var(--c-muted); font-weight: 600; }
+/* The four figures are an inset number strip (two by two in the panel). */
+button.md-figure { cursor: pointer; font: inherit; text-align: left; color: inherit; }
+button.md-figure:hover .md-figure-label { color: var(--c-brand-ink); }
 .md-h { font-size: var(--c-fs-sm); line-height: var(--c-lh-sm); font-weight: 600; color: var(--c-text); text-transform: none; letter-spacing: 0; margin: 16px 0 8px; }
 .md-areas-list, .md-rows { list-style: none; margin: 0; padding: 0; }
 .md-area { display: flex; align-items: center; gap: 10px; padding: 9px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: var(--c-radius); background: none; font-family: inherit; text-align: left; cursor: pointer; }
@@ -1211,11 +1213,8 @@ button.md-figure:hover { border-color: var(--c-brand); }
 .md-switch-confirm p { margin: 0 0 8px; font-size: 12.5px; color: var(--c-text); }
 /* Map beside the panel down to 900px, like every list-beside-record screen;
    below that the window lock is off and they stack. */
-@media (max-width: 1199px) {
-  .md-map-layout { grid-template-columns: minmax(0, 1fr) 340px; }
-}
 @media (max-width: 900px) {
   .md-map-layout { grid-template-columns: minmax(0, 1fr); }
-  .md-map-card { min-height: 440px; }
+  .md-map-card { min-height: var(--c-pane-min); }
   .md-panel-body { max-height: none; }
 }
