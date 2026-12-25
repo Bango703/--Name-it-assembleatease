@@ -16,7 +16,9 @@ globalThis.fetch = async () => { throw new Error('network is off in engagement t
 
 const { createOwnerEngagementHandler } = await import('../api/owner/engagement.js');
 const { createEngagementCronHandler } = await import('../api/cron/engagement.js');
-const { runEngagement } = await import('../api/_engagement-run.js');
+const { runEngagement, PREVIEW_CUSTOMER_LIMIT, SAMPLE_PREVIEW_NAME } = await import('../api/_engagement-run.js');
+const { MODE_CHOICES, capsSummary } = await import('../api/owner/engagement.js');
+const { CUSTOMER_CAPS, PROGRAM_MODES } = await import('../api/_engagement.js');
 const { MIGRATION_147_MESSAGE, MIGRATION_147_REQUIRED, ENGAGEMENT_TEST_TYPE, ENGAGEMENT_PROGRAMS } = await import('../api/_engagement.js');
 const { SEASONAL_NOTES } = await import('../api/_engagement-content.js');
 const { verifyScopedToken, categoryUnsubscribeScope } = await import('../api/_broadcast.js');
@@ -63,13 +65,14 @@ const response = () => ({
   setHeader(name, value) { this.headers[name] = value; },
 });
 
-function panel(db, { sent = [], reply = null, verify = () => true, env = {} } = {}) {
+function panel(db, { sent = [], reply = null, verify = () => true, env = {}, extraDeps = {} } = {}) {
   const deps = {
     budget: async () => ({ ceiling: 1000, used: 10, remaining: 990 }),
     loadCreditHolders: async () => new Map(),
     loadBookingItems: async () => new Map(),
     crewSizes: async ids => new Map(ids.map(id => [id, 1])),
     sendEmail: async message => { sent.push(message); return reply ? reply(message) : { ok: true, providerAccepted: true, providerId: 're_test' }; },
+    ...extraDeps,
   };
   const handler = createOwnerEngagementHandler({ getSb: () => db, verify, env, clock: () => NOW, deps });
   return async (method, { query = {}, body = {} } = {}) => {
@@ -384,4 +387,124 @@ function panel(db, { sent = [], reply = null, verify = () => true, env = {} } = 
   assert.equal(care.body.stats.unsubscribed, null, 'the care check-in cannot be turned off, so no figure is shown');
 }
 
-console.log('engagement owner API: PASS (owner only, no-store; counts are lists; migration-missing instruction, refused writes, working preview/test, skipped cron run; mode, pause stops a run; preview with links off; test copy to the owner only, no send or run row; copy check answers with the sentence; versions and revert; calendar limits; history and stats)');
+function createOwnerEngagementHandlerAt(db, at) {
+  const handler = createOwnerEngagementHandler({ getSb: () => db, verify: () => true, env: {}, clock: () => at, deps: {
+    budget: async () => ({ ceiling: 1000, used: 10, remaining: 990 }), loadCreditHolders: async () => new Map(),
+  } });
+  return async (method, { query = {}, body = {} } = {}) => { const res = response(); await handler({ method, query, body, headers: {} }, res); return res; };
+}
+
+// 9. What the panel renders comes from here: mode choices, the caps sentence,
+// why nothing sends, the customer list, move windows, block scopes, and a
+// live check of unsaved text that writes nothing and works without 147.
+{
+  assert.deepEqual(MODE_CHOICES.map(m => m.value), [...PROGRAM_MODES]);
+  assert.deepEqual(MODE_CHOICES.filter(m => m.confirm).map(m => m.value), ['live'], 'only Live asks first');
+  assert.ok(MODE_CHOICES.every(m => m.label && m.description));
+  const caps = capsSummary();
+  assert.ok(caps.includes(`one per ${CUSTOMER_CAPS.MIN_GAP_DAYS} days`) && caps.includes(`${CUSTOMER_CAPS.MAX_PER_RUN} emails`), 'the sentence is built from CUSTOMER_CAPS');
+  assert.ok(capsSummary({ ...CUSTOMER_CAPS, MIN_GAP_DAYS: 21 }).includes('one per 21 days'), 'and follows it');
+
+  const priya = job('priya@inbox.test', 'Priya Natarajan', 100);
+  const elena = job('elena@inbox.test', 'Elena Vasquez', 200);
+  const marcus = job('marcus@inbox.test', 'Marcus Reed', 30);
+  const openOnly = { ...job('omar@inbox.test', 'Omar Haddad', 0), status: 'confirmed', completed_at: null, created_at: daysAgo(1) };
+  const db = database({ modes: { customer_seasonal: 'shadow', customer_win_back: 'live' }, bookings: [elena, priya, marcus, openOnly] });
+  const call = panel(db);
+  const overview = (await call('GET')).body;
+  assert.deepEqual(overview.modes, MODE_CHOICES);
+  assert.equal(overview.capsSummary, caps);
+  const byKey = Object.fromEntries(overview.programs.map(p => [p.key, p]));
+  assert.equal(byKey.customer_assemblecash_expiring.nextSend.reason, 'Off: nothing is planned or sent.');
+  assert.match(byKey.customer_seasonal.nextSend.reason, /ENGAGEMENT_EMAILS_ENABLED/, 'shadow with the switch off: the switch is why');
+  assert.match(byKey.customer_win_back.nextSend.reason, /ENGAGEMENT_EMAILS_ENABLED/);
+  const enabled = (await panel(db, { env: { ENGAGEMENT_EMAILS_ENABLED: 'true' } })('GET')).body;
+  const on = Object.fromEntries(enabled.programs.map(p => [p.key, p]));
+  assert.equal(on.customer_win_back.nextSend.active, true);
+  assert.equal(on.customer_win_back.nextSend.reason, null);
+  assert.equal(on.customer_seasonal.nextSend.reason, 'Shadow: the daily run lists who would get it and sends nothing.');
+  assert.equal(byKey.customer_assemblecash_expiring.editable, false, 'no text to edit');
+  assert.equal(byKey.customer_win_back.editable, true);
+  for (const n of overview.calendar.notes) {
+    assert.equal(n.canMove, true);
+    assert.equal(n.moveRefusal, null);
+    assert.ok(n.moveWindow.from < n.computedDate && n.moveWindow.to > n.computedDate, `${n.noteKey}: the window surrounds the computed date`);
+  }
+
+  const january = (await createOwnerEngagementHandlerAt(db, new Date('2027-01-02T16:00:00Z'))('GET')).body;
+  // In January the 2026 fourth-quarter tax date (Jan 15, 2027) is in the window; its year is closed.
+  const lastYear = january.calendar.events.find(e => e.key === 'est_tax_q4' && e.year === 2026);
+  assert.ok(lastYear, 'the 2026 Q4 date is listed in January 2027');
+  assert.equal(lastYear.canMove, false, 'a past year\'s date cannot be moved');
+  assert.equal(lastYear.moveWindow, null);
+  assert.equal(lastYear.moveRefusal, 'This belongs to 2026. Only 2027 and 2028 dates can be changed.', 'and says why');
+
+  // The customer list: past customers only, newest job first, count is the list.
+  const customers = await call('GET', { query: { view: 'customers', program: 'customer_seasonal' } });
+  assert.equal(customers.statusCode, 200);
+  assert.equal(customers.body.customers.count, customers.body.customers.rows.length);
+  assert.deepEqual(customers.body.customers.rows.map(r => r.email), ['marcus@inbox.test', 'priya@inbox.test', 'elena@inbox.test'], 'no customer without a finished job');
+  assert.equal(customers.body.customers.rows[0].name, 'Marcus Reed');
+  assert.equal(customers.body.customers.rows[0].lastJobRef, marcus.ref);
+  assert.equal(customers.body.truncated, false);
+  assert.ok(PREVIEW_CUSTOMER_LIMIT >= 100);
+  assert.equal(customers.body.choices.kind, 'noteKey');
+  assert.deepEqual(customers.body.choices.options.map(o => o.value), Object.keys(SEASONAL_NOTES));
+  const winBack = await call('GET', { query: { view: 'customers', program: 'customer_win_back' } });
+  assert.deepEqual(winBack.body.choices.options.map(o => o.value), ['90', '180']);
+  const care = await call('GET', { query: { view: 'customers', program: 'customer_care_check_in' } });
+  assert.equal(care.body.choices, null);
+  const holders = await panel(db, { extraDeps: { loadCreditHolders: async () => new Map([['elena@inbox.test', { balance: 1500 }]]) } })(
+    'GET', { query: { view: 'customers', program: 'customer_assemblecash_expiring' } });
+  assert.deepEqual(holders.body.customers.rows.map(r => r.email), ['elena@inbox.test'], 'the AssembleCash reminder lists credit holders only');
+  assert.match(holders.body.note, /holding AssembleCash/);
+  const broken = await panel(db, { extraDeps: { previewCustomers: async () => { throw new Error('boom'); } } })('GET', { query: { view: 'customers', program: 'customer_seasonal' } });
+  assert.equal(broken.statusCode, 503);
+  assert.equal(broken.body.error, 'The customer list could not be read. Try again.');
+
+  // Block scopes: every year, this year, next year; each with the version a save must name.
+  const blocks = (await call('GET', { query: { view: 'blocks', program: 'customer_seasonal' } })).body.blocks;
+  const spring = blocks.find(b => b.key === 'note:spring_outdoor');
+  assert.deepEqual(spring.scopes.map(s => s.year), [null, 2027, 2028]);
+  assert.deepEqual(spring.scopes.map(s => s.label), ['Every year', '2027 only', '2028 only']);
+  assert.ok(spring.scopes.every(s => s.baseVersion === 0 && s.canUndo === false && s.source === 'Default text.' && s.versions.length === 0));
+  const saved = await call('POST', { body: { action: 'save_block', program: 'customer_seasonal', blockKey: 'note:spring_outdoor', baseVersion: 0, fields: { headline: 'Spring, sorted' } } });
+  assert.equal(saved.statusCode, 200);
+  const after = (await call('GET', { query: { view: 'blocks', program: 'customer_seasonal' } })).body.blocks.find(b => b.key === 'note:spring_outdoor');
+  assert.equal(after.scopes[0].baseVersion, 1);
+  assert.equal(after.scopes[0].canUndo, true);
+  assert.equal(after.scopes[0].source, 'Saved version 1.');
+  assert.equal(after.scopes[1].baseVersion, 0, 'a year has its own versions');
+  assert.equal(after.scopes[1].source, 'The every-year text, version 1. Saving here makes a 2027 version.');
+  assert.equal(after.scopes[1].block.fields.headline, 'Spring, sorted', 'a year with no text of its own sends the every-year text');
+  const intro = (await call('GET', { query: { view: 'blocks', program: 'customer_win_back' } })).body.blocks.find(b => b.key === 'intro:90');
+  assert.deepEqual(intro.scopes.map(s => s.label), ['This text']);
+
+  // The live text check: the sentence, or the built email; nothing is written.
+  const rowsBefore = db.db.engagement_content_blocks.length;
+  const refused = await call('POST', { body: { action: 'preview_block', program: 'customer_win_back', blockKey: 'intro:90',
+    fields: { body: 'We check in so that you remember us. Book any time.' } } });
+  assert.equal(refused.statusCode, 200);
+  assert.equal(refused.body.error, 'Say the fact without the reason. Remove "so that" from: "We check in so that you remember us."');
+  assert.equal(refused.body.problems[0].rule, 'explains_rule');
+  assert.equal(refused.body.html, null);
+  const good = await call('POST', { body: { action: 'preview_block', program: 'customer_win_back', blockKey: 'intro:90', fields: { subject: 'Time for your next project?' } } });
+  assert.equal(good.statusCode, 200);
+  assert.deepEqual(good.body.problems, []);
+  assert.equal(good.body.subject, 'Time for your next project?');
+  assert.ok(good.body.html.includes('<!DOCTYPE html>'));
+  assert.ok(good.body.html.includes(SAMPLE_PREVIEW_NAME.split(' ')[0]), 'built for the invented sample customer');
+  assert.ok(!/t=[0-9a-f]{32}/.test(good.body.html), 'no working token in a text preview');
+  assert.ok(good.body.note.startsWith('Not saved.'));
+  const seasonalText = await call('POST', { body: { action: 'preview_block', program: 'customer_seasonal', blockKey: 'note:spring_outdoor', year: 2027, fields: { headline: 'Spring projects' } } });
+  assert.deepEqual(seasonalText.body.problems, []);
+  assert.ok(seasonalText.body.html.includes('Spring projects'));
+  assert.equal((await call('POST', { body: { action: 'preview_block', program: 'customer_win_back', blockKey: 'nope', fields: { subject: 'x' } } })).statusCode, 400);
+  assert.equal((await call('POST', { body: { action: 'preview_block', program: 'customer_win_back', blockKey: 'intro:90', fields: { colour: 'blue' } } })).statusCode, 400);
+  assert.equal(db.db.engagement_content_blocks.length, rowsBefore, 'a text preview writes nothing');
+  const unmigrated = await panel(database({ migration: false }))('POST', { body: { action: 'preview_block', program: 'customer_win_back', blockKey: 'intro:90', fields: { subject: 'Time for your next project?' } } });
+  assert.equal(unmigrated.statusCode, 200, 'the text check works before migration 147');
+  assert.ok(unmigrated.body.html);
+}
+
+console.log('engagement owner API: PASS (owner only, no-store; counts are lists; migration-missing instruction, refused writes, working preview/test, skipped cron run; mode, pause stops a run; preview with links off; test copy to the owner only, no send or run row; copy check answers with the sentence; versions and revert; calendar limits; history and stats; mode choices, caps sentence, why nothing sends, customer list, move windows, block scopes, live text check)');

@@ -17,7 +17,10 @@ import {
   centralDay, addCalendarDays, daysBetween, seasonalEvents, customerNoteDate, upcomingCustomerNotes,
   upcomingEvents, noteEventKey, CUSTOMER_NOTE_KEYS,
 } from '../_engagement-calendar.js';
-import { previewEngagement, sendEngagementTest, trialBuildBlock } from '../_engagement-run.js';
+import {
+  previewEngagement, sendEngagementTest, trialBuildBlock, sampleBlockEmail, previewCustomers, disablePreviewLinks,
+  SAMPLE_PREVIEW_NAME,
+} from '../_engagement-run.js';
 
 /**
  * The owner's engagement panel API. Owner session only; never cached.
@@ -26,6 +29,7 @@ import { previewEngagement, sendEngagementTest, trialBuildBlock } from '../_enga
  * GET  /api/owner/engagement?view=run&program=&runDay=&mode=   one run's rows
  * GET  /api/owner/engagement?view=history&program=&days=90     runs, sends and results
  * GET  /api/owner/engagement?view=blocks&program=              the editable text, its versions
+ * GET  /api/owner/engagement?view=customers&program=           who the owner can pick for a preview
  * POST /api/owner/engagement { action, ... }
  *   set_mode { program, mode: off|shadow|live }
  *   pause { program, paused }
@@ -33,6 +37,7 @@ import { previewEngagement, sendEngagementTest, trialBuildBlock } from '../_enga
  *   test { program, email?, noteKey?, stage? }      a "[TEST]" copy to the owner's address only
  *   calendar_override { eventKey, year, date?, skip?, note? }
  *   calendar_clear { eventKey, year }
+ *   preview_block { program, blockKey, year?, fields }   unsaved text checked and built for a sample
  *   save_block { program, blockKey, year?, fields, baseVersion? }
  *   revert_block { program, blockKey, year?, version? }
  *
@@ -64,6 +69,16 @@ const OPT_OUT_LIST_LIMIT = 500;
 const SENT_LOG_STATUSES = new Set([...NOTIFICATION_SUCCESS_STATUSES, 'bounced', 'complained']);
 
 const list = rows => ({ count: (rows || []).length, rows: rows || [] });
+
+/** What each mode does, in the owner's words. Live asks before it is switched on. */
+export const MODE_CHOICES = Object.freeze(PROGRAM_MODES.map(value => Object.freeze({
+  value,
+  label: value.charAt(0).toUpperCase() + value.slice(1),
+  description: value === 'live' ? 'Real customers get it at the daily run.'
+    : value === 'shadow' ? 'Each daily run lists who would get it. Nothing is sent.'
+      : 'Nothing is planned or sent.',
+  confirm: value === 'live',
+})));
 const setupBody = () => ({ error: MIGRATION_147_MESSAGE, code: MIGRATION_147_REQUIRED });
 
 /** The next 15:00 UTC run after `now`. */
@@ -71,6 +86,14 @@ export function nextCronRun(now = new Date()) {
   const d = new Date(now);
   const at = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), CRON_HOUR_UTC, 0, 0);
   return new Date(at > d.getTime() ? at : at + 86400000).toISOString();
+}
+
+/** The customer caps in one sentence for the owner, from the one place they live. */
+export function capsSummary(caps = CUSTOMER_CAPS) {
+  return `Seasonal and win-back notes together: at most one per ${caps.MIN_GAP_DAYS} days and ${caps.MAX_PER_MONTH} a calendar month per customer, `
+    + `none while a booking is open, and none in the ${caps.POST_JOB_QUIET_DAYS} days after a job. `
+    + `Seasonal notes stop after ${Math.round(caps.DORMANT_AFTER_DAYS / 30.4)} months with no click and no booking. `
+    + `A run uses at most ${Math.round(caps.BUDGET_SHARE * 100)}% of what is left of the daily email limit, and never more than ${caps.MAX_PER_RUN} emails.`;
 }
 
 /** One engagement_runs row as the panel reads it: every figure is its list. */
@@ -87,28 +110,46 @@ export function runView(row) {
   };
 }
 
+// The dates a calendar entry can be moved to, and whether its year can be changed at all.
+function moveRule(entry, today) {
+  const thisYear = Number(today.slice(0, 4));
+  const canMove = Number(entry.year) >= thisYear && Number(entry.year) <= thisYear + 1;
+  return {
+    canMove,
+    moveRefusal: canMove ? null : `This belongs to ${entry.year}. Only ${thisYear} and ${thisYear + 1} dates can be changed.`,
+    moveWindow: canMove ? { from: addCalendarDays(entry.computedDate, -OVERRIDE_MAX_SHIFT_DAYS), to: addCalendarDays(entry.computedDate, OVERRIDE_MAX_SHIFT_DAYS) } : null,
+  };
+}
+
 function calendarView(today, overrides) {
   return {
     from: today,
     to: addCalendarDays(today, 90),
     notes: upcomingCustomerNotes(today, 90, overrides).map(n => ({
-      ...n, eventKey: noteEventKey(n.noteKey), label: SEASONAL_NOTES[n.noteKey]?.label || n.noteKey, canSkip: true,
+      ...n, eventKey: noteEventKey(n.noteKey), label: SEASONAL_NOTES[n.noteKey]?.label || n.noteKey, canSkip: true, ...moveRule(n, today),
     })),
-    events: upcomingEvents(today, 90, overrides).map(e => ({ ...e, eventKey: e.key, canSkip: false })),
+    events: upcomingEvents(today, 90, overrides).map(e => ({ ...e, eventKey: e.key, canSkip: false, ...moveRule(e, today) })),
   };
 }
 
 function nextSendFor(program, state, { now, enabled, overrides }) {
   const active = enabled && state.mode === 'live' && !state.paused;
+  // Why nothing goes, when nothing goes: the first of these that applies.
+  const reason = active ? null
+    : state.mode === 'off' ? 'Off: nothing is planned or sent.'
+      : state.paused ? 'Paused: nothing is planned or sent until it is resumed.'
+        : !enabled ? `Nothing runs while ${ENGAGEMENT_MASTER_ENV} is not true in Vercel.`
+          : 'Shadow: the daily run lists who would get it and sends nothing.';
+  const base = { active, reason };
   if (program.key === 'customer_seasonal') {
     const note = upcomingCustomerNotes(centralDay(now), 366, overrides).find(n => !n.skipped);
-    if (!note) return { active, at: null, date: null, label: 'No seasonal note in the next year.' };
+    if (!note) return { ...base, at: null, date: null, label: 'No seasonal note in the next year.' };
     return {
-      active, at: `${note.date}T${String(CRON_HOUR_UTC).padStart(2, '0')}:00:00.000Z`, date: note.date, noteKey: note.noteKey,
+      ...base, at: `${note.date}T${String(CRON_HOUR_UTC).padStart(2, '0')}:00:00.000Z`, date: note.date, noteKey: note.noteKey,
       label: `${SEASONAL_NOTES[note.noteKey]?.label || note.noteKey} on ${note.date}`,
     };
   }
-  return { active, at: nextCronRun(now), date: null, label: 'Checked at every daily run, 15:00 UTC.' };
+  return { ...base, at: nextCronRun(now), date: null, label: 'Checked at every daily run, 15:00 UTC.' };
 }
 
 async function latestRun(sb, key) {
@@ -169,7 +210,7 @@ async function overview(sb, { now, env, deps }) {
       key: program.key, code: program.code, name: program.name, audience: program.audience,
       category: program.category, categoryLabel: CATEGORY_LABELS[program.category] || program.category,
       preference: program.preference, preferenceLabel: program.preference ? PREFERENCE_CATEGORIES[program.preference]?.label || null : null,
-      schedule: program.schedule, built: true,
+      schedule: program.schedule, built: true, editable: (BLOCK_SPECS[program.key] || []).length > 0,
       mode: state ? state.mode : null, paused: state ? state.paused : null,
       updatedAt: state?.updatedAt || null, updatedBy: state?.updatedBy || null,
       nextSend: state ? nextSendFor(program, state, { now, enabled, overrides }) : null,
@@ -207,6 +248,8 @@ async function overview(sb, { now, env, deps }) {
     },
     today,
     caps: CUSTOMER_CAPS,
+    capsSummary: capsSummary(CUSTOMER_CAPS),
+    modes: MODE_CHOICES,
     programs,
     notBuilt: NOT_BUILT_PROGRAMS,
     calendar: calendarView(today, overrides),
@@ -301,6 +344,7 @@ async function history(sb, program, query, { now }) {
       basis: {
         bookingsWithin14Days: 'email_match_14_days',
         label: 'Bookings by the same email address within 14 days after this email. A match, not proof the email caused the booking.',
+        clicked: 'Counted from the email provider\'s click events. While click tracking is off in Resend, this stays at 0.',
         unsubscribed: program.preference ? `Turned off "${PREFERENCE_CATEGORIES[program.preference]?.label}" in the period.` : 'This email cannot be turned off.',
       },
     },
@@ -325,11 +369,51 @@ async function blocksView(sb, program, { now }) {
         current: resolveBlock(rows, program.key, spec.key, spec.yearly ? year : null),
         next: spec.yearly ? resolveBlock(rows, program.key, spec.key, year + 1) : null,
         versions: blockVersions(rows, program.key, spec.key),
+        scopes: blockScopes(rows, program, spec, year),
       })),
       photos: program.key === 'customer_seasonal'
         ? Object.entries(ENGAGEMENT_PHOTOS).map(([path, alt]) => ({ path, alt, usedBy: [...photosInUse(rows, year).entries()].filter(([p]) => p === path).map(([, label]) => label) }))
         : [],
     },
+  };
+}
+
+/**
+ * The ways one block can be saved: every year, or (for a seasonal note) this
+ * year or next year only. Each scope carries the text it sends with, where
+ * that text comes from, the version a save must name, and its own versions.
+ */
+function blockScopes(rows, program, spec, year) {
+  const own = rows.filter(r => r.program_key === program.key && r.block_key === spec.key);
+  return (spec.yearly ? [null, year, year + 1] : [null]).map(scopeYear => {
+    const scoped = own.filter(sameScope(scopeYear));
+    const newest = scoped.filter(r => r.status === 'active').sort((a, b) => Number(b.version) - Number(a.version))[0] || null;
+    const block = resolveBlock(rows, program.key, spec.key, scopeYear);
+    const source = block.source === 'default' ? 'Default text.'
+      : scopeYear != null && block.year == null ? `The every-year text, version ${block.version}. Saving here makes a ${scopeYear} version.`
+        : `Saved version ${block.version}.`;
+    return {
+      year: scopeYear,
+      label: scopeYear == null ? (spec.yearly ? 'Every year' : 'This text') : `${scopeYear} only`,
+      baseVersion: newest ? Number(newest.version) : 0,
+      canUndo: Boolean(newest),
+      block, source,
+      versions: blockVersions(scoped, program.key, spec.key),
+    };
+  });
+}
+
+async function customersView(sb, program, { now, deps }) {
+  let found;
+  try {
+    found = await (deps.previewCustomers || previewCustomers)(sb, { programKey: program.key, now, deps });
+  } catch (error) {
+    console.error('[owner-engagement] preview customers:', error?.message || error);
+    return { status: 503, body: { error: 'The customer list could not be read. Try again.' } };
+  }
+  return {
+    status: 200,
+    body: { ok: true, program: program.key, customers: list(found.customers), truncated: found.truncated, choices: found.choices, note: found.note },
   };
 }
 
@@ -443,21 +527,21 @@ function blockScope(spec, body, now) {
 
 const sameScope = year => r => (year == null ? r.year == null : Number(r.year) === Number(year));
 
-async function saveBlock(sb, program, body, { now }) {
+/**
+ * The text a save or a text preview works on: the typed fields over the text
+ * the scope sends with now, normalised as stored, with the copy checks' verdict.
+ * Answers { draft } or { refused: { status, body } }.
+ */
+async function draftBlock(sb, program, body, { now, verb }) {
   const spec = findBlockSpec(program.key, body.blockKey);
-  if (!spec) return { status: 400, body: { error: 'Choose a text block from the list.' } };
+  if (!spec) return { refused: { status: 400, body: { error: 'Choose a text block from the list.' } } };
   const scope = blockScope(spec, body, now);
-  if (scope.error) return { status: 400, body: { error: scope.error } };
+  if (scope.error) return { refused: { status: 400, body: { error: scope.error } } };
   const input = body.fields && typeof body.fields === 'object' ? body.fields : null;
-  if (!input) return { status: 400, body: { error: 'There is no text to save.' } };
+  if (!input) return { refused: { status: 400, body: { error: `There is no text to ${verb}.` } } };
   const unknown = Object.keys(input).filter(name => !spec.fields.includes(name));
-  if (unknown.length) return { status: 400, body: { error: `${spec.label} has no field called ${unknown[0]}.` } };
+  if (unknown.length) return { refused: { status: 400, body: { error: `${spec.label} has no field called ${unknown[0]}.` } } };
   const { rows } = await loadContentBlocks(sb, [program.key, 'customer_seasonal']);
-  const scoped = rows.filter(r => r.program_key === program.key && r.block_key === spec.key).filter(sameScope(scope.year));
-  const activeScoped = scoped.filter(r => r.status === 'active').sort((a, b) => Number(b.version) - Number(a.version))[0] || null;
-  if (body.baseVersion != null && Number(body.baseVersion) !== Number(activeScoped?.version || 0)) {
-    return { status: 409, body: { error: 'This text was changed since you opened it. Reload it, then make your change again.' } };
-  }
   const current = resolveBlock(rows, program.key, spec.key, scope.year);
   const fields = {};
   for (const name of spec.fields) {
@@ -467,6 +551,42 @@ async function saveBlock(sb, program, body, { now }) {
   const year = Number(scope.year ?? centralDay(now).slice(0, 4));
   const usedPhotos = program.key === 'customer_seasonal' ? photosInUse(rows, year, spec.key.replace(/^note:/, '')) : new Map();
   const problems = checkEngagementCopy(fields, { tokens: spec.tokens, required: spec.required, bulletsOnly: spec.bulletsOnly, usedPhotos });
+  return { draft: { spec, scope, rows, fields, year, usedPhotos, problems } };
+}
+
+/** Unsaved text, checked and built for an invented sample customer. Writes nothing. */
+async function previewBlock(sb, program, body, { now }) {
+  const { draft, refused } = await draftBlock(sb, program, body, { now, verb: 'preview' });
+  if (refused) return refused;
+  const { spec, fields, year, usedPhotos, problems } = draft;
+  const empty = { subject: null, preheader: null, html: null };
+  if (problems.length) return { status: 200, body: { ok: true, program: program.key, blockKey: spec.key, problems, error: problems[0].message, ...empty } };
+  let built;
+  try {
+    built = sampleBlockEmail(program.key, { programKey: program.key, blockKey: spec.key, fields }, { year, overrides: await loadCalendarOverrides(sb), usedPhotos, now });
+  } catch (error) {
+    const message = error?.message || 'The email could not be built.';
+    return { status: 200, body: { ok: true, program: program.key, blockKey: spec.key, problems: [{ field: null, rule: 'build', message }], error: message, ...empty } };
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true, program: program.key, blockKey: spec.key, problems: [], error: null,
+      subject: built.subject, preheader: built.preheader, html: disablePreviewLinks(built.renderedHtml),
+      note: `Not saved. Shown with an invented sample customer, ${SAMPLE_PREVIEW_NAME}; prices come from the catalog.`,
+    },
+  };
+}
+
+async function saveBlock(sb, program, body, { now }) {
+  const { draft, refused } = await draftBlock(sb, program, body, { now, verb: 'save' });
+  if (refused) return refused;
+  const { spec, scope, rows, fields, year, usedPhotos, problems } = draft;
+  const scoped = rows.filter(r => r.program_key === program.key && r.block_key === spec.key).filter(sameScope(scope.year));
+  const activeScoped = scoped.filter(r => r.status === 'active').sort((a, b) => Number(b.version) - Number(a.version))[0] || null;
+  if (body.baseVersion != null && Number(body.baseVersion) !== Number(activeScoped?.version || 0)) {
+    return { status: 409, body: { error: 'This text was changed since you opened it. Reload it, then make your change again.' } };
+  }
   if (problems.length) return { status: 422, body: { error: problems[0].message, problems } };
   const overrides = await loadCalendarOverrides(sb);
   const refusal = trialBuildBlock(program.key, { programKey: program.key, blockKey: spec.key, fields }, { year, overrides, usedPhotos, now });
@@ -537,6 +657,10 @@ export function createOwnerEngagementHandler({
           const out = await blocksView(sb, program, { now });
           return res.status(out.status).json(out.body);
         }
+        if (view === 'customers') {
+          const out = await customersView(sb, program, { now, deps });
+          return res.status(out.status).json(out.body);
+        }
         const blocked = await requireReady(sb, deps);
         if (blocked) return res.status(blocked.status).json(blocked.body);
         const out = view === 'run' ? await oneRun(sb, program, query)
@@ -566,6 +690,10 @@ export function createOwnerEngagementHandler({
       }
       if (action === 'test') {
         const out = await test(sb, args);
+        return res.status(out.status).json(out.body);
+      }
+      if (action === 'preview_block') {
+        const out = await previewBlock(sb, program, body, { now });
         return res.status(out.status).json(out.body);
       }
       const handlers = { set_mode: setMode, pause: setPaused, save_block: saveBlock, revert_block: revertBlock };

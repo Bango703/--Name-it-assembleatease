@@ -876,27 +876,75 @@ export async function sendEngagementTest(sb, { programKey, email = null, noteKey
   return { status: 200, body: { ok: true, message: `Test copy sent to ${to}, with ${who}.`, subject: `[TEST] ${preview.built.subject}` } };
 }
 
+/** How many past customers the preview picker lists (newest job first). */
+export const PREVIEW_CUSTOMER_LIMIT = 300;
+
+/**
+ * The people the owner can pick for a preview, decided here so the panel never
+ * builds its own list: past customers (a completed, paid, non-test job), newest
+ * job first; for the AssembleCash reminder, only those holding credit. Plus
+ * the choices a program previews by (a seasonal note, a win-back stage).
+ *   { customers: [{ email, name, lastJobAt, lastJobRef, jobs }], truncated, choices, note }
+ * Throws on a failed read.
+ */
+export async function previewCustomers(sb, { programKey, now = new Date(), deps = {} } = {}) {
+  const program = findProgram(programKey);
+  if (!program) throw new Error(SKIP_REASONS.unknown_program);
+  const customers = await (deps.loadCustomerBase || loadCustomerBase)(sb, { now });
+  let holders = null;
+  if (program.key === CREDIT) holders = await (deps.loadCreditHolders || loadCreditHolders)(sb, { now });
+  const all = [...customers.values()]
+    .filter(c => c.pastJobs.length && (!holders || holders.has(c.email)))
+    .sort((a, b) => Date.parse(b.lastCompletedAt) - Date.parse(a.lastCompletedAt) || a.email.localeCompare(b.email))
+    .map(c => ({ email: c.email, name: c.name || null, lastJobAt: c.lastCompletedAt || null, lastJobRef: c.lastJob?.ref || null, jobs: c.pastJobs.length }));
+  const choices = program.key === SEASONAL
+    ? { kind: 'noteKey', label: 'Seasonal note', options: Object.entries(SEASONAL_NOTES).map(([value, n]) => ({ value, label: n.label })) }
+    : program.key === WIN_BACK
+      ? { kind: 'stage', label: 'Win-back note', options: [90, 180].map(value => ({ value: String(value), label: `${value} days after the last job` })) }
+      : null;
+  return {
+    customers: all.slice(0, PREVIEW_CUSTOMER_LIMIT),
+    truncated: all.length > PREVIEW_CUSTOMER_LIMIT,
+    choices,
+    note: program.key === CREDIT ? 'Customers holding AssembleCash, newest job first.' : 'Past customers, newest job first.',
+  };
+}
+
+/**
+ * Builds one block's text into its email for an invented sample customer.
+ * Returns the built email; throws EngagementBuildError (or a copy refusal)
+ * when the email could not be sent as written.
+ */
+export function sampleBlockEmail(programKey, block, { year, overrides = [], usedPhotos = new Map(), now = new Date() } = {}) {
+  const program = findProgram(programKey);
+  if (!program) throw new Error(SKIP_REASONS.unknown_program);
+  const sample = sampleCustomer(program, now);
+  const person = { email: SAMPLE_PERSON.email, name: SAMPLE_PERSON.name, firstName: SAMPLE_PERSON.firstName };
+  if (programKey === CARE) {
+    return buildCareCheckIn({ person, booking: sample.lastJob, itemGroups: [], tipsBlock: block, crew: false, manageUrl: `${SITE}/track`, recipientEmail: person.email });
+  }
+  if (programKey === SEASONAL) {
+    return buildSeasonalNote({ person, noteKey: block.blockKey.replace(/^note:/, ''), year, noteBlock: block, overrides, usedPhotos, recipientEmail: person.email });
+  }
+  if (programKey === WIN_BACK) {
+    const ideaKey = winBackIdeaFor(Number(centralDay(now).slice(5, 7)));
+    return buildWinBack({
+      person, stage: Number(block.blockKey.replace(/^intro:/, '')), introBlock: block, ideaKey,
+      ideaBlock: resolveBlock([], SEASONAL, `note:${ideaKey}`, year), year, overrides, credit: null, recipientEmail: person.email,
+    });
+  }
+  throw new Error('This program has no text to edit.');
+}
+
+/** The invented person a text preview is shown with. */
+export const SAMPLE_PREVIEW_NAME = SAMPLE_PERSON.name;
+
 /**
  * Builds one block's text into its email for an invented sample customer, so
  * a save is refused when the email could not be sent (a price that moved, a
  * placeholder with no value). Returns null, or the reason in the owner's words.
  */
-export function trialBuildBlock(programKey, block, { year, overrides = [], usedPhotos = new Map(), now = new Date() } = {}) {
-  const program = findProgram(programKey);
-  if (!program) return SKIP_REASONS.unknown_program;
-  const sample = sampleCustomer(program, now);
-  const person = { email: SAMPLE_PERSON.email, name: SAMPLE_PERSON.name, firstName: SAMPLE_PERSON.firstName };
-  return buildRefusal(() => {
-    if (programKey === CARE) {
-      buildCareCheckIn({ person, booking: sample.lastJob, itemGroups: [], tipsBlock: block, crew: false, manageUrl: `${SITE}/track`, recipientEmail: person.email });
-    } else if (programKey === SEASONAL) {
-      buildSeasonalNote({ person, noteKey: block.blockKey.replace(/^note:/, ''), year, noteBlock: block, overrides, usedPhotos, recipientEmail: person.email });
-    } else if (programKey === WIN_BACK) {
-      const ideaKey = winBackIdeaFor(Number(centralDay(now).slice(5, 7)));
-      buildWinBack({
-        person, stage: Number(block.blockKey.replace(/^intro:/, '')), introBlock: block, ideaKey,
-        ideaBlock: resolveBlock([], SEASONAL, `note:${ideaKey}`, year), year, overrides, credit: null, recipientEmail: person.email,
-      });
-    }
-  });
+export function trialBuildBlock(programKey, block, options = {}) {
+  if (!findProgram(programKey)) return SKIP_REASONS.unknown_program;
+  return buildRefusal(() => sampleBlockEmail(programKey, block, options));
 }

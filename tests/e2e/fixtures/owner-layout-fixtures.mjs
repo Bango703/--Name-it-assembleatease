@@ -17,6 +17,7 @@ import { leadBoardPayload, leadNeedsYouAlert } from '../../../api/owner/live-ops
 import { demandRowTag, groupDemandOutcomes } from '../../../api/owner/market-demand.js';
 import { PARTNER_KINDS, PARTNER_STAGES } from '../../../api/_partners.js';
 import { createOwnerEaserNoticesHandler } from '../../../api/owner/easer-notices.js';
+import { engagementServer, shadowRun } from './engagement-db.mjs';
 import { createOwnerEaserCustomNoticeHandler } from '../../../api/owner/easer-custom-notice.js';
 import { customNoticeDeliveryKey } from '../../../api/_easer-custom-notices.js';
 import {
@@ -660,13 +661,15 @@ function customNoticesServer() {
 }
 
 // ── The route table ───────────────────────────────────────────────────────
-/** Every GET the owner page makes, answered with full-length data. POSTs get {}. */
+/** Every GET the owner page makes, answered with full-length data. POSTs get {}, except Communications, which runs its real handler. */
 export function createOwnerLayoutApi() {
   const FINANCE = finance();
   const LIVE = liveOps();
   const MARKET = marketDemand();
   const notices = noticesServer();
   const customNotices = customNoticesServer();
+  // Communications runs the real engagement handler over an in-memory database (invented people).
+  const engagement = engagementServer({ modes: { customer_seasonal: 'shadow', customer_care_check_in: 'live' }, tables: { engagement_runs: [shadowRun()] } });
   const fixed = {
     '/api/owner/session': { token: 'e2e-session' },
     '/api/booking/list': { bookings: BOOKINGS, count: BOOKINGS.length },
@@ -695,7 +698,10 @@ export function createOwnerLayoutApi() {
       { slug: 'mounting-a-tv-above-a-fireplace', title: 'Mounting a TV above a fireplace', url: '/blog/mounting-a-tv-above-a-fireplace' },
     ], socialAutomation: { channels: [] } },
   };
-  return async function answer(path, searchParams) {
+  return async function answer(path, searchParams, request = {}) {
+    if (path === '/api/owner/engagement') {
+      return (await engagement.answer(request.method || 'GET', request.body, Object.fromEntries(searchParams || []))).body;
+    }
     if (path === '/api/owner/cases') {
       const id = searchParams.get('caseId');
       if (id) return { case: CASES.find(r => r.id === id) || CASES[0], events: CASE_EVENTS };
