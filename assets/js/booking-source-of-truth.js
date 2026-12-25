@@ -139,13 +139,36 @@ window.AAE_BOOKING_SOURCE = {
   // symbol is an SF Symbol name the app draws beside the title.
   seasons: [
     {
-      slug: 'new-year-home-gym', title: 'New year, home gym', symbol: 'dumbbell.fill', from: '01-01', to: '02-29',
+      slug: 'new-year-home-gym', title: 'New year, home gym', symbol: 'dumbbell.fill', from: '01-01', to: '01-30',
       items: [
         { service: 'Fitness Equipment', name: 'Treadmill assembly' },
         { service: 'Fitness Equipment', name: 'Exercise bike / Peloton-style bike' },
         { service: 'Fitness Equipment', name: 'Rowing machine' },
         { service: 'Fitness Equipment', name: 'Weight bench' },
         { service: 'Fitness Equipment', name: 'Power rack / squat rack' },
+      ],
+    },
+    {
+      // The two weeks before the 2027 big game (Sun Feb 14).
+      slug: 'big-game', title: 'TV on the wall for the big game', symbol: 'football.fill', from: '01-31', to: '02-13',
+      items: [
+        { service: 'Mounting & Hanging', name: 'TV 56"–65" (standard wall)' },
+        { service: 'Mounting & Hanging', name: 'TV 66"–75" (standard wall)' },
+        { service: 'Mounting & Hanging', name: 'TV 76"–85" (standard wall)' },
+        { service: 'Mounting & Hanging', name: 'In-wall cord concealment' },
+        { service: 'Mounting & Hanging', name: 'Surface cord cover (raceway, up to 6 ft)' },
+        { service: 'Smart Home', name: 'TV streaming device setup (Apple TV, Roku, Fire)' },
+      ],
+    },
+    {
+      slug: 'winter-furniture', title: 'New furniture, assembled', symbol: 'sofa.fill', from: '02-14', to: '02-29',
+      items: [
+        { service: 'Furniture Assembly', name: 'Sectional sofa (L-shape)' },
+        { service: 'Furniture Assembly', name: 'Bed frame — queen' },
+        { service: 'Furniture Assembly', name: 'Dresser (up to 6 drawers)' },
+        { service: 'Furniture Assembly', name: 'Dining table (standard)' },
+        { service: 'Furniture Assembly', name: 'TV stand / media console' },
+        { service: 'Furniture Assembly', name: 'IKEA PAX wardrobe (single unit)' },
       ],
     },
     {
@@ -190,7 +213,7 @@ window.AAE_BOOKING_SOURCE = {
       ],
     },
     {
-      slug: 'holiday-gifts', title: 'Holiday gifts, assembled', symbol: 'gift.fill', from: '11-15', to: '12-31',
+      slug: 'holiday-gifts', title: 'Holiday gifts, assembled', symbol: 'gift.fill', from: '11-15', to: '12-24',
       items: [
         { service: 'Outdoor & Playsets', name: 'Swing set, playset or playhouse (manual says up to 3 hours)' },
         { service: 'Outdoor & Playsets', name: 'Swing set or playset (manual says 4 to 8 hours)' },
@@ -198,6 +221,18 @@ window.AAE_BOOKING_SOURCE = {
         { service: 'Outdoor & Playsets', name: 'Basketball hoop assembly (portable)' },
         { service: 'Fitness Equipment', name: 'Exercise bike / Peloton-style bike' },
         { service: 'Furniture Assembly', name: 'Bunk bed / loft bed' },
+      ],
+    },
+    {
+      // Christmas Day through Dec 31: gifts that arrived in a box.
+      slug: 'after-christmas', title: 'Unwrapped gifts, assembled', symbol: 'shippingbox.fill', from: '12-25', to: '12-31',
+      items: [
+        { service: 'Outdoor & Playsets', name: 'Trampoline assembly (11–14 ft)' },
+        { service: 'Outdoor & Playsets', name: 'Swing set, playset or playhouse (manual says up to 3 hours)' },
+        { service: 'Fitness Equipment', name: 'Treadmill assembly' },
+        { service: 'Fitness Equipment', name: 'Exercise bike / Peloton-style bike' },
+        { service: 'Outdoor & Playsets', name: 'Basketball hoop assembly (portable)' },
+        { service: 'Mounting & Hanging', name: 'TV 56"–65" (standard wall)' },
       ],
     },
   ],

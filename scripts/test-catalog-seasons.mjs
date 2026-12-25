@@ -7,7 +7,8 @@
 //   - every day of the year (Feb 29 included) belongs to exactly one season;
 //   - every season item is a real, bookable main item (no add-on, no quote);
 //   - no item repeats inside a season, and a season never repeats a bundle whole;
-//   - the day is decided in Central time.
+//   - the day is decided in Central time;
+//   - holiday gifts end on Christmas Eve, and Dec 25-31 is after-christmas.
 
 import assert from 'node:assert/strict';
 import { getBookingCatalog } from '../api/_pricing.js';
@@ -58,7 +59,19 @@ const today = activeSeason(catalog, new Date('2026-10-14T18:00:00Z'));
 assert.ok(today && today.title && today.items.length, 'a season is always sent');
 assert.deepEqual(Object.keys(today.items[0]).sort(), ['name', 'service'], 'items are references; the price comes from the catalog');
 assert.equal(today.through, 'Nov 14', 'the end date is worded for the customer');
-assert.equal(activeSeason(catalog, new Date('2027-02-10T18:00:00Z')).through, 'Feb 28', 'no Feb 29 in a year without one');
-assert.equal(activeSeason(catalog, new Date('2028-02-10T18:00:00Z')).through, 'Feb 29');
+assert.equal(activeSeason(catalog, new Date('2027-02-16T18:00:00Z')).through, 'Feb 28', 'no Feb 29 in a year without one');
+assert.equal(activeSeason(catalog, new Date('2028-02-16T18:00:00Z')).through, 'Feb 29');
+
+// Holiday gifts end on Christmas Eve; from midnight in Austin the gifts are unwrapped.
+const eve = activeSeason(catalog, new Date('2026-12-24T18:00:00Z'));
+assert.equal(eve.slug, 'holiday-gifts');
+assert.equal(eve.through, 'Dec 24', 'holiday gifts never run past Christmas Eve');
+assert.equal(activeSeason(catalog, new Date('2026-12-25T05:59:00Z')).slug, 'holiday-gifts', '11:59 pm on Dec 24 in Austin');
+assert.equal(activeSeason(catalog, new Date('2026-12-25T06:00:00Z')).slug, 'after-christmas', 'midnight on Christmas Day in Austin');
+const after = activeSeason(catalog, new Date('2026-12-26T18:00:00Z'));
+assert.equal(after.slug, 'after-christmas');
+assert.equal(after.through, 'Dec 31');
+assert.equal(activeSeason(catalog, new Date('2027-01-01T18:00:00Z')).slug, 'new-year-home-gym', 'the new year starts Jan 1');
+assert.equal(activeSeason(catalog, new Date('2027-02-01T18:00:00Z')).through, 'Feb 13', 'the big game season ends the day before the game');
 
 console.log(`PASS catalog seasons: ${seasons.length} seasons cover every day once, every pick is a bookable item, none repeats a bundle, Central time decides the day.`);
