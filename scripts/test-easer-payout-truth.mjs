@@ -214,16 +214,34 @@ console.log('Easer payout truth tests: PASS');
   // `service` there every automatic payout email said "Service: your job"; and
   // the UTC slice of completed_at put an evening Texas job on the next day. The
   // manual and crew callers both pass the appointment date.
-  const releaseSelect = /const PENDING_PAYOUT_SELECT = '([^']+)'/.exec(releaseSrc)[1].split(',').map(c => c.trim());
-  for (const col of ['service', 'date']) {
+  const src = releaseSrc.replace(/\r\n/g, '\n');
+  const releaseSelect = /const PENDING_PAYOUT_SELECT = '([^']+)'/.exec(src)[1].split(',').map(c => c.trim());
+  for (const col of ['service', 'date', 'return_visit_date', 'return_visit_completed_at']) {
     assert.ok(releaseSelect.includes(col), `the payout cron must load ${col} for the Easer's notice`);
   }
-  const releaseDates = [...releaseSrc.matchAll(/^\s*date: (.+),$/gm)].map(m => m[1]);
-  assert.equal(releaseDates.length, 2, 'both Connect payout emails pass a date');
-  for (const d of releaseDates) {
-    assert.ok(d.startsWith('b.date ||'), `a payout email shows the appointment date first, not ${d}`);
+  // Each automatic payout email, read call by call rather than by counting lines.
+  const emailCalls = src.split('buildPayoutEmail({').slice(1).map(rest => rest.slice(0, rest.search(/\n\s*\}\),/)));
+  assert.equal(emailCalls.length, 2, 'the cron sends two payout emails: crew and single Easer');
+  for (const call of emailCalls) {
+    assert.match(call, /\bdate: payoutJobDay\(b\),/, 'each payout email takes its day from payoutJobDay, the one rule');
   }
-  console.log('PASS a Stripe Connect payout email names the service and the appointment date');
+  // A cancellation payout is not pay for the service, so its subject does not
+  // name one (the owner-recorded sender in api/booking/payout.js does the same).
+  assert.match(src, /subject: `Your payment is on the way — \$\{payoutDisplay\}` \+ \(!cancellationPayout && b\.service \?/,
+    'the single-Easer subject names the service only for a completed job');
+
+  const { payoutJobDay } = await import('../api/booking/_appt-date.js');
+  assert.equal(payoutJobDay({ date: '2026-12-10', completed_at: '2026-12-11T03:00:00Z' }), '2026-12-10',
+    'the appointment date, not the UTC day of a 9pm finish');
+  assert.equal(payoutJobDay({ date: '2026-12-10', return_visit_date: '2026-12-17', return_visit_completed_at: '2026-12-17T23:00:00Z' }), '2026-12-17',
+    'a job finished on its return visit shows that day, as the Payouts page does');
+  assert.equal(payoutJobDay({ date: '2026-12-10', return_visit_date: '2026-12-17' }), '2026-12-10',
+    'a return visit that never happened does not move the day');
+  assert.equal(payoutJobDay({ completed_at: '2026-12-11T03:00:00Z' }), '2026-12-10',
+    'with no appointment date, the completion day in Texas time');
+  assert.equal(payoutJobDay({ date: 'next Tuesday' }), '', 'an unreadable date shows no date rather than a wrong one');
+  assert.equal(payoutJobDay({}), '');
+  console.log('PASS a Stripe Connect payout email names the service and the day the work happened');
 }
 
 // ── The Easer is told WHEN, not just that it moved ─────────────────────────

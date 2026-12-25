@@ -171,3 +171,17 @@ export function formatAppointmentDate(dateStr) {
     weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
   }).format(parsed);
 }
+
+// The day a job's work happened, for an Easer's payout notice: the return
+// visit's day once that visit is done, else the appointment date, else the day
+// it was completed in the job's own time zone. Never a UTC slice, which puts an
+// evening Texas job on the next day. Empty when nothing is known.
+export function payoutJobDay(booking = {}) {
+  const returnDay = String(booking.return_visit_date || '').slice(0, 10);
+  if (booking.return_visit_completed_at && parseIsoCalendarDate(returnDay)) return returnDay;
+  const appointmentDay = String(booking.date || '').slice(0, 10);
+  if (parseIsoCalendarDate(appointmentDay)) return appointmentDay;
+  const completed = booking.completed_at ? new Date(booking.completed_at) : null;
+  if (completed && !Number.isNaN(completed.getTime())) return localCalendarDate(completed, appointmentTimeZone(booking));
+  return '';
+}
