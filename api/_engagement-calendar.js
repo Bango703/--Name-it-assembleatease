@@ -92,10 +92,12 @@ export function federalReserveClosures(year) {
 
 /**
  * Every dated event of a year, before overrides:
- *   [{ key, name, date, endDate?, kind: 'holiday'|'event'|'season'|'tax', bankClosedOn?, overridable }]
+ *   [{ key, name, date, kind: 'holiday'|'event'|'tax', bankClosedOn?, overridable }]
  * Holidays carry the day the banks close for them (null on a Saturday).
- * est_tax_q4 and the end of post_holiday fall in the next year: they belong to
- * the tax year or season that starts in `year`.
+ * est_tax_q4 falls in the next year: it belongs to the tax year that starts in
+ * `year`. Seasonal windows are not events: the campaign registry owns them
+ * (api/_campaign-registry.js, read through api/_campaigns.js), and this module
+ * gives it the dates they hang from (campaignAnchor).
  */
 export function seasonalEvents(year) {
   const holidays = bankHolidaysForYear(year).map(h => ({
@@ -108,9 +110,6 @@ export function seasonalEvents(year) {
     { key: 'cyber_monday', name: 'Cyber Monday', date: addCalendarDays(thanksgiving, 4), kind: 'event', overridable: false },
     // The NFL sets the date; the second Sunday of February is the default the owner can move.
     { key: 'super_bowl', name: 'Super Bowl Sunday', date: nthWeekday(year, 2, 0, 2), kind: 'event', overridable: true },
-    { key: 'move_in', name: 'Move-in season', date: `${year}-05-01`, endDate: `${year}-08-31`, kind: 'season', overridable: false },
-    { key: 'back_to_school', name: 'Back-to-school season', date: `${year}-07-15`, endDate: `${year}-08-31`, kind: 'season', overridable: false },
-    { key: 'post_holiday', name: 'Post-holiday assembly', date: `${year}-12-26`, endDate: `${year + 1}-01-03`, kind: 'season', overridable: false },
     { key: 'nec_due', name: '1099-NEC to recipients', date: onOrNextBusinessDay(`${year}-01-31`), kind: 'tax', overridable: true },
     { key: 'est_tax_q1', name: 'Estimated tax, Q1', date: onOrNextBusinessDay(`${year}-04-15`), kind: 'tax', overridable: true },
     { key: 'est_tax_q2', name: 'Estimated tax, Q2', date: onOrNextBusinessDay(`${year}-06-15`), kind: 'tax', overridable: true },
@@ -140,6 +139,25 @@ export function resolveEvent(key, year, overrides = []) {
     date: moved || event.date, computedDate: event.date,
     skipped: o?.skip === true, overridden: Boolean(moved), note: o?.note || null,
   };
+}
+
+/**
+ * The dates a campaign window hangs from (docs/decisions/2026-12-25-seasonal-campaigns.md,
+ * section 4.2): 'YYYY-MM-DD' of the anchor in `year`, or null for an unknown key.
+ *   new_year      Jan 1
+ *   super_bowl    the owner's date when moved, else the second Sunday of February
+ *   thanksgiving  from the bank calendar (bankHolidaysForYear), never recomputed
+ *   christmas     Dec 25
+ */
+export const CAMPAIGN_ANCHOR_KEYS = Object.freeze(['new_year', 'super_bowl', 'thanksgiving', 'christmas']);
+
+export function campaignAnchor(key, year, overrides = []) {
+  const y = Number(year);
+  if (!Number.isInteger(y)) return null;
+  if (key === 'new_year') return `${y}-01-01`;
+  if (key === 'christmas') return `${y}-12-25`;
+  if (key === 'super_bowl' || key === 'thanksgiving') return resolveEvent(key, y, overrides)?.date || null;
+  return null;
 }
 
 /* ---------- customer seasonal notes (seasonal-calendar.md section 4) ---------- */
@@ -223,11 +241,14 @@ export function upcomingEvents(fromDay, days = 90, overrides = []) {
   return out.sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
-/** "Sunday, February 14" (with the year when asked). */
-export function formatLongDate(iso, { withYear = false, weekday = true } = {}) {
+/**
+ * "Sunday, February 14" (with the year when asked). month: 'short' gives
+ * "Sunday, Feb 14"; locale 'es' gives "domingo, 14 de febrero".
+ */
+export function formatLongDate(iso, { withYear = false, weekday = true, month = 'long', locale = 'en-US' } = {}) {
   const [y, m, d] = isoDay(iso).split('-').map(Number);
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: 'UTC', ...(weekday ? { weekday: 'long' } : {}), month: 'long', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}),
+  return new Intl.DateTimeFormat(locale, {
+    timeZone: 'UTC', ...(weekday ? { weekday: 'long' } : {}), month, day: 'numeric', ...(withYear ? { year: 'numeric' } : {}),
   }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
