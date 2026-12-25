@@ -209,6 +209,21 @@ console.log('Easer payout truth tests: PASS');
   assert.ok(payoutSrc.includes('if (delayDays == null || !Number.isFinite(days) || days <= 0) return null;'),
     'an unknown or zero schedule must produce no date at all, never "0 business days"');
   console.log('PASS a Stripe Connect payout tells the Easer, with timing read from Stripe');
+
+  // The single-Easer notice reads the row PENDING_PAYOUT_SELECT loaded. Without
+  // `service` there every automatic payout email said "Service: your job"; and
+  // the UTC slice of completed_at put an evening Texas job on the next day. The
+  // manual and crew callers both pass the appointment date.
+  const releaseSelect = /const PENDING_PAYOUT_SELECT = '([^']+)'/.exec(releaseSrc)[1].split(',').map(c => c.trim());
+  for (const col of ['service', 'date']) {
+    assert.ok(releaseSelect.includes(col), `the payout cron must load ${col} for the Easer's notice`);
+  }
+  const releaseDates = [...releaseSrc.matchAll(/^\s*date: (.+),$/gm)].map(m => m[1]);
+  assert.equal(releaseDates.length, 2, 'both Connect payout emails pass a date');
+  for (const d of releaseDates) {
+    assert.ok(d.startsWith('b.date ||'), `a payout email shows the appointment date first, not ${d}`);
+  }
+  console.log('PASS a Stripe Connect payout email names the service and the appointment date');
 }
 
 // ── The Easer is told WHEN, not just that it moved ─────────────────────────
