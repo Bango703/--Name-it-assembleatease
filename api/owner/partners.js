@@ -13,12 +13,23 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROW_LIMIT = 2000;
 const MIGRATION_MESSAGE = 'The partner list is not set up yet. Run migration 104 in Supabase, then refresh.';
 
+// The columns the panel reads (projectPartner, summarizePartners, partnerMarket,
+// partnerBookingLink and the GET handler). research and the outreach_* columns
+// are never shown here and were most of every read (2026-12-25, egress).
+const PANEL_COLUMNS = 'id,ref_code,source,name,kind,category,city,address,phone,email,website,maps_url,social,rating,review_count,rank,stage,notes,follow_up_on,first_contacted_on,last_contacted_on,history,updated_at,created_at';
+const ACCOUNT_COLUMNS = 'account_status,account_code,account_discount_pct,account_preferred_easer_ids,account_started_at';
+const isMissingColumn = error => error?.code === '42703' || error?.code === 'PGRST204' || /column .* does not exist/i.test(String(error?.message || ''));
+
 async function readPartners(sb) {
   // Every partner, page by page: one read stops at 1,000 rows (2026-12-03,
   // the list passed 1,000 when Houston, Dallas-Fort Worth and San Antonio were added).
-  const { data, error } = await readAllRows(() => sb.from('partner_leads').select('*')
+  const read = columns => readAllRows(() => sb.from('partner_leads').select(columns)
     .order('rank', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false }).order('id', { ascending: true }),
   { max: ROW_LIMIT * 25 });
+  let { data, error } = await read(`${PANEL_COLUMNS},${ACCOUNT_COLUMNS}`);
+  // Before migration 129 the account columns do not exist; read without them so
+  // the panel still loads and reports accounts.columnsReady as false.
+  if (error && isMissingColumn(error)) ({ data, error } = await read(PANEL_COLUMNS));
   if (error) return { error };
   return { rows: data || [] };
 }
@@ -85,6 +96,19 @@ export function createPartnersHandler({ supabase = getSupabase, authorize = veri
     const base = { stages: PARTNER_STAGES, kinds: PARTNER_KINDS, seedAvailable: seed.length };
 
     if (req.method === 'GET') {
+      // The menu badge needs only the follow-ups due. It reads three columns of
+      // the rows that have a follow-up date, decided by the same summarizePartners
+      // rule the panel uses, instead of every column of every partner each minute.
+      if (req.query?.badge === '1') {
+        const { data, error } = await readAllRows(() => sb.from('partner_leads').select('id, stage, follow_up_on')
+          .not('follow_up_on', 'is', null).order('id', { ascending: true }),
+        { max: ROW_LIMIT * 25 });
+        if (error) {
+          if (isMissingPartnerTable(error)) return res.status(200).json({ tableMissing: true, followUpDue: [] });
+          return res.status(503).json({ error: 'The partner list could not be read. Refresh to try again.' });
+        }
+        return res.status(200).json({ tableMissing: false, followUpDue: summarizePartners(data || [], now()).followUpDue });
+      }
       const { rows, error } = await readPartners(sb);
       if (error) {
         if (isMissingPartnerTable(error)) return res.status(200).json({ ...base, tableMissing: true, message: MIGRATION_MESSAGE, partners: [] });

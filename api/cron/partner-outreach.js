@@ -102,7 +102,10 @@ export function createPartnerOutreach({
       }
 
       // ── 2. Write ──────────────────────────────────────────────────────────
-      const { data: readyPool, error: readyError } = await sb.from('partner_leads').select('*')
+      // Choosing who to write to needs five columns. The full row (research
+      // included) is read afterwards for the at most WRITE_PER_RUN partners picked,
+      // instead of for all of them every run (2026-12-25, egress).
+      const { data: readyPool, error: readyError } = await sb.from('partner_leads').select('id, email, address, outreach_error, researched_at')
         .eq('outreach_state', 'ready').eq('stage', 'to_contact').is('opted_out_at', null)
         .order('rank', { ascending: true, nullsFirst: false }).limit(1000);
       if (readyError) throw readyError;
@@ -131,8 +134,15 @@ export function createPartnerOutreach({
         && !usedEmails.has(String(p.email).toLowerCase())
         && !(p.outreach_error && Date.parse(p.researched_at || 0) > started - RETRY_AFTER_MS));
       const ready = pickAcrossMetros(waiting, WRITE_PER_RUN, turn);
+      let readyRows = [];
+      if (ready.length) {
+        const { data: full, error: fullError } = await sb.from('partner_leads').select('*').in('id', ready.map(p => p.id));
+        if (fullError) throw fullError;
+        const byId = new Map((full || []).map(r => [r.id, r]));
+        readyRows = ready.map(p => byId.get(p.id)).filter(Boolean);
+      }
       let writes = 0;
-      for (const partner of ready) {
+      for (const partner of readyRows) {
         if (aiOutage || writes >= WRITE_PER_RUN || !timeLeft()) break;
         if (hasIntro.has(partner.id) || !partner.email) continue;
         if (partner.outreach_error && Date.parse(partner.researched_at || 0) > started - RETRY_AFTER_MS) continue;

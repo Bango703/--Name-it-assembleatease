@@ -65,7 +65,7 @@
     var badge = document.getElementById('nav-cases');
     if (!badge) return;
     try {
-      var data = await request('/api/owner/cases?status=active');
+      var data = await request('/api/owner/cases?status=active&badge=1');
       var count = Number(data.summary && data.summary.ownerActionRequired || 0);
       badge.textContent = String(count);
       badge.title = 'Cases requiring owner action';

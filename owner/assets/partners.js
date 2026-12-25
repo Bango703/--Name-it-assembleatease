@@ -22,15 +22,31 @@
   function summary() { return (state.data && state.data.summary) || { contactedThisWeek: [], followUpDue: [], weeklyTarget: 10 }; }
   function inSet(list, id) { return list.indexOf(id) !== -1; }
 
+  // The menu badge shows the follow-ups due from whichever read arrived last:
+  // the panel's full list or the badge's own small read (?badge=1). null means
+  // not known, which shows "!" on a failed read rather than a clear queue.
+  function noteDue(due) { state.due = due ? due.slice() : null; }
+  function noteDueFromPanel() { noteDue(state.data && !state.data.tableMissing ? summary().followUpDue : null); }
   function updateBadge() {
     var badge = el('nav-partners'); if (!badge) return;
-    if (!state.data || state.data.tableMissing) { badge.style.display = state.error ? '' : 'none'; badge.textContent = '!'; badge.title = 'Partner list unavailable'; return; }
-    var due = summary().followUpDue.length;
+    if (!state.due) { badge.style.display = state.error ? '' : 'none'; badge.textContent = '!'; badge.title = 'Partner list unavailable'; return; }
+    var due = state.due.length;
     badge.textContent = String(due); badge.title = due + ' partner follow-ups due';
     badge.style.display = due ? '' : 'none';
   }
+  async function requestBadge() {
+    var response = await fetch('/api/owner/partners?badge=1', { cache: 'no-store', headers: headers(false) });
+    var data = {};
+    try { data = await response.json(); } catch (e) { data = {}; }
+    if (!response.ok) throw new Error(data.error || 'The partner list is unavailable. Refresh to try again.');
+    return data;
+  }
   async function loadBadge() {
-    try { state.data = await request(); state.error = null; } catch (e) { state.error = e.message; }
+    try {
+      var badgeData = await requestBadge();
+      noteDue(badgeData.tableMissing ? null : (badgeData.followUpDue || []));
+      state.error = null;
+    } catch (e) { state.error = e.message; noteDue(null); }
     updateBadge();
     if (!state.badgeStarted) {
       state.badgeStarted = true;
@@ -307,7 +323,7 @@
     var refreshBtn = el('partners-refresh');
     state.loading = true; if (refreshBtn) refreshBtn.disabled = true;
     try {
-      state.data = await request(); state.error = null;
+      state.data = await request(); state.error = null; noteDueFromPanel();
       el('partners-notice').hidden = true;
       if (!state.selected && state.data.partners && state.data.partners.length && window.matchMedia && !window.matchMedia('(max-width: 900px)').matches) state.selected = visibleList()[0] && visibleList()[0].id;
       render();
@@ -330,7 +346,7 @@
       var data = await post(Object.assign({ action: 'update', id: state.selected }, body));
       replacePartner(data.partner);
       // The summary lists (due, contacted this week) are decided by the server; reload them.
-      var fresh = await request(); state.data = fresh;
+      var fresh = await request(); state.data = fresh; noteDueFromPanel();
       render();
       if (statusText && el('partners-save-status')) el('partners-save-status').textContent = statusText;
     } catch (error) {

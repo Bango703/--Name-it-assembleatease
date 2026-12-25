@@ -633,7 +633,8 @@ function startTrackPolling() {
   stopTrackPolling();
   if (!currentEmail || !currentRef) return;
   if (currentBooking && isTerminalBooking(currentBooking)) return;
-  _trackPollTimer = setInterval(silentRefreshBooking, 25000);
+  // A hidden tab does not poll; returning to it refreshes at once (visibilitychange below).
+  _trackPollTimer = setInterval(function () { if (!document.hidden) silentRefreshBooking(); }, 25000);
 }
 async function silentRefreshBooking() {
   if (!currentEmail || !currentRef) return;

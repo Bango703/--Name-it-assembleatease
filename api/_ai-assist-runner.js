@@ -415,7 +415,8 @@ export async function draftForCase(sb, operationCase, { client: baseClient = aiA
 
 /** Record what became of open message and text suggestions. */
 export async function reconcileDrafts(sb, { bookingId = null, smsConversationId = null } = {}) {
-  let query = sb.from('ai_assist_drafts').select('*').eq('status', 'drafted').in('kind', ['message', 'sms']).limit(200);
+  // The columns this loop and draftOutcome read; summary and review_note are not.
+  let query = sb.from('ai_assist_drafts').select('id, kind, booking_id, sms_conversation_id, source_created_at, audience, draft_body').eq('status', 'drafted').in('kind', ['message', 'sms']).limit(200);
   if (bookingId) query = query.eq('booking_id', bookingId).eq('kind', 'message');
   if (smsConversationId) query = query.eq('sms_conversation_id', smsConversationId);
   const { data: drafts, error } = await query;
@@ -903,12 +904,25 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
   // Every case, whatever its age: an open case from two months ago is exactly
   // the kind that needed closing (owner, 2026-11-27: seven open cases from
   // October sat outside a 30-day window and were never reviewed). Closed cases
-  // are loaded too, as the earlier cases a new one may duplicate.
-  const { data: cases, error } = await sb.from('operations_cases')
-    .select('*').order('created_at', { ascending: true }).limit(1000);
+  // are read too, as the earlier cases a new one may duplicate, but only when a
+  // case gets past the cheap blockers, and only the columns caseCloseCandidate
+  // compares (2026-12-25, egress: every column of every case was read every five
+  // minutes).
+  const OPEN_STATUSES = ['open', 'acknowledged', 'in_progress', 'waiting_customer', 'waiting_easer'];
+  const { data: openRows, error } = await sb.from('operations_cases')
+    .select('*').in('status', OPEN_STATUSES).order('created_at', { ascending: true }).limit(1000);
   if (error) throw error;
-  const all = cases || [];
-  const open = all.filter((c) => ['open', 'acknowledged', 'in_progress', 'waiting_customer', 'waiting_easer'].includes(c.status));
+  const open = (openRows || []).filter((c) => OPEN_STATUSES.includes(c.status));
+  let earlierRows = null;
+  const earlierCases = async () => {
+    if (earlierRows) return earlierRows;
+    const { data, error: earlierError } = await sb.from('operations_cases')
+      .select('id, case_ref, case_type, status, booking_id, customer_email, customer_phone, created_at')
+      .order('created_at', { ascending: false }).limit(1000);
+    if (earlierError) throw earlierError;
+    earlierRows = data || [];
+    return earlierRows;
+  };
   // A request the quote agent is drafting is never reviewed for closing while it works on it.
   let agentOwned = new Set();
   try { agentOwned = await ownedCaseIds(sb, open, { env, now, ...(ownerAddress ? { ownerAddress } : {}) }); } catch { agentOwned = new Set(); }
@@ -940,7 +954,7 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
       ? await sb.from('bookings').select('*').eq('id', operationCase.booking_id).maybeSingle()
       : { data: null };
     const resumes = booking?.id ? await payoutResumes(sb, booking.id) : [];
-    let proof = caseCloseCandidate({ operationCase, booking, events, earlierCases: all, now, payoutResumes: resumes, personEvents: personEvents || [] });
+    let proof = caseCloseCandidate({ operationCase, booking, events, earlierCases: await earlierCases(), now, payoutResumes: resumes, personEvents: personEvents || [] });
 
     if (quick.adviseOnly) {
       // Advice is written once and again only when something changed: never
@@ -969,7 +983,7 @@ export async function reviewCasesForClosing(sb, { client = aiAssistClient(), env
     let spam = null;
     if (proof.spamProof) {
       spam = await spamContext(sb, operationCase, { text: callerWords(operationCase.description), now, ownerAddress: ownerAddress ?? ownerEmail() });
-      proof = caseCloseCandidate({ operationCase, booking, events, earlierCases: all, now, risk: spam?.risk || null, ownerSpamBefore: spam?.ownerSpamBefore === true, payoutResumes: resumes, personEvents: personEvents || [] });
+      proof = caseCloseCandidate({ operationCase, booking, events, earlierCases: await earlierCases(), now, risk: spam?.risk || null, ownerSpamBefore: spam?.ownerSpamBefore === true, payoutResumes: resumes, personEvents: personEvents || [] });
     }
     // Every reason that says "nobody wrote since" (answered, booking_finished,
     // request_lapsed, hold_released) holds only if nothing came back after its
