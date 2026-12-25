@@ -156,8 +156,11 @@ export async function loadContractorTaxYear(sb, year = defaultTaxYear()) {
       const pay = Math.max(0, Number(row.payout_amount || 0) - reimbursed);
       // A transfer the owner sent from the Stripe Dashboard and recorded here
       // (api/owner/_crew-payout.js) reached the Easer's Stripe account, so it
-      // is Stripe pay, as a transfer from the hourly release is.
-      if (String(row.payout_method || '').toLowerCase() === 'stripe_dashboard') {
+      // is Stripe pay, as a transfer from the hourly release is. So is each
+      // pro's own transfer from the hourly run on a job paid one pro at a time
+      // (stripe_connect, migration 151): one ledger row per person, and the
+      // booking carries no stripe_transfer_id for it, so it is counted once.
+      if (['stripe_dashboard', 'stripe_connect'].includes(String(row.payout_method || '').toLowerCase())) {
         e.stripePaidCents += pay;
         e.stripeReimbursedCents += reimbursed;
       } else {

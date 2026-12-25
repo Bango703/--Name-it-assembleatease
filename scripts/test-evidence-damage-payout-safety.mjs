@@ -57,8 +57,18 @@ const finalRecheck = releaseSource.indexOf('const immediatelyBeforeTransfer = aw
 const stripeTransfer = releaseSource.indexOf('const transfer = await stripe.transfers.create');
 assert.ok(firstRecheck > 0 && firstRecheck < finalRecheck && finalRecheck < stripeTransfer);
 assert.match(releaseSource, /damage_review_status !== 'review_required'/);
-// The release reads the one payout photo rule, which asks for the full set.
-assert.equal((releaseSource.match(/await evidenceHoldActive\(sb, /g) || []).length, 2);
+// The release reads the one payout photo rule, which asks for the full set:
+// before the one-payee release, before the per-pro release (PR-0b,
+// releaseCrewConnectPayout), and in the recheck both share after reserving.
+assert.equal((releaseSource.match(/await evidenceHoldActive\(sb, /g) || []).length, 3);
+// The per-pro release rechecks every hold after reserving and again
+// immediately before each Stripe transfer.
+const crewSource = releaseSource.slice(releaseSource.indexOf('export async function releaseCrewConnectPayout'));
+const crewPost = crewSource.indexOf('const post = await verify()');
+const crewLast = crewSource.indexOf('const last = await verify()');
+const crewTransfer = crewSource.indexOf('transfer = await stripe.transfers.create');
+assert.ok(crewPost > 0 && crewPost < crewLast && crewLast < crewTransfer);
+assert.match(crewSource, /verifyConnectPayoutReleaseState\(sb, b, operationKey, dueCents, \{ allowPartial: true \}\)/);
 assert.match(evidenceSource.slice(evidenceSource.indexOf('export async function evidenceHoldActive')), /requireAllPhotos: true/);
 
 const requestRpcStart = migrationSource.indexOf('CREATE OR REPLACE FUNCTION public.request_booking_evidence_hold');

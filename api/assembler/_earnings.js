@@ -168,11 +168,15 @@ export function toEaserEarningDto(row = {}, { now } = {}) {
   const stripeBankPaid = rawPayoutStatus === 'transferred'
     && String(row.stripeBankPayoutStatus || '').toLowerCase() === 'paid'
     && Boolean(row.stripeBankPayoutPaidAt);
-  const isPaid = row.paidOut === true || rawPayoutStatus === 'paid';
+  // A per-pro Connect transfer (migration 151) writes a ledger row the moment
+  // Stripe creates the transfer. That is money in the Easer's Stripe balance,
+  // not a bank payout, and its bank payout is not tracked yet, so it reads as
+  // processing, never as complete (Rule 5).
+  const crewTransferOnly = row.ledgerPayoutMethod === 'stripe_connect' && !stripeBankPaid;
+  const isPaid = !crewTransferOnly && (row.paidOut === true || rawPayoutStatus === 'paid');
   const isTransferred = !isPaid
     && !stripeBankPaid
-    && rawPayoutStatus === 'transferred'
-    && row.payoutDisposition === 'transferred';
+    && (crewTransferOnly || (rawPayoutStatus === 'transferred' && row.payoutDisposition === 'transferred'));
   let disposition = row.payoutDisposition || 'on_hold';
   let statusCode = 'on_hold';
   let statusLabel = 'On Hold';

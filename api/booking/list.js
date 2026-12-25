@@ -5,6 +5,8 @@ import { loadChangeOrders, summarizeChangeOrders, changeOrderEligibility } from 
 import { loadCrew, summarizeCrew } from './_crew.js';
 import { crewPayable } from './_completion-split.js';
 import { payoutRouteHolds, payoutRouteFactsFrom } from './_payout-route-hold.js';
+import { crewPayoutRouteReady, crewProState, effectiveRouteHolds, loadCrewLedger, perProRouteApplies } from './_crew-payout-route.js';
+import { loadConnectReadiness } from '../_easer-pay-in-stripe.js';
 import { attachArrivalVerdict } from '../_geocode.js';
 import { verifyOwner } from '../_email.js';
 import {
@@ -327,21 +329,62 @@ export default async function handler(req, res) {
     // one-payee paths (payoutRouteHolds, the same verdict the hourly release
     // and the finance views read). A crew or change-order read that failed
     // holds and says so rather than showing a guess.
+    //
+    // Migration 151: on the Connect rail the hourly run then pays each pro
+    // their own transfer, so each row also says where the pay comes from,
+    // whether it was sent, and what happens next (crewProState).
+    const routeReady = data.some(b => b.status === 'completed')
+      ? (await crewPayoutRouteReady(sb)) === true
+      : false;
+    // With 151: what each recorded pro was paid (the boost part the others are
+    // still owed depends on it) and whether each pro's Stripe account can take
+    // a transfer, so a row never says "Sends automatically" for a pro the
+    // hourly run will skip. The same reads the hourly run and the Pay gate use.
+    const crewJobs = routeReady ? data.filter(b => b.status === 'completed') : [];
+    let ledgerByBooking = new Map();
+    let connectByPro = new Map();
+    if (crewJobs.length) {
+      try {
+        ledgerByBooking = await loadCrewLedger(sb, crewJobs.map(b => b.id));
+      } catch (ledgerError) {
+        console.error('Crew payout ledger lookup error:', ledgerError?.message || ledgerError);
+        ledgerByBooking = null;
+      }
+      connectByPro = await loadConnectReadiness(sb, [...new Set(crewJobs.flatMap(b => [b.assembler_id, ...(b._crew || []).map(r => r.easer_id)]).filter(Boolean))]);
+    }
     data.forEach(booking => {
       if (booking.status !== 'completed') return;
       const crew = booking._crew || [];
-      const payable = crewPayable(booking, crew);
-      booking._crew_payable = [payable.lead, ...payable.helpers].filter(Boolean).map(p => ({
-        easer_id: p.easerId,
-        easer_name: p.row ? (crew.find(c => c.id === p.row.id)?.easer_name || 'Easer') : (booking.assembler_name || 'Easer'),
-        role: p.role,
-        payable_cents: p.payableCents,
-        paid: p.paid,
-        has_crew_row: Boolean(p.row),
-      }));
-      booking._payout_route_holds = payoutRouteHolds(booking, crewReadOk && changeOrdersReadOk
+      const ledger = ledgerByBooking ? ledgerByBooking.get(booking.id) || null : null;
+      const payable = crewPayable(booking, crew, { splitBoost: routeReady, ledger });
+      const rawHolds = payoutRouteHolds(booking, crewReadOk && changeOrdersReadOk
         ? payoutRouteFactsFrom(crew, booking._change_orders || [])
         : null);
+      const connectMode = booking.payout_mode_snapshot === 'stripe_connect';
+      booking._crew_payable = [payable.lead, ...payable.helpers].filter(Boolean).map(p => {
+        const state = crewProState(p, { routeReady, connectMode, connectReady: connectByPro.has(p.easerId) ? connectByPro.get(p.easerId) : null });
+        return {
+          easer_id: p.easerId,
+          easer_name: p.row ? (crew.find(c => c.id === p.row.id)?.easer_name || 'Easer') : (booking.assembler_name || 'Easer'),
+          role: p.role,
+          payable_cents: p.payableCents,
+          bonus_cents: p.bonusCents || 0,
+          paid: p.paid,
+          has_crew_row: Boolean(p.row),
+          transfer_status: p.row?.transfer_status || null,
+          stripe_transfer_id: p.row?.stripe_transfer_id || null,
+          source_charge_id: p.row?.source_charge_id || null,
+          waiting_reason: p.row?.transfer_last_error || null,
+          state: state.state,
+          state_label: state.label,
+          next_action: state.nextAction,
+          owner_may_record: state.ownerMayRecord,
+        };
+      });
+      booking._payout_route_holds = effectiveRouteHolds(booking, rawHolds, { routeReady });
+      // Paid one pro at a time by the hourly run (no owner step unless a row says so).
+      booking._payout_per_pro_auto = routeReady && connectMode && perProRouteApplies(rawHolds);
+      booking._payout_per_pro = perProRouteApplies(rawHolds);
     });
 
     // What Easers said about the customer after the job (migration 110). Optional:

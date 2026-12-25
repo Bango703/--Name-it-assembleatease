@@ -19,8 +19,13 @@ import { changeOrderSplitAddition } from './_change-orders.js';
  *   - A lead crew row exists only where one was written: migration 077
  *     backfilled the bookings assigned at the time, and add_booking_crew_member
  *     (migration 150) writes it when the first helper joins a booking that has
- *     none. A booking with no helper usually has no crew rows at all, so every
- *     reader treats "no lead row" as "the lead is assembler_id, owed the pool".
+ *     none, record_crew_payout writes it when the lead is paid without one, and
+ *     migration 151 backfilled it for settled completed jobs and for one-pro
+ *     Connect jobs paid one pro at a time. A booking with no helper usually has
+ *     no crew rows at all, so every reader treats "no lead row" as "the lead is
+ *     assembler_id, owed the pool".
+ *   - Migration 151 gives each row its own payout facts (CREW_TRANSFER_COLUMNS);
+ *     api/booking/_crew-payout-route.js decides them.
  *
  * THIS MODULE NEVER WRITES. It loads, it computes, it decides eligibility. The
  * handler performs the write and the RPC owns the money, so there is exactly one
@@ -83,6 +88,16 @@ const PAYOUT_SETTLED = new Set(['paid', 'partial']);
 
 // ── Loading ─────────────────────────────────────────────────────────────────
 
+const CREW_BASE_COLUMNS = 'id, booking_id, easer_id, role, due_cents, fee_pct_snapshot, funded_from, payout_status, added_by, added_reason, added_at, removed_at, removed_reason';
+/** Migration 151: each pro's own payout (api/booking/_crew-payout-route.js). */
+export const CREW_TRANSFER_COLUMNS = 'stripe_transfer_id, transfer_status, transfer_created_at, source_charge_id, paid_at, transfer_last_error, transfer_revision';
+
+function isMissingCrewColumn(error) {
+  const code = String(error?.code || '');
+  return code === '42703' || code === 'PGRST204'
+    || /column .* does not exist|could not find the .* column/i.test(String(error?.message || ''));
+}
+
 /**
  * THE crew loader. Every consumer reads through this so no handler grows its own
  * inline query with its own idea of which rows count.
@@ -101,13 +116,19 @@ export async function loadCrew(bookingIds, { sb, includeRemoved = false, strict 
   const byBooking = new Map(ids.map(id => [id, []]));
   if (!ids.length || !sb) return byBooking;
 
-  let query = sb
-    .from('booking_crew')
-    .select('id, booking_id, easer_id, role, due_cents, fee_pct_snapshot, funded_from, payout_status, added_by, added_reason, added_at, removed_at, removed_reason')
-    .in('booking_id', ids);
-  if (!includeRemoved) query = query.is('removed_at', null);
-
-  const { data, error } = await query;
+  const select = columns => {
+    let query = sb.from('booking_crew').select(columns).in('booking_id', ids);
+    if (!includeRemoved) query = query.is('removed_at', null);
+    return query;
+  };
+  // Each pro's own transfer (migration 151). Before it is applied the columns
+  // do not exist and the crew is read without them, so nothing that reads the
+  // crew stops working; the payout route reads platform_schema_state and does
+  // not send per-pro transfers until 151 is recorded.
+  let { data, error } = await select(`${CREW_BASE_COLUMNS}, ${CREW_TRANSFER_COLUMNS}`);
+  if (error && isMissingCrewColumn(error)) {
+    ({ data, error } = await select(CREW_BASE_COLUMNS));
+  }
   if (error) {
     const missingTable = error.code === '42P01' || error.code === 'PGRST205'
       || (/booking_crew/.test(error.message || '') && /does not exist|schema cache/.test(error.message || ''));
@@ -265,6 +286,35 @@ export function proposeEvenSplit({ booking, crew = [], addingCount = 1, changeOr
     leadReductionCents: leadReduction,
     reducesExistingPay: allocations.some(a => a.easerId && a.deltaCents < 0),
   };
+}
+
+/**
+ * THE Job Boost split. A boost belongs to the job, so on a crew job it is
+ * divided between the pros in the same proportions as their pay: each helper
+ * gets floor(boost * their share / all shares), and the lead gets the rest,
+ * so no cent is created or lost. Without a helper, or with no shares to
+ * divide by, the lead gets the whole boost, exactly as before.
+ *
+ * shares: [{ easerId, role, shareCents }], lead first.
+ * @returns {Map<string, number>} easerId -> boost cents
+ */
+export function splitBoostByShares(bonusCents, shares) {
+  const bonus = Math.max(0, Math.round(Number(bonusCents) || 0));
+  const list = (Array.isArray(shares) ? shares : []).filter(s => s?.easerId);
+  const out = new Map(list.map(s => [s.easerId, 0]));
+  if (!list.length || bonus === 0) return out;
+  const lead = list.find(s => s.role === CREW_ROLE.LEAD) || list[0];
+  const total = list.reduce((sum, s) => sum + Math.max(0, Math.round(Number(s.shareCents) || 0)), 0);
+  if (total <= 0) { out.set(lead.easerId, bonus); return out; }
+  let given = 0;
+  for (const s of list) {
+    if (s === lead) continue;
+    const part = Math.floor(bonus * Math.max(0, Math.round(Number(s.shareCents) || 0)) / total);
+    out.set(s.easerId, part);
+    given += part;
+  }
+  out.set(lead.easerId, bonus - given);
+  return out;
 }
 
 // ── Eligibility ─────────────────────────────────────────────────────────────

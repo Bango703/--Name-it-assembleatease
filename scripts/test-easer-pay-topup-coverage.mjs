@@ -829,7 +829,11 @@ await rule('I9', 'one balance is promised to one payout: the release order decid
   assert.deepEqual([py.state, py.aheadCents], ['short', 35237]);
   assert.ok(resumeTiming(y, { now: NOW, funding: py }).startsWith('Stripe has $0.00 of the $352.37 after older waiting payouts.'), resumeTiming(y, { now: NOW, funding: py }));
   // release-payouts pays in that one order.
-  assert.match(read('api/cron/release-payouts.js'), /const selectPendingPayouts = columns => inReleaseOrder\(sb/);
+  // Both reads (pending, then crew jobs part-way paid) go through the one order.
+  const release = read('api/cron/release-payouts.js');
+  assert.match(release, /const selectPayouts = \(columns, payoutStatus, limit\) => inReleaseOrder\(sb/);
+  assert.match(release, /const pending = await selectPayouts\(columns, 'pending', 100\);[\s\S]*const partial = await selectPayouts\(columns, 'partial', 25\);/);
+  assert.match(release, /data: \[\.\.\.\(pending\.data \|\| \[\]\), \.\.\.\(partial\.data \|\| \[\]\)\]/, 'one-pro payouts keep their place ahead of crew jobs');
 });
 
 // ── I10 ─────────────────────────────────────────────────────────────────────

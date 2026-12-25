@@ -16,8 +16,37 @@ function between(text, start, end) {
 }
 
 export const MIGRATION_150 = 'api/migrations/150_crew_pool_ceiling_and_lead_row.sql';
+export const MIGRATION_151 = 'api/migrations/151_crew_payout_route.sql';
 
-export async function crewDb({ beforeMigration = '' } = {}) {
+// The booking columns reserve_booking_financial_operation (092, then 151)
+// reads, for databases that run 151.
+const RESERVATION_COLUMNS = `
+  ALTER TABLE bookings
+    ADD COLUMN time TEXT, ADD COLUMN payment_status TEXT, ADD COLUMN service_call_fee INTEGER,
+    ADD COLUMN is_deposit BOOLEAN, ADD COLUMN deposit_amount INTEGER, ADD COLUMN cancellation_fee INTEGER,
+    ADD COLUMN stripe_customer_id TEXT, ADD COLUMN stripe_payment_intent_id TEXT, ADD COLUMN stripe_deposit_intent_id TEXT,
+    ADD COLUMN stripe_balance_payment_intent_id TEXT, ADD COLUMN stripe_balance_amount_captured INTEGER,
+    ADD COLUMN payout_mode_snapshot TEXT, ADD COLUMN payout_review_status TEXT, ADD COLUMN payout_reviewed_at TIMESTAMPTZ,
+    ADD COLUMN payout_reviewed_by TEXT, ADD COLUMN payout_review_notes TEXT, ADD COLUMN evidence_requested_at TIMESTAMPTZ,
+    ADD COLUMN job_started_at TIMESTAMPTZ, ADD COLUMN damage_review_status TEXT DEFAULT 'not_required',
+    ADD COLUMN damage_claim_opened_at TIMESTAMPTZ, ADD COLUMN damage_reviewed_at TIMESTAMPTZ, ADD COLUMN damage_reviewed_by TEXT,
+    ADD COLUMN damage_review_notes TEXT, ADD COLUMN cancellation_easer_payout_status TEXT, ADD COLUMN cancellation_easer_due_cents INTEGER,
+    ADD COLUMN assemblecash_redeemed_cents INTEGER, ADD COLUMN reschedule_count INTEGER, ADD COLUMN rescheduled_at TIMESTAMPTZ,
+    ADD COLUMN easer_fee_snapshot_easer_id UUID, ADD COLUMN financial_operation_type TEXT,
+    ADD COLUMN financial_operation_started_at TIMESTAMPTZ, ADD COLUMN financial_reconciliation_required_at TIMESTAMPTZ,
+    ADD COLUMN stripe_transfer_created_at TIMESTAMPTZ;
+  CREATE TABLE booking_evidence (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), booking_id UUID, evidence_type TEXT,
+    uploaded_by UUID, uploaded_on_behalf_of UUID, created_at TIMESTAMPTZ DEFAULT NOW());
+  CREATE TABLE booking_change_orders (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), booking_id UUID NOT NULL, status TEXT NOT NULL,
+    stripe_payment_intent_id TEXT, captured_amount_cents INTEGER, captured_at TIMESTAMPTZ);
+`;
+
+/**
+ * with151: also the booking columns, tables and data the 151 migration reads,
+ * then migration 151. beforeMigration151 runs between 150 and 151 (rows the
+ * backfill should see).
+ */
+export async function crewDb({ beforeMigration = '', with151 = false, beforeMigration151 = '' } = {}) {
   const db = new PGlite();
   const m077 = read('api/migrations/077_booking_crew.sql');
   await db.exec(`
@@ -73,8 +102,13 @@ export async function crewDb({ beforeMigration = '' } = {}) {
     ${between(m077, 'CREATE OR REPLACE FUNCTION public.sync_lead_crew_payout', 'FOR EACH ROW EXECUTE FUNCTION public.sync_lead_crew_payout();')}
   `);
   await db.exec(read('api/migrations/101_guard_crew_assignment_handoff.sql'));
+  if (with151) await db.exec(RESERVATION_COLUMNS);
   if (beforeMigration) await db.exec(beforeMigration);
   await db.exec(read(MIGRATION_150));
+  if (with151) {
+    if (beforeMigration151) await db.exec(beforeMigration151);
+    await db.exec(read(MIGRATION_151));
+  }
   return db;
 }
 
