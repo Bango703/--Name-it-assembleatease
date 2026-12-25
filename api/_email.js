@@ -48,7 +48,17 @@ const MARKETING_NOTIFICATION_TYPES = new Set([
   'broadcast',
   'broadcast_test',
   'announcement',
+  // The engagement program's commercial notes (api/_engagement.js): seasonal
+  // project ideas and the 90/180-day win-back. The care check-in and the
+  // AssembleCash reminder are not marketing and are absent on purpose.
+  'customer_seasonal',
+  'customer_win_back',
 ]);
+
+/** Whether a notification type is marketing (CAN-SPAM commercial mail). */
+export function isMarketingNotificationType(notificationType) {
+  return MARKETING_NOTIFICATION_TYPES.has(String(notificationType || '').toLowerCase());
+}
 
 const BULK_NOTIFICATION_TYPES = new Set([
   'review_request',

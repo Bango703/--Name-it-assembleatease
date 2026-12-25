@@ -158,3 +158,8 @@ easer_notice_holiday_payout_dates
 easer_notice_tax_details
 easer_notice_test
 easer_notice_custom
+customer_care_check_in
+customer_assemblecash_expiring
+customer_seasonal
+customer_win_back
+customer_engagement_test

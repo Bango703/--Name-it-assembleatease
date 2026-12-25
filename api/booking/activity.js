@@ -129,6 +129,12 @@ export function formatNotifDescription(n) {
     unassigned_customer_notice: 'Still finding a pro notice',
     customer_message:         'Message to customer',
     owner_booking_update_customer: 'Booking update email',
+    // The engagement emails (api/_engagement.js).
+    customer_care_check_in:   'Care check-in email',
+    customer_assemblecash_expiring: 'AssembleCash reminder email',
+    customer_seasonal:        'Seasonal note email',
+    customer_win_back:        'Win-back email',
+    customer_engagement_test: 'Engagement test copy to owner',
   };
   const recipientLabels = {
     customer: 'customer',

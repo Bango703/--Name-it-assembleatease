@@ -317,6 +317,8 @@ const CUSTOMER_ENDPOINTS = [
   'api/track/request-code.js', 'api/track/verify-code.js',
   'api/assemblecash/request-code.js', 'api/assemblecash/verify-code.js',
   'api/booking/reschedule.js', 'api/booking/tip.js', 'api/booking/time-proposal.js', 'api/booking/change-order-approve.js',
+  // The pages behind an engagement email's links (2026-12-24).
+  'api/email-preferences.js', 'api/unsubscribe.js',
   // Only the functions a customer reaches; prepareQuote is the owner's.
   ['api/owner/quote-approve.js', ['respondToQuote', 'renderQuoteApproval', 'authorizeCustomerApprovedQuote', 'finalizeQuote']],
 ];
@@ -462,6 +464,8 @@ function stringLiterals(src) {
     'api/booking/_checkout.js', 'api/booking/_customer-status.js', 'api/booking/_customer-payment-summary.js',
     'api/booking/_cancellation-fee-summary.js', 'api/_easer-coverage.js', 'api/booking/area-coverage.js',
     'api/booking/promo-preview.js', 'api/booking/setup-intent.js', 'api/_promotions.js', 'api/_card-setup.js',
+    // The engagement emails and the pages behind their links (2026-12-24).
+    'api/_engagement-content.js', 'api/_engagement-builders.js', 'api/_email-preferences-page.js',
   ];
   // A select list ("id, status, assembler_id") is a query, not a sentence.
   const isColumnList = (text) => /_/.test(text) && /^[\w\s,.:()!*-]+$/.test(text);

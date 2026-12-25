@@ -50,6 +50,47 @@ export function unsubscribeUrl(email) {
   return `${SITE}/api/unsubscribe?e=${encodeURIComponent(e)}&t=${makeUnsubToken(e)}`;
 }
 
+// Scoped tokens: the same HMAC over a purpose and the address. A category
+// unsubscribe link ('unsubc:<category>') opts the address out of that one
+// category; a preference link ('prefs') opens that address's preference page.
+// Neither can be turned into the other, nor into the all-marketing token above.
+export function makeScopedToken(email, scope) {
+  const secret = unsubSecret();
+  const purpose = String(scope || '');
+  if (!secret || !purpose) return '';
+  return crypto.createHmac('sha256', secret)
+    .update(`${purpose}|${normalizeEmail(email)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function verifyScopedToken(email, scope, token) {
+  const expected = makeScopedToken(email, scope);
+  const provided = String(token || '');
+  if (!expected || expected.length !== provided.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(provided));
+  } catch {
+    return false;
+  }
+}
+
+export const categoryUnsubscribeScope = category => `unsubc:${String(category || '')}`;
+export const EMAIL_PREFERENCES_SCOPE = 'prefs';
+
+/** One-click opt-out of one email category (api/unsubscribe.js with c=). */
+export function categoryUnsubscribeUrl(email, category) {
+  const e = normalizeEmail(email);
+  const c = String(category || '');
+  return `${SITE}/api/unsubscribe?e=${encodeURIComponent(e)}&c=${encodeURIComponent(c)}&t=${makeScopedToken(e, categoryUnsubscribeScope(c))}`;
+}
+
+/** The address's email preference page (api/email-preferences.js). */
+export function emailPreferencesUrl(email) {
+  const e = normalizeEmail(email);
+  return `${SITE}/api/email-preferences?e=${encodeURIComponent(e)}&t=${makeScopedToken(e, EMAIL_PREFERENCES_SCOPE)}`;
+}
+
 // Appended to every broadcast body. Contains the two CAN-SPAM must-haves: a
 // clear unsubscribe mechanism and a physical postal address.
 export function broadcastFooter(email) {

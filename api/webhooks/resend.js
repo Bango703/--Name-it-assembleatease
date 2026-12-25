@@ -1,5 +1,7 @@
 import { Webhook } from 'svix';
 import { getSupabase } from '../_supabase.js';
+import { normalizeEmail } from '../_broadcast.js';
+import { suppressForComplaint, isEngagementSchemaMissing } from '../_email-preferences.js';
 
 export const config = { api: { bodyParser: false } };
 
@@ -11,6 +13,9 @@ const EMAIL_EVENTS = new Set([
   'email.complained',
   'email.failed',
   'email.suppressed',
+  // A click is recorded with the other events and sets notification_log.clicked_at
+  // (migration 147); it never changes a delivery status.
+  'email.clicked',
 ]);
 
 export default async function handler(req, res) {
@@ -67,6 +72,31 @@ export default async function handler(req, res) {
     return res.status(503).json({ error: 'Webhook event could not be saved' });
   }
 
+  // A spam complaint stops all marketing email to the address and turns off
+  // every commercial category. Applied on every delivery of the event, a
+  // duplicate included, so a retry after a failed write still takes effect.
+  if (event.type === 'email.complained') {
+    const recipient = await complaintRecipient(sb, event, providerId);
+    if (recipient.error) return res.status(503).json({ error: recipient.error });
+    if (recipient.email) {
+      const suppressed = await suppressForComplaint(sb, recipient.email);
+      if (!suppressed.ok) {
+        console.error('[resend-webhook] complaint opt-out failed:', suppressed.error);
+        return res.status(503).json({ error: 'Complaint opt-out could not be saved' });
+      }
+    }
+  }
+
+  if (event.type === 'email.clicked') {
+    const { error: clickError } = await sb.from('notification_log')
+      .update({ clicked_at: eventCreatedAt })
+      .eq('provider_id', providerId).eq('channel', 'email').is('clicked_at', null);
+    if (clickError && !isEngagementSchemaMissing(clickError)) {
+      console.error('[resend-webhook] click not recorded:', clickError.message || clickError);
+      return res.status(503).json({ error: 'Click could not be saved' });
+    }
+  }
+
   const result = Array.isArray(data) ? data[0] : data;
   return res.status(200).json({
     received: true,
@@ -74,6 +104,20 @@ export default async function handler(req, res) {
     notificationFound: result?.notification_found === true,
     status: result?.notification_status || null,
   });
+}
+
+/** Who complained: the event's recipient, else the address the email was logged to. */
+async function complaintRecipient(sb, event, providerId) {
+  const to = event?.data?.to;
+  const named = normalizeEmail(Array.isArray(to) ? to[0] : to);
+  if (named) return { email: named };
+  const { data, error } = await sb.from('notification_log').select('recipient_email')
+    .eq('provider_id', providerId).eq('channel', 'email').limit(1);
+  if (error) {
+    console.error('[resend-webhook] complaint recipient lookup failed:', error.message || error);
+    return { error: 'Complaint recipient could not be read' };
+  }
+  return { email: normalizeEmail(data?.[0]?.recipient_email) || null };
 }
 
 function header(req, name) {

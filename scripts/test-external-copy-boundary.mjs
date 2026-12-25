@@ -329,4 +329,43 @@ assert.match(ownerPage, /Processing Fee/);
 assert.match(ownerPage, /Platform Fee/);
 assert.match(ownerPage, /Easer Earnings/);
 
+// The engagement emails (api/_engagement-builders.js) and the pages behind
+// their links, as the customer reads them: no internal word, no person named
+// as the business, no first person. Invented people only.
+{
+  process.env.UNSUBSCRIBE_SECRET ||= 'copy-boundary-engagement-secret';
+  const builders = await import('../api/_engagement-builders.js');
+  const { SEASONAL_NOTES, resolveBlock } = await import('../api/_engagement-content.js');
+  const page = await import('../api/_email-preferences-page.js');
+  const person = { email: 'priya.natarajan@inbox.test', name: 'Priya Natarajan', firstName: 'Priya' };
+  const booking = {
+    id: '00000000-0000-4000-8000-000000000901', ref: 'AAE-BOUNDARY1', status: 'completed', payment_status: 'captured',
+    customer_email: person.email, service: 'TV Mounting', completed_at: '2026-12-10T19:00:00Z', assembler_name: 'Marcus Reed',
+  };
+  const built = [
+    ...[false, true, null].map(crew => builders.buildCareCheckIn({ person, booking, crew, recipientEmail: person.email,
+      tipsBlock: resolveBlock([], 'customer_care_check_in', 'tips:mounting'), manageUrl: 'https://www.assembleatease.com/track#bookingCommunication' })),
+    builders.buildAssembleCashExpiring({ person, due: [{ expiresAt: '2027-01-21T18:00:00Z', expiringCents: 1840 }], balanceCents: 2600, recipientEmail: person.email }),
+    ...Object.keys(SEASONAL_NOTES).map(noteKey => builders.buildSeasonalNote({ person, noteKey, year: 2027,
+      noteBlock: resolveBlock([], 'customer_seasonal', `note:${noteKey}`, 2027), recipientEmail: person.email })),
+    ...[90, 180].map(stage => builders.buildWinBack({ person, stage, introBlock: resolveBlock([], 'customer_win_back', `intro:${stage}`),
+      ideaKey: builders.winBackIdeaFor(3), ideaBlock: resolveBlock([], 'customer_seasonal', `note:${builders.winBackIdeaFor(3)}`, 2027), year: 2027,
+      credit: { cents: 1250, firstExpiresAt: '2027-05-03', dates: ['2027-05-03'] }, recipientEmail: person.email })),
+  ];
+  const pages = [
+    page.messagePage(page.PAGE_COPY.invalidTitle, page.PAGE_COPY.invalidBody),
+    page.messagePage(page.PAGE_COPY.errorTitle, page.PAGE_COPY.errorBody),
+    page.categoryUnsubscribedPage({ category: 'customer_updates', email: person.email, allToken: 'x', preferencesUrl: 'https://www.assembleatease.com/api/email-preferences' }),
+    page.categoryUnsubscribedPage({ category: 'customer_updates', email: person.email, allToken: 'x', preferencesUrl: 'x', fallbackAll: true }),
+    page.preferencesFormPage({ email: person.email, token: 'x', categories: ['customer_updates', 'customer_reminders'],
+      state: { suppressed: true, suppressedReason: 'complaint', categories: { customer_updates: { optedOut: true, source: 'complaint' } } }, saved: true }),
+  ];
+  const visible = html => html.replace(/<style[\s\S]*?<\/style>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/g, ' ');
+  for (const text of [...built.flatMap(b => [b.subject, b.preheader, b.text, visible(b.renderedHtml)]), ...pages.map(visible)]) {
+    assert.doesNotMatch(text, internalLanguage, `engagement copy uses an internal word: ${text.match(internalLanguage)?.[0]}`);
+    assert.doesNotMatch(text, /\bTravis\b|\bI\b|\bI'(?:m|ll|ve|d)\b/, 'engagement copy speaks as the business, never one person');
+    assert.doesNotMatch(text, /\b(?:PaymentIntent|authoriz|captur|payout|platform fee|status code|null|undefined|NaN)\b/i, 'no payment mechanics or unfilled values');
+  }
+}
+
 console.log('External-facing copy boundary tests: PASS');

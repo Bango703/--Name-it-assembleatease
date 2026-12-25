@@ -1,11 +1,21 @@
 import { getSupabase } from './_supabase.js';
-import { normalizeEmail, verifyUnsubToken } from './_broadcast.js';
+import {
+  normalizeEmail, verifyUnsubToken, verifyScopedToken, categoryUnsubscribeScope, makeUnsubToken, emailPreferencesUrl,
+} from './_broadcast.js';
+import { isPreferenceCategory, setCategoryPreference } from './_email-preferences.js';
+import { categoryUnsubscribedPage, messagePage, PAGE_COPY } from './_email-preferences-page.js';
 
 // Public one-click unsubscribe. Both GET (link click) and POST (List-Unsubscribe-Post
 // one-click from Gmail/Yahoo) are honored. Token-gated so only a valid link from
 // an email we sent can suppress an address. On success the address is added to
 // email_suppressions and removed from marketing opt-ins, and every future
 // broadcast filters it out.
+//
+// With c=<category> (a link from an engagement email, signed for that one
+// category), only that category is turned off (email_preferences, migration
+// 147), and the page offers "stop all marketing email" and the preference
+// page. Before migration 147 a category link stops all marketing email
+// instead, so an unsubscribe always works. Without c= nothing has changed.
 function page(title, message) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · AssembleAtEase</title>
 <style>body{margin:0;background:#f4f4f5;color:#18181b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}
@@ -27,6 +37,9 @@ export default async function handler(req, res) {
 
   const email = normalizeEmail(req.query?.e || req.body?.e || '');
   const token = String(req.query?.t || req.body?.t || '');
+  const category = String(req.query?.c || req.body?.c || '');
+
+  if (category) return unsubscribeCategory(res, email, token, category);
 
   if (!email || !verifyUnsubToken(email, token)) {
     // Never confirm or deny whether the address exists; just fail closed.
@@ -61,5 +74,25 @@ export default async function handler(req, res) {
       'Something went wrong',
       'We couldn\'t process that just now. Please try again shortly.',
     ));
+  }
+}
+
+async function unsubscribeCategory(res, email, token, category) {
+  if (!email || !isPreferenceCategory(category) || !verifyScopedToken(email, categoryUnsubscribeScope(category), token)) {
+    return res.status(400).send(messagePage(PAGE_COPY.invalidTitle, PAGE_COPY.invalidBody));
+  }
+  try {
+    const result = await setCategoryPreference(getSupabase(), email, category, true, { source: 'one_click' });
+    if (!result.ok) {
+      console.error('unsubscribe category write failed:', result.error);
+      return res.status(500).send(messagePage(PAGE_COPY.errorTitle, PAGE_COPY.errorBody));
+    }
+    return res.status(200).send(categoryUnsubscribedPage({
+      category, email, allToken: makeUnsubToken(email), preferencesUrl: emailPreferencesUrl(email),
+      fallbackAll: result.fallback === 'all',
+    }));
+  } catch (err) {
+    console.error('unsubscribe category handler error:', err?.message || err);
+    return res.status(500).send(messagePage(PAGE_COPY.errorTitle, PAGE_COPY.errorBody));
   }
 }
