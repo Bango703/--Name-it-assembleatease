@@ -273,6 +273,28 @@ console.log('Easer payout truth tests: PASS');
   assert.ok(/based on your payout schedule/.test(noDate), 'it must fall back to non-specific wording instead');
 
   const release = await fs.readFile(new URL('../api/cron/release-payouts.js', import.meta.url), 'utf8');
+  assert.match(release, /\.select\('id, ref, service, date, status,/,
+    'the release query loads the service and job date used by the payout email');
+  assert.match(release, /date: b\.date \|\| ''/,
+    'Job date is the appointment date, not the UTC day of completion');
+
+  const { ensureEmailShell, htmlToText } = await import('../api/_email.js');
+  const layout = ensureEmailShell(buildPayoutEmail({
+    firstName: '<Alex>', ref: 'AAE-TEST', service: 'Furniture assembly', date: '2026-11-14',
+    payoutDisplay: '$486.71', method: 'Zelle', notes: '<reference>',
+  }), 'easer');
+  assert.match(layout, /name="viewport"/, 'the email has a phone viewport');
+  assert.match(layout, /Sat, Nov 14/, 'calendar dates are readable without a time-zone shift');
+  assert.match(layout, /&lt;Alex&gt;/, 'the greeting stays escaped');
+  assert.match(layout, /&lt;reference&gt;/, 'payment references stay escaped');
+  assert.match(layout, /Your payment was sent by Zelle/, 'manual payment copy identifies the supplied method');
+  assert.doesNotMatch(layout, /Instant payout|Expected in your bank account/, 'manual payouts do not invent Connect availability or arrival');
+  assert.equal((layout.match(/View payout details/g) || []).length, 1, 'one primary action');
+  assert.equal((htmlToText(layout).match(/\$486\.71/g) || []).length, 1, 'the preheader and shell do not repeat the amount');
+  assert.equal((layout.match(/Serving Texas/g) || []).length, 1, 'send-time wrapping preserves the compact contact footer');
+  const missing = buildPayoutEmail({ firstName: 'A', ref: 'AAE-TEST', service: 'your job', date: '', payoutDisplay: '$1.00', viaStripeConnect: true });
+  assert.doesNotMatch(missing, />your job<|>Job date<|>Stripe</, 'unknown details and provider labels are not presented as job facts');
+  assert.match(missing, /based on your payout schedule/, 'missing arrival remains unspecified');
   assert.ok(release.includes('expected_bank_arrival_at:'), 'the estimate must be stored at transfer time');
   assert.ok(release.includes('fundsAvailableAt'),
     'the estimate must be based on when the charge settles, not on when the cron ran');

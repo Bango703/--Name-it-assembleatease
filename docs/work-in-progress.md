@@ -39,3 +39,9 @@ Last verified: 2026-11-13. Active work only; the full prioritized backlog is `bu
 
 ## Planned next
 - Automatic asking of Easers on new custom quotes, behind a switch (owner pricing stays manual).
+
+## Payout email presentation (2026-11-16)
+- Objective: redesign the screenshot supplied by the owner, using researched transactional-email design.
+- Approved scope: the payout email, its service/date inputs, local previews and validation. No push, deploy, email sending or live data changes authorized.
+- State: local implementation on `fix/payout-email-design-20261116`; `api/booking/payout.js` presentation, `api/cron/release-payouts.js` service/date projection, payout regression tests, `scripts/preview-payout-email.mjs`.
+- Next action: finish checks and show the owner the desktop/mobile preview before any release. No migration needed. Gmail/Outlook delivery has not been tested.

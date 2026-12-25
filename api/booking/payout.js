@@ -1,6 +1,7 @@
 ﻿import { getSupabase } from '../_supabase.js';
 import { verifyOwner, sendEmail, ownerEmail, esc } from '../_email.js';
 import { logActivity } from './_activity.js';
+import { formatAppointmentDateShort } from './_appt-date.js';
 import { BOOKING_STATUS, computeBookingFinancialSummary, easerPayoutDueCents } from '../_source-of-truth.js';
 import {
   deriveManualPayoutReadiness,
@@ -425,56 +426,76 @@ export function buildPayoutEmail({
   firstName, ref, service, date, payoutDisplay, notes, method,
   isCancellation = false, viaStripeConnect = false, delayDays = null, arrivalAt = null,
 }) {
-  const methodLabel = viaStripeConnect
-    ? 'Stripe'
-    : (method && method !== 'manual' ? method : 'manual payout');
-  const howPaid = method && method !== 'manual' ? `by ${esc(method)}` : 'through your selected payout method';
-  const headline = `Your payment is on the way, ${esc(firstName)}.`;
-
-  // Number(null) is 0 and 0 is finite, so a missing schedule would render
-  // "about 0 business days" — the same trap that once made a null coordinate
-  // read as a 3,000km distance. Check for absence before converting.
-  // The caller computes this from when the customer's payment SETTLES, not
-  // from now(). Recomputing here reintroduced the exact error this was built
-  // to remove: the cron said Friday and the email said Tuesday, about the
-  // same payout. One value, computed once, passed in.
+  // Presentation only: keep the supplied amount and settlement-based arrival.
+  // A Connect transfer is processing, never proof of a completed bank payout.
   const arrival = arrivalAt instanceof Date ? arrivalAt
     : (arrivalAt ? new Date(arrivalAt) : null);
   const arrivalLabel = formatPayoutArrival(arrival);
   const bankTiming = arrivalLabel
     ? `Expected in your bank account by <strong>${esc(arrivalLabel)}</strong>.`
     : 'It will arrive based on your payout schedule.';
-
+  const howPaid = method && method !== 'manual' ? `by ${esc(method)}` : 'through your selected payout method';
   const intro = viaStripeConnect
-    ? `Your payment is processing. ${bankTiming}`
+    ? 'Your payment is processing.'
     : `Your payment was sent ${howPaid}. If it does not arrive shortly, reply to this email.`;
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a1a">
-<div style="max-width:600px;margin:0 auto;padding:24px 16px">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px 8px 0 0;border-bottom:1px solid #e4e4e7"><tr><td style="padding:20px 24px;text-align:center">
-    <img src="${LOGO}" alt="AssembleAtEase" width="44" height="44" style="border-radius:50%;display:inline-block"/>
-    <p style="margin:8px 0 0;font-size:17px;font-weight:700;color:#1a1a1a">AssembleAtEase</p>
-  </td></tr></table>
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-left:1px solid #e4e4e7;border-right:1px solid #e4e4e7"><tr><td style="padding:32px 24px 24px">
-    <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#1a1a1a">${headline}</p>
-    <p style="margin:0 0 20px;font-size:15px;color:#52525b;line-height:1.7">${intro}</p>
-    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;margin-bottom:20px"><tr><td style="padding:18px 20px">
-      <p style="margin:0 0 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#166534">Payment Amount</p>
-      <p style="margin:0;font-size:26px;font-weight:700;color:#065f46">${esc(payoutDisplay)}</p>
+  const status = viaStripeConnect ? 'Processing' : 'Sent';
+  const payoutUrl = 'https://www.assembleatease.com/assembler/payouts';
+  // Legacy callers supply "your job" when the service was not selected. Do not
+  // dress a placeholder up as a service. The booking reference still identifies it.
+  const hasService = service && !/^your job$/i.test(String(service).trim());
+  const detail = (label, value) => `<tr><td style="padding:13px 0;border-bottom:1px solid #e5e7eb;color:#64748b;font-size:13px;line-height:1.5;vertical-align:top;width:104px">${esc(label)}</td><td style="padding:13px 0 13px 14px;border-bottom:1px solid #e5e7eb;color:#0f172a;font-size:14px;line-height:1.5;text-align:right;overflow-wrap:anywhere;word-break:break-word">${esc(value)}</td></tr>`;
+  const rows = [
+    hasService ? detail('Service', service) : '',
+    date ? detail(isCancellation ? 'Booking date' : 'Job date', formatAppointmentDateShort(date)) : '',
+    ref ? detail('Booking', ref) : '',
+    notes ? detail('Payment reference', notes) : '',
+  ].join('');
+  const preheader = viaStripeConnect
+    ? (arrivalLabel ? `Your payout is processing. Expected arrival: ${arrivalLabel}.` : 'Your payout is processing. View the latest details in your account.')
+    : 'Your payout has been sent. View the details in your account.';
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Your payout update | AssembleAtEase</title>
+<style>
+  @media only screen and (max-width:480px){.payout-wrap{padding:16px 10px!important}.payout-content{padding:28px 22px!important}.payout-title{font-size:26px!important}.payout-amount{font-size:46px!important}.payout-brand-note{display:none!important}}
+</style></head>
+<body style="margin:0;padding:0;background:#f3f6f8;font-family:Arial,Helvetica,sans-serif;color:#0f172a;-webkit-text-size-adjust:100%">
+<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all">${esc(preheader)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f6f8"><tr><td class="payout-wrap" align="center" style="padding:32px 16px">
+<!--[if mso]><table role="presentation" width="580" align="center"><tr><td><![endif]-->
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;margin:0 auto">
+  <tr><td style="padding:0 4px 20px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+      <td width="38" style="vertical-align:middle"><img src="${LOGO}" alt="" width="32" height="32" style="display:block;border:0;border-radius:50%"/></td>
+      <td style="font-size:18px;font-weight:700;letter-spacing:-0.5px;color:#0f172a">AssembleAtEase</td>
+      <td class="payout-brand-note" align="right" style="font-size:10px;font-weight:700;letter-spacing:1.5px;color:#64748b">EASER PAYOUT</td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="background:#ffffff;border:1px solid #e2e8f0;border-top:3px solid #00BFFF;border-radius:12px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td class="payout-content" style="padding:36px 36px 30px">
+      <p style="margin:0 0 10px;font-size:14px;line-height:1.5;color:#64748b">Hi ${esc(firstName || 'there')},</p>
+      <h1 class="payout-title" style="margin:0;font-size:29px;line-height:1.2;letter-spacing:-0.8px;font-weight:700;color:#0f172a">Your payout is on the way.</h1>
+      <p style="margin:12px 0 0;font-size:15px;line-height:1.6;color:#475569">${intro}</p>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px"><tr><td align="center" style="padding:26px 14px 24px;background:#f0f9ff;border:1px solid #dbeaf1;border-radius:10px">
+        <p style="margin:0 0 10px;font-size:10px;line-height:1.5;font-weight:700;letter-spacing:1.8px;color:#475569">PAYOUT AMOUNT</p>
+        <p class="payout-amount" style="margin:0;font-size:52px;line-height:1.1;letter-spacing:-2px;font-weight:700;color:#0f172a">${esc(payoutDisplay)}</p>
+        <p style="margin:12px 0 0;font-size:12px;line-height:1.5;color:#075985;font-weight:700">${status}</p>
+      </td></tr></table>
+      ${viaStripeConnect ? `<p style="margin:18px 8px 0;text-align:center;font-size:14px;line-height:1.65;color:#475569">${bankTiming}</p>` : ''}
+      ${rows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;table-layout:fixed">${rows}</table>` : ''}
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:26px"><tr><td align="center" bgcolor="#00BFFF" style="background:#00BFFF;border-radius:7px;mso-padding-alt:16px 24px">
+        <a href="${payoutUrl}" style="display:block;padding:16px 24px;border:1px solid #00BFFF;border-radius:7px;color:#082f49;text-decoration:none;font-size:14px;line-height:1.3;font-weight:700;mso-padding-alt:0">View payout details</a>
+      </td></tr></table>
+      ${viaStripeConnect ? '<p style="margin:14px 0 0;text-align:center;font-size:12px;line-height:1.6;color:#64748b">Instant payout may be available on your Payouts page.</p>' : ''}
+      <p style="margin:26px 0 0;font-size:13px;line-height:1.7;color:#64748b;text-align:center">Need help? <a href="mailto:service@assembleatease.com" style="color:#0f172a;text-decoration:underline">Contact AssembleAtEase</a>.</p>
     </td></tr></table>
-    ${viaStripeConnect ? `<p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.6">Need it sooner? Instant payout may be available from your <a href="https://www.assembleatease.com/assembler/payouts" style="color:#0099CC;font-weight:600">Payouts page</a>.</p>` : ''}
-    <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:14px">
-      <table width="100%">
-        <tr><td style="padding:6px 0;color:#71717a;width:110px;border-bottom:1px solid #f0f0f0">Reference</td><td style="padding:6px 0;border-bottom:1px solid #f0f0f0;font-weight:600">${esc(ref)}</td></tr>
-        <tr><td style="padding:6px 0;color:#71717a;border-bottom:1px solid #f0f0f0">Service</td><td style="padding:6px 0;border-bottom:1px solid #f0f0f0">${esc(service)}</td></tr>
-        <tr><td style="padding:6px 0;color:#71717a">${isCancellation ? 'Booking date' : 'Date'}</td><td style="padding:6px 0">${esc(date || (isCancellation ? 'Cancelled booking' : 'Completed'))}</td></tr>
-        <tr><td style="padding:6px 0;color:#71717a">Method</td><td style="padding:6px 0">${esc(methodLabel)}</td></tr>
-        ${notes ? `<tr><td style="padding:6px 0;color:#71717a;vertical-align:top">Notes</td><td style="padding:6px 0">${esc(notes)}</td></tr>` : ''}
-      </table>
-    </td></tr></table>
-    <p style="margin:0;font-size:13px;color:#71717a;line-height:1.6">Questions about your payment? Reach us at <a href="mailto:service@assembleatease.com" style="color:#00BFFF">service@assembleatease.com</a> — we're happy to help.</p>
-  </td></tr></table>
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-top:none;border-radius:0 0 8px 8px"><tr><td style="padding:16px 24px;text-align:center;font-size:11px;color:#a1a1aa">
-    AssembleAtEase &bull; Texas Professional Network &bull; <a href="mailto:service@assembleatease.com" style="color:#71717a">service@assembleatease.com</a>
-  </td></tr></table>
-</div></body></html>`;
+  </td></tr>
+  <tr><td align="center" style="padding:22px 16px 0;font-size:11px;line-height:1.8;color:#64748b">
+    AssembleAtEase LLC &bull; Serving Texas<br/>
+    <a href="https://www.assembleatease.com" style="color:#64748b;text-decoration:underline">assembleatease.com</a> &bull; (979) 232-5139<br/>
+    <a href="https://www.assembleatease.com/contact?subject=Email+Preferences" style="color:#64748b;text-decoration:underline">Manage non-essential email preferences</a>
+  </td></tr>
+</table>
+<!--[if mso]></td></tr></table><![endif]-->
+</td></tr></table></body></html>`;
 }

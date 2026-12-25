@@ -22,3 +22,6 @@ Last verified: 2026-11-13. Each line was checked in code, CI, the live site or p
 - Custom-quote price requests are owner-triggered; no automatic asking.
 - No time-overlap check between jobs (daily cap only); no Easer travel radius or opt-in zones; no address validation or geocoding.
 - Not built: net-30 partner invoicing, per-item partner price sheets, native Easer price-request screen, Checkr background checks.
+
+## Local work awaiting release (verified 2026-11-16)
+- **Easer payout email:** redesigned on `fix/payout-email-design-20261116`, not deployed. Both payout callers still use `buildPayoutEmail`; Connect copy remains processing with the caller-supplied arrival, and manual copy uses the recorded payment method. The release query now selects service and appointment date. Local preview renders the real builder through the send-time email shell without sending mail.
