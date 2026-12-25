@@ -469,7 +469,7 @@ export const CAMPAIGNS = Object.freeze([
     - A `note:<key>` date outside its bound campaign's effective window is refused: "Choose a date between <start> and <end>, while <campaign title> is showing."
     - The big game moves only through `super_bowl`.
     - Next year computes fresh, with no carry-over.
-- **Migration 155** (`api/migrations/155_campaign_calendar.sql`). It is the next free number: 148-154 are taken on origin/main, and no local worktree holds 155. **147 is not touched**, because another session is about to hand it to the owner.
+- **Migration 156** (`api/migrations/156_campaign_calendar.sql`). It is the next free number: 148-155 are taken on origin/main (155 became `155_close_public_execute_and_waitlist_insert.sql`, PR #604, after this plan was first written). **147 is not touched**, because another session is about to hand it to the owner.
   - A `DO` block refuses with "Run migration 147 first" if `engagement_calendar_overrides` is missing.
   - `ALTER TABLE engagement_calendar_overrides ADD COLUMN IF NOT EXISTS end_date DATE`, and the says-something check is replaced with `skip OR event_date IS NOT NULL OR end_date IS NOT NULL`.
   - `CREATE TABLE campaign_copy`:
@@ -916,7 +916,7 @@ Every PR comes from a fresh worktree off `origin/main`, carries one task, and la
 | 0 | **Stop the stale holiday and cover the gap if PR 2 slips.** In today's fixed MM-DD `seasons[]`: `holiday-gifts` ends `12-24`; add `after-christmas` `12-25`-`12-31`; `new-year-home-gym` ends `01-30`; add `big-game` `01-31`-`02-13`; add `winter-furniture` `02-14`-`02-29`. Titles, symbols and items as in 3.2 and 3.3; `backyard-season` and later seasons are untouched. These are the 2027 values, and PR 2 computes the same dates through Feb 13 | Dec 25, 2026 (needs the owner's go tonight) | App Home season card only, server-side. Seasons only; no price, bundle or `subcategories` change (reviewed by diff) | Two files: `assets/js/booking-source-of-truth.js` (seasons only) and `scripts/test-catalog-seasons.mjs`. In the test, the Feb 28/29 assertions move from Feb 10 to Feb 16, and two are added: Dec 24 reads "Through Dec 24", and Dec 26 is `after-christmas` |
 | 1 | **Seasonal blog posts**, written by hand in a worktree off `origin/main`: `new-year-home-gym-setup`, then `game-day-tv-and-sound-setup` (retitled), then `backyard-playset-assembly-guide`, `trampoline-assembly-and-safety-net` and `patio-furniture-assembly-guide` | PRs opened by Dec 31 / Jan 20 / Feb 10 (merge on push) | New static pages; sitemap; blog index | `blog/*.html`, `blog/index.html`, `sitemap.xml` |
 | 2 | **Registry, resolver, public API, measurement:** `campaignAnchor`; D3 removal; `api/_campaign-registry.js`; `api/_campaigns.js`; `catalog.js` through the resolver (shape kept); `api/season.js`; `seasons` deleted from the catalog; `promotion` and the `season` prefix in both attribution files; `/holiday-gift-assembly` in `PUBLIC_PATHS`; chat assistant reads the live campaign; Spanish behind a flag; tests G1-G3b, G5-G8, G11, G12, G14, G16 | Jan 12, 2027 | The catalog endpoint is on the booking path (guarded by G11). Attribution changes only add accepted values | `api/_engagement-calendar.js`, `api/_campaign-registry.js` (new), `api/_campaigns.js` (new), `api/season.js` (new), `api/booking/catalog.js`, `assets/js/booking-source-of-truth.js` (delete `seasons` only), `api/_attribution.js`, `assets/js/attribution.js`, `api/chat.js`, `scripts/test-campaign-calendar.mjs` (new), `scripts/test-campaign-registry.mjs` (new), `scripts/test-no-line-voltage-items.mjs`, guard wiring |
-| 2b | **Overrides, copy table, owner reminders:** migration 155; `api/_calendar-overrides.js` (one writer; preferably folded into the engagement PR); `ownerStepsDue` in the daily summary and Live Ops | With or right after the engagement PR and 147 | Owner surfaces only, plus a migration (Article 10, stated here) | `api/migrations/155_campaign_calendar.sql` (new), `api/_calendar-overrides.js` (new), `api/owner/engagement.js` (calls the writer), `api/cron/daily-summary.js`, `api/owner/live-ops.js`, tests |
+| 2b | **Overrides, copy table, owner reminders:** migration 156; `api/_calendar-overrides.js` (one writer; preferably folded into the engagement PR); `ownerStepsDue` in the daily summary and Live Ops | With or right after the engagement PR and 147 | Owner surfaces only, plus a migration (Article 10, stated here) | `api/migrations/156_campaign_calendar.sql` (new), `api/_calendar-overrides.js` (new), `api/owner/engagement.js` (calls the writer), `api/cron/daily-summary.js`, `api/owner/live-ops.js`, tests |
 | 3 | **Homepage band:** section (evergreen visible), inline scoped CSS, `site-season.js`, item prices, GA4 promotion events, webp derivatives with new filenames, G4, G10, G13 | Jan 20, 2027 | Homepage only, below the hero. No change to the hero, title, meta, `og:image` or `marketing.css` | `index.html`, `assets/js/site-season.js` (new), `images/real-outdoor-dome-climber-*.webp`, `images/real-outdoor-playset-slide-*.webp`, `images/real-tv-setup-console-*.webp`, `images/real-tv-dawg-days-screen-soft*.{jpg,webp}` (new), `tests/e2e/season-band.spec.mjs` (new), smoke-check expectations |
 | 4 | **Channels:** C3 binding, rewritten strings, photos and `move_in_season` rewrite; win-back; Easer topic anchors, swap rule and copy fixes; doc fixes (D4, D5, `:70`); `BLOG_CALENDAR` campaigns; Facebook season slot; GBP season path; social photo drop; `test-engagement-calendar.mjs` fixture | With the engagement PR (customer programs) | Engagement build (off by flag); auto-social output changes one Facebook slot a week and GBP on campaign starts | `api/_engagement-content.js`, `api/_engagement-builders.js`, `docs/engagement/*.md`, `api/_blog-engine.js`, `api/_social-campaigns.js`, `api/_social-automation.js`, tests. **Not** `api/_social-publisher.js` |
 | 5 | **Owner Seasonal tab** | With or after the Communications view UI | Owner dashboard only | `owner/index.html`, `api/owner/campaigns.js` (new) |
@@ -936,7 +936,7 @@ Every PR comes from a fresh worktree off `origin/main`, carries one task, and la
 - `api/_social-publisher.js`;
 - migration 147.
 
-The only critical module touched is `api/migrations/**` (new migration 155), stated here per Article 10.
+The only critical module touched is `api/migrations/**` (new migration 156), stated here per Article 10.
 
 **Owner steps outside code (2026-2027):**
 - **Tonight:**
@@ -984,7 +984,7 @@ What the seats missed, and the call.
 **Ruling: approved as revised.**
 - Ship PR 0 tonight on the owner's go.
 - Land PR 2 (registry, API, attribution) by Jan 12 and the band by Jan 20.
-- Run migration 155 after 147, never folded into it.
+- Run migration 156 after 147, never folded into it.
 - Open the new-year blog PR by Dec 31, knowing it serves this season's links and next year's search.
 - Publish the gift page in February.
 - Build 1.0.2 from the 1.1 branch on the owner's word.
@@ -1080,7 +1080,7 @@ Each correction was checked against the code in `C:/Users/tgbiz/aae-customer-eng
 - **B5, hero precondition.** Accepted. Both Vercel pages were fetched. The hero is built behind the flag via middleware (PR 9).
 - **B6, campaign copy storage.** Accepted. Verified `147:63-71,97-99` and `body_md NOT NULL`. A dedicated `campaign_copy` table was chosen over a program row.
 - **B7, migrations and writers.** Accepted.
-  - 148-154 are taken on origin/main; 155 is free in every local worktree.
+  - 148-155 are taken on origin/main (155 by PR #604); 156 is the next free number.
   - The single writer `api/_calendar-overrides.js` was added. The writer today is at `owner/engagement.js:467`; it was `:390` before the other session's edits.
   - The note-window refusal was added.
 - **B8, guards.** Accepted.
