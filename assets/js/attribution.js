@@ -1,10 +1,14 @@
 // Shared acquisition capture for customers, business inquiries and applicants.
 (function () {
   var STORAGE_KEY = 'aaeAcquisitionAttribution';
+  var PROMOTION_KEY = 'aaePromotion';
+  // An internal campaign tap, "<slot>:<campaign slug>". api/_attribution.js
+  // holds the same pattern and keeps only slugs the campaign registry defines.
+  var PROMOTION = /^(season_band|book_row|gift_page|season):([a-z0-9-]{1,40})$/;
   var acquisitionMemory = null;
   function clearAcquisition() {
     acquisitionMemory = null;
-    try { sessionStorage.removeItem(STORAGE_KEY); sessionStorage.removeItem('aaeBookingAttribution'); } catch (e) {}
+    try { sessionStorage.removeItem(STORAGE_KEY); sessionStorage.removeItem('aaeBookingAttribution'); sessionStorage.removeItem(PROMOTION_KEY); } catch (e) {}
   }
   function acquisitionAllowed() {
     // This module can run before cookie-consent.js on application pages.
@@ -51,7 +55,7 @@
     // Mirrors api/_partners.js REF_CODE; the partner pipeline generates these.
     var rawCampaign = String(item.utmCampaign || '').trim().toLowerCase();
     var partnerCode = source === 'partner' && /^[a-z0-9]{6}$/.test(rawCampaign);
-    result.utmCampaign = result.utmSource && (/^(?:gbp|rebook|partner|easer|organic|social|newsletter|sora|mcp|business|referral|austin|san_antonio|houston|dallas|tyler|texas|offer|service|assemblecash|page|meta)(?:[_-][a-z0-9]+)*$/.test(campaign) || partnerCode) ? (partnerCode ? rawCampaign : campaign) : '';
+    result.utmCampaign = result.utmSource && (/^(?:gbp|rebook|partner|easer|organic|social|season|newsletter|sora|mcp|business|referral|austin|san_antonio|houston|dallas|tyler|texas|offer|service|assemblecash|page|meta)(?:[_-][a-z0-9]+)*$/.test(campaign) || partnerCode) ? (partnerCode ? rawCampaign : campaign) : '';
     var content = campaignIdentifier(item.utmContent);
     result.utmContent = result.utmSource && content.length <= 64 && (/^(website|book)$/.test(content) || (source === 'partner' && result.utmCampaign && content)) ? content : '';
     result.referrerHost = acquisitionHost(item.referrerHost);
@@ -105,7 +109,33 @@
     return out;
   }
 
-  window.AAE_ATTRIBUTION = window.AAEAcquisition = { capture: captureBookingAttributionEntry, clear: clearAcquisition, STORAGE_KEY: STORAGE_KEY };
+  // The last internal campaign tap (the homepage season band, the /book row,
+  // the gift page), kept apart from the first-touch entry and under the same
+  // consent. Returns true when it was kept.
+  function notePromotion(id) {
+    var value = String(id || '').trim().toLowerCase();
+    if (!PROMOTION.test(value) || !acquisitionAllowed()) return false;
+    try { sessionStorage.setItem(PROMOTION_KEY, value); return true; } catch (e) { return false; }
+  }
+  function storedPromotion() {
+    try {
+      var value = sessionStorage.getItem(PROMOTION_KEY) || '';
+      return PROMOTION.test(value) ? value : '';
+    } catch (e) { return ''; }
+  }
+  // The entry source, with the last campaign tap when there is one.
+  function captureWithPromotion() {
+    var entry = captureBookingAttributionEntry();
+    if (!acquisitionAllowed()) return entry;
+    var promotion = storedPromotion();
+    if (!promotion) return entry;
+    var out = {};
+    for (var k in entry) if (Object.prototype.hasOwnProperty.call(entry, k)) out[k] = entry[k];
+    out.promotion = promotion;
+    return out;
+  }
+
+  window.AAE_ATTRIBUTION = window.AAEAcquisition = { capture: captureWithPromotion, clear: clearAcquisition, notePromotion: notePromotion, STORAGE_KEY: STORAGE_KEY };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', captureBookingAttributionEntry);
   else captureBookingAttributionEntry();
 
