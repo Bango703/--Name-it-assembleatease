@@ -105,21 +105,24 @@ async function loadCaseList({ sb, res, query }) {
   ]);
   // Hidden from the list AND the summary: the nav badge and stat tiles read
   // the summary, so hiding only the list would print "3 open" above a list of one.
-  const { visible: visibleCases, hiddenTestCases } = visibleOperationCases(allCases, bookingMap, { includeTest });
-  // Type and priority narrow every tab alike; the tab counts follow them.
-  const narrowed = visibleCases.filter((row) => {
-    if (typeFilter && typeFilter !== 'all' && row.case_type !== typeFilter) return false;
-    if (severityFilter && severityFilter !== 'all' && row.severity !== severityFilter) return false;
-    return true;
-  });
-  const filtered = visibleCases.filter((row) => {
+  // One filter for the list and for the hidden note: "2 cases hidden" must
+  // mean two cases this view would list, or Show reveals nothing.
+  const matchesFilters = (row) => {
     if (viewFilter && !CASE_VIEWS[viewFilter](row)) return false;
     if (statusFilter === 'active' && !ACTIVE_STATUSES.has(row.status)) return false;
     if (statusFilter && statusFilter !== 'active' && statusFilter !== 'all' && row.status !== statusFilter) return false;
     if (typeFilter && typeFilter !== 'all' && row.case_type !== typeFilter) return false;
     if (severityFilter && severityFilter !== 'all' && row.severity !== severityFilter) return false;
     return true;
+  };
+  const { visible: visibleCases, hiddenTestCases } = visibleOperationCases(allCases, bookingMap, { includeTest, matches: matchesFilters });
+  // Type and priority narrow every tab alike; the tab counts follow them.
+  const narrowed = visibleCases.filter((row) => {
+    if (typeFilter && typeFilter !== 'all' && row.case_type !== typeFilter) return false;
+    if (severityFilter && severityFilter !== 'all' && row.severity !== severityFilter) return false;
+    return true;
   });
+  const filtered = visibleCases.filter(matchesFilters);
 
   return res.status(200).json({
     summary: summarizeOperationCases(visibleCases),
@@ -281,11 +284,17 @@ export function summarizeOperationCases(rows = []) {
  * A failed booking lookup yields an empty map, so nothing is hidden: a real case
  * must never vanish because a lookup failed.
  */
-export function visibleOperationCases(cases = [], bookingMap = new Map(), { includeTest = false } = {}) {
-  const visible = includeTest
-    ? cases
-    : cases.filter((row) => bookingMap.get(row.booking_id)?.isTest !== true);
-  return { visible, hiddenTestCases: cases.length - visible.length };
+/**
+ * Cases from test bookings are hidden unless includeTest. hiddenTestCases
+ * counts only hidden cases that `matches` (the current view's filters)
+ * accepts, so the note never counts a case the list would not show anyway.
+ */
+export function visibleOperationCases(cases = [], bookingMap = new Map(), { includeTest = false, matches = () => true } = {}) {
+  if (includeTest) return { visible: cases, hiddenTestCases: 0 };
+  const isTest = (row) => bookingMap.get(row.booking_id)?.isTest === true;
+  const visible = cases.filter((row) => !isTest(row));
+  const hiddenTestCases = cases.filter((row) => isTest(row) && matches(row)).length;
+  return { visible, hiddenTestCases };
 }
 
 export function formatOperationCase(row, context = {}) {
