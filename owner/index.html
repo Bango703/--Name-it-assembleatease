@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="/owner/assets/partners.css" />
   <link rel="stylesheet" href="/owner/assets/gift-cards.css" />
   <link rel="stylesheet" href="/owner/assets/easer-notices.css" />
+  <link rel="stylesheet" href="/owner/assets/communications.css" />
   <link rel="stylesheet" href="/owner/assets/messages.css" />
   <link rel="stylesheet" href="/owner/assets/ai-assist.css" />
   <link rel="stylesheet" href="/owner/assets/reviews.css" />
@@ -47,6 +48,7 @@
   <script src="/owner/assets/partner-outreach.js" defer></script>
   <script src="/owner/assets/gift-cards.js" defer></script>
   <script src="/owner/assets/easer-notices.js" defer></script>
+  <script src="/owner/assets/communications.js" defer></script>
   <script src="/owner/assets/ai-assist.js" defer></script>
   <script src="/owner/assets/messages.js" defer></script>
   <script src="/owner/assets/website-photos.js" defer></script>
@@ -161,6 +163,7 @@
       <div class="sidebar-label">Growth</div>
       <ul class="sidebar-nav">
         <li><a data-view="customers"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span> Customers</a></li>
+        <li><a data-view="communications"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></span> Communications</a></li>
         <li><a data-view="partners"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 11 4 7l4-4"/><path d="M4 7h11a5 5 0 0 1 0 10h-3"/><path d="M16 13l4 4-4 4"/><path d="M20 17H9"/></svg></span> Partners <span class="nav-count" id="nav-partners" title="Partner follow-ups due" style="display:none;background:#d97706">0</span></a></li>
         <li><a data-view="giftcards"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="8" width="18" height="13" rx="2"/><path d="M3 12h18"/><path d="M12 8v13"/><path d="M12 8c-1.5-3-5-3.5-5-1s3.5 1 5 1c1.5 0 5 1.5 5-1s-3.5-2-5 1z"/></svg></span> Gift Cards <span class="nav-count" id="nav-giftcards" title="Gift card emails not sent" style="display:none;background:#d97706">0</span></a></li>
         <li><a data-view="market-demand"><span class="nav-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="10" r="3"/><path d="M12 21s7-4.35 7-11a7 7 0 1 0-14 0c0 6.65 7 11 7 11Z"/></svg></span> Market Demand <span class="nav-count" id="nav-market-demand" style="display:none">0</span></a></li>
@@ -473,6 +476,22 @@
             <div class="notices-modal-body"><iframe id="easer-notice-preview-frame" title="Email preview" sandbox=""></iframe></div>
           </div>
         </div>
+      </div>
+      <!-- Communications: the customer engagement emails (who and when in
+           api/_engagement.js, the words in api/_engagement-content.js, sends in
+           api/_engagement-run.js, data /api/owner/engagement).
+           owner/assets/communications.js renders every part from the server. -->
+      <div id="communications-view" class="communications-view v2-screen" style="display:none">
+        <div id="comms-notes" class="comms-notes"></div>
+        <div id="comms-kpis"></div>
+        <section id="comms-kpi-list" class="v2-card" hidden aria-live="polite"></section>
+        <section class="v2-card comms-card" aria-labelledby="comms-title">
+          <div class="v2-card-head">
+            <div><h3 id="comms-title">Customer emails</h3><p>Care check-ins, AssembleCash reminders, seasonal notes and win-back notes. Times are Central.</p></div>
+          </div>
+          <div class="c-subtabs" role="tablist" aria-label="Communications" id="comms-tabs"></div>
+          <div class="v2-card-body" id="comms-body" role="tabpanel" aria-labelledby="comms-title"></div>
+        </section>
       </div>
       <div id="cases-view" class="cases-view-shell v2-screen v2-fixed" style="display:none">
         <div class="kpi-row cases-kpis" id="cases-stats-row">
@@ -3467,6 +3486,7 @@ window.intelQuick = intelQuick;
       else if (currentView === 'partners') { if (window.OwnerPartners) await window.OwnerPartners.refresh(); }
       else if (currentView === 'giftcards') { if (window.OwnerGiftCards) await window.OwnerGiftCards.refresh(); }
       else if (currentView === 'easer-notices') { if (window.OwnerEaserNotices) await window.OwnerEaserNotices.refresh(); }
+      else if (currentView === 'communications') { if (window.OwnerCommunications) await window.OwnerCommunications.refresh(); }
       else if (currentView === 'messages') { if (window.OwnerInbox) await window.OwnerInbox.refresh(); }
       else if (currentView === 'waitlist') await loadWaitlist();
       else if (currentView === 'market-demand') await loadMarketDemand();
@@ -9583,6 +9603,7 @@ window.intelQuick = intelQuick;
   var $partnersView     = document.getElementById('partners-view');
   var $giftCardsView    = document.getElementById('giftcards-view');
   var $easerNoticesView = document.getElementById('easer-notices-view');
+  var $communicationsView = document.getElementById('communications-view');
   var $messagesView     = document.getElementById('messages-view');
   var $waitlistView   = document.getElementById('waitlist-view');
   var $assemblersView = document.getElementById('assemblers-view');
@@ -9596,7 +9617,7 @@ window.intelQuick = intelQuick;
   var $liveopsView      = document.getElementById('liveops-view');
   var $topbarTitle    = document.querySelector('.topbar-title');
   var $newBookingBtn  = document.getElementById('new-booking-btn');
-  var allViews = [$bookingsView,$casesView,$voiceCallsView,$marketDemandView,$partnersView,$giftCardsView,$easerNoticesView,$messagesView,$waitlistView,$assemblersView,$todayView,$reviewsView,$websitePhotosView,$customersView,$marketingView,$analyticsView,$intelligenceView,$liveopsView];
+  var allViews = [$bookingsView,$casesView,$voiceCallsView,$marketDemandView,$partnersView,$giftCardsView,$easerNoticesView,$communicationsView,$messagesView,$waitlistView,$assemblersView,$todayView,$reviewsView,$websitePhotosView,$customersView,$marketingView,$analyticsView,$intelligenceView,$liveopsView];
   var _liveOpsTimer  = null;
   var _bookingsTimer = null;
   var _badgesTimer = null;
@@ -9612,6 +9633,7 @@ window.intelQuick = intelQuick;
     assemblers: 'Applications, readiness and the Easer roster.',
     waitlist: 'People who want to be Easers: waitlisted applicants and leads you added.',
     'easer-notices': 'Write a notice to Easers, or send a built-in one.',
+    communications: 'Emails that keep past customers in touch: programs, calendar, preview, text and results.',
     analytics: 'Revenue, payouts, fees and profitability for AssembleAtEase.',
     customers: 'Everyone who has booked, with their history.',
     partners: 'Partner leads, accounts and the bookings they bring.',
@@ -9667,6 +9689,7 @@ window.intelQuick = intelQuick;
       else if (view === 'partners')     { $partnersView.style.display='';    $topbarTitle.textContent='Partners'; stopLiveOps(); if (window.OwnerPartners) window.OwnerPartners.load(); }
       else if (view === 'giftcards')    { $giftCardsView.style.display='';   $topbarTitle.textContent='Gift Cards'; stopLiveOps(); if (window.OwnerGiftCards) window.OwnerGiftCards.load(); }
       else if (view === 'easer-notices') { $easerNoticesView.style.display=''; $topbarTitle.textContent='Easer Notices'; stopLiveOps(); if (window.OwnerEaserNotices) window.OwnerEaserNotices.load(); }
+      else if (view === 'communications') { $communicationsView.style.display=''; $topbarTitle.textContent='Communications'; stopLiveOps(); if (window.OwnerCommunications) window.OwnerCommunications.load(); }
       else if (view === 'messages')     { $messagesView.style.display='';    $topbarTitle.textContent='Messages'; stopLiveOps(); if (window.OwnerInbox) window.OwnerInbox.load(); }
       else if (view === 'waitlist')    { $waitlistView.style.display='';    $topbarTitle.textContent='Easer Waitlist'; stopLiveOps(); loadWaitlist(); }
       else if (view === 'assemblers')  { $assemblersView.style.display='';  $topbarTitle.textContent='Easers'; loadAssemblerList(); }

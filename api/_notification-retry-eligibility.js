@@ -5,6 +5,7 @@ import { ruleFor } from './_announcements.js';
 import { ASSEMBLECASH } from './_assemblecash.js';
 import { DISPATCH_OFFER_STATUS } from './_source-of-truth.js';
 import { canRecoverPaymentNow } from './booking/_pending-payment-recovery.js';
+import { ENGAGEMENT_NOTIFICATION_TYPES, engagementRetryEligibility } from './_engagement.js';
 
 // Messages the platform no longer sends. One already queued before it was
 // retired (the coaching email is routine, so it waits for daytime) is stopped,
@@ -20,6 +21,8 @@ export async function notificationRetryEligibility(sb, row, payload, booking, no
   const type = String(row.notification_type || payload?.meta?.notificationType || '');
   const meta = payload?.meta || {};
   if (RETIRED_NOTIFICATION_TYPES.includes(type)) return { ok: false, reason: 'notification_type_retired' };
+  // The engagement emails re-check their own program, opt-outs and reason (api/_engagement.js).
+  if (ENGAGEMENT_NOTIFICATION_TYPES.includes(type)) return engagementRetryEligibility(sb, row, payload, booking, now);
   try {
     if (type === 'payment_authorization_review') {
       if (!booking || booking.id !== (row.booking_id || meta.bookingId)

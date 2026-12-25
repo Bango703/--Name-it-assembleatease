@@ -86,6 +86,16 @@ const SCREENS = [
   // A sent notice opened from the history: read-only, with its delivery figures.
   { name: 'easer-notices-sent', view: 'easer-notices', ready: ['#easer-history-body [data-compose-open]'], scope: ['#easer-custom-notice', '#easer-notices-history'],
     act: async page => { await page.locator('#easer-history-body [data-compose-open]').first().click(); }, then: ['#easer-custom-notice [data-compose-locked]'] },
+  { name: 'communications', view: 'communications', ready: ['#comms-kpis .kpi', '#comms-body [data-program] [data-comms-mode]'],
+    act: async page => { await page.locator('#comms-body [data-program="customer_seasonal"] [data-list="wouldSend"]').click(); }, then: ['#comms-body [data-open-list]'] },
+  { name: 'communications-calendar', view: 'communications', ready: ['#comms-body [data-program] [data-comms-mode]'], exclude: ['#comms-kpis'],
+    act: async page => { await page.click('#comms-tabs [data-comms-tab="calendar"]'); await page.locator('#comms-body [data-cal-move]').first().click(); }, then: ['#comms-body [data-cal-form]'] },
+  { name: 'communications-preview', view: 'communications', ready: ['#comms-body [data-program] [data-comms-mode]'], exclude: ['#comms-kpis'],
+    act: async page => { await page.click('#comms-tabs [data-comms-tab="preview"]'); }, then: ['#comms-body [data-pv-subject]', '#comms-body [data-pv-test]'] },
+  { name: 'communications-text', view: 'communications', ready: ['#comms-body [data-program] [data-comms-mode]'], exclude: ['#comms-kpis'],
+    act: async page => { await page.click('#comms-tabs [data-comms-tab="text"]'); }, then: ['#comms-body [data-tx-ok]', '#comms-body [data-tx-save]'] },
+  { name: 'communications-history', view: 'communications', ready: ['#comms-body [data-program] [data-comms-mode]'], exclude: ['#comms-kpis'],
+    act: async page => { await page.click('#comms-tabs [data-comms-tab="history"]'); }, then: ['#comms-body [data-hs-figures]'] },
   { name: 'financials', view: 'analytics', ready: ['#fin-chart svg', '#fin-breakdown .fin-parts li', '#fin-easers tbody tr'] },
   { name: 'financials-ledger', view: 'analytics', ready: ['#fin-chart svg'], exclude: ['#fin-subtabs'], act: clickFinTab('ledger'), then: ['#an-ledger'] },
   { name: 'financials-expenses', view: 'analytics', ready: ['#fin-chart svg'], exclude: ['#fin-subtabs'], act: clickFinTab('expenses'), then: ['#owner-expenses-panel #expense-list'] },
@@ -581,8 +591,10 @@ async function openScreen(page, screen, viewport) {
   await page.route(/^(?!http:\/\/127\.0\.0\.1)/, route => route.abort());
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
-    if (route.request().method() !== 'GET' && url.pathname !== '/api/owner/session') return json(route, {});
-    return json(route, await answer(url.pathname, url.searchParams));
+    const method = route.request().method();
+    if (method !== 'GET' && url.pathname !== '/api/owner/session' && url.pathname !== '/api/owner/engagement') return json(route, {});
+    const body = method === 'GET' ? undefined : JSON.parse(route.request().postData() || '{}');
+    return json(route, await answer(url.pathname, url.searchParams, { method, body }));
   });
   await page.goto('/owner/index.html');
   await page.fill('#login-pw', 'local-e2e-only');

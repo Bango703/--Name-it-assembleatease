@@ -81,7 +81,7 @@ export const hasEmoji = value => EMOJI.test(String(value ?? ''));
 
 // "I", "I'm", "I've", "I'll", "I'd" as a word (not "I-35"), or the founder's name.
 // "I" also ends a sentence or a clause ("Ana and I."). "Phase I" still warns: a warning, not a refusal.
-const FOUNDER_VOICE = /(?:^|[^\w'’-])I(?:[\s.,;:!?)]|$|['’](?:m|ve|ll|d)\b)|\bTravis\b/;
+export const FOUNDER_VOICE = /(?:^|[^\w'’-])I(?:[\s.,;:!?)]|$|['’](?:m|ve|ll|d)\b)|\bTravis\b/;
 /** A warning, never a refusal: the owner may still send. */
 export function customNoticeVoiceWarning({ subject = '', body = '' } = {}) {
   return FOUNDER_VOICE.test(`${subject}\n${body}`) ? CUSTOM_NOTICE_VOICE_WARNING : null;

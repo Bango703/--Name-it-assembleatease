@@ -38,6 +38,24 @@ export async function loadDemoEaserIds(sb) {
   }
 }
 
+/**
+ * Every demo account's email address, lowercased (the engagement emails never
+ * mail one). A missing column means none exist yet.
+ */
+export async function loadDemoAccountEmails(sb) {
+  try {
+    const { data, error } = await sb.from('profiles').select('email').eq('is_demo_account', true);
+    if (error) {
+      if (!isMissingColumn(error)) console.error('[demo-accounts] lookup failed:', error.message || error);
+      return new Set();
+    }
+    return new Set((data || []).map(row => String(row.email || '').trim().toLowerCase()).filter(Boolean));
+  } catch (error) {
+    console.error('[demo-accounts] lookup failed:', error?.message || error);
+    return new Set();
+  }
+}
+
 export async function isDemoEaser(sb, easerId) {
   if (!easerId) return false;
   try {

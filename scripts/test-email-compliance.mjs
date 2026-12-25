@@ -107,4 +107,25 @@ assert.doesNotMatch(rebookCode, /<!DOCTYPE/i,
 assert.match(rebook, /notificationType: 'customer_rebook_invite'/,
   'it must declare the type the suppression check keys on');
 
+// ── 6. The engagement emails (2026-12-24) ──────────────────────────────────
+// Seasonal notes and win-back are commercial: on the marketing list, so an
+// unsubscribe stops them. The care check-in (about a job just done), the
+// AssembleCash reminder (about the customer's own credit) and the owner's test
+// copy are not: listing them would let a marketing opt-out withhold them, and
+// would give a transactional email an unsubscribe it must not carry.
+for (const type of ['customer_seasonal', 'customer_win_back']) {
+  assert.ok(marketing.includes(type), `${type} is commercial and must be on the marketing list`);
+}
+for (const type of ['customer_care_check_in', 'customer_assemblecash_expiring', 'customer_engagement_test']) {
+  assert.ok(!marketing.includes(type), `${type} is not marketing`);
+}
+{
+  const run = await read('api/_engagement-run.js');
+  assert.doesNotMatch(run, /api\.resend\.com/, 'the engagement sender must send through sendEmail, not the provider directly');
+  assert.match(run, /sendEmail\s*\(/, 'the engagement sender must use the shared sender');
+  const builders = await read('api/_engagement-builders.js');
+  assert.match(builders, /categoryUnsubscribeUrl\(/, 'commercial engagement mail carries a one-click category unsubscribe');
+  assert.match(emailSrc, /meta\.listUnsubscribe|listUnsubscribe/, 'sendEmail sets the List-Unsubscribe header from the message');
+}
+
 console.log(`PASS email compliance: opt-out honoured in the shared sender, ${marketing.length} marketing types carry unsubscribe + postal address`);

@@ -233,7 +233,8 @@ Rules for every customer note: business voice, signed by the layout; no emojis; 
 prices only, plus "plus sales tax"; pros bring tools, never hardware; no supply or doubt words; city
 names only in the footer-free service line when the program targets a hub; one distinct real job
 photo per note (never reused across notes); utm tags
-`utm_source=email&utm_medium=lifecycle&utm_campaign=seasonal_<key>&utm_content=<yyyy-mm>`.
+`utm_source=newsletter&utm_medium=email&utm_campaign=newsletter_seasonal_<key>&utm_content=<yyyy-mm>`
+(`utm_medium=email` is GA4's Email channel; `lifecycle` would land in Unassigned).
 
 Send day: the dates below (Tuesday, 10:00 Central), subject to the program's frequency limits.
 

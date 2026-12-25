@@ -10,6 +10,7 @@ import { matchContactBlock } from '../api/_contact-blocks.js';
 import { EMAIL_SIGN_OFF_SLOT } from '../api/_email.js';
 import { planReviewAsks, REVIEW_HELD_EVENT, REVIEW_NOT_SENT_EVENT, reviewAskKey, loadReviewCases, summarizeReviewCases, reviewAskStatus, REVIEW_ASK_RULES } from '../api/_review-asks.js';
 import { runLoggedCron as realRunLoggedCron } from '../api/cron/_cron-logger.js';
+import { ENGAGEMENT_NOTIFICATION_TYPES, engagementRetryEligibility } from '../api/_engagement.js';
 
 // Execute the real cron/handler bodies with isolated in-memory persistence and
 // provider doubles. No environment file, network, live DB, or message is used.
@@ -97,6 +98,7 @@ const dependencies = sb => ({
   bookingsWithOpenCase: async (_sb, ids) => new Set((sb.rows.operations_cases || []).filter(row => ids.includes(row.booking_id) && !['closed', 'resolved'].includes(row.status)).map(row => row.booking_id)),
   minSendIntervalMs: () => 0, remainingDailyBudget: async () => ({ remaining: 20 }),
   POSTJOB_GATE_FIELDS, canSendPostjobMessage, loadPostjobSuppressions, broadcastFooter, unsubscribeUrl,
+  ENGAGEMENT_NOTIFICATION_TYPES, engagementRetryEligibility,
   logActivity: async (_sb, event) => {
     const result = await sb.from('activity_logs').insert({ booking_id: event.bookingId, event_type: event.eventType, description: event.description });
     return { ok: !result.error, error: result.error?.message };

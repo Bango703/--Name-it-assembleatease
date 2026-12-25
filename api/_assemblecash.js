@@ -84,6 +84,58 @@ export async function getAvailableBalanceCents(sb, email) {
   }
 }
 
+// ── Expiry (the AssembleCash reminder, api/_engagement.js) ─────────────────
+// The balance and its spendable lots, read together by
+// assemblecash_expiring_lots_v1 (migration 147), whose lot filter is the
+// balance function's own. STRICT, unlike getAvailableBalanceCents: an email
+// that names an amount must never be built from a guess, so every failure
+// throws and the caller sends nothing.
+export async function loadAssembleCashExpiry(sb, email) {
+  const e = normalizeEmail(email);
+  if (!sb || !e) throw new Error('AssembleCash expiry needs an email address.');
+  const { data, error } = await sb.rpc('assemblecash_expiring_lots_v1', { p_email: e });
+  if (error) {
+    const failure = new Error(`AssembleCash expiry could not be read: ${error.message || error}`);
+    failure.code = error.code;
+    failure.cause = error;
+    throw failure;
+  }
+  const rows = Array.isArray(data) ? data : [];
+  if (!rows.length) throw new Error('AssembleCash expiry returned no balance row.');
+  const balanceCents = Math.max(0, Math.round(Number(rows[0].balance_cents) || 0));
+  const lots = rows.filter(row => row.lot_id).map(row => ({
+    lotId: row.lot_id,
+    bookingRef: row.booking_ref || null,
+    amountCents: Math.max(0, Math.round(Number(row.amount_cents) || 0)),
+    expiresAt: row.expires_at || null,
+  }));
+  return { email: e, balanceCents, lots };
+}
+
+/**
+ * What expires when, from the balance rule itself (migration 037): the balance
+ * is the unexpired lots less everything ever redeemed, never below zero. So
+ * when a lot expires the balance falls by what that lot still held above the
+ * redemptions, oldest expiry first. Pure.
+ *   expiringCredit({ balanceCents, lots }) ->
+ *     [{ lotId, bookingRef, expiresAt, amountCents (the lot), expiringCents (the balance lost then) }]
+ * A lot with no expiry never expires and is left out. Lots that lose nothing
+ * (already spent) are kept with expiringCents 0, so callers can say why.
+ */
+export function expiringCredit({ balanceCents = 0, lots = [] } = {}) {
+  const balance = Math.max(0, Math.round(Number(balanceCents) || 0));
+  const dated = lots
+    .filter(lot => lot && lot.expiresAt && Number.isFinite(Date.parse(lot.expiresAt)))
+    .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt) || String(a.lotId).localeCompare(String(b.lotId)));
+  let before = 0;
+  return dated.map(lot => {
+    const amount = Math.max(0, Math.round(Number(lot.amountCents) || 0));
+    const expiringCents = Math.max(0, balance - before) - Math.max(0, balance - before - amount);
+    before += amount;
+    return { lotId: lot.lotId, bookingRef: lot.bookingRef || null, expiresAt: lot.expiresAt, amountCents: amount, expiringCents };
+  });
+}
+
 // ── Reverse on refund/cancel ─────────────────────────────────────────────────
 // Only un-redeemed, still-available earn rows are reversed. Credit a customer
 // already spent is never clawed back here.
