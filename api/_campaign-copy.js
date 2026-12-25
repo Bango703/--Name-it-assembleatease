@@ -16,7 +16,7 @@ import { hardwarePromisesIn } from './_quote-agent.js';
 import { hasEmoji, FOUNDER_VOICE } from './_easer-custom-notices.js';
 import { ALL_TEXAS_CITIES } from '../scripts/lib/texas-cities.mjs';
 
-/** Character limits per field (equal to the campaign_copy checks planned for migration 155). */
+/** Character limits per field (equal to the campaign_copy checks planned for seasonal PR 2b's migration). */
 export const CAMPAIGN_COPY_LIMITS = Object.freeze({
   title: 32, headline: 60, support: 120, ctaLabel: 24, cue: 80, promoText: 170,
 });
