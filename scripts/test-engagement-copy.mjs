@@ -75,6 +75,37 @@ assert.match(rule({ photo: SEASONAL_NOTES.big_game.photo }, 'photo_reused', { us
 assert.match(rule({ colour: 'blue' }, 'unknown_field'), /no field called colour/);
 assert.deepEqual(checkEngagementCopy({ body: 'The big game is on {super_bowl_long}.' }, { tokens }), [], 'a listed placeholder is allowed');
 
+// Reviewer cases (2026-12): wording that slipped past the first checks.
+const refused = (name, texts) => {
+  for (const body of texts) {
+    const problems = checkEngagementCopy({ body }, { tokens });
+    assert.ok(problems.some(p => p.rule === name), `${name}: "${body}" is refused (got ${problems.map(p => p.rule).join(', ') || 'nothing'})`);
+  }
+};
+const allowed = (name, texts) => {
+  for (const body of texts) {
+    assert.ok(!checkEngagementCopy({ body }, { tokens }).some(p => p.rule === name), `${name}: "${body}" is allowed`);
+  }
+};
+refused('discount', [
+  'Special offer on desk builds this month.', 'Limited time: book your setup.', 'Last chance to book before spring.',
+  'Half price on the second item.', 'Half off shelving this week.', 'BOGO on nightstands.', 'Buy one, get one assembled.',
+  'Save on your next booking.', 'Big savings this season.', 'Get 20% back.', 'Take 15 percent on mounting.', 'Get 10 off your desk.',
+  'A free assembly with every bundle.', 'Prices are going up next month.',
+]);
+allowed('discount', ['Keep the area free of dust before the visit.', 'Your desk, built and ready.', 'Clear a path to the room.']);
+refused('customer_language', [
+  'Spots are limited this weekend.', 'Times are filling up fast.', 'Availability is going fast.',
+  'High demand this season, so book fast.', 'Book before we fill up.', 'While spots last.', 'Book early for December.',
+  'We may not have a pro for that date.', 'There are no pros in your area yet.',
+]);
+refused('hardware', ['Mounts included with every TV visit.', 'Hardware included.', 'Wall brackets included in the price.', 'Free anchors included.']);
+allowed('hardware', ['Use the hardware included in the box.', 'Keep the parts that came in the box together.']);
+refused('emoji', ['A new desk ✨', 'Your new room ❤', 'Spring setup \u{1F33C}']);
+allowed('emoji', ['AssembleAtEase® setup.', 'Copyright © AssembleAtEase LLC.']);
+refused('link', ['Visit assembleatease.com today.', 'Read more at example.org.', 'Call 512-555-0134 to book.', 'Call (512) 555 0134.']);
+allowed('link', ['Measure the wall before the visit.', 'Book 2 to 3 days ahead.']);
+
 // 3. The stored limits are the migration's CHECKs, and the photo rule is the migration's pattern.
 for (const [name, def] of Object.entries(BLOCK_FIELDS)) {
   if (name === 'photo') continue;

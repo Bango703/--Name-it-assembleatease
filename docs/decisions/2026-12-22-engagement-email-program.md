@@ -179,6 +179,35 @@ addresses (owner email env, service@ and the owner-test list in memory: owner na
 owner phone), suppressed addresses, addresses with an open case, and anyone whose only booking was
 cancelled before service.
 
+**Rulings made in review (2026-12-24, recorded here so the code and this table agree):**
+
+- **Job holds come first.** No C2 to C6 email reaches a customer whose job has a return visit,
+  a paused payout, a card dispute or a damage review open (`jobHoldReason` in
+  `api/_postjob-notifications.js`, the same rule the review request uses). C1 has the same gate.
+- **C2 follows the open-booking and 7-day rules too.** Only C1 is exempt. An AssembleCash
+  reminder about credit the customer is about to spend at a booking already made is noise;
+  the next due lot is sent once the job is done. Owner may overrule (backlog ENG-C2-OPEN).
+- **The 7-day quiet runs from the last service,** refunded jobs included, not only from the
+  last charged job (`lastServiceAt`).
+- **C1 is transactional and ignores the marketing opt-out list.** A customer who stopped all
+  marketing mail still gets the care check-in for a job they paid for; the contact block list and
+  open cases still hold it.
+- **Turning off "Project ideas and news" (`customer_updates`) stops every marketing email to that
+  address,** from any sender (follow-ups, broadcasts, rebook invites, review requests, seasonal
+  notes, win-backs). `sendEmail()` reads it through `marketingCategoryOptOut()` after the full
+  opt-out list. Easers: `easer_updates`. A spam complaint is never overwritten by a later
+  opt-out or link click.
+- **A failed send is not resent; a skipped send is.** Rows in `sent` or `queued` count as sent.
+  A `failed` row shows as "failed earlier" with its reason and waits for the owner. A `skipped`
+  row (cancelled by the notification guard) is planned again under a new key (`retryPeriod`).
+- **Links:** `utm_source=newsletter` (C3, C5, C6) or `account` (C2), `utm_medium=email` (GA4's
+  Email channel; `lifecycle` lands in Unassigned), `utm_campaign=newsletter_seasonal_<key>`,
+  `newsletter_win_back_<90|180>` or `assemblecash_expiring`,
+  `utm_content=<yyyy-mm>` of the send.
+- **Win-back credit** names the whole AssembleCash balance and the first lot that expires, read
+  again before the send; under $1.00 it is not mentioned. The win-back idea skips a seasonal idea
+  the address already had in the last 45 days and any idea whose event date has passed.
+
 ## 6. Contractor wording rule (Easer copy)
 
 Background: the IRS weighs behavioral control and says "periodic or ongoing training about

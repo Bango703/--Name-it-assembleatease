@@ -4,6 +4,7 @@ import { prepareNotification, settleNotification } from './_notification-policy.
 import { unsubscribeUrl, broadcastFooter, normalizeEmail as normalizeSuppressionEmail } from './_broadcast.js';
 import { createHmac, randomBytes } from 'crypto';
 import { checkContactBlock, recordBlockedAttempt } from './_contact-blocks.js';
+import { marketingCategoryOptOut } from './_email-preferences.js';
 
 const LOGO = 'https://www.assembleatease.com/images/logo.jpg';
 const SITE = 'https://www.assembleatease.com';
@@ -258,6 +259,11 @@ export async function sendEmail({ to, subject, html, replyTo, meta = {} }) {
       .eq('email', normalizeSuppressionEmail(recipientEmail)).maybeSingle();
     if (suppressErr) return { ok: false, error: 'Could not verify the opt-out list. Nothing was sent.' };
     if (suppressed) return { ok: true, suppressed: true, reason: 'unsubscribed', notificationType };
+    // A customer who turned off Customer Updates (an Easer, Easer Updates)
+    // gets no marketing email from any sender (api/_email-preferences.js).
+    const category = await marketingCategoryOptOut(sb, recipientEmail, recipientType);
+    if (!category.ok) return { ok: false, error: category.error };
+    if (category.optedOut) return { ok: true, suppressed: true, reason: 'unsubscribed', category: category.category, notificationType };
   }
 
   const trust = isTrustEmail({ recipientType, notificationType });

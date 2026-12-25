@@ -11,7 +11,7 @@ import { TOKENS, esc, SITE, SUPPORT_EMAIL, LEGAL_NAME, footerPostalAddress } fro
 import { PREFERENCE_CATEGORIES } from './_email-preferences.js';
 
 export const PAGE_COPY = Object.freeze({
-  invalidTitle: 'This link has expired',
+  invalidTitle: 'This link does not work',
   invalidBody: `Open the link in a more recent email from us, or email ${SUPPORT_EMAIL} and we will update your preferences.`,
   errorTitle: 'Something went wrong',
   errorBody: 'Your change was not saved. Try again in a few minutes.',
@@ -26,6 +26,7 @@ export const PAGE_COPY = Object.freeze({
   prefsSave: 'Save preferences',
   prefsSaved: 'Your preferences are saved.',
   prefsAllOff: 'You have stopped all marketing email.',
+  prefsAllOffCategories: 'All of these are off:',
   prefsAllOn: 'Receive marketing email again',
   prefsComplaint: 'To receive these emails again, reply to any email from us.',
   prefsAllLabel: 'Stop all marketing email from AssembleAtEase',
@@ -58,6 +59,11 @@ export function messagePage(title, message) {
   return preferencePage(title, `<p>${esc(message)}</p><p><a class="quiet" href="${SITE}">Return to AssembleAtEase</a></p>`);
 }
 
+/** After "stop all marketing email" (a link without c=, or the category page's button). */
+export function allUnsubscribedPage() {
+  return preferencePage(PAGE_COPY.allDoneTitle, `<p>${esc(PAGE_COPY.allDoneBody)}</p><p class="note">${esc(PAGE_COPY.bookingMailNote)}</p><p><a class="quiet" href="${SITE}">Return to AssembleAtEase</a></p>`);
+}
+
 const hidden = (name, value) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`;
 
 /**
@@ -65,9 +71,7 @@ const hidden = (name, value) => `<input type="hidden" name="${esc(name)}" value=
  * marketing email, or open the preference page).
  */
 export function categoryUnsubscribedPage({ category, email, allToken, preferencesUrl, fallbackAll = false }) {
-  if (fallbackAll) {
-    return preferencePage(PAGE_COPY.allDoneTitle, `<p>${esc(PAGE_COPY.allDoneBody)}</p><p class="note">${esc(PAGE_COPY.bookingMailNote)}</p>`);
-  }
+  if (fallbackAll) return allUnsubscribedPage();
   const label = PREFERENCE_CATEGORIES[category]?.label || 'these emails';
   const body = [
     `<p>You will no longer receive ${esc(/^(?:AssembleCash|Easer)\b/.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1))} from AssembleAtEase.</p>`,
@@ -83,12 +87,16 @@ export function categoryUnsubscribedPage({ category, email, allToken, preference
  * shown; saved: show the saved line.
  */
 export function preferencesFormPage({ email, token, state, categories, saved = false, message = null }) {
-  const rows = categories.map(key => {
-    const c = PREFERENCE_CATEGORIES[key];
-    const on = !state.categories?.[key]?.optedOut;
-    const locked = state.categories?.[key]?.source === 'complaint' && !on;
-    return `<label class="row"><input type="checkbox" name="keep_${esc(key)}" value="1"${on ? ' checked' : ''}${locked || state.suppressed ? ' disabled' : ''}><div><strong>${esc(c.label)}</strong><span>${esc(c.description)}</span></div></label>`;
-  }).join('');
+  // While all marketing email is stopped, every category is off: the page
+  // says so in one line and shows no boxes that read as still on.
+  const rows = state.suppressed
+    ? `<div class="row"><div><strong>${esc(PAGE_COPY.prefsAllOffCategories)}</strong><span>${esc(categories.map(key => PREFERENCE_CATEGORIES[key]?.label).filter(Boolean).join(', '))}.</span></div></div>`
+    : categories.map(key => {
+      const c = PREFERENCE_CATEGORIES[key];
+      const on = !state.categories?.[key]?.optedOut;
+      const locked = state.categories?.[key]?.source === 'complaint' && !on;
+      return `<label class="row"><input type="checkbox" name="keep_${esc(key)}" value="1"${on ? ' checked' : ''}${locked ? ' disabled' : ''}><div><strong>${esc(c.label)}</strong><span>${esc(c.description)}</span></div></label>`;
+    }).join('');
   const status = [
     saved ? `<div class="status">${esc(PAGE_COPY.prefsSaved)}</div>` : '',
     message ? `<div class="status">${esc(message)}</div>` : '',
@@ -99,7 +107,7 @@ export function preferencesFormPage({ email, token, state, categories, saved = f
     : `<label class="row"><input type="checkbox" name="stop_all" value="1"><div><strong>${esc(PAGE_COPY.prefsAllLabel)}</strong><span>${esc(PAGE_COPY.bookingMailNote)}</span></div></label>`;
   const body = [
     status,
-    `<p>${esc(PAGE_COPY.prefsIntro)}</p>`,
+    state.suppressed ? `<p class="note">${esc(PAGE_COPY.bookingMailNote)}</p>` : `<p>${esc(PAGE_COPY.prefsIntro)}</p>`,
     `<p class="note">${esc(email)}</p>`,
     `<form method="post" action="/api/email-preferences">${hidden('e', email)}${hidden('t', token)}${hidden('form', '1')}`,
     rows,

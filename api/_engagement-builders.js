@@ -28,7 +28,7 @@ import { formatLongDate, formatShortDate, addCalendarDays, centralDay, resolveEv
 import { ASSEMBLECASH } from './_assemblecash.js';
 import { greetingFirstName, normalizePersonName } from './_person-name.js';
 import {
-  SEASONAL_NOTES, CARE_SERVICES, CARE_GENERAL, ENGAGEMENT_PHOTOS, WIN_BACK_IDEA_BY_MONTH,
+  SEASONAL_NOTES, CARE_SERVICES, CARE_GENERAL, CARE_TV_MOUNTING, ENGAGEMENT_PHOTOS, WIN_BACK_IDEA_BY_MONTH,
   fillTokens, renderBodyMarkdown, EngagementBuildError, checkEngagementCopy, findBlockSpec,
 } from './_engagement-content.js';
 
@@ -36,18 +36,24 @@ const COMMERCIAL_CATEGORY = 'customer_updates';
 const COMMERCIAL_FOOTER = 'You are receiving this as an AssembleAtEase customer.';
 const ACCOUNT_FOOTER = 'You are receiving this about your AssembleCash balance.';
 const BOOKING_FOOTER = 'You are receiving this about your booking with AssembleAtEase.';
-const UTM = campaign => `utm_source=newsletter&utm_medium=email&utm_campaign=${campaign}`;
+// Campaign tags (a recorded change from seasonal-calendar.md section 4:
+// utm_medium=email puts these in GA4's Email channel, where lifecycle would be
+// Unassigned). utm_content is the send's month, so each year's run of a note
+// is told apart. Account mail is tagged account, never newsletter.
+const UTM = (campaign, { source = 'newsletter', content = null } = {}) =>
+  `utm_source=${source}&utm_medium=email&utm_campaign=${campaign}${content ? `&utm_content=${encodeURIComponent(content)}` : ''}`;
+const sendMonth = (now = new Date()) => centralDay(now).slice(0, 7);
 
 const withQuery = (path, query) => `${SITE}${path}${path.includes('?') ? '&' : '?'}${query}`;
 
 /* ---------- shared pieces ---------- */
 
-/** A catalog item name as a customer reads it: "Bed frame — queen" becomes "Bed frame (queen)". */
+/** A catalog item name as a customer reads it: "Bed frame — queen" becomes "Bed frame (queen)", "a / b" becomes "a or b". */
 export function customerItemName(name) {
   let s = String(name || '').replace(/\s+/g, ' ').trim().replace(/\s*–\s*/g, ' to ');
   const split = s.match(/^(.*?)\s+—\s+(.*)$/);
   if (split) s = split[1].includes('(') ? `${split[1]}, ${split[2]}` : `${split[1]} (${split[2]})`;
-  return s.replace(/\s*—\s*/g, ', ');
+  return s.replace(/\s*—\s*/g, ', ').replace(/\s+\/\s+/g, ' or ');
 }
 
 /** "a, b and c", keeping a leading acronym ("TV") capitalised. */
@@ -147,13 +153,17 @@ function bundleList(rows) {
 
 /* ---------- C1: care check-in (transactional) ---------- */
 
-/** The services a job covered, from its line items (or the booking's service). */
+/**
+ * The services a job covered, from its line items (or the booking's service).
+ * Mounting reads as TV mounting only when a TV is among the job's items.
+ */
 export function careServicesFor(booking, itemGroups = []) {
   const names = itemGroups.length ? itemGroups.map(g => g.label) : String(booking?.service || '').split(',');
+  const hasTv = itemGroups.some(g => (g.items || []).some(item => /\bTVs?\b/.test(`${item?.name || ''} ${item?.addOnName || ''}`)));
   const known = [...new Set(names.map(n => String(n || '').trim()).filter(Boolean))]
     .map(n => Object.entries(CARE_SERVICES).find(([name]) => name.toLowerCase() === n.toLowerCase()))
     .filter(Boolean)
-    .map(([, service]) => service);
+    .map(([, service]) => (service.slug === 'mounting' && hasTv ? CARE_TV_MOUNTING : service));
   return known.length ? [...new Map(known.map(s => [s.slug, s])).values()] : [CARE_GENERAL];
 }
 
@@ -210,7 +220,7 @@ export function buildCareCheckIn({ person, booking, itemGroups = [], tipsBlock, 
  * due: [{ expiresAt, expiringCents }] (api/_engagement.js creditDue), the
  * credit this reminder is about; balanceCents: the whole balance.
  */
-export function buildAssembleCashExpiring({ person, due = [], balanceCents = 0, recipientEmail }) {
+export function buildAssembleCashExpiring({ person, due = [], balanceCents = 0, recipientEmail, now = new Date() }) {
   const byDay = new Map();
   for (const lot of due) {
     const cents = Math.max(0, Math.round(Number(lot.expiringCents) || 0));
@@ -238,10 +248,10 @@ export function buildAssembleCashExpiring({ person, due = [], balanceCents = 0, 
     moneyTable({ rows }),
     steps([
       { title: 'Book any service', body: 'Choose your service and time as usual.' },
-      { title: 'Apply your credit at checkout', body: 'Choose "Have AssembleCash?" and enter the email you booked with. We send you a one-time code, and your credit comes off the total.' },
+      { title: 'Apply your credit at checkout', body: `Book with this email address. At checkout, choose "Have AssembleCash? Apply credit", then "Email me a code", and enter the code. Your credit comes off the total.` },
     ]),
     small('AssembleCash is booking credit. It has no cash value and cannot be withdrawn.', { bottom: 20 }),
-    button('Book and use your credit', withQuery('/book', UTM('assemblecash_expiring'))),
+    button('Book and use your credit', withQuery('/book', UTM('assemblecash_expiring', { source: 'account', content: sendMonth(now) }))),
   ].join('');
   return {
     ...finish({
@@ -256,7 +266,7 @@ export function buildAssembleCashExpiring({ person, due = [], balanceCents = 0, 
 /* ---------- C3: seasonal note (customer_updates) ---------- */
 
 /** noteBlock: the resolved note:<key> block; usedPhotos: photos other notes use this year. */
-export function buildSeasonalNote({ person, noteKey, year, noteBlock, overrides = [], usedPhotos = new Map(), recipientEmail }) {
+export function buildSeasonalNote({ person, noteKey, year, noteBlock, overrides = [], usedPhotos = new Map(), recipientEmail, now = new Date() }) {
   const note = SEASONAL_NOTES[noteKey];
   if (!note) throw new EngagementBuildError('unknown_note', `There is no seasonal note called ${noteKey}.`);
   assertCopy('customer_seasonal', noteBlock, { usedPhotos });
@@ -277,7 +287,7 @@ export function buildSeasonalNote({ person, noteKey, year, noteBlock, overrides 
     rows.length ? priceTable(rows) : '',
     bundles.length ? bundleList(bundles) : '',
     f.footnote ? small(esc(fillTokens(f.footnote, values)), { bottom: 20 }) : '',
-    button(fillTokens(f.actionLabel, values), withQuery(note.path, UTM(`newsletter_seasonal_${noteKey}`))),
+    button(fillTokens(f.actionLabel, values), withQuery(note.path, UTM(`newsletter_seasonal_${noteKey}`, { content: sendMonth(now) }))),
   ].join('');
   return {
     ...finish({ subject, preheader, body, ...footer, category: COMMERCIAL_CATEGORY, notificationType: 'customer_seasonal', recipientEmail }),
@@ -295,16 +305,49 @@ function winBackSmallPrint(text) {
   return !value || /\{[a-z_]+\}/.test(value) ? PLAIN_SMALL_PRINT : value;
 }
 
-/** The seasonal idea for a Central month (1 to 12). */
-export const winBackIdeaFor = month => WIN_BACK_IDEA_BY_MONTH[Number(month)] || 'new_year_setup';
+const monthIdea = month => WIN_BACK_IDEA_BY_MONTH[Number(month)] || 'new_year_setup';
+
+// Whether a note's event (the big game, Thanksgiving, Christmas) is today or past.
+function eventPassed(noteKey, day, overrides) {
+  const eventKey = SEASONAL_NOTES[noteKey]?.eventKey;
+  if (!eventKey) return false;
+  const event = resolveEvent(eventKey, Number(day.slice(0, 4)), overrides);
+  return Boolean(event?.date) && day >= event.date;
+}
+
+/**
+ * The win-back ideas for a Central day, best first: the month's idea, unless
+ * its event has passed (from Christmas on, December's gift note gives way to
+ * January's), then the next distinct idea. Pure.
+ */
+export function winBackIdeasFor(day, overrides = []) {
+  const today = String(day || '').slice(0, 10);
+  const month = Number(today.slice(5, 7));
+  const ideas = [];
+  for (let step = 0; step < 12 && ideas.length < 2; step += 1) {
+    const key = monthIdea(((month - 1 + step) % 12) + 1);
+    if (step === 0 && eventPassed(key, today, overrides)) continue;
+    if (!ideas.includes(key)) ideas.push(key);
+  }
+  return ideas;
+}
+
+/**
+ * The seasonal idea for a Central day (YYYY-MM-DD, event-aware), or for a
+ * month number (1 to 12, the month's idea).
+ */
+export function winBackIdeaFor(dayOrMonth, overrides = []) {
+  if (typeof dayOrMonth === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dayOrMonth)) return winBackIdeasFor(dayOrMonth, overrides)[0];
+  return monthIdea(dayOrMonth);
+}
 
 /**
  * stage: 90 or 180; introBlock: the resolved intro:<stage> block; ideaKey and
- * ideaBlock: this month's seasonal note and its resolved text (its rows, small
- * print, button); credit: creditStillGood() (only credit good for 7 more days).
- * The 180-day note carries no offer.
+ * ideaBlock: the season's idea and its resolved text (its rows, small print,
+ * button); credit: winBackCredit() — the whole balance, and the part that
+ * expires first. The 180-day note carries no offer.
  */
-export function buildWinBack({ person, stage, introBlock, ideaKey, ideaBlock, year, overrides = [], credit = null, recipientEmail }) {
+export function buildWinBack({ person, stage, introBlock, ideaKey, ideaBlock, year, overrides = [], credit = null, recipientEmail, now = new Date() }) {
   if (![90, 180].includes(Number(stage))) throw new EngagementBuildError('unknown_stage', `There is no win-back note for ${stage} days.`);
   const note = SEASONAL_NOTES[ideaKey];
   if (!note) throw new EngagementBuildError('unknown_note', `There is no seasonal idea called ${ideaKey}.`);
@@ -318,13 +361,15 @@ export function buildWinBack({ person, stage, introBlock, ideaKey, ideaBlock, ye
   const preheader = fillTokens(intro.preheader, values);
   const footer = commercialFooter(recipientEmail);
   let creditCallout = '';
-  if (credit && credit.cents >= 100) {
+  const balance = Math.max(0, Math.round(Number(credit?.balanceCents) || 0));
+  if (balance >= 100) {
     const first = credit.firstExpiresAt ? formatLongDate(credit.firstExpiresAt, { withYear: true, weekday: false }) : null;
-    const when = !first ? '.'
-      : credit.dates.length > 1 ? `. The first of it expires on ${first}.` : `, and it expires on ${first}.`;
+    const part = Math.max(0, Math.round(Number(credit.firstExpiringCents) || 0));
+    const when = !first || !part ? ''
+      : part >= balance ? ` It expires on ${first}.` : ` ${money(part)} of it expires on ${first}.`;
     creditCallout = callout({
-      title: `You have ${money(credit.cents)} of AssembleCash`,
-      body: esc(`It comes off your next booking at checkout, up to ${money(ASSEMBLECASH.MAX_REDEEM_CENTS)} per booking${when}`),
+      title: `You have ${money(balance)} of AssembleCash`,
+      body: esc(`Book with this email address and it comes off your next booking at checkout, up to ${money(ASSEMBLECASH.MAX_REDEEM_CENTS)} per booking.${when}`),
     });
   }
   const body = [
@@ -336,10 +381,10 @@ export function buildWinBack({ person, stage, introBlock, ideaKey, ideaBlock, ye
     bundles.length ? bundleList(bundles) : '',
     small(esc(winBackSmallPrint(idea.footnote || note.footnote)), { bottom: 20 }),
     creditCallout,
-    button(fillTokens(idea.actionLabel || note.actionLabel, values), withQuery(note.path, UTM(`newsletter_win_back_${stage}`))),
+    button(fillTokens(idea.actionLabel || note.actionLabel, values), withQuery(note.path, UTM(`newsletter_win_back_${stage}`, { content: sendMonth(now) }))),
   ].join('');
   return {
     ...finish({ subject, preheader, body, ...footer, category: COMMERCIAL_CATEGORY, notificationType: 'customer_win_back', recipientEmail }),
-    rows, bundles, creditCents: credit?.cents || 0,
+    rows, bundles, creditCents: balance >= 100 ? balance : 0,
   };
 }

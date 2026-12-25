@@ -2,12 +2,11 @@ import { getSupabase } from '../_supabase.js';
 import { verifyOwner } from '../_email.js';
 import { remainingDailyBudget } from '../_send-governor.js';
 import { normalizeEmail } from '../_broadcast.js';
-import { NOTIFICATION_SUCCESS_STATUSES } from '../_notification-policy.js';
 import { PREFERENCE_CATEGORIES, CUSTOMER_PREFERENCE_CATEGORIES } from '../_email-preferences.js';
 import {
   ENGAGEMENT_PROGRAMS, ENGAGEMENT_MASTER_ENV, MIGRATION_147_MESSAGE, MIGRATION_147_REQUIRED, PROGRAM_MODES,
   CATEGORY_LABELS, CUSTOMER_CAPS, SKIP_REASONS, findProgram, engagementEnabled, engagementSchemaState,
-  loadProgramStates, loadCalendarOverrides, selectAll,
+  loadProgramStates, loadCalendarOverrides, selectAll, ENGAGEMENT_CRON_HOUR_UTC,
 } from '../_engagement.js';
 import {
   BLOCK_SPECS, BLOCK_FIELDS, ENGAGEMENT_PHOTOS, SEASONAL_NOTES, findBlockSpec, checkEngagementCopy,
@@ -15,11 +14,11 @@ import {
 } from '../_engagement-content.js';
 import {
   centralDay, addCalendarDays, daysBetween, seasonalEvents, customerNoteDate, upcomingCustomerNotes,
-  upcomingEvents, noteEventKey, CUSTOMER_NOTE_KEYS,
+  upcomingEvents, noteEventKey, CUSTOMER_NOTE_KEYS, formatShortDate, CENTRAL,
 } from '../_engagement-calendar.js';
 import {
   previewEngagement, sendEngagementTest, trialBuildBlock, sampleBlockEmail, previewCustomers, disablePreviewLinks,
-  SAMPLE_PREVIEW_NAME,
+  SAMPLE_PREVIEW_NAME, SENT_LOG_STATUSES,
 } from '../_engagement-run.js';
 
 /**
@@ -62,11 +61,12 @@ export const NOT_BUILT_PROGRAMS = Object.freeze([
   { key: 'easer_reactivation', code: 'E10', name: 'Re-activation', audience: 'easer', reason: 'Not built yet.' },
 ]);
 
-const CRON_HOUR_UTC = 15;
+// The cron's hour (vercel.json "0 15 * * *"; scripts/test-engagement-owner-api.mjs holds the two together).
+const CRON_HOUR_UTC = ENGAGEMENT_CRON_HOUR_UTC;
 const MAX_HISTORY_DAYS = 400;
 const OVERRIDE_MAX_SHIFT_DAYS = 45;
 const OPT_OUT_LIST_LIMIT = 500;
-const SENT_LOG_STATUSES = new Set([...NOTIFICATION_SUCCESS_STATUSES, 'bounced', 'complained']);
+const ALL_MARKETING_LABEL = 'All marketing email';
 
 const list = rows => ({ count: (rows || []).length, rows: rows || [] });
 
@@ -81,11 +81,16 @@ export const MODE_CHOICES = Object.freeze(PROGRAM_MODES.map(value => Object.free
 })));
 const setupBody = () => ({ error: MIGRATION_147_MESSAGE, code: MIGRATION_147_REQUIRED });
 
-/** The next 15:00 UTC run after `now`. */
+/** The next daily run (CRON_HOUR_UTC) after `now`. */
 export function nextCronRun(now = new Date()) {
   const d = new Date(now);
   const at = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), CRON_HOUR_UTC, 0, 0);
   return new Date(at > d.getTime() ? at : at + 86400000).toISOString();
+}
+
+/** "10:00 AM" in Central time, for an instant. */
+export function centralTime(at) {
+  return new Intl.DateTimeFormat('en-US', { timeZone: CENTRAL, hour: 'numeric', minute: '2-digit' }).format(new Date(at));
 }
 
 /** The customer caps in one sentence for the owner, from the one place they live. */
@@ -144,12 +149,14 @@ function nextSendFor(program, state, { now, enabled, overrides }) {
   if (program.key === 'customer_seasonal') {
     const note = upcomingCustomerNotes(centralDay(now), 366, overrides).find(n => !n.skipped);
     if (!note) return { ...base, at: null, date: null, label: 'No seasonal note in the next year.' };
+    const at = `${note.date}T${String(CRON_HOUR_UTC).padStart(2, '0')}:00:00.000Z`;
     return {
-      ...base, at: `${note.date}T${String(CRON_HOUR_UTC).padStart(2, '0')}:00:00.000Z`, date: note.date, noteKey: note.noteKey,
-      label: `${SEASONAL_NOTES[note.noteKey]?.label || note.noteKey} on ${note.date}`,
+      ...base, at, date: note.date, noteKey: note.noteKey,
+      label: `${SEASONAL_NOTES[note.noteKey]?.label || note.noteKey} on ${formatShortDate(note.date)}, ${centralTime(at)} Central`,
     };
   }
-  return { ...base, at: nextCronRun(now), date: null, label: 'Checked at every daily run, 15:00 UTC.' };
+  const at = nextCronRun(now);
+  return { ...base, at, date: null, label: `Checked at every daily run. The next one is at ${centralTime(at)} Central.` };
 }
 
 async function latestRun(sb, key) {
@@ -159,16 +166,38 @@ async function latestRun(sb, key) {
   return data?.[0] || null;
 }
 
+/**
+ * Everyone who turned customer email off, newest first: category opt-outs
+ * (email_preferences) and "stop all marketing email" (email_suppressions,
+ * including spam complaints), labelled All marketing email.
+ */
 async function loadOptOuts(sb) {
   const { data, error } = await sb.from('email_preferences').select('email, category, opted_out_at, source')
     .in('category', [...CUSTOMER_PREFERENCE_CATEGORIES]).not('opted_out_at', 'is', null)
     .order('opted_out_at', { ascending: false }).limit(OPT_OUT_LIST_LIMIT);
   if (error) throw new Error(`opt-outs could not be read: ${error.message || error}`);
-  const rows = (data || []).map(r => ({
-    email: r.email, category: r.category, label: PREFERENCE_CATEGORIES[r.category]?.label || r.category,
-    source: r.source || null, at: r.opted_out_at,
+  const all = await loadAllMarketingOptOuts(sb);
+  const rows = [
+    ...(data || []).map(r => ({
+      email: r.email, category: r.category, label: PREFERENCE_CATEGORIES[r.category]?.label || r.category,
+      source: r.source || null, at: r.opted_out_at,
+    })),
+    ...all,
+  ].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)).slice(0, OPT_OUT_LIST_LIMIT);
+  return { ...list(rows), truncated: rows.length >= OPT_OUT_LIST_LIMIT || (data || []).length >= OPT_OUT_LIST_LIMIT };
+}
+
+/** email_suppressions as opt-out rows (since: only those on or after). Throws on a failed read. */
+async function loadAllMarketingOptOuts(sb, { since = null } = {}) {
+  let query = sb.from('email_suppressions').select('email, reason, source, created_at');
+  if (since) query = query.gte('created_at', since);
+  const { data, error } = await query.order('created_at', { ascending: false }).limit(OPT_OUT_LIST_LIMIT);
+  if (error) throw new Error(`marketing opt-outs could not be read: ${error.message || error}`);
+  return (data || []).map(r => ({
+    email: normalizeEmail(r.email), category: 'all_marketing',
+    label: r.reason === 'complaint' ? `${ALL_MARKETING_LABEL} (spam report)` : ALL_MARKETING_LABEL,
+    source: r.reason === 'complaint' ? 'complaint' : (r.source || null), at: r.created_at || null,
   }));
-  return { ...list(rows), truncated: rows.length >= OPT_OUT_LIST_LIMIT };
 }
 
 /* ---------- reads ---------- */
@@ -220,9 +249,10 @@ async function overview(sb, { now, env, deps }) {
   let budget = null;
   try {
     const b = await (deps.budget || remainingDailyBudget)(sb);
+    // Nothing is sent while the master switch is off, so nothing is allowed.
     budget = {
-      ceiling: b.ceiling, used: b.used, remaining: b.remaining,
-      engagementAllowance: Math.max(0, Math.min(CUSTOMER_CAPS.MAX_PER_RUN, Math.floor(CUSTOMER_CAPS.BUDGET_SHARE * Number(b.remaining || 0)))),
+      ceiling: b.ceiling, used: b.used, remaining: b.remaining, switchedOff: !enabled,
+      engagementAllowance: enabled ? Math.max(0, Math.min(CUSTOMER_CAPS.MAX_PER_RUN, Math.floor(CUSTOMER_CAPS.BUDGET_SHARE * Number(b.remaining || 0)))) : 0,
     };
   } catch (error) {
     problems.push('The daily email count could not be read.');
@@ -297,7 +327,12 @@ async function history(sb, program, query, { now }) {
     const { data, error } = await sb.from('email_preferences').select('email, category, opted_out_at, source')
       .eq('category', program.preference).not('opted_out_at', 'is', null).gte('opted_out_at', since);
     if (error) return { status: 503, body: { error: 'Opt-outs could not be read.' } };
-    unsubscribed = list((data || []).map(r => ({ email: r.email, category: r.category, source: r.source || null, at: r.opted_out_at })));
+    let all;
+    try { all = await loadAllMarketingOptOuts(sb, { since }); } catch { return { status: 503, body: { error: 'Opt-outs could not be read.' } }; }
+    unsubscribed = list([
+      ...(data || []).map(r => ({ email: r.email, category: r.category, source: r.source || null, at: r.opted_out_at })),
+      ...all.map(r => ({ email: r.email, category: r.category, label: r.label, source: r.source, at: r.at })),
+    ]);
   }
 
   // Bookings by the same address within 14 days after an email (a match, not proof the email caused it).
@@ -500,7 +535,7 @@ async function calendarOverride(sb, body, { now }) {
   if (error) return { status: 503, body: { error: 'The date was not saved. Try again.' } };
   return {
     status: 200,
-    body: { ok: true, message: skip ? `Skipped for ${v.year}.` : `Moved to ${date} for ${v.year}.`, calendar: calendarView(centralDay(now), await loadCalendarOverrides(sb)) },
+    body: { ok: true, message: skip ? `Skipped for ${v.year}.` : `Moved to ${date} for ${v.year}.`, ...(await calendarReadBack(sb, now)) },
   };
 }
 
@@ -512,8 +547,19 @@ async function calendarClear(sb, body, { now }) {
   if (error) return { status: 503, body: { error: 'The change was not saved. Try again.' } };
   return {
     status: 200,
-    body: { ok: true, message: `Back to the computed date, ${v.computed}.`, calendar: calendarView(centralDay(now), await loadCalendarOverrides(sb)) },
+    body: { ok: true, message: `Back to the computed date, ${v.computed}.`, ...(await calendarReadBack(sb, now)) },
   };
+}
+
+// After a saved change: the fresh calendar, or a note that it could not be
+// re-read (the change itself was saved).
+async function calendarReadBack(sb, now) {
+  try {
+    return { calendar: calendarView(centralDay(now), await loadCalendarOverrides(sb)) };
+  } catch (error) {
+    console.error('[owner-engagement] calendar read-back:', error?.message || error);
+    return { calendar: null, refreshNote: 'The calendar could not be refreshed; reload the panel to see it.' };
+  }
 }
 
 function blockScope(spec, body, now) {
@@ -628,7 +674,14 @@ async function revertBlock(sb, program, body, { now }) {
 }
 
 async function blockAnswer(sb, program, spec, year, message) {
-  const { rows } = await loadContentBlocks(sb, [program.key]);
+  let rows;
+  try {
+    ({ rows } = await loadContentBlocks(sb, [program.key]));
+  } catch (error) {
+    // The change was saved; only the fresh copy could not be read.
+    console.error('[owner-engagement] block read-back:', error?.message || error);
+    return { status: 200, body: { ok: true, message, block: null, versions: null, refreshNote: 'The text could not be refreshed; reload the panel to see it.' } };
+  }
   return {
     status: 200,
     body: { ok: true, message, block: resolveBlock(rows, program.key, spec.key, year), versions: blockVersions(rows, program.key, spec.key) },

@@ -80,7 +80,7 @@ export const SEASONAL_NOTES = Object.freeze({
     ]),
     footnote: ITEM_FOOTNOTE,
     actionLabel: 'Book a setup',
-    path: '/book?service=fitness-equipment',
+    path: '/book',
     photo: 'images/real-fitness-home-gym.jpg',
   }),
   big_game: Object.freeze({
@@ -99,6 +99,7 @@ export const SEASONAL_NOTES = Object.freeze({
     footnote: "Prices are set before you book, plus sales tax. Your pro brings the tools. Have your TV's wall mount on site, and your pro confirms the placement with you before drilling.",
     actionLabel: 'Book TV mounting',
     path: '/book?service=tv-mounting',
+    eventKey: 'super_bowl',
     photo: 'images/real-tv-dawg-days.jpg',
   }),
   spring_outdoor: Object.freeze({
@@ -109,7 +110,7 @@ export const SEASONAL_NOTES = Object.freeze({
     headline: 'Backyard projects for spring',
     body: 'Spring is a good time to get the backyard ready. Here are three projects at set prices.',
     rows: Object.freeze([
-      { label: 'Swing set or playset, sized by the hours printed on the manual', service: 'Outdoor & Playsets', item: 'Swing set, playset or playhouse (manual says up to 3 hours)', approvedPrice: 219, from: true },
+      { label: 'Swing set or playset, priced by the build time in its manual', service: 'Outdoor & Playsets', item: 'Swing set, playset or playhouse (manual says up to 3 hours)', approvedPrice: 219, from: true },
       { label: 'Trampoline, up to 10 ft', service: 'Outdoor & Playsets', item: 'Trampoline assembly (up to 10 ft)', approvedPrice: 319 },
       { label: 'Deck box or outdoor storage bench', service: 'Outdoor & Playsets', item: 'Deck box / outdoor storage bench', approvedPrice: 109 },
     ]),
@@ -180,7 +181,8 @@ export const SEASONAL_NOTES = Object.freeze({
     ]),
     footnote: 'Thanksgiving is {thanksgiving_long}. Choose your day and time at checkout. Prices are set before you book, plus sales tax.',
     actionLabel: 'Book before the holidays',
-    path: '/book?service=furniture-assembly',
+    path: '/book',
+    eventKey: 'thanksgiving',
     photo: 'images/real-furniture-dresser-wood.jpg',
   }),
   gift_assembly: Object.freeze({
@@ -192,17 +194,22 @@ export const SEASONAL_NOTES = Object.freeze({
     body: 'If there is a crib, a playset or a trampoline under wraps this year, we can assemble it before the holiday, at a set price.',
     rows: Object.freeze([
       { label: 'Crib or toddler bed', service: 'Furniture Assembly', item: 'Crib / toddler bed', approvedPrice: 99 },
-      { label: 'Swing set or playset, sized by the hours printed on the manual', service: 'Outdoor & Playsets', item: 'Swing set, playset or playhouse (manual says up to 3 hours)', approvedPrice: 219, from: true },
+      { label: 'Swing set or playset, priced by the build time in its manual', service: 'Outdoor & Playsets', item: 'Swing set, playset or playhouse (manual says up to 3 hours)', approvedPrice: 219, from: true },
       { label: 'Trampoline, up to 10 ft', service: 'Outdoor & Playsets', item: 'Trampoline assembly (up to 10 ft)', approvedPrice: 319 },
     ]),
     footnote: 'Add a note at checkout if the work needs to stay out of sight of children. Prices are set before you book, plus sales tax.',
     actionLabel: 'Book gift assembly',
     path: '/book',
+    eventKey: 'christmas',
     photo: 'images/real-outdoor-playset-slide.jpg',
   }),
 });
 
-/** The seasonal idea a win-back note carries, by Central month (1 to 12). */
+/**
+ * The seasonal idea a win-back note carries, by Central month (1 to 12). A
+ * note with an eventKey (the big game, Thanksgiving, Christmas) ends on that
+ * day: from then on the next month's idea is used (winBackIdeasFor).
+ */
 export const WIN_BACK_IDEA_BY_MONTH = Object.freeze({
   1: 'new_year_setup', 2: 'big_game', 3: 'spring_outdoor', 4: 'spring_outdoor',
   5: 'move_in_season', 6: 'move_in_season', 7: 'school_year', 8: 'school_year',
@@ -234,13 +241,15 @@ export const WIN_BACK_COPY = Object.freeze({
 /** How a service reads in a care check-in, and its care tips block. */
 export const CARE_SERVICES = Object.freeze({
   'Furniture Assembly': Object.freeze({ slug: 'furniture', noun: 'furniture assembly', subject: 'How is your new furniture holding up?' }),
-  'Mounting & Hanging': Object.freeze({ slug: 'mounting', noun: 'TV and wall mounting', subject: 'How is everything on your wall holding up?' }),
+  'Mounting & Hanging': Object.freeze({ slug: 'mounting', noun: 'wall mounting', subject: 'How is everything on your wall holding up?' }),
   'Smart Home': Object.freeze({ slug: 'smart-home', noun: 'smart home setup', subject: 'How are your new smart home devices working?' }),
   'Outdoor & Playsets': Object.freeze({ slug: 'outdoor', noun: 'outdoor assembly', subject: 'How is your outdoor setup holding up?' }),
   'Office Assembly': Object.freeze({ slug: 'office', noun: 'office assembly', subject: 'How is your office setup holding up?' }),
   'Fitness Equipment': Object.freeze({ slug: 'fitness', noun: 'fitness equipment assembly', subject: 'How is your fitness equipment holding up?' }),
 });
 export const CARE_GENERAL = Object.freeze({ slug: 'general', noun: 'service', subject: 'How is everything holding up?' });
+/** A mounting job with a TV among its items reads as TV mounting (careServicesFor). */
+export const CARE_TV_MOUNTING = Object.freeze({ slug: 'tv-mounting', noun: 'TV mounting', subject: 'How is your mounted TV holding up?' });
 
 export const CARE_TIPS = Object.freeze({
   furniture: [
@@ -249,6 +258,11 @@ export const CARE_TIPS = Object.freeze({
     '- Lift furniture to move it rather than sliding it across the floor.',
   ].join('\n'),
   mounting: [
+    '- After the first week, check that everything we hung is still level and secure.',
+    "- Keep the weight on each shelf or rack within its maker's limit.",
+    '- Lift framed art off its hook to move it, rather than sliding it along the wall.',
+  ].join('\n'),
+  'tv-mounting': [
     '- After the first week, check that your TV and anything else we hung are still level.',
     '- Keep extra weight off the TV and its mount.',
     '- On a tilting or full-motion mount, move the TV by its frame, not the screen.',
@@ -299,7 +313,7 @@ const NOTE_TOKENS = Object.freeze(['super_bowl_long', 'thanksgiving_long']);
 /** Every editable block, per program: { key, label, fields, required, tokens, yearly, defaults }. */
 export const BLOCK_SPECS = Object.freeze({
   customer_care_check_in: Object.freeze([
-    ...Object.values(CARE_SERVICES), CARE_GENERAL,
+    ...Object.values(CARE_SERVICES), CARE_TV_MOUNTING, CARE_GENERAL,
   ].map(service => Object.freeze({
     key: `tips:${service.slug}`,
     label: `Care tips: ${service.noun}`,
@@ -341,11 +355,25 @@ export function findBlockSpec(programKey, blockKey) {
 /* ---------- copy checks ---------- */
 
 const SENTENCES = /(?<=[.!?])\s+/;
-const DISCOUNT = /\b(?:cheap(?:er|est)?|discount(?:s|ed)?|bargains?|deals?|on sale|sales? event|lowest prices?|budget|clearance|coupons?|promo(?:tion)?s?)\b|\b\d+\s?%\s?off\b|\bpercent off\b/i;
+// Offers and discount wording: no price in the system honours it, and the
+// tone is premium-but-fair. "free of" (free of scratches) is ordinary English.
+const DISCOUNT = new RegExp([
+  String.raw`\b(?:cheap(?:er|est)?|discount(?:s|ed)?|bargains?|deals?|on sale|sales? event|lowest prices?|budget|clearance|coupons?|promo(?:tion)?s?)\b`,
+  String.raw`\b(?:special offers?|limited[- ]time(?: offer)?|last chance|half[- ]price|half off|bogo|buy one|save|saves|saving|savings)\b`,
+  String.raw`\b\d+\s?%|\b\d+ percent\b|\bpercent off\b|\b\d+\s?off\b`,
+  String.raw`\bfree\b(?!\s+of\b)`,
+  String.raw`\bprices?\s+(?:are\s+|is\s+|will\s+)?(?:go(?:es)?|going|rise|rising|increase|increasing)(?:\s+up)?\b|\bbefore (?:the )?prices?\s+(?:rise|increase|go up)\b`,
+].join('|'), 'i');
 const FIRST_PERSON_EXTRA = /\b(?:my|me|mine|myself)\b/i;
 const MONEY_IN_TEXT = /[$¢£€]|\bUSD\b|\b\d+\s?(?:dollars?|bucks)\b/i;
 const DASH = /[—–]/;
-const LINK = /\[[^\]]*\]\([^)]*\)|https?:\/\/|\bwww\.|<a\b/i;
+// Links come from the email itself, never the text; mail apps turn a bare
+// domain or a phone number into a link.
+const LINK = /\[[^\]]*\]\([^)]*\)|https?:\/\/|\bwww\.|<a\b|\b[a-z0-9-]+\.(?:com|net|org|co|io|us|info|biz)\b|\(?\b\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/i;
+// Every pictographic character, the definition the email tests use. The
+// legal marks are text, not emoji.
+const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+const hasPictograph = text => hasEmoji(text) || PICTOGRAPH.test(String(text).replace(/[\u00A9\u00AE\u2122]/g, ''));
 const HTML_TAG = /<\/?[a-z][^>]*>/i;
 const TOKEN = /\{([a-z_]+)\}/g;
 // Ordinary words that are also Texas city names, and so are not checked.
@@ -385,7 +413,7 @@ export function checkEngagementCopy(fields = {}, { tokens = [], required = [], b
       continue;
     }
     if (/[\r\n]/.test(text) && name !== 'body' && name !== 'footnote') add(name, 'one_line', `${spec.label} must be one line.`);
-    if (hasEmoji(text)) add(name, 'emoji', `Remove the emoji in: "${sentenceWith(text, text.match(/\p{Emoji_Presentation}|️/u)?.[0] || '')}"`);
+    if (hasPictograph(text)) add(name, 'emoji', `Remove the emoji in: "${sentenceWith(text, text.replace(/[\u00A9\u00AE\u2122]/g, '').match(/\p{Extended_Pictographic}|\p{Emoji_Presentation}|\uFE0F/u)?.[0] || '')}"`);
     const founder = text.match(FOUNDER_VOICE) || text.match(FIRST_PERSON_EXTRA);
     if (founder) add(name, 'first_person', `Write as we, the team, not as one person: "${sentenceWith(text, founder[0].trim())}"`);
     for (const hit of findCustomerLanguageViolations(text)) {

@@ -35,13 +35,13 @@ import {
   ENGAGEMENT_PROGRAMS, ENGAGEMENT_MASTER_ENV, ENGAGEMENT_TEST_TYPE, MIGRATION_147_MESSAGE, MIGRATION_147_REQUIRED,
   CUSTOMER_CAPS, CARE_RULES, CREDIT_RULES, SKIP_REASONS,
   engagementEnabled, engagementSchemaState, findProgram, decideEngagementSend, daysSinceCompleted,
-  isChargedCompleted, dueSeasonalNote, creditDue, creditStillGood, winBackStage, engagementNotificationKey,
+  isChargedCompleted, dueSeasonalNote, creditDue, winBackCredit, winBackStage, engagementNotificationKey,
   engagementDeliveryKey, loadCustomerBase, loadExclusions, loadProgramStates, readProgramState,
-  loadCalendarOverrides, personFor, historyFor, careGateReason, selectAll,
+  loadCalendarOverrides, personFor, historyFor, careGateReason, selectAll, retryPeriod, ENGAGEMENT_SENT_STATUSES,
 } from './_engagement.js';
 import { loadContentBlocks, resolveBlock, photosInUse, SEASONAL_NOTES } from './_engagement-content.js';
 import {
-  buildCareCheckIn, buildAssembleCashExpiring, buildSeasonalNote, buildWinBack, careServicesFor, winBackIdeaFor,
+  buildCareCheckIn, buildAssembleCashExpiring, buildSeasonalNote, buildWinBack, careServicesFor, winBackIdeaFor, winBackIdeasFor,
 } from './_engagement-builders.js';
 
 /** Stop starting new sends after this long, so the run answers before the function's limit. */
@@ -153,21 +153,26 @@ async function planCare(sb, ctx, program, { customers, now, deps = {}, force = f
     if (!skip && notDue) skip = skipOf('not_due', `Completed ${daysSinceCompleted(booking, now)} days ago. The check-in goes on day ${CARE_RULES.FROM_DAY}.`);
     plan.considered.push({
       email: person.email, name: person.name, person, booking, bookingId: booking.id, bookingRef: booking.ref,
-      periodKey: booking.id, periodKeys: [booking.id], notificationPeriod: booking.id, skip,
+      periodKey: booking.id, periodKeys: [booking.id], notificationPeriod: retryPeriod(booking.id, history.retryOf), skip,
     });
   }
   // The job's lines (which care tips) and crew (who did it), for those planned.
+  // A loader that fails sends nothing: the next run (day 6) tries again.
   const ids = plan.considered.map(c => c.booking.id);
   let groups = new Map();
+  let unreadable = null;
   try {
     groups = await (deps.loadBookingItems || loadBookingItems)(ids, { sb });
   } catch (error) {
-    console.error('[engagement] care check-in lines unreadable; using the booking service:', error?.message || error);
+    console.error('[engagement] care check-in lines unreadable:', error?.message || error);
+    unreadable = "The job's items could not be read, so nothing was sent. Tried again on the next run.";
   }
   const crew = await crewSizes(sb, ids, deps);
+  if (!crew && !unreadable) unreadable = 'How many pros did the job could not be read, so nothing was sent. Tried again on the next run.';
   for (const c of plan.considered) {
+    if (unreadable && !c.skip) c.skip = skipOf('build_failed', unreadable);
     c.itemGroups = groups.get(c.booking.id) || [];
-    const size = crew.get(c.booking.id);
+    const size = crew?.get(c.booking.id);
     c.crew = size === undefined ? null : size > 1;
     const services = careServicesFor(c.booking, c.itemGroups);
     c.blockKey = `tips:${services.length === 1 ? services[0].slug : 'general'}`;
@@ -183,8 +188,7 @@ async function planCare(sb, ctx, program, { customers, now, deps = {}, force = f
 
 /**
  * bookings.required_crew_size (migration 149): Map(id -> size). A booking sold
- * before 149 has none and was one pro. When the read fails the map is empty,
- * and the email names no one.
+ * before 149 has none and was one pro. null when the read fails.
  */
 async function crewSizes(sb, ids, deps) {
   if (deps.crewSizes) return deps.crewSizes(ids);
@@ -199,7 +203,7 @@ async function crewSizes(sb, ids, deps) {
     }
   } catch (error) {
     console.error('[engagement] crew size unreadable:', error?.message || error);
-    return new Map();
+    return null;
   }
   return sizes;
 }
@@ -240,20 +244,30 @@ async function planCredit(sb, ctx, program, { customers, now, deps = {}, force =
       notDue = true;
     }
     if (!due.length) continue;
-    const sent = new Set((ctx.ex.sends?.get(person.email) || []).filter(r => r.program_key === program.key).map(r => r.period_key));
-    const fresh = notDue ? due : due.filter(lot => !sent.has(lot.periodKey));
+    // Per lot: sent or queued is never sent again; failed for good is not
+    // retried; cancelled before sending is planned again under a new key.
+    const rows = (ctx.ex.sends?.get(person.email) || []).filter(r => r.program_key === program.key);
+    const statusOf = key => rows.filter(r => r.period_key === key);
+    const sent = new Set(rows.filter(r => ENGAGEMENT_SENT_STATUSES.includes(r.status)).map(r => r.period_key));
+    const failed = rows.filter(r => r.status === 'failed' && !sent.has(r.period_key));
+    const failedKeys = new Set(failed.map(r => r.period_key));
+    const fresh = notDue ? due : due.filter(lot => !sent.has(lot.periodKey) && !failedKeys.has(lot.periodKey));
     const keys = (fresh.length ? fresh : due).map(lot => lot.periodKey).sort();
+    const retried = keys.flatMap(key => statusOf(key).filter(r => r.status === 'skipped').map(r => r.delivery_key || r.sent_at || key));
     const entry = {
-      ...base, periodKey: keys.join(','), periodKeys: keys, notificationPeriod: `lots-${shortHash(keys.join('|'))}`,
+      ...base, periodKey: keys.join(','), periodKeys: keys,
+      notificationPeriod: `lots-${shortHash([...keys, ...retried].join('|'))}`,
       due: fresh, balanceCents: expiry.balanceCents,
-      snapshot: { lots: fresh.map(lot => ({ lotId: lot.lotId, expiringCents: lot.expiringCents })) },
+      snapshot: { lots: fresh.map(lot => ({ lotId: lot.lotId, expiringCents: lot.expiringCents })), balanceCents: expiry.balanceCents },
       skip: null,
     };
     const total = fresh.reduce((sum, lot) => sum + lot.expiringCents, 0);
-    if (!fresh.length) entry.skip = skipOf('already_sent');
+    const failedHere = failed.filter(r => due.some(lot => lot.periodKey === r.period_key));
+    if (!fresh.length && failedHere.length) entry.skip = skipOf('previous_attempt_failed', failedHere[0].skip_reason || null);
+    else if (!fresh.length) entry.skip = skipOf('already_sent');
     else if (total < CREDIT_RULES.MIN_CENTS) entry.skip = skipOf('credit_below_minimum', `${(total / 100).toFixed(2)} would expire`);
     else if (notDue) entry.skip = skipOf('not_due', 'No AssembleCash expires in the next 30 days.');
-    entry.build = recipientEmail => buildAssembleCashExpiring({ person, due: fresh, balanceCents: expiry.balanceCents, recipientEmail });
+    entry.build = recipientEmail => buildAssembleCashExpiring({ person, due: fresh, balanceCents: expiry.balanceCents, recipientEmail, now });
     plan.considered.push(entry);
   }
   if (!plan.considered.length) plan.idle = 'No AssembleCash reminder is due today.';
@@ -284,7 +298,7 @@ function planSeasonal(ctx, program, { customers, now, mode = 'live', force = fal
   const block = resolveBlock(ctx.blockRows, program.key, `note:${note.noteKey}`, note.year);
   const usedPhotos = photosInUse(ctx.blockRows, note.year, note.noteKey);
   const build = person => recipientEmail => buildSeasonalNote({
-    person, noteKey: note.noteKey, year: note.year, noteBlock: block, overrides: ctx.overrides, usedPhotos, recipientEmail,
+    person, noteKey: note.noteKey, year: note.year, noteBlock: block, overrides: ctx.overrides, usedPhotos, recipientEmail, now,
   });
   plan.info = { noteKey: note.noteKey, year: note.year, date: note.date, label: SEASONAL_NOTES[note.noteKey].label, version: block.version };
   const refusal = buildRefusal(() => build(SAMPLE_PERSON)(SAMPLE_PERSON.email));
@@ -300,7 +314,7 @@ function planSeasonal(ctx, program, { customers, now, mode = 'live', force = fal
     if (!skip && notDue) skip = skipOf('not_due', `This note goes on ${note.date}.`);
     plan.considered.push({
       email: person.email, name: person.name, person, bookingRef: null, blockKey: `note:${note.noteKey}`,
-      periodKey, periodKeys: [periodKey], notificationPeriod: periodKey, skip, build: build(person),
+      periodKey, periodKeys: [periodKey], notificationPeriod: retryPeriod(periodKey, history.retryOf), skip, build: build(person),
     });
   }
   if (!plan.considered.length) plan.idle = 'There are no past customers yet.';
@@ -311,18 +325,22 @@ async function planWinBack(sb, ctx, program, { customers, now, deps = {}, mode =
   const plan = { considered: [], idle: null, error: null, info: null };
   const today = centralDay(now);
   const year = Number(today.slice(0, 4));
-  const ideaKey = winBackIdeaFor(Number(today.slice(5, 7)));
-  const ideaBlock = resolveBlock(ctx.blockRows, SEASONAL, `note:${ideaKey}`, year);
+  // The season's idea for today (an event's idea ends with its event), and
+  // the next one for a customer who already had that idea as a seasonal note.
+  const ideas = winBackIdeasFor(today, ctx.overrides);
   const intro = stage => resolveBlock(ctx.blockRows, program.key, `intro:${stage}`);
-  const build = (person, stage, credit) => recipientEmail => buildWinBack({
-    person, stage, introBlock: intro(stage), ideaKey, ideaBlock, year, overrides: ctx.overrides, credit, recipientEmail,
+  const build = (person, stage, ideaKey, credit) => recipientEmail => buildWinBack({
+    person, stage, introBlock: intro(stage), ideaKey, ideaBlock: resolveBlock(ctx.blockRows, SEASONAL, `note:${ideaKey}`, year),
+    year, overrides: ctx.overrides, credit, recipientEmail, now,
   });
-  const refusals = {
-    90: buildRefusal(() => build(SAMPLE_PERSON, 90, null)(SAMPLE_PERSON.email)),
-    180: buildRefusal(() => build(SAMPLE_PERSON, 180, null)(SAMPLE_PERSON.email)),
+  const refusals = new Map();
+  const refusalFor = (stage, ideaKey) => {
+    const key = `${stage}:${ideaKey}`;
+    if (!refusals.has(key)) refusals.set(key, buildRefusal(() => build(SAMPLE_PERSON, stage, ideaKey, null)(SAMPLE_PERSON.email)));
+    return refusals.get(key);
   };
-  plan.info = { ideaKey, ideaLabel: SEASONAL_NOTES[ideaKey]?.label || ideaKey };
-  if (refusals[90] || refusals[180]) plan.error = refusals[90] || refusals[180];
+  plan.info = { ideaKey: ideas[0], ideaLabel: SEASONAL_NOTES[ideas[0]]?.label || ideas[0] };
+  plan.error = refusalFor(90, ideas[0]) || refusalFor(180, ideas[0]);
   const extra = updatesFor(ctx, mode);
   const holders = await creditHoldersFor(sb, ctx, { now, deps });
   for (const customer of customers) {
@@ -342,6 +360,11 @@ async function planWinBack(sb, ctx, program, { customers, now, deps = {}, mode =
     const decision = decideEngagementSend(person, program, history, now);
     const since = Date.parse(customer.lastCompletedAt);
     const bookedSince = customer.bookings.some(b => b.is_test_booking !== true && Date.parse(b.created_at) > since);
+    // Never the idea this address had as a seasonal note in the last 45 days.
+    const hadNote = ideaKey => (ctx.ex.sends?.get(person.email) || []).some(r => r.program_key === SEASONAL
+      && String(r.period_key || '').startsWith(`${ideaKey}:`) && ENGAGEMENT_SENT_STATUSES.includes(r.status)
+      && Number.isFinite(Date.parse(r.sent_at)) && new Date(now).getTime() - Date.parse(r.sent_at) <= 45 * 86400000);
+    const ideaKey = ideas.find(key => !hadNote(key)) || ideas[ideas.length - 1];
     let skip = decision.send ? null : skipOf(decision.reason, decision.detail);
     if (!skip && bookedSince) skip = skipOf('booked_since');
     let credit = null;
@@ -349,20 +372,22 @@ async function planWinBack(sb, ctx, program, { customers, now, deps = {}, mode =
       if (holders === null) skip = skip || skipOf('credit_unavailable');
       else if (holders.has(person.email)) {
         try {
-          credit = creditStillGood(await (deps.loadAssembleCashExpiry || loadAssembleCashExpiry)(sb, person.email), now);
+          credit = winBackCredit(await (deps.loadAssembleCashExpiry || loadAssembleCashExpiry)(sb, person.email));
         } catch (error) {
           console.error('[engagement] win-back AssembleCash unreadable:', error?.message || error);
           skip = skip || skipOf('credit_unavailable');
         }
       }
     }
-    if (!skip && refusals[stage]) skip = skipOf('build_failed', refusals[stage]);
+    const refusal = refusalFor(stage, ideaKey);
+    if (!skip && refusal) skip = skipOf('build_failed', refusal);
     if (!skip && notDue) skip = skipOf('not_due', days === null ? 'No completed job.' : `The last job was completed ${days} days ago.`);
+    const named = credit && credit.balanceCents >= CREDIT_RULES.MIN_CENTS ? credit : null;
     plan.considered.push({
       email: person.email, name: person.name, person, bookingRef: customer.lastJob.ref || null, blockKey: `intro:${stage}`,
-      periodKey, periodKeys: [periodKey], notificationPeriod: periodKey, stage,
-      snapshot: { lastCompletedAt: customer.lastCompletedAt, stage, lastJobId: lastId },
-      skip, build: build(person, stage, credit && credit.cents >= CREDIT_RULES.MIN_CENTS ? credit : null),
+      periodKey, periodKeys: [periodKey], notificationPeriod: retryPeriod(periodKey, history.retryOf), stage, ideaKey,
+      snapshot: { lastCompletedAt: customer.lastCompletedAt, stage, lastJobId: lastId, ideaKey, credit: named },
+      skip, build: build(person, stage, ideaKey, named),
     });
   }
   if (!plan.considered.length) plan.idle = 'No customer is at 90 or 180 days since their last job.';
@@ -526,7 +551,8 @@ function pushUpdate(map, email, now) {
 
 /* ---------- queued sends ---------- */
 
-const SENT_LOG_STATUSES = new Set([...NOTIFICATION_SUCCESS_STATUSES, 'bounced', 'complained']);
+/** notification_log statuses that mean the provider took the email (it went). */
+export const SENT_LOG_STATUSES = Object.freeze(new Set([...NOTIFICATION_SUCCESS_STATUSES, 'bounced', 'complained']));
 
 /**
  * Settles engagement_sends rows still 'queued' from notification_log, which
@@ -927,7 +953,7 @@ export function sampleBlockEmail(programKey, block, { year, overrides = [], used
     return buildSeasonalNote({ person, noteKey: block.blockKey.replace(/^note:/, ''), year, noteBlock: block, overrides, usedPhotos, recipientEmail: person.email });
   }
   if (programKey === WIN_BACK) {
-    const ideaKey = winBackIdeaFor(Number(centralDay(now).slice(5, 7)));
+    const ideaKey = winBackIdeaFor(centralDay(now), overrides);
     return buildWinBack({
       person, stage: Number(block.blockKey.replace(/^intro:/, '')), introBlock: block, ideaKey,
       ideaBlock: resolveBlock([], SEASONAL, `note:${ideaKey}`, year), year, overrides, credit: null, recipientEmail: person.email,

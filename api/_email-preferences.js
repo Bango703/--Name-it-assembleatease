@@ -12,10 +12,17 @@
  *     written as "stop all marketing email" instead, so an unsubscribe ALWAYS
  *     works.
  *
+ *   - which category opt-out stops every marketing email to a kind of
+ *     recipient (MARKETING_CATEGORY_BY_RECIPIENT): a customer who turns off
+ *     Customer Updates, by the one-click link or the page, gets no marketing
+ *     email from any sender (follow-ups, broadcasts, rebook invites,
+ *     seasonal notes, win-backs). sendEmail() asks marketingCategoryOptOut().
+ *
  * Readers: api/unsubscribe.js (a category link), api/email-preferences.js (the
  * preference page), api/webhooks/resend.js (complaints), api/_engagement.js
- * (every engagement send). Transactional email (booking, payment, receipts)
- * is never affected by anything here.
+ * (every engagement send), api/_email.js (every marketing send).
+ * Transactional email (booking, payment, receipts) is never affected by
+ * anything here.
  */
 import { normalizeEmail } from './_broadcast.js';
 
@@ -30,8 +37,8 @@ export const SUPPRESSIONS_TABLE = 'email_suppressions';
 export const PREFERENCE_CATEGORIES = Object.freeze({
   customer_updates: Object.freeze({
     key: 'customer_updates', audience: 'customer', commercial: true,
-    label: 'Seasonal ideas and project notes',
-    description: 'Seasonal project ideas with set prices, a few times a year.',
+    label: 'Project ideas and news',
+    description: 'Seasonal project ideas, follow-ups after a job, and news from AssembleAtEase.',
   }),
   customer_reminders: Object.freeze({
     key: 'customer_reminders', audience: 'customer', commercial: false,
@@ -56,6 +63,10 @@ export const COMMERCIAL_PREFERENCE_CATEGORIES = Object.freeze(
   Object.values(PREFERENCE_CATEGORIES).filter(c => c.commercial).map(c => c.key));
 
 export const isPreferenceCategory = value => Object.hasOwn(PREFERENCE_CATEGORIES, String(value || ''));
+
+/** The category whose opt-out stops every marketing email to this kind of recipient. */
+export const MARKETING_CATEGORY_BY_RECIPIENT = Object.freeze({ customer: 'customer_updates', easer: 'easer_updates' });
+export const marketingCategoryFor = recipientType => MARKETING_CATEGORY_BY_RECIPIENT[recipientType === 'easer' ? 'easer' : 'customer'];
 
 export const PREFERENCE_SOURCES = Object.freeze(['preference_center', 'one_click', 'owner', 'complaint']);
 
@@ -135,6 +146,29 @@ export async function readPreferenceState(sb, email) {
   }
 }
 
+/**
+ * Whether an address turned off the marketing category of its recipient type
+ * (sendEmail asks this for every marketing email):
+ *   { ok: true, optedOut, category } or { ok: false, error } (the send is refused).
+ * Before migration 147 nobody has a category opt-out (a category unsubscribe
+ * then writes email_suppressions, which sendEmail reads first).
+ */
+export async function marketingCategoryOptOut(sb, email, recipientType = 'customer') {
+  const category = marketingCategoryFor(recipientType);
+  try {
+    const { data, error } = await sb.from(PREFERENCES_TABLE).select('opted_out_at')
+      .eq('email', normalizeEmail(email)).eq('category', category).maybeSingle();
+    if (error) {
+      if (isEngagementSchemaMissing(error)) return { ok: true, optedOut: false, category };
+      return { ok: false, error: 'Could not verify the opt-out list. Nothing was sent.' };
+    }
+    return { ok: true, optedOut: Boolean(data?.opted_out_at), category };
+  } catch (error) {
+    console.error('[email-preferences] category opt-out read failed:', error?.message || error);
+    return { ok: false, error: 'Could not verify the opt-out list. Nothing was sent.' };
+  }
+}
+
 /** Stop all marketing email: email_suppressions, the list sendEmail() honours. */
 export async function unsubscribeAll(sb, email, { source = 'one_click', reason = 'unsubscribe' } = {}) {
   const address = normalizeEmail(email);
@@ -177,14 +211,14 @@ export async function setCategoryPreference(sb, email, category, optedOut, { sou
   if (!address) return { ok: false, error: 'No email address.' };
   if (!isPreferenceCategory(category)) return { ok: false, error: 'Unknown email category.' };
   if (!PREFERENCE_SOURCES.includes(source)) return { ok: false, error: 'Unknown preference source.' };
-  if (!optedOut) {
+  if (source !== 'complaint') {
     const { data, error: readError } = await sb.from(PREFERENCES_TABLE).select('source, opted_out_at')
       .eq('email', address).eq('category', category).maybeSingle();
-    if (readError) {
-      if (isEngagementSchemaMissing(readError)) return { ok: true, available: false, category, optedOut: false };
-      return { ok: false, error: 'The change could not be saved.' };
-    }
-    if (data?.opted_out_at && data.source === 'complaint') {
+    if (readError && !isEngagementSchemaMissing(readError)) return { ok: false, error: 'The change could not be saved.' };
+    if (readError && !optedOut) return { ok: true, available: false, category, optedOut: false };
+    if (!readError && data?.opted_out_at && data.source === 'complaint') {
+      // A complaint is never overwritten: it stays off, and only a reply to us changes it.
+      if (optedOut) return { ok: true, available: true, category, optedOut: true };
       return { ok: false, complaint: true, error: 'To receive these emails again, reply to any email from us.' };
     }
   }

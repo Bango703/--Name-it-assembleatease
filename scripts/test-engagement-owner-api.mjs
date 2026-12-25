@@ -121,10 +121,14 @@ function panel(db, { sent = [], reply = null, verify = () => true, env = {}, ext
   assert.equal(runView.sent.rows[0].email, 'priya@inbox.test');
   for (const group of runView.skipped) assert.equal(group.count, group.rows.length, `skipped ${group.reason}: the count is the list`);
   assert.equal(body.optOuts.count, body.optOuts.rows.length);
-  assert.equal(body.optOuts.rows[0].label, 'Seasonal ideas and project notes');
+  assert.equal(body.optOuts.rows[0].label, 'Project ideas and news');
   assert.ok(body.notBuilt.some(p => p.key === 'customer_referral'));
   assert.deepEqual(body.calendar.notes.map(n => n.noteKey).slice(0, 1), ['spring_outdoor']);
-  assert.equal(body.budget.engagementAllowance, 200, 'min(200, 60% of 990)');
+  assert.equal(body.budget.switchedOff, true, 'the master switch is off');
+  assert.equal(body.budget.engagementAllowance, 0, 'nothing is allowed while the switch is off');
+  const switchedOn = (await panel(db, { env: { ENGAGEMENT_EMAILS_ENABLED: 'true' } })('GET')).body;
+  assert.equal(switchedOn.budget.switchedOff, false);
+  assert.equal(switchedOn.budget.engagementAllowance, 200, 'min(200, 60% of 990)');
   assert.deepEqual(body.problems, []);
 }
 
@@ -507,4 +511,20 @@ function createOwnerEngagementHandlerAt(db, at) {
   assert.ok(unmigrated.body.html);
 }
 
-console.log('engagement owner API: PASS (owner only, no-store; counts are lists; migration-missing instruction, refused writes, working preview/test, skipped cron run; mode, pause stops a run; preview with links off; test copy to the owner only, no send or run row; copy check answers with the sentence; versions and revert; calendar limits; history and stats; mode choices, caps sentence, why nothing sends, customer list, move windows, block scopes, live text check)');
+// 10. The run hour the panel names is the hour vercel.json schedules.
+{
+  const { readFileSync } = await import('node:fs');
+  const { ENGAGEMENT_CRON_HOUR_UTC } = await import('../api/_engagement.js');
+  const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'));
+  const entry = (vercel.crons || []).find(c => c.path === '/api/cron/engagement');
+  assert.ok(entry, 'the engagement cron is scheduled');
+  const [minute, hour, ...rest] = entry.schedule.split(/\s+/);
+  assert.equal(minute, '0', 'on the hour');
+  assert.equal(Number(hour), ENGAGEMENT_CRON_HOUR_UTC, 'vercel.json and ENGAGEMENT_CRON_HOUR_UTC name the same hour');
+  assert.deepEqual(rest, ['*', '*', '*'], 'once a day');
+  const owner = readFileSync(new URL('../api/owner/engagement.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(/CRON_HOUR_UTC = ENGAGEMENT_CRON_HOUR_UTC/.test(owner), 'the panel reads the hour from the one constant');
+  assert.ok(!/NOTIFICATION_SUCCESS_STATUSES/.test(owner) && /SENT_LOG_STATUSES/.test(owner), 'sent statuses come from the run module');
+}
+
+console.log('engagement owner API: PASS (owner only, no-store; counts are lists; migration-missing instruction, refused writes, working preview/test, skipped cron run; mode, pause stops a run; preview with links off; test copy to the owner only, no send or run row; copy check answers with the sentence; versions and revert; calendar limits; history and stats; mode choices, caps sentence, why nothing sends, customer list, move windows, block scopes, live text check; run hour matches vercel.json)');

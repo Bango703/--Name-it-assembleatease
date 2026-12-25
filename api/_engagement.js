@@ -29,7 +29,8 @@ import { isProtectedAddress, normalizeContactEmail, loadContactBlocks, matchCont
 import { isTestEaserAccount } from './_easer-notices.js';
 import { normalizeUsPhone } from './_phone.js';
 import { greetingFirstName, normalizePersonName } from './_person-name.js';
-import { POSTJOB_GATE_FIELDS, postjobBlockReason, loadPostjobSuppressions } from './_postjob-notifications.js';
+import { POSTJOB_GATE_FIELDS, postjobBlockReason, loadPostjobSuppressions, jobHoldReason } from './_postjob-notifications.js';
+import { loadDemoAccountEmails } from './_demo-accounts.js';
 import { loadReviewCases, isOpenCase, caseHoldsReviewAsk } from './_review-asks.js';
 import { loadPreferences, isEngagementSchemaMissing, PREFERENCE_CATEGORIES } from './_email-preferences.js';
 import { loadAssembleCashExpiry, expiringCredit } from './_assemblecash.js';
@@ -54,6 +55,9 @@ export const ENGAGEMENT_TEST_TYPE = 'customer_engagement_test';
 
 export const PROGRAM_MODES = Object.freeze(['off', 'shadow', 'live']);
 
+/** The daily run's hour, UTC (vercel.json "0 15 * * *"; a guard holds the two together). */
+export const ENGAGEMENT_CRON_HOUR_UTC = 15;
+
 /* ---------- registry ---------- */
 
 /**
@@ -73,7 +77,7 @@ export const ENGAGEMENT_PROGRAMS = Object.freeze([
     key: 'customer_assemblecash_expiring', code: 'C2', name: 'AssembleCash reminder', audience: 'customer',
     category: 'account', preference: 'customer_reminders', notificationType: 'customer_assemblecash_expiring',
     commercial: false, capped: false,
-    schedule: '30 days and 7 days before AssembleCash expires, when at least $1.00 would expire.',
+    schedule: '30 days and 7 days before AssembleCash expires, when at least $1.00 would expire and nothing is booked.',
   }),
   Object.freeze({
     key: 'customer_seasonal', code: 'C3', name: 'Seasonal notes', audience: 'customer',
@@ -85,7 +89,7 @@ export const ENGAGEMENT_PROGRAMS = Object.freeze([
     key: 'customer_win_back', code: 'C5 / C6', name: 'Win-back', audience: 'customer',
     category: 'customer_updates', preference: 'customer_updates', notificationType: 'customer_win_back',
     commercial: true, capped: true,
-    schedule: '90 and 180 days after the last completed job, with nothing booked since (estimated timing). The 180-day note carries no offer.',
+    schedule: '90 and 180 days after the last completed job, with nothing booked since. The 180-day note carries no offer. The 90 and 180 days are estimates, not yet measured.',
   }),
 ]);
 
@@ -120,8 +124,6 @@ export const CREDIT_RULES = Object.freeze({
     Object.freeze({ stage: 30, fromDays: 8, toDays: 30 }),
     Object.freeze({ stage: 7, fromDays: 1, toDays: 7 }),
   ]),
-  // A win-back note mentions only credit still good for this many days.
-  WIN_BACK_MIN_DAYS_LEFT: 7,
 });
 export const WIN_BACK_RULES = Object.freeze({ FIRST_DAYS: 90, SECOND_DAYS: 180 });
 export const SEASONAL_RULES = Object.freeze({ CATCH_UP_DAYS: 7 });
@@ -141,18 +143,19 @@ export const SKIP_REASONS = Object.freeze({
   suppressed: 'Unsubscribed from all marketing email',
   opted_out: 'Turned this kind of email off',
   already_sent: 'Already sent for this date or job',
+  previous_attempt_failed: 'The email for this date or job failed earlier and is not sent again',
   open_case: 'Has an open case',
   issue_reported: 'Reported an issue on this job',
   job_on_hold: 'This job has a hold on it',
   open_booking: 'Has a booking coming up',
   booked_since: 'Booked again since the last job',
-  recent_job: 'Job completed in the last 7 days',
-  dormant: 'No booking or click in 12 months',
-  recent_update: 'Had an update email in the last 14 days',
-  monthly_limit: 'Had 2 update emails this month',
-  care_recent_email: 'Had another email about this job in the last 24 hours (tried again tomorrow)',
+  recent_job: `Job completed in the last ${CUSTOMER_CAPS.POST_JOB_QUIET_DAYS} days`,
+  dormant: `No booking or click in ${Math.round(CUSTOMER_CAPS.DORMANT_AFTER_DAYS / 30.4)} months`,
+  recent_update: `Had an update email in the last ${CUSTOMER_CAPS.MIN_GAP_DAYS} days`,
+  monthly_limit: `Had ${CUSTOMER_CAPS.MAX_PER_MONTH} update emails this month`,
+  care_recent_email: `Had another email about this job in the last ${CUSTOMER_CAPS.CARE_SAME_BOOKING_HOURS} hours (tried again tomorrow)`,
   not_due: 'Not due today',
-  credit_below_minimum: 'Less than $1.00 would expire',
+  credit_below_minimum: `Less than $${(CREDIT_RULES.MIN_CENTS / 100).toFixed(2)} would expire`,
   credit_unavailable: 'AssembleCash could not be read, so nothing was sent',
   build_failed: 'The email could not be built',
   budget: 'Daily email budget reached (tried again tomorrow)',
@@ -160,6 +163,17 @@ export const SKIP_REASONS = Object.freeze({
   time_limit: 'Run time limit reached (tried again tomorrow)',
   unknown_program: 'Unknown program',
 });
+
+/** What each job hold means, in the owner's words (the holds: api/_postjob-notifications.js). */
+export const JOB_HOLD_LABELS = Object.freeze({
+  return_visit: 'A return visit is scheduled',
+  payout_paused: 'You paused this job',
+  card_dispute: 'The card payment is disputed',
+  damage_review: 'A damage review is open',
+});
+
+/** engagement_sends statuses that mean the email went, or is on its way. */
+export const ENGAGEMENT_SENT_STATUSES = Object.freeze(['sent', 'queued']);
 
 const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Statuses that mean an email reached, or is still on its way to, the person.
@@ -173,36 +187,53 @@ const latest = (...values) => values.filter(v => v && Number.isFinite(Date.parse
  * Whether one person gets one program's email now. Pure.
  *
  * person:  { email, isOwner, isDemo, isTest, blocked, suppressed, optedOut:Set,
- *            openCase, openBooking, lastCompletedAt, lastBookingAt, lastClickAt }
+ *            openCase, jobHold:{ reason, ref }|null, openBooking, lastCompletedAt,
+ *            lastServiceAt, lastBookingAt, lastClickAt }
+ *          lastServiceAt: the latest completed job whatever its payment state
+ *          (a job refunded in full still starts the post-job quiet).
  * program: a registry entry
- * history: { alreadySent, updatesSentAt:[ISO], bookingEmailsAt:[ISO] }
+ * history: { alreadySent, previousFailure:{ detail }|null, updatesSentAt:[ISO], bookingEmailsAt:[ISO] }
  *          updatesSentAt: every marketing email to this address (any sender),
  *          and any sent earlier in this run. bookingEmailsAt: every email about
  *          the booking a care check-in is for.
  * Returns { send: true } or { send: false, reason, label, detail }.
  * The order is the order the owner reads reasons in; the first that applies wins.
+ *
+ * Transactional mail (the care check-in) is booking mail: a marketing opt-out,
+ * a job hold elsewhere, an upcoming booking and the post-job quiet do not stop
+ * it (the postjob gate in careGateReason checks its own job). Every other
+ * program is held by all of them (Chairman ruling: only C1 is exempt).
  */
 export function decideEngagementSend(person = {}, program = null, history = {}, now = new Date()) {
   const skip = (reason, detail = null) => ({ send: false, reason, label: SKIP_REASONS[reason] || reason, detail });
   if (!program || !findProgram(program.key)) return skip('unknown_program');
   const email = normalizeEmail(person.email);
   const today = centralDay(now);
+  const transactional = program.category === 'transactional';
   if (!VALID_EMAIL.test(email)) return skip('no_email');
   if (person.isOwner) return skip('owner_address');
   if (person.isDemo) return skip('demo_account');
   if (person.isTest) return skip('test_address');
   if (person.blocked) return skip('blocked');
-  if (person.suppressed) return skip('suppressed');
+  if (person.suppressed && !transactional) return skip('suppressed');
   if (program.preference && person.optedOut instanceof Set && person.optedOut.has(program.preference)) {
     return skip('opted_out', PREFERENCE_CATEGORIES[program.preference]?.label || program.preference);
   }
   if (history.alreadySent) return skip('already_sent');
+  if (history.previousFailure) return skip('previous_attempt_failed', history.previousFailure.detail || null);
   if (person.openCase) return skip('open_case');
-  if (program.capped) {
+  if (!transactional) {
+    if (person.jobHold) {
+      const label = JOB_HOLD_LABELS[person.jobHold.reason] || person.jobHold.reason;
+      return skip('job_on_hold', person.jobHold.ref ? `${label} (${person.jobHold.ref})` : label);
+    }
     if (person.openBooking) return skip('open_booking');
-    if (person.lastCompletedAt && daysBetween(centralDay(person.lastCompletedAt), today) < CUSTOMER_CAPS.POST_JOB_QUIET_DAYS) {
+    const lastService = latest(person.lastServiceAt, person.lastCompletedAt);
+    if (lastService && daysBetween(centralDay(lastService), today) < CUSTOMER_CAPS.POST_JOB_QUIET_DAYS) {
       return skip('recent_job');
     }
+  }
+  if (program.capped) {
     const lastTouch = latest(person.lastBookingAt, person.lastClickAt);
     if (!lastTouch || daysBetween(centralDay(lastTouch), today) > CUSTOMER_CAPS.DORMANT_AFTER_DAYS) return skip('dormant');
     const updates = (history.updatesSentAt || []).filter(at => Number.isFinite(Date.parse(at))).map(at => centralDay(at)).sort();
@@ -245,6 +276,21 @@ export function isPastCustomerJob(booking) {
     && Number.isFinite(Date.parse(booking.completed_at || ''));
 }
 
+/** The latest completed, non-test job of these bookings, whatever its payment state, or null. */
+export function lastServiceAt(bookings = []) {
+  return latest(...bookings.filter(b => b && b.is_test_booking !== true && b.status === BOOKING_STATUS.COMPLETED).map(b => b.completed_at));
+}
+
+/** The first hold on any non-test booking of these: { reason, ref } or null. */
+export function jobHoldOf(bookings = []) {
+  for (const booking of bookings) {
+    if (!booking || booking.is_test_booking === true) continue;
+    const reason = jobHoldReason(booking);
+    if (reason) return { reason, ref: booking.ref || null };
+  }
+  return null;
+}
+
 /** The note due today (or in its 7-day catch-up), with the owner's moves and skips applied. */
 export function dueSeasonalNote(now = new Date(), overrides = []) {
   const today = centralDay(now);
@@ -281,17 +327,22 @@ export function creditDue(expiry, now = new Date()) {
     .map(lot => ({ ...lot, periodKey: `${lot.lotId}:${lot.stage}` }));
 }
 
-/** Credit still good for at least WIN_BACK_MIN_DAYS_LEFT days: { cents, firstExpiresAt, dates }. */
-export function creditStillGood(expiry, now = new Date()) {
-  const today = centralDay(now);
-  const lots = expiringCredit(expiry).filter(lot => lot.expiringCents > 0
-    && daysBetween(today, centralDay(lot.expiresAt)) >= CREDIT_RULES.WIN_BACK_MIN_DAYS_LEFT);
-  // Credit with no expiry date counts in full.
-  const datedTotal = expiringCredit(expiry).reduce((sum, lot) => sum + lot.expiringCents, 0);
-  const undated = Math.max(0, Math.round(Number(expiry?.balanceCents) || 0) - datedTotal);
-  const cents = lots.reduce((sum, lot) => sum + lot.expiringCents, 0) + undated;
-  const dates = [...new Set(lots.map(lot => centralDay(lot.expiresAt)))].sort();
-  return { cents, firstExpiresAt: dates[0] || null, dates };
+/**
+ * The AssembleCash a win-back note names: the whole balance (what /track and
+ * checkout show), and the part that expires first with its date.
+ *   { balanceCents, firstExpiresAt, firstExpiringCents }
+ * firstExpiringCents equals balanceCents when all of it expires that day.
+ */
+export function winBackCredit(expiry) {
+  const balanceCents = Math.max(0, Math.round(Number(expiry?.balanceCents) || 0));
+  const byDay = new Map();
+  for (const lot of expiringCredit(expiry)) {
+    if (lot.expiringCents <= 0) continue;
+    const day = centralDay(lot.expiresAt);
+    byDay.set(day, (byDay.get(day) || 0) + lot.expiringCents);
+  }
+  const first = [...byDay.keys()].sort()[0] || null;
+  return { balanceCents, firstExpiresAt: first, firstExpiringCents: first ? Math.min(byDay.get(first), balanceCents) : 0 };
 }
 
 /** The win-back stage due for a last completed job, or null. */
@@ -413,21 +464,10 @@ export function isOwnerCustomer(customer, identity) {
   return Boolean(identity.phone) && Boolean(customer?.phones?.has?.(identity.phone));
 }
 
-/** Demo account addresses (profiles.is_demo_account, migration 106). Missing column: none. */
+/** Demo account addresses (api/_demo-accounts.js owns the lookup). Missing column: none. */
 export async function loadDemoEmails(sb) {
-  try {
-    const { data, error } = await sb.from('profiles').select('email').eq('is_demo_account', true);
-    if (error) {
-      if (!/42703|PGRST204|is_demo_account/i.test(`${error.code || ''} ${error.message || ''}`)) {
-        console.error('[engagement] demo accounts unreadable:', error.message || error);
-      }
-      return new Set();
-    }
-    return new Set((data || []).map(r => normalizeContactEmail(r.email)).filter(Boolean));
-  } catch (error) {
-    console.error('[engagement] demo accounts unreadable:', error?.message || error);
-    return new Set();
-  }
+  const emails = await loadDemoAccountEmails(sb);
+  return new Set([...emails].map(normalizeContactEmail).filter(Boolean));
 }
 
 /**
@@ -504,7 +544,7 @@ export async function loadEngagementSends(sb, emails = []) {
   const sends = new Map();
   for (const list of chunks([...new Set(emails.map(normalizeEmail).filter(Boolean))], 200)) {
     const { data, error } = await selectAll((from, to) => sb.from('engagement_sends')
-      .select('program_key, period_key, email, status, sent_at').in('email', list)
+      .select('program_key, period_key, email, status, sent_at, skip_reason, delivery_key').in('email', list)
       .order('sent_at', { ascending: true }).range(from, to));
     if (error) throw Object.assign(new Error(`engagement sends could not be read: ${error.message || error}`), { schemaMissing: isEngagementSchemaMissing(error) });
     for (const row of data || []) {
@@ -603,22 +643,50 @@ export function personFor(customer, ex) {
     suppressed: ex.suppressed?.has(email) || false,
     optedOut: ex.prefs?.optedOut?.get(email) || new Set(),
     openCase,
+    jobHold: jobHoldOf(customer.bookings),
     openBooking: customer.openBooking === true,
     lastCompletedAt: customer.lastCompletedAt || null,
+    lastServiceAt: lastServiceAt(customer.bookings),
     lastBookingAt: customer.lastBookingAt || null,
     lastClickAt: ex.history?.clicks?.get(email) || null,
   };
 }
 
-/** A person's engagement history for one program and period. */
+/**
+ * A person's engagement history for one program and period:
+ *   alreadySent      a row sent or still queued (never sent twice);
+ *   previousFailure  a row that failed for good: { detail } (never sent again,
+ *                    and the owner reads why);
+ *   retryOf          the delivery key of a row cancelled before it was sent,
+ *                    so the email is planned again under a new key (retryPeriod);
+ *   updatesSentAt, bookingEmailsAt  for the caps.
+ */
 export function historyFor(person, ex, programKey, periodKeys = [], { bookingId = null, extraUpdates = [] } = {}) {
-  const rows = ex.sends?.get(person.email) || [];
   const keys = new Set(periodKeys);
+  const rows = (ex.sends?.get(person.email) || []).filter(r => r.program_key === programKey && keys.has(r.period_key));
+  const alreadySent = rows.some(r => ENGAGEMENT_SENT_STATUSES.includes(r.status));
+  const failed = alreadySent ? null : rows.find(r => r.status === 'failed') || null;
+  const cancelled = alreadySent || failed ? null : rows.find(r => r.status === 'skipped') || null;
   return {
-    alreadySent: rows.some(r => r.program_key === programKey && keys.has(r.period_key)),
+    alreadySent,
+    previousFailure: failed ? { detail: failed.skip_reason || null } : null,
+    retryOf: cancelled ? (cancelled.delivery_key || `${cancelled.period_key}:${cancelled.sent_at || ''}`) : null,
     updatesSentAt: [...(ex.history?.updates?.get(person.email) || []), ...extraUpdates],
     bookingEmailsAt: bookingId ? (ex.history?.byBooking?.get(bookingId) || []) : [],
   };
+}
+
+/**
+ * The notification period an email is sent under: the period itself, or, when
+ * an earlier attempt was cancelled before sending, a new one derived from that
+ * attempt (its delivery key is spent). Deterministic, so a re-run the same day
+ * finds the retry already reserved.
+ */
+export function retryPeriod(periodKey, retryOf = null) {
+  if (!retryOf) return periodKey;
+  let h = 0;
+  for (const ch of String(retryOf)) h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+  return `${periodKey}~${h.toString(36)}`;
 }
 
 /**
@@ -627,19 +695,15 @@ export function historyFor(person, ex, programKey, periodKeys = [], { bookingId 
  */
 export function careGateReason(booking, ex) {
   const openCases = new Set((ex.cases?.bookingCases?.get(booking.id) || []).some(isOpenCase) ? [booking.id] : []);
-  const reason = postjobBlockReason(booking, { openCases, suppressed: ex.suppressed || new Set() });
+  // The care check-in is transactional: a marketing opt-out does not stop it.
+  const reason = postjobBlockReason(booking, { openCases, suppressed: new Set() });
   if (!reason) {
     const reported = (ex.cases?.bookingCases?.get(booking.id) || []).some(caseHoldsReviewAsk);
     return reported ? { reason: 'issue_reported' } : null;
   }
   if (reason === 'open_case') return { reason: 'open_case' };
-  if (reason === 'unsubscribed') return { reason: 'suppressed' };
   if (reason === 'no_email') return { reason: 'no_email' };
-  if (['return_visit', 'payout_paused', 'card_dispute', 'damage_review'].includes(reason)) {
-    const detail = { return_visit: 'A return visit is scheduled', payout_paused: 'You paused this job', card_dispute: 'The card payment is disputed', damage_review: 'A damage review is open' }[reason];
-    return { reason: 'job_on_hold', detail };
-  }
-  return { reason: 'job_on_hold', detail: reason };
+  return { reason: 'job_on_hold', detail: JOB_HOLD_LABELS[reason] || reason };
 }
 
 /* ---------- the retry worker's re-check ---------- */
@@ -662,6 +726,20 @@ export async function engagementRetryEligibility(sb, row, payload, booking, now 
     if (state.mode !== 'live' || state.paused) return { ok: false, reason: 'engagement_program_not_live' };
     const email = normalizeEmail(row?.recipient_email || payload?.original?.to);
     if (!email) return { ok: false, reason: 'engagement_recipient_missing' };
+    const snapshot = meta.engagement?.snapshot || {};
+    if (program.category === 'transactional') {
+      // The care check-in: booking mail, so a marketing opt-out does not stop it.
+      const current = booking && booking.id === (row?.booking_id || meta.bookingId) ? booking : null;
+      if (!current || !isChargedCompleted(current) || normalizeEmail(current.customer_email) !== email) {
+        return { ok: false, reason: 'care_check_in_no_longer_eligible' };
+      }
+      const cases = await loadReviewCases(sb, [current.id]);
+      const ex = { cases: { bookingCases: new Map([[current.id, cases]]) } };
+      if (careGateReason(current, ex)) return { ok: false, reason: 'care_check_in_no_longer_eligible' };
+      const days = daysSinceCompleted(current, now);
+      if (days === null || days > CARE_RULES.REPORT_WITHIN_DAYS - 1) return { ok: false, reason: 'care_check_in_window_ended' };
+      return { ok: true };
+    }
     const suppressed = await loadPostjobSuppressions(sb);
     if (suppressed.has(email)) return { ok: false, reason: 'marketing_opted_out' };
     if (program.preference) {
@@ -669,23 +747,22 @@ export async function engagementRetryEligibility(sb, row, payload, booking, now 
       if (!prefs.ok) return { ok: false, reason: 'preferences_unreadable', retryable: true };
       if (prefs.optedOut.get(email)?.has(program.preference)) return { ok: false, reason: 'engagement_category_opted_out' };
     }
-    const snapshot = meta.engagement?.snapshot || {};
-    if (program.key === 'customer_care_check_in') {
-      const current = booking && booking.id === (row?.booking_id || meta.bookingId) ? booking : null;
-      if (!current || !isChargedCompleted(current) || normalizeEmail(current.customer_email) !== email) {
-        return { ok: false, reason: 'care_check_in_no_longer_eligible' };
-      }
-      const cases = await loadReviewCases(sb, [current.id]);
-      const ex = { cases: { bookingCases: new Map([[current.id, cases]]) }, suppressed };
-      if (careGateReason(current, ex)) return { ok: false, reason: 'care_check_in_no_longer_eligible' };
-      const days = daysSinceCompleted(current, now);
-      if (days === null || days > CARE_RULES.REPORT_WITHIN_DAYS - 1) return { ok: false, reason: 'care_check_in_window_ended' };
-      return { ok: true };
-    }
     // Anyone with an open case now is not sent a note.
     const { data: open, error: caseError } = await sb.from('operations_cases').select('customer_email, status').eq('customer_email', email);
     if (caseError) return { ok: false, reason: 'open_case_lookup_failed', retryable: true };
     if ((open || []).some(isOpenCase)) return { ok: false, reason: 'engagement_open_case' };
+    // Every other program: no hold on a job, no booking ahead, no job in the last 7 days.
+    const { data: bookings, error: bookingError } = await sb.from('bookings')
+      .select(`id, ref, status, payment_status, date, created_at, completed_at, is_test_booking, return_visit_required, ${POSTJOB_GATE_FIELDS}`)
+      .ilike('customer_email', email);
+    if (bookingError) return { ok: false, reason: 'bookings_unreadable', retryable: true };
+    const list = bookings || [];
+    if (jobHoldOf(list)) return { ok: false, reason: 'engagement_job_on_hold' };
+    if (list.some(b => isOpenBooking(b, now))) return { ok: false, reason: 'engagement_open_booking' };
+    const lastService = lastServiceAt(list);
+    if (lastService && daysBetween(centralDay(lastService), centralDay(now)) < CUSTOMER_CAPS.POST_JOB_QUIET_DAYS) {
+      return { ok: false, reason: 'engagement_recent_job' };
+    }
     if (program.key === 'customer_assemblecash_expiring') {
       const expiry = await loadAssembleCashExpiry(sb, email);
       const due = new Map(expiringCredit(expiry).map(lot => [lot.lotId, lot.expiringCents]));
@@ -693,17 +770,23 @@ export async function engagementRetryEligibility(sb, row, payload, booking, now 
       if (!lots.length) return { ok: false, reason: 'assemblecash_snapshot_missing' };
       // The email names amounts: any change means it would say something untrue.
       if (lots.some(lot => due.get(lot.lotId) !== lot.expiringCents)) return { ok: false, reason: 'assemblecash_amount_changed' };
+      if (Number.isFinite(snapshot.balanceCents) && expiry.balanceCents !== snapshot.balanceCents) return { ok: false, reason: 'assemblecash_amount_changed' };
       return { ok: true };
     }
-    // Commercial notes: no booking ahead now, and for a win-back nothing booked since.
-    const { data: bookings, error: bookingError } = await sb.from('bookings')
-      .select('id, status, date, created_at, is_test_booking').ilike('customer_email', email);
-    if (bookingError) return { ok: false, reason: 'bookings_unreadable', retryable: true };
-    if ((bookings || []).some(b => isOpenBooking(b, now))) return { ok: false, reason: 'engagement_open_booking' };
-    if (program.key === 'customer_win_back' && snapshot.lastCompletedAt) {
-      const since = Date.parse(snapshot.lastCompletedAt);
-      if ((bookings || []).some(b => b.is_test_booking !== true && Date.parse(b.created_at) > since)) {
-        return { ok: false, reason: 'engagement_booked_since' };
+    if (program.key === 'customer_win_back') {
+      if (snapshot.lastCompletedAt) {
+        const since = Date.parse(snapshot.lastCompletedAt);
+        if (list.some(b => b.is_test_booking !== true && Date.parse(b.created_at) > since)) {
+          return { ok: false, reason: 'engagement_booked_since' };
+        }
+      }
+      // A note that names AssembleCash names it as it is now, or does not go.
+      if (snapshot.credit) {
+        const current = winBackCredit(await loadAssembleCashExpiry(sb, email));
+        if (current.balanceCents !== snapshot.credit.balanceCents || current.firstExpiringCents !== snapshot.credit.firstExpiringCents
+          || current.firstExpiresAt !== snapshot.credit.firstExpiresAt) {
+          return { ok: false, reason: 'assemblecash_amount_changed' };
+        }
       }
     }
     return { ok: true };

@@ -37,6 +37,16 @@ function CUSTOMER_SUPPLY_TERMS_LIST() {
     { pattern: /\bassignment (?:confirmations?|updates?|messages?|windows?)\b|\b(?:visit|job|booking) is assigned\b|\bbeing assigned\b/i,
       say: '"We email you your pro\'s name when they confirm."' },
     { pattern: /\bqualified (?:local )?(?:professionals?|pros?|easers?) accepts?\b/i, say: '"We email you your pro\'s name when they confirm."' },
+    // Scarcity and doubt, however it is worded: limited spots, high demand, a
+    // calendar filling up, a pro we may not have.
+    { pattern: /\b(?:spots?|times?|openings?|availability|slots?|appointments?|dates?)\s+(?:are|is)\s+(?:limited|filling(?: up)?|going fast|scarce)\b/i,
+      say: 'nothing — booking stays open; supply is the owner\'s concern' },
+    { pattern: /\b(?:high|heavy) demand\b|\bbook(?:ing)? (?:up )?fast\b|\bfill(?:s|ing)? up\b|\bbefore (?:we|they|it|spots?|dates?) fill\b/i,
+      say: 'nothing — booking stays open; supply is the owner\'s concern' },
+    { pattern: /\bwhile (?:spots?|times?|slots?|openings?|supplies|availability) lasts?\b|\bbook early\b/i,
+      say: 'nothing — say what the customer can book' },
+    { pattern: /\bmay not (?:have|find) (?:a|any) (?:local )?(?:pros?|easers?)\b|\bno (?:pros?|easers?) (?:in|near) your area\b/i,
+      say: 'nothing — booking stays open; supply is the owner\'s concern' },
   ];
 }
 export const CUSTOMER_SUPPLY_TERMS = Object.freeze(CUSTOMER_SUPPLY_TERMS_LIST());

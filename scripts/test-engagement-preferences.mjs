@@ -49,7 +49,8 @@ async function unsubscribe(db, method, params) {
   const { handler } = await loadHandler('api/unsubscribe.js', {
     getSupabase: () => db, normalizeEmail, verifyUnsubToken, verifyScopedToken, categoryUnsubscribeScope, makeUnsubToken,
     emailPreferencesUrl, isPreferenceCategory: prefs.isPreferenceCategory, setCategoryPreference: prefs.setCategoryPreference,
-    categoryUnsubscribedPage: page.categoryUnsubscribedPage, messagePage: page.messagePage, PAGE_COPY,
+    unsubscribeAll: prefs.unsubscribeAll,
+    categoryUnsubscribedPage: page.categoryUnsubscribedPage, messagePage: page.messagePage, allUnsubscribedPage: page.allUnsubscribedPage, PAGE_COPY,
   });
   const res = response();
   await handler(method === 'GET' ? { method, query: params, body: {} } : { method, query: params, body: {} }, res);
@@ -68,7 +69,7 @@ for (const method of ['GET', 'POST']) {
   assert.equal(db.db.email_preferences[0].source, 'one_click');
   assert.ok(db.db.email_preferences[0].opted_out_at);
   assert.equal(db.db.email_suppressions.length, 0, 'a category link does not stop all marketing email');
-  assert.ok(res.body.includes('You will no longer receive seasonal ideas and project notes from AssembleAtEase.'));
+  assert.ok(res.body.includes('You will no longer receive project ideas and news from AssembleAtEase.'));
   assert.ok(res.body.includes(PAGE_COPY.bookingMailNote));
   const allToken = res.body.match(/name="t" value="([0-9a-f]+)"/)[1];
   assert.ok(verifyUnsubToken(DANA, allToken), 'the "stop all" button carries a working all-marketing token');
@@ -136,10 +137,18 @@ for (const method of ['GET', 'POST']) {
   assert.equal(res.statusCode, 200);
   assert.deepEqual(db.db.email_suppressions.map(r => [r.email, r.reason, r.source]), [[DANA, 'unsubscribe', 'one_click']]);
   assert.equal(db.db.email_marketing_optins.length, 0);
-  assert.ok(res.body.includes('You will no longer receive marketing or announcement emails from AssembleAtEase.'));
+  assert.ok(res.body.includes(PAGE_COPY.allDoneTitle), 'the stop-all link shows the same page as every other stop-all');
+  assert.ok(res.body.includes(PAGE_COPY.allDoneBody));
+  assert.ok(res.body.includes(PAGE_COPY.bookingMailNote));
   const bad = await unsubscribe(database(), 'GET', { e: DANA, t: 'nope' });
   assert.equal(bad.statusCode, 400);
-  assert.ok(bad.body.includes('Link not valid'));
+  assert.ok(bad.body.includes(PAGE_COPY.invalidTitle));
+  assert.ok(!/not valid/i.test(PAGE_COPY.invalidTitle), 'the invalid-link title names what happened in plain words');
+  // A failed write says so.
+  const failing = database({}, { failOn: { email_suppressions: { upsert: { code: '57014', message: 'timeout' } } } });
+  const failed = await unsubscribe(failing, 'GET', paramsOf(broadcast.unsubscribeUrl(DANA)));
+  assert.equal(failed.statusCode, 500);
+  assert.ok(failed.body.includes(PAGE_COPY.errorBody));
   const put = await unsubscribe(database(), 'PUT', {});
   assert.equal(put.statusCode, 405);
 }
@@ -205,7 +214,11 @@ const checkbox = (html, key) => html.match(new RegExp(`<input type="checkbox" na
   assert.equal(stop.statusCode, 200);
   assert.deepEqual(db.db.email_suppressions.map(r => [r.email, r.reason, r.source]), [[DANA, 'unsubscribe', 'preference_center']]);
   assert.ok(stop.body.includes(PAGE_COPY.prefsAllOff));
-  assert.match(checkbox(stop.body, 'keep_customer_updates'), / disabled/, 'the boxes lock while all marketing email is stopped');
+  assert.equal(checkbox(stop.body, 'keep_customer_updates'), '', 'no category box is offered while all marketing email is stopped');
+  assert.equal(checkbox(stop.body, 'keep_customer_reminders'), '');
+  assert.ok(stop.body.includes(PAGE_COPY.prefsAllOffCategories), 'the page says every category is off');
+  assert.ok(stop.body.includes(prefs.PREFERENCE_CATEGORIES.customer_updates.label) && stop.body.includes(prefs.PREFERENCE_CATEGORIES.customer_reminders.label));
+  assert.ok(stop.body.includes(PAGE_COPY.bookingMailNote));
   assert.ok(stop.body.includes(PAGE_COPY.prefsAllOn));
   const resume = await preferences(db, 'POST', { body: form(DANA, { resume_all: '1' }) });
   assert.equal(resume.statusCode, 200);
@@ -280,6 +293,21 @@ const hookDb = (tables = {}, options = {}) => {
   assert.match(checkbox(keep.body, 'keep_customer_updates'), / disabled/);
   const reopen = await prefs.setCategoryPreference(db, DANA, 'customer_updates', false);
   assert.equal(reopen.complaint, true);
+  // A later category opt-out (link or page) never replaces the complaint row.
+  const again = await prefs.setCategoryPreference(db, DANA, 'customer_updates', true, { source: 'one_click' });
+  assert.equal(again.ok, true);
+  assert.equal(db.db.email_preferences.find(r => r.category === 'customer_updates').source, 'complaint', 'a one-click opt-out keeps the complaint source');
+  await unsubscribe(db, 'GET', paramsOf(categoryUnsubscribeUrl(DANA, 'customer_updates')));
+  assert.equal(db.db.email_preferences.find(r => r.category === 'customer_updates').source, 'complaint', 'a category link keeps it too');
+  assert.equal(db.db.email_preferences.filter(r => r.category === 'customer_updates').length, 1);
+}
+// The stop-all link after a complaint keeps the complaint reason.
+{
+  const db = hookDb({});
+  await webhook(db, 'email.complained', { to: [DANA] });
+  const res = await unsubscribe(db, 'GET', paramsOf(broadcast.unsubscribeUrl(DANA)));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(db.db.email_suppressions.map(r => [r.email, r.reason, r.source]), [[DANA, 'complaint', 'complaint']], 'a later stop-all click keeps the complaint');
 }
 // Without a recipient on the event, the logged address is used.
 {

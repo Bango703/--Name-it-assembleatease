@@ -555,6 +555,9 @@ export function modelRequestText(lead = {}, source = {}, { now = Date.now(), boo
 const HARDWARE_PROMISE_RES = Object.freeze([
   /\b(?:we|we'll|we will|our team|our pros?|the pro|your pro|the easer|your easer|easers?|pros?|they)\s+(?:will\s+|can\s+|'ll\s+)?(?:supply|supplies|provide|provides|bring|brings|include|includes|furnish|furnishes)\s+(?:the\s+|a\s+|an\s+|all\s+|any\s+|your\s+)?(?:\w+\s+)?(?:mounts?|brackets?|anchors?|hardware|parts|screws|bolts|wall plates?)\b/i,
   /\b(?:mounts?|brackets?|anchors?|hardware|parts)\s+(?:is|are)\s+(?:included|provided|supplied)\b/i,
+  // "Mount included with every TV." A sentence that opens on the part, so
+  // "use the hardware included in the box" stays ordinary English.
+  /(?:^|[.!?:]\s+)(?:a\s+|free\s+|new\s+)?(?:tv\s+|wall\s+)?(?:mounts?|brackets?|anchors?|hardware|parts)\s+included\b/i,
   /\b(?:includ(?:es|ing)|with)\s+(?:a\s+|the\s+|all\s+)?(?:new\s+)?(?:tv\s+)?(?:mounts?|brackets?|wall anchors?|mounting hardware)\s+(?:from us|we (?:supply|provide|bring))/i,
 ]);
 

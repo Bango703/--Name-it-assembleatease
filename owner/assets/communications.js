@@ -76,7 +76,9 @@
     var data = {};
     try { data = await response.json(); } catch (e) { data = {}; }
     if (!response.ok) {
-      var err = new Error(data.error || ('The server did not answer (status ' + response.status + '). Refresh to try again.'));
+      var expired = response.status === 401 || response.status === 403;
+      var err = new Error(expired ? 'Your owner session has expired. Sign in again.'
+        : (data.error || ('The server did not answer (status ' + response.status + '). Refresh to try again.')));
       err.code = data.code || null;
       err.status = response.status;
       err.problems = data.problems || null;
@@ -212,7 +214,7 @@
         { key: 'notes', icon: 'calendar', value: '–', label: 'Customer notes', sub: 'On the calendar', open: false },
         { key: 'optouts', icon: 'mail', value: '–', label: 'Turned off', sub: 'Customer opt-outs', open: false },
         { key: 'notbuilt', icon: 'clock', value: '–', label: 'Not built yet', sub: 'Programs in the design', open: false },
-        { key: 'allowance', icon: 'send', value: '–', label: 'Can send today', sub: 'Engagement share of the daily limit', open: false },
+        { key: 'allowance', icon: 'send', value: '–', label: 'Engagement allowance today', sub: 'Engagement share of the daily limit', open: false },
       ]);
       box.setAttribute('aria-busy', 'true');
       return;
@@ -227,8 +229,10 @@
       optOuts ? { key: 'optouts', icon: 'mail', value: optOuts.length, label: 'Turned off', sub: o.optOuts.truncated ? 'Newest ' + optOuts.length + ' shown' : 'Customer opt-outs', active: S.kpiOpen === 'optouts' }
         : { key: 'optouts', icon: 'mail', value: '–', label: 'Turned off', sub: o.ready === true ? 'Could not be read' : 'Recorded after migration 147', open: false },
       { key: 'notbuilt', icon: 'clock', value: notBuilt.length, label: 'Not built yet', sub: 'Programs in the design', active: S.kpiOpen === 'notbuilt' },
-      b ? { key: 'allowance', icon: 'send', value: b.engagementAllowance, label: 'Can send today', sub: 'Of ' + b.remaining + ' left of the daily ' + b.ceiling, open: false }
-        : { key: 'allowance', icon: 'send', value: '–', label: 'Can send today', sub: 'The daily email count could not be read', open: false },
+      b ? (b.switchedOff
+        ? { key: 'allowance', icon: 'send', value: b.engagementAllowance, label: 'Engagement allowance today', sub: 'Nothing is sent while the master switch is off', open: false }
+        : { key: 'allowance', icon: 'send', value: b.engagementAllowance, label: 'Engagement allowance today', sub: 'Of ' + b.remaining + ' left of the daily ' + b.ceiling, open: false })
+        : { key: 'allowance', icon: 'send', value: '–', label: 'Engagement allowance today', sub: 'The daily email count could not be read', open: false },
     ]);
     var list = el('comms-kpi-list');
     if (!list) return;
@@ -459,7 +463,7 @@
       if (data.calendar && S.overview) S.overview.calendar = data.calendar;
       await loadOverview();
       // The entry may have moved out of the window; the message goes with it when it stays.
-      say('cal:' + key, data.message);
+      say('cal:' + key, data.refreshNote ? data.message + ' ' + data.refreshNote : data.message);
     } catch (e) { say('cal:' + key, e.message, true); }
     S.busy = null;
     render();
@@ -795,7 +799,7 @@
     if (s.year != null) body.year = s.year;
     try {
       var data = await post(body);
-      S.tx.msg = { text: data.message, error: false };
+      S.tx.msg = { text: data.refreshNote ? data.message + ' ' + data.refreshNote : data.message, error: false };
       await loadBlocks(true);
       scheduleCheck(0);
     } catch (e) {
@@ -817,7 +821,7 @@
     if (version != null) body.version = Number(version);
     try {
       var data = await post(body);
-      S.tx.msg = { text: data.message, error: false };
+      S.tx.msg = { text: data.refreshNote ? data.message + ' ' + data.refreshNote : data.message, error: false };
       await loadBlocks(true);
       scheduleCheck(0);
     } catch (e) { S.tx.msg = { text: e.message, error: true, problems: e.problems }; }
@@ -877,7 +881,7 @@
     var figs = STAT_LISTS.map(function (s) {
       var value = stats[s.key];
       if (value == null) return '<span class="comms-figure is-static" data-count-na="' + s.key + '"><span class="comms-figure-value">n/a</span><span class="comms-figure-label">' + esc(s.label) + '</span></span>';
-      return figure('history', s.key, s.label, rowsOf(value), s.key === 'bounced' || s.key === 'complained' ? (rowsOf(value).length ? 'bad' : null) : s.key === 'bookingsWithin14Days' ? 'ok' : null);
+      return figure('history', s.key, s.label, rowsOf(value), s.key === 'bounced' || s.key === 'complained' ? (rowsOf(value).length ? 'bad' : null) : s.key === 'bookingsWithin14Days' ? (rowsOf(value).length ? 'ok' : null) : null);
     }).join('');
     var openKey = S.open.history;
     var openRows = openKey && stats[openKey] ? rowsOf(stats[openKey]) : null;

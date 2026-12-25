@@ -99,7 +99,7 @@ assert.ok(/view === 'communications'\)[^\n]*OwnerCommunications\.load\(\)/.test(
 assert.ok(/window\.OwnerCommunications = \{ load: load, refresh: refresh \}/.test(code) || /window\.OwnerCommunications = \{/.test(code), 'it exposes load and refresh');
 
 const recent = pkg.scripts['test:launch:recent'];
-assert.ok(recent.endsWith('node scripts/test-owner-communications.mjs'), 'this guard runs at the end of test:launch:recent');
+assert.ok(recent.split(' && ').includes('node scripts/test-owner-communications.mjs'), 'this guard runs in test:launch:recent');
 assert.ok(pkg.scripts['test:launch'].includes('test:launch:recent'), 'which test:launch runs');
 
 console.log('owner communications panel: PASS (counts are list lengths, no rule copied into the browser, sandboxed previews, migration state from the server, wired into the dashboard and test:launch:recent)');
