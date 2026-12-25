@@ -273,14 +273,24 @@ console.log('Easer payout truth tests: PASS');
   assert.ok(!/instant payout/i.test(plain(manualWithFlag)), 'a manual payout email never mentions instant payout');
 
   // The rule: switched off, paused, or unreadable all answer no.
-  const pauseDb = (pauses, { fail = false } = {}) => ({
+  // Pause rows come only from the pause query, resume rows only from the resume query.
+  const pauseDb = (pauses, { fail = false, resumes = [] } = {}) => ({
     from() {
+      let eventType = null;
       const q = {
-        select() { return q; }, eq() { return q; }, in() { return q; }, order() { return q; },
-        limit() { return Promise.resolve(fail ? { data: null, error: new Error('read failed') } : { data: pauses, error: null }); },
+        select() { return q; }, in() { return q; }, order() { return q; },
+        eq(column, value) { if (column === 'event_type') eventType = value; return q; },
+        limit() {
+          if (fail) return Promise.resolve({ data: null, error: new Error('read failed') });
+          return Promise.resolve({ data: eventType === 'instant_payout_paused' ? pauses : resumes, error: null });
+        },
       };
       return q;
     },
+  });
+  const pauseRow = (scope, kind) => ({
+    reason_code: kind, reason_detail: scope, created_at: '2026-12-21T19:00:00.000Z',
+    payload: { scope, kind, until: null, lastRefusedAt: '2026-12-21T19:00:00.000Z' },
   });
   assert.equal(await instantPayoutMayBeMentioned(pauseDb([]), { easerId: 'e1', env: { INSTANT_PAYOUTS_ENABLED: 'false' } }), false,
     'INSTANT_PAYOUTS_ENABLED=false: never mentioned');
@@ -288,6 +298,15 @@ console.log('Easer payout truth tests: PASS');
     'an unreadable pause state: not mentioned');
   assert.equal(await instantPayoutMayBeMentioned(pauseDb([]), { easerId: 'e1', env: {} }), true,
     'switched on with nothing paused: may be mentioned');
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([pauseRow('platform', 'platform_limit_not_activated')]), { easerId: 'e1', env: {} }), false,
+    "Stripe's $0 platform limit remembered: not mentioned to anyone");
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([pauseRow('easer:e1', 'platform_limit_below_amount')]), { easerId: 'e1', env: {} }), false,
+    'a pause for this Easer: not mentioned to them');
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([pauseRow('easer:e2', 'platform_limit_below_amount')]), { easerId: 'e1', env: {} }), true,
+    "another Easer's pause does not silence this one");
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([pauseRow('platform', 'platform_limit_not_activated')],
+    { resumes: [{ reason_detail: 'platform', created_at: '2026-12-22T19:00:00.000Z', payload: { at: '2026-12-22T19:00:00.000Z' } }] }), { easerId: 'e1', env: {} }), true,
+    'after the owner turns it back on, it may be mentioned again');
 
   // Both automated Connect emails ask the rule for the Easer they are sent to.
   const releaseSrc = (await fs.readFile(new URL('../api/cron/release-payouts.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');

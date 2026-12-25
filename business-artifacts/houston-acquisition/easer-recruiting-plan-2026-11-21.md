@@ -27,7 +27,7 @@ Date: 2026-11-21. Owner: "pause [the ads]. let's work on getting easers ... thin
 
 > AssembleAtEase books furniture assembly, TV mounting, fitness equipment, smart-home and outdoor playset jobs across Greater Houston (Katy, Sugar Land, Pearland, Spring, The Woodlands, Cypress, Pasadena, League City).
 >
-> **Pay per completed job:** you keep 70% of each job's price before tax, plus 100% of tips. A 56 to 65 inch TV mount pays $107, a treadmill $156, a backyard swing set $247. Paid to your bank after each job; instant payout where your bank supports it. _(Correction 2026-12-21: instant payout is not available to any Easer until Stripe activates the platform's daily Instant Payouts limit; do not use this line until then. Backlog INSTANT-PAYOUT-PLATFORM-LIMIT.)_
+> **Pay per completed job:** you keep 70% of each job's price before tax, plus 100% of tips. A 56 to 65 inch TV mount pays $107, a treadmill $156, a backyard swing set $247. Paid to your bank after each job.
 >
 > **How it works:** choose the services you take, the hours you work and how far you travel. Offers show the job, the area and your pay before you accept.
 >
