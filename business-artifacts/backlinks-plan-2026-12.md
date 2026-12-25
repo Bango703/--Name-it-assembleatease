@@ -17,7 +17,7 @@ Terms used below:
 
 | Claim | Result |
 |---|---|
-| Nextdoor page is wrong | **Confirmed.** "Houston, TX", phone (737) 296-0237, and "My name is Travis ... leaky faucet". |
+| Nextdoor page is wrong | **Confirmed.** "Houston, TX", a 737 phone number that is not ours, and "My name is Travis ... leaky faucet". |
 | MapQuest categories are wrong | **Confirmed:** "Furniture Store", "IT and Office Equipment Services", "Hardware, House and Garden". Its website link is followed. City is Austin, ZIP 73301; the earlier "Houston 77096" was an old search snippet. |
 | Yahoo Local | **Confirmed.** Phone (979) 232-5139 is right. ZIP 73301 is wrong (an IRS-only ZIP). The listing is unclaimed, and its claim link goes to Yellow Pages. |
 | Realtor/organizer vendor pages give followed links | **Confirmed:** austinhometeam.com and organizedbykris.com (`noopener` only), and dianesellshtx.com (`noopener noreferrer`). blackopsmovers.com did not load from here, and mvprealtytx.com blocks automated checks. |
@@ -329,7 +329,7 @@ Send this only after the checklist page is upgraded (section 5).
 
 Added to `backlog.md` on 2026-12-23.
 
-- **Update P1 GROWTH-CONTACT-20261007** (do not create a duplicate item): Nextdoor (Houston, 737-296-0237, founder-voice repair copy), MapQuest categories, Yahoo ZIP 73301, the founding year (2022 vs 2024), and the BBB "Assembly Services" category.
+- **Update P1 GROWTH-CONTACT-20261007** (do not create a duplicate item): Nextdoor (Houston, a 737 number that is not ours, founder-voice repair copy), MapQuest categories, Yahoo ZIP 73301, the founding year (2022 vs 2024), and the BBB "Assembly Services" category.
 - **P1 SEO-KIT-TEMPLATES-RETIRE.** The `seo-authority-kit.md` outreach templates offer a preferred rate and a "favor in return" alongside the link ask, in "I" voice. Replace them with Templates B and C. _(Content Design, General Counsel, SEO)_
 - **P1 PRESS-SPOKESPERSON.** Owner decision on the named person for press quotes. _(VP Marketing, Content Design)_
 - **P1 PLAYSET-TIME-FAQ.** Fold into the outdoor pricing work. _(Service Quality, CX)_
