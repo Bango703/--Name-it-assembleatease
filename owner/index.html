@@ -3335,7 +3335,9 @@ window.intelQuick = intelQuick;
     setTimeout(function () { if (currentView === 'liveops') startLiveOps(); }, 0);
     loadBookings();
     if (_bookingsTimer) clearInterval(_bookingsTimer);
-    _bookingsTimer = setInterval(loadBookings, 60000);
+    // A hidden tab paints nothing anyone sees, so it does not poll; coming
+    // back to the tab refreshes at once (visibilitychange listener below).
+    _bookingsTimer = setInterval(function () { if (!document.hidden) loadBookings(); }, 60000);
     loadAssemblers();
     loadPayoutAdoption();
     // Surface payable and held Easer earnings immediately. The owner should
@@ -3369,7 +3371,7 @@ window.intelQuick = intelQuick;
   }
   function refreshNavBadges() {
     // Pending Easer applications
-    fetch('/api/assembler/list', { headers: headers(), cache: 'no-store' })
+    fetch('/api/assembler/list?badge=1', { headers: headers(), cache: 'no-store' })
       .then(function(r) { if (!r.ok) throw new Error('unavailable'); return r.json(); })
       .then(function(d) { paintNavBadge('nav-pending-apps', Number((d.stats || {}).pending || 0)); })
       .catch(function(){ navBadgeUnknown('nav-pending-apps', 'Pending Easer applications'); });
@@ -3389,6 +3391,15 @@ window.intelQuick = intelQuick;
     if (window.OwnerPartners) window.OwnerPartners.loadBadge();
     if (window.OwnerInbox) window.OwnerInbox.loadBadge();
   }
+  // The bookings list, Live Ops and the menu badges stop polling while the tab
+  // is hidden. Returning to the tab brings all three up to date at once, so
+  // nothing on screen is older than the moment the owner looks at it.
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden || !ownerSessionToken || $layout.classList.contains('hidden')) return;
+    loadBookings();
+    if (currentView === 'liveops') loadLiveOps();
+    refreshNavBadges();
+  });
 
   // Brute-force lockout: track failed attempts in sessionStorage
   var _loginAttempts = parseInt(sessionStorage.getItem('owner_login_attempts') || '0', 10);
@@ -3459,6 +3470,7 @@ window.intelQuick = intelQuick;
     ownerSessionToken = '';
     if (_bookingsTimer) { clearInterval(_bookingsTimer); _bookingsTimer = null; }
     if (_badgesTimer) { clearInterval(_badgesTimer); _badgesTimer = null; }
+    stopLiveOps();
     stopMarketDemand();
     _marketDemandRequest += 1;
     if (expired) toast('Session expired — please log in again', 'error');
@@ -9710,7 +9722,7 @@ window.intelQuick = intelQuick;
   function startLiveOps() {
     loadLiveOps();
     if (_liveOpsTimer) clearInterval(_liveOpsTimer);
-    _liveOpsTimer = setInterval(loadLiveOps, 30000);
+    _liveOpsTimer = setInterval(function () { if (!document.hidden) loadLiveOps(); }, 30000);
   }
   function stopLiveOps() {
     if (_liveOpsTimer) { clearInterval(_liveOpsTimer); _liveOpsTimer = null; }
@@ -9726,7 +9738,6 @@ window.intelQuick = intelQuick;
       // rather than blocking the panel — a slow or failed check hides the panel
       // instead of degrading the rest of the page.
       loadQuoteOrphans();
-      loadBookings();
     } catch(e) {
       console.error('Live ops error:', e);
       var alertsEl = document.getElementById('ops-alerts-bar');

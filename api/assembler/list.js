@@ -15,6 +15,7 @@ import { loadDemoEaserIds } from '../_demo-accounts.js';
 import { describeEaserServiceArea } from '../_market-area.js';
 import { loadIdentitySteps } from '../_identity-followup.js';
 import { identityRecordVerdict, loadIdentityRecords } from '../_identity-outcome.js';
+import { countPendingEasers } from './_pending-count.js';
 
 /**
  * GET /api/assembler/list
@@ -27,6 +28,16 @@ export default async function handler(req, res) {
   if (!verifyOwner(req)) return res.status(401).json({ error: 'Unauthorized' });
 
   const sb = getSupabase();
+  // The menu badge needs one number. It gets it from the same status rule as
+  // stats.pending below, without reading every profile and checking each ID.
+  if (req.query?.badge === '1') {
+    const { pending, error } = await countPendingEasers(sb);
+    if (error) {
+      console.error('Assembler badge error:', error);
+      return res.status(500).json({ error: 'Pending applications could not be counted.' });
+    }
+    return res.status(200).json({ stats: { pending } });
+  }
   const { status, tier, search } = req.query;
 
   let query = sb

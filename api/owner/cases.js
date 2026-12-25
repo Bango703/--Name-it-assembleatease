@@ -66,7 +66,25 @@ export default async function handler(req, res) {
   if (caseId && !UUID_RE.test(caseId)) return res.status(400).json({ error: 'A valid caseId is required' });
 
   if (caseId) return loadCaseDetail({ sb, res, caseId });
+  if (normalize(req.query?.badge) === '1') return loadCaseBadge({ sb, res });
   return loadCaseList({ sb, res, query: req.query || {} });
+}
+
+// The menu badge: the same ownerActionRequired count the list's summary gives,
+// with test-booking cases hidden by the same rule, read from three columns of
+// the cases that need the owner instead of every column of 500 cases a minute.
+const OWNER_ACTION_STATUSES = ['open', 'acknowledged', 'in_progress'];
+async function loadCaseBadge({ sb, res }) {
+  const { data, error } = await sb
+    .from('operations_cases')
+    .select('id, status, booking_id')
+    .in('status', OWNER_ACTION_STATUSES)
+    .limit(500);
+  if (error) return caseLoadError(res, error);
+  const rows = data || [];
+  const bookingMap = await loadBookingMap(sb, rows);
+  const { visible } = visibleOperationCases(rows, bookingMap);
+  return res.status(200).json({ summary: { ownerActionRequired: summarizeOperationCases(visible).ownerActionRequired } });
 }
 
 async function loadCaseList({ sb, res, query }) {

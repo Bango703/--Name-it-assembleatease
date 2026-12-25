@@ -213,18 +213,11 @@
       if (!state.data) el('inbox-list').innerHTML = '<div class="inbox-empty">Messages could not be loaded.</div>';
     } finally { state.loading = false; if (refreshBtn) refreshBtn.disabled = false; paintBadge(); }
   }
+  // Refreshed by the dashboard's refreshNavBadges every visible minute, with
+  // the other menu badges; this module keeps no timer of its own.
   async function loadBadge() {
     try { state.data = await request(); state.badgeError = false; } catch (e) { state.badgeError = true; /* keep the last known badge */ }
     paintBadge();
-    if (!state.badgeStarted) {
-      state.badgeStarted = true;
-      window.setInterval(function() {
-        if (document.hidden) return;
-        var h = headers();
-        if (!Object.keys(h).some(function(k) { return k.toLowerCase() === 'authorization' || k.toLowerCase() === 'x-owner-password'; })) return;
-        loadBadge();
-      }, 120000);
-    }
   }
   document.addEventListener('click', async function(event) {
     if (!event.target.closest('#messages-view')) return;

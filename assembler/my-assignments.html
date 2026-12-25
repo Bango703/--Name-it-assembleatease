@@ -1297,7 +1297,9 @@
       } catch {}
     }
 
+    // A hidden tab does not poll; returning to it refreshes at once (below).
     const assignmentsPoll = setInterval(function() {
+      if (document.visibilityState !== 'visible') return;
       refreshAssignments(false);
     }, 30000);
 
