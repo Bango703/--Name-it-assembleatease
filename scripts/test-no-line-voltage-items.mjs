@@ -8,7 +8,8 @@
 // Fails when:
 //   - the catalog the browser loads, the catalog the server prices against, or
 //     the catalog the customer app is sent offers a line-voltage item (in a
-//     service, a bundle, a season or a recommendation), by any obvious name;
+//     service, a bundle or a recommendation), by any obvious name, or a
+//     seasonal campaign (api/_campaign-registry.js) features or names one;
 //   - the checkout engine prices one of the removed item names instead of
 //     refusing it with a plain reason;
 //   - a customer page, llms.txt, a blog post, or the copy that generates them
@@ -34,6 +35,7 @@ import { getBookingCatalog, calculateBookingPricing } from '../api/_pricing.js';
 import { unavailableItemsMessage } from '../api/booking/_checkout.js';
 import { findClaimViolations } from '../api/_social-claims.js';
 import { quoteSystemPrompt, triageSystemPrompt } from '../api/_quote-agent.js';
+import { CAMPAIGNS } from '../api/_campaign-registry.js';
 
 const ROOT = process.cwd();
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -156,10 +158,18 @@ function offeredLineVoltage(source, label) {
       if (isLineVoltage(text)) found.push(`${label} bundle ${bundle.slug} copy: ${text}`);
     }
   }
-  for (const season of source.seasons || []) {
-    if (isLineVoltage(season.title)) found.push(`${label} season ${season.slug} title`);
-    for (const line of season.items || []) {
-      if (isLineVoltageCatalogText(line.name, line.name)) found.push(`${label} season ${season.slug}: ${line.name}`);
+  return found;
+}
+
+// Seasonal campaigns: the registry the app's season card and the website read.
+function campaignLineVoltage() {
+  const found = [];
+  for (const campaign of CAMPAIGNS) {
+    const words = [campaign.title, campaign.headline, campaign.support, campaign.cta?.label, campaign.cue?.text,
+      campaign.es?.title, campaign.es?.headline, campaign.es?.support, campaign.cue?.es];
+    for (const text of words) if (text && isLineVoltage(text)) found.push(`campaign ${campaign.slug} copy: ${text}`);
+    for (const line of campaign.items || []) {
+      if (isLineVoltageCatalogText(line.name, line.name)) found.push(`campaign ${campaign.slug}: ${line.name}`);
     }
   }
   return found;
@@ -180,12 +190,15 @@ assert.deepEqual(offeredLineVoltage(browser, 'browser catalog'), [], 'the bookin
 // 2. The catalog the server prices against (api/_pricing.js).
 const server = getBookingCatalog();
 assert.deepEqual(offeredLineVoltage(server, 'server catalog'), [], 'the server prices no line-voltage item');
+assert.ok(!('seasons' in server), 'seasonal picks live in the campaign registry, not the pricing catalog');
+assert.ok(CAMPAIGNS.length >= 11, `the campaign registry is read (${CAMPAIGNS.length} campaigns)`);
+assert.deepEqual(campaignLineVoltage(), [], 'no seasonal campaign features or names a line-voltage item');
 
 // 3. The catalog the customer app is sent (GET /api/booking/catalog).
 {
   const { default: handler } = await import('../api/booking/catalog.js');
   const res = { status(c) { this.code = c; return this; }, setHeader() {}, json(b) { this.body = b; return this; } };
-  handler({ method: 'GET' }, res);
+  await handler({ method: 'GET' }, res);
   assert.equal(res.code, 200);
   const shipped = res.body.services.flatMap((s) => s.groups.flatMap((g) => g.items.map((i) => ({ label: `${s.name} > ${g.name}: ${i.name}`, name: i.name }))));
   assert.ok(shipped.length > 100, `the app catalog has items (${shipped.length})`);
@@ -195,7 +208,7 @@ assert.deepEqual(offeredLineVoltage(server, 'server catalog'), [], 'the server p
   assert.deepEqual([...bundled.filter((name) => isLineVoltageCatalogText(name, name))], [], 'no bundle the app shows includes a line-voltage item');
   assert.deepEqual([...(res.body.season?.items || [])].map((l) => l.name).filter((name) => isLineVoltageCatalogText(name, name)), [], 'no season pick is line-voltage');
 }
-console.log('PASS catalogs: the booking page, the server and the customer app offer no line-voltage item');
+console.log('PASS catalogs: the booking page, the server, the customer app and the seasonal campaigns offer no line-voltage item');
 
 // 4. A new booking that names a removed item is refused, in plain words.
 for (const item of REMOVED) {

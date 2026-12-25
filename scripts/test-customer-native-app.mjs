@@ -162,7 +162,7 @@ const app = Object.values(customer).join('\n');
   {
     const { default: catalogHandler } = await import('../api/booking/catalog.js');
     let body = null;
-    catalogHandler({ method: 'GET' }, { setHeader() {}, status() { return this; }, json(b) { body = b; return this; } });
+    await catalogHandler({ method: 'GET' }, { setHeader() {}, status() { return this; }, json(b) { body = b; return this; } });
     const items = body.services.flatMap(s => s.groups.flatMap(g => g.items));
     for (const field of ['crew', 'hours_text', 'blurb']) {
       assert.ok(items.every(item => field in item), `catalog field ${field} on every item`);

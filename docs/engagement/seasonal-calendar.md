@@ -26,11 +26,13 @@ bank holidays.
 | `black_friday` | Black Friday | Thanksgiving + 1 day | No |
 | `cyber_monday` | Cyber Monday | Thanksgiving + 4 days | No |
 | `super_bowl` | Super Bowl Sunday | 2nd Sunday of February (default) | No. **Owner-overridable**: the NFL sets the date. |
-| `move_in` | Move-in season | May 1 to Aug 31 | No |
-| `back_to_school` | Back-to-school season | Jul 15 to Aug 31 | No |
-| `post_holiday` | Post-holiday assembly | Dec 26 to Jan 3 | No |
 | `nec_due` | 1099-NEC to recipients | Jan 31, moved to the next business day | No |
 | `est_tax_q1..q4` | IRS estimated tax dates | Apr 15, Jun 15, Sep 15, Jan 15 (of the next year), each moved to the next business day | No. Owner-overridable for IRS disaster extensions. |
+
+Seasonal windows are not rows here. The campaign registry (`api/_campaign-registry.js`, read only
+through `api/_campaigns.js`) owns which campaign shows on which day; it takes its moving dates from
+`campaignAnchor` (New Year's Day, the big game, Thanksgiving, Christmas). See
+`docs/decisions/2026-12-25-seasonal-campaigns.md`. The rest of this document is corrected in seasonal PR 4.
 
 The Federal Reserve rule (open on the Friday before a Saturday holiday) comes from the Federal
 Reserve's holiday schedule (federalreserve.gov/aboutthefed/k8.htm). It differs from the federal

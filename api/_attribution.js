@@ -1,8 +1,9 @@
 import { CITIES, STATEWIDE_MARKETS } from '../scripts/lib/texas-cities.mjs';
 import { REF_CODE } from './_partners.js';
+import { isCampaignSlug } from './_campaigns.js';
 
 const CITY_SLUGS = new Set([...CITIES, ...STATEWIDE_MARKETS].map(city => city.slug));
-const PUBLIC_PATHS = new Set(['/', '/book', '/pricing', '/services', '/contact', '/about', '/bundles', '/business', '/locations', '/blog', '/resources', '/become-an-easer', '/assembler/apply', '/track', '/assemblecash', '/setup-club', '/furniture-stores-texas']);
+const PUBLIC_PATHS = new Set(['/', '/book', '/pricing', '/services', '/contact', '/about', '/bundles', '/business', '/locations', '/blog', '/resources', '/become-an-easer', '/assembler/apply', '/track', '/assemblecash', '/setup-club', '/furniture-stores-texas', '/holiday-gift-assembly']);
 const NON_ACQUISITION_HOSTS = new Set(['assembleatease.com', 'stripe.com', 'checkout.stripe.com', 'payments.klarna.com', 'klarna.com', 'resend.com']);
 function nonAcquisitionHost(value) {
   return Array.from(NON_ACQUISITION_HOSTS).some(domain => value === domain || value.endsWith('.' + domain));
@@ -27,7 +28,18 @@ const UTM_SOURCES = new Set(['google', 'bing', 'duckduckgo', 'ecosia', 'ecosia.o
   // An Easer's referral link (api/_easer-referrals.js referralLink).
   'easer_referral']);
 const UTM_MEDIA = new Set(['organic', 'social', 'organic_social', 'referral', 'email', 'voice', 'ai_assistant', 'cpc', 'ppc', 'paidsearch', 'paid_search', 'paid_social', 'paidsocial']);
-const CAMPAIGN_PREFIX = /^(?:gbp|rebook|partner|easer|organic|social|newsletter|sora|mcp|business|referral|austin|san_antonio|houston|dallas|tyler|texas|offer|service|assemblecash|page|meta)(?:[_-][a-z0-9]+)*$/;
+const CAMPAIGN_PREFIX = /^(?:gbp|rebook|partner|easer|organic|social|season|newsletter|sora|mcp|business|referral|austin|san_antonio|houston|dallas|tyler|texas|offer|service|assemblecash|page|meta)(?:[_-][a-z0-9]+)*$/;
+// An internal campaign tap (docs/decisions/2026-12-25-seasonal-campaigns.md,
+// 4.5l): "<slot>:<campaign slug>", kept apart from the first-touch UTM. The
+// slug must be one the campaign registry defines. assets/js/attribution.js
+// holds the same pattern (scripts/test-campaign-registry.mjs, G14).
+const PROMOTION = /^(season_band|book_row|gift_page|season):([a-z0-9-]{1,40})$/;
+
+/** A promotion value worth keeping, or ''. */
+export function cleanPromotion(value) {
+  const match = PROMOTION.exec(String(value || '').trim().toLowerCase());
+  return match && isCampaignSlug(match[2]) ? match[0] : '';
+}
 // Assistants whose answers link to the site. A visit from one with no tags is
 // the AI assistant channel, not a generic referral.
 const AI_ASSISTANT_HOST = /^(?:chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|perplexity\.ai|copilot\.microsoft\.com)$/;
@@ -86,6 +98,8 @@ export function cleanAcquisitionAttribution(value) {
   if (input.adConsent === true) result.adConsent = true;
   if (referrerHost) result.referrerHost = referrerHost;
   if (landingPath) result.landingPath = landingPath;
+  const promotion = cleanPromotion(input.promotion);
+  if (promotion) result.promotion = promotion;
   result.entryAudience = /(?:^\/assembler\/apply$|^\/become-an-easer$|^\/easer-jobs-)/.test(landingPath) ? 'easer'
     : landingPath === '/track' ? 'customer_support' : 'customer';
   return result;

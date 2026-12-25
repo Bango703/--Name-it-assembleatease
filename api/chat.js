@@ -9,6 +9,8 @@ import { getServiceCallFeeCents } from './_source-of-truth.js';
 import { sameDayLeadTimeWords } from './booking/_booking-slots.js';
 import { customerCancellationTerms } from './booking/_cancellation-fee-summary.js';
 import { getSupabase } from './_supabase.js';
+import { centralDay } from './_engagement-calendar.js';
+import { activeCampaign, loadCampaignOverrides, throughText } from './_campaigns.js';
 
 function getServiceStartPrices() {
   const catalog = getBookingCatalog();
@@ -315,6 +317,32 @@ HOW TO RESPOND:
 - If the answer is not stated here, say you are not certain and hand off to service@assembleatease.com or (979) 232-5139.
 - Never make up facts, prices, availability, policies, actions, or promises.`;
 
+// Where the campaign shows today. Only the app's Home card renders it until
+// the homepage band ships (seasonal PR 3), which adds the website here
+// (scripts/test-campaign-registry.mjs fails when a page reads /api/season and
+// this does not name the website, or the reverse).
+export const SEASON_SURFACES = "the AssembleAtEase iPhone app's Home screen";
+
+/**
+ * Today's campaign, said once for the assistant, read at request time from
+ * api/_campaigns.js (the same answer the app's season card shows). Empty on
+ * any error: the assistant then answers from the base prompt alone.
+ * deps (tests): now, getClient (database client for the owner's overrides),
+ * resolve (replaces the resolver call).
+ */
+export async function seasonPromptLine({ now = new Date(), getClient = getSupabase, resolve = activeCampaign } = {}) {
+  try {
+    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime(), route: '/api/chat', method: 'POST' });
+    const live = resolve(centralDay(now), { overrides });
+    if (!live) return '';
+    const names = live.items.map(line => line.name).join('; ');
+    return `\n\nTHIS SEASON: Through ${throughText(live.effectiveEnd)}, ${SEASON_SURFACES} features "${live.campaign.title}": ${names}. These are regular catalog items at the prices /book shows. Mention them only when they fit the question, and point to /book. Never say work will be done before a holiday or an event; /book shows the open times. Say "the big game", never the event's trademarked name.`;
+  } catch (error) {
+    console.error('Sora season line:', error?.message || error);
+    return '';
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
@@ -362,7 +390,7 @@ export default async function handler(req, res) {
     const msg = await client.messages.create({
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 320,
-      system: SYSTEM,
+      system: SYSTEM + await seasonPromptLine(),
       messages: clean,
     });
 

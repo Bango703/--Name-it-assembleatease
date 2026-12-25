@@ -392,7 +392,7 @@ struct CatalogBundle: Decodable, Hashable, Identifiable {
     }
 }
 
-/// This time of year's picks, chosen by the server (api/booking/catalog.js activeSeason).
+/// This time of year's picks, chosen by the server (api/booking/catalog.js liveSeason, from api/_campaigns.js).
 struct CatalogSeason: Decodable, Hashable {
     let slug: String
     let title: String
