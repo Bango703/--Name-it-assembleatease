@@ -36,8 +36,9 @@ export function indexGroupId(service) {
   return 'home-guides';
 }
 
-// Months are 1-12 (Central time); empty means any time. Seasons follow the
-// catalog's own seasons in assets/js/booking-source-of-truth.js.
+// Months are 1-12 (Central time); empty means any time. The months are set by
+// hand here; binding them to the campaign calendar (api/_campaigns.js) is
+// seasonal PR 4 (docs/decisions/2026-12-25-seasonal-campaigns.md).
 // Each topic is a different question a real customer asks. No city variants.
 export const BLOG_CALENDAR = [
   { slug: 'ikea-malm-dresser-assembly-and-anchoring', service: 'Furniture Assembly', months: [], topic: 'IKEA MALM dresser assembly and anti-tip anchoring: what the job involves and how to prepare' },
