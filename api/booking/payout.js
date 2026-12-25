@@ -479,6 +479,7 @@ export function formatPayoutArrival(date) {
 export function buildPayoutEmail({
   firstName, ref, service, date, payoutDisplay, notes, method,
   isCancellation = false, viaStripeConnect = false, delayDays = null, arrivalAt = null,
+  instantPayoutOffered = false,
 }) {
   const methodLabel = viaStripeConnect
     ? 'Stripe'
@@ -516,7 +517,7 @@ export function buildPayoutEmail({
       <p style="margin:0 0 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#166534">Payment Amount</p>
       <p style="margin:0;font-size:26px;font-weight:700;color:#065f46">${esc(payoutDisplay)}</p>
     </td></tr></table>
-    ${viaStripeConnect ? `<p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.6">Need it sooner? Instant payout may be available from your <a href="https://www.assembleatease.com/assembler/payouts" style="color:#0099CC;font-weight:600">Payouts page</a>.</p>` : ''}
+    ${viaStripeConnect && instantPayoutOffered === true ? `<p style="margin:0 0 20px;font-size:14px;color:#52525b;line-height:1.6">Need it sooner? Instant payout may be available from your <a href="https://www.assembleatease.com/assembler/payouts" style="color:#0099CC;font-weight:600">Payouts page</a>.</p>` : ''}
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#fafafa;border:1px solid #e4e4e7;border-radius:6px;margin-bottom:20px"><tr><td style="padding:14px 18px;font-size:14px">
       <table width="100%">
         <tr><td style="padding:6px 0;color:#71717a;width:110px;border-bottom:1px solid #f0f0f0">Reference</td><td style="padding:6px 0;border-bottom:1px solid #f0f0f0;font-weight:600">${esc(ref)}</td></tr>

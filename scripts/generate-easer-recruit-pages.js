@@ -106,7 +106,7 @@ const ICONS = {
 const WHY = [
   { icon: 'calendar', t: 'Choose your jobs', d: 'Offers come to your phone. Take the ones that fit your week. No shifts, quotas or minimum hours.' },
   { icon: 'tag', t: 'Know the pay first', d: 'Every offer shows what you earn before you accept. Tips are 100% yours.' },
-  { icon: 'bank', t: 'Get paid after each job', d: 'Earnings go to your bank through Stripe once the job is confirmed. Instant payout is available when your bank supports it.' },
+  { icon: 'bank', t: 'Get paid after each job', d: 'Earnings go to your bank through Stripe once the job is confirmed.' },
 ];
 const STEPS = [
   { t: 'Apply', d: 'A few minutes online. Have your own tools, reliable transportation and a smartphone.' },
@@ -120,7 +120,7 @@ function sharedFaqs() {
   return [
     { q: 'Is this a job or independent contractor work?', a: 'Independent-contractor work. You set your own schedule, use your own tools, and are paid per completed job. You sign an independent-contractor agreement during onboarding.' },
     { q: 'How much do I earn?', a: `You keep ${EASER_SHARE_PCT}% of each job&rsquo;s price before tax, plus 100% of tips. A ${esc(first.label)} pays you ${dollars(first.earnCents)}. Earnings depend on how many jobs you take; there are no guaranteed hours.` },
-    { q: 'How and when do I get paid?', a: 'After the job is completed and confirmed, your earnings go to your bank through Stripe once your payout setup is done. Instant payout is available when your bank supports it.' },
+    { q: 'How and when do I get paid?', a: 'After the job is completed and confirmed, your earnings go to your bank through Stripe once your payout setup is done.' },
     { q: 'Is there an application fee?', a: 'No application fee while your area is still adding Easers. Any fee for your area is shown before you apply.' },
     { q: 'Do I need insurance?', a: 'You keep any insurance the law requires for your work, and car insurance if you drive to jobs. General liability insurance is strongly recommended. AssembleAtEase does not provide insurance for contractors.' },
     { q: 'Do I bring parts or mounts?', a: 'No. You bring your own tools. Customers supply their own furniture, mounts and hardware.' },
