@@ -82,6 +82,26 @@ for (const selector of ['.cases-test-note', '.cases-test-toggle', '.cases-test-t
   assert.ok(css.includes(selector + ' {'), `${selector} must be styled`);
 }
 
+// ── The note counts only cases this view would list ────────────────────────
+// Owner 2026-12-24: the open-cases view said "2 cases from test bookings
+// hidden" while both were closed, so Show added nothing to the list.
+const mixed = [
+  { id: 'm1', case_ref: 'REAL-OPEN', status: 'open', booking_id: 'real-booking' },
+  { id: 'm2', case_ref: 'TEST-CLOSED-1', status: 'closed', booking_id: 'test-booking' },
+  { id: 'm3', case_ref: 'TEST-CLOSED-2', status: 'closed', booking_id: 'test-booking' },
+  { id: 'm4', case_ref: 'TEST-OPEN', status: 'open', booking_id: 'test-booking' },
+];
+const openOnly = (row) => row.status === 'open';
+const openView = visibleOperationCases(mixed, bookingMap, { matches: openOnly });
+assert.equal(openView.hiddenTestCases, 1, 'only the open test case is hidden from the open view');
+assert.deepEqual(openView.visible.map(c => c.case_ref), ['REAL-OPEN'], 'hiding still removes every test case');
+const closedOnly = visibleOperationCases(mixed.filter(c => c.case_ref !== 'TEST-OPEN'), bookingMap, { matches: openOnly });
+assert.equal(closedOnly.hiddenTestCases, 0, 'closed test cases never make the open view say something is hidden');
+assert.equal(visibleOperationCases(mixed, bookingMap, { includeTest: true, matches: openOnly }).hiddenTestCases, 0);
+assert.match(api, /visibleOperationCases\(allCases, bookingMap, \{ includeTest, matches: matchesFilters \}\)/,
+  'the hidden count must use the same filter as the list');
+assert.match(api, /const filtered = visibleCases\.filter\(matchesFilters\);/, 'the list and the note share one filter');
+
 console.log('owner cases test-booking visibility tests: PASS');
 
 // ── Test cases with no booking had nowhere to inherit a flag from ──────────
