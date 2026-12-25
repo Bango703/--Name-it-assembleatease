@@ -745,6 +745,24 @@ for (const file of await jsFiles(join(ROOT, 'api'))) {
   }
 }
 
+// ── Seasonal campaigns (docs/decisions/2026-12-25-seasonal-campaigns.md, G7) ─
+// Every name, line, button and date cue the app and the website show for a
+// campaign. The registry's own copy rules run in scripts/test-campaign-registry.mjs.
+{
+  const { CAMPAIGNS } = await import('../api/_campaign-registry.js');
+  const { campaignCopy } = await import('../api/_campaigns.js');
+  assert.ok(CAMPAIGNS.length >= 11, 'the campaign registry is read');
+  for (const campaign of CAMPAIGNS) {
+    const texts = [];
+    for (const lang of ['en', 'es']) texts.push(...Object.values(campaignCopy(campaign, lang)));
+    texts.push(campaign.cue?.text, campaign.cue?.es, campaign.photo?.alt);
+    for (const text of texts.filter(Boolean)) {
+      for (const hit of findCustomerLanguageViolations(text)) failures.push(`campaign ${campaign.slug} "${text}" says "${hit.term}" — say ${hit.say}`);
+      for (const hit of findJustifyingCopy(text)) failures.push(`campaign ${campaign.slug} explains itself with "${hit.phrase}": "${hit.sentence}"`);
+    }
+  }
+}
+
 assert.deepEqual(failures, [], `internal vocabulary reached a customer:\n  ${failures.join('\n  ')}`);
 
 console.log(`PASS customer language: ${CUSTOMER_FORBIDDEN_TERMS.length} banned terms on customer surfaces, ${JUSTIFYING_PHRASES.length} self-justifying phrases on customer and Easer surfaces`);

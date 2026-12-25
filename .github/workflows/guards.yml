@@ -69,6 +69,18 @@ jobs:
       - name: Source-of-truth audit
         run: node scripts/audit-source-of-truth.mjs
 
+      # ── Seasonal campaigns (G3): a pull request that edits the campaign
+      #    registry changes no price, item or bundle in the booking catalog.
+      #    Compared with the base branch, so it runs on pull requests only.
+      - name: Campaign registry leaves the booking catalog alone
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          node scripts/check-campaign-registry-diff.mjs --base "origin/${BASE_REF}"
+        shell: bash
+
       - name: Public page indexability and sitemap dates
         run: |
           npm run seo:audit
