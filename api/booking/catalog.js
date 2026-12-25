@@ -103,7 +103,7 @@ export default async function handler(req, res, deps = {}) {
  */
 export async function liveSeason(req, catalog, { now = new Date(), env = process.env, getClient = getSupabase, resolve } = {}) {
   try {
-    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime() });
+    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime(), route: '/api/booking/catalog', method: 'GET' });
     const lang = seasonLanguage(req?.headers?.['accept-language'], env);
     if (typeof resolve === 'function') return resolve({ now, overrides, lang, catalog });
     const resolution = activeCampaign(centralDay(now), { overrides, catalog });

@@ -317,18 +317,26 @@ HOW TO RESPOND:
 - If the answer is not stated here, say you are not certain and hand off to service@assembleatease.com or (979) 232-5139.
 - Never make up facts, prices, availability, policies, actions, or promises.`;
 
+// Where the campaign shows today. Only the app's Home card renders it until
+// the homepage band ships (seasonal PR 3), which adds the website here
+// (scripts/test-campaign-registry.mjs fails when a page reads /api/season and
+// this does not name the website, or the reverse).
+export const SEASON_SURFACES = "the AssembleAtEase iPhone app's Home screen";
+
 /**
  * Today's campaign, said once for the assistant, read at request time from
- * api/_campaigns.js (the same answer the app and the website show). Empty on
+ * api/_campaigns.js (the same answer the app's season card shows). Empty on
  * any error: the assistant then answers from the base prompt alone.
+ * deps (tests): now, getClient (database client for the owner's overrides),
+ * resolve (replaces the resolver call).
  */
-export async function seasonPromptLine({ now = new Date(), getClient = getSupabase } = {}) {
+export async function seasonPromptLine({ now = new Date(), getClient = getSupabase, resolve = activeCampaign } = {}) {
   try {
-    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime() });
-    const live = activeCampaign(centralDay(now), { overrides });
+    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime(), route: '/api/chat', method: 'POST' });
+    const live = resolve(centralDay(now), { overrides });
     if (!live) return '';
     const names = live.items.map(line => line.name).join('; ');
-    return `\n\nTHIS SEASON ON THE SITE: Through ${throughText(live.effectiveEnd)}, the app and the website feature "${live.campaign.title}": ${names}. These are regular catalog items at their listed prices, with no seasonal discount. Mention them only when they fit the question, and point to /book. Never say work will be done before a holiday or an event; /book shows the open times. Say "the big game", never the event's trademarked name.`;
+    return `\n\nTHIS SEASON: Through ${throughText(live.effectiveEnd)}, ${SEASON_SURFACES} features "${live.campaign.title}": ${names}. These are regular catalog items at the prices /book shows. Mention them only when they fit the question, and point to /book. Never say work will be done before a holiday or an event; /book shows the open times. Say "the big game", never the event's trademarked name.`;
   } catch (error) {
     console.error('Sora season line:', error?.message || error);
     return '';

@@ -38,15 +38,19 @@ export function seasonCacheControl(now = new Date(), validUntil = null) {
   return `public, max-age=${Math.min(BROWSER_MAX, boundary)}, s-maxage=${Math.min(CDN_MAX, boundary)}, stale-while-revalidate=${stale}, stale-if-error=${stale}`;
 }
 
-/** deps (tests): now, getClient (database client for the owner's overrides). */
+/**
+ * deps (tests): now, getClient (database client for the owner's overrides),
+ * resolve (replaces the resolver call; a throw is campaign: null, no-store).
+ */
 export default async function handler(req, res, deps = {}) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
   const now = deps.now || new Date();
   const day = centralDay(now);
   try {
-    const overrides = await loadCampaignOverrides({ getClient: deps.getClient || getSupabase, now: now.getTime() });
-    const resolution = activeCampaign(day, { overrides });
-    const season = websiteSeason(resolution, { now, overrides });
+    const overrides = await loadCampaignOverrides({ getClient: deps.getClient || getSupabase, now: now.getTime(), route: '/api/season', method: 'GET' });
+    const season = typeof deps.resolve === 'function'
+      ? deps.resolve({ day, now, overrides })
+      : websiteSeason(activeCampaign(day, { overrides }), { now, overrides });
     res.setHeader('Cache-Control', seasonCacheControl(now, season?.validUntil || null));
     return res.status(200).json({ day, campaign: season ? season.campaign : null });
   } catch (error) {

@@ -29,6 +29,10 @@
  * screenshots set them (seasonal PR 3). A null photo is the photo-less variant.
  *
  * CTA paths use existing /book parameters only, never a UTM tag.
+ *
+ * Slugs are also measurement keys: renaming or removing one changes which
+ * promotion values booking attribution keeps (cleanPromotion in
+ * api/_attribution.js keeps "<slot>:<slug>" only for a slug defined here).
  */
 
 const FURNITURE = 'Furniture Assembly';

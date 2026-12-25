@@ -12,11 +12,14 @@
 //     the big game moves big-game and the new-year end together; a move,
 //     extension or skip holds for one year only; every refusal fires and the
 //     resolver ignores a refused row; a failed overrides read is the computed
-//     calendar. (The seasonal notes and Easer Topic 5 follow the campaign from
-//     seasonal PR 4.)
+//     calendar, and its outage row is written (awaited, briefly) under the
+//     route and method of the endpoint that asked. (The seasonal notes and
+//     Easer Topic 5 follow the campaign from seasonal PR 4.)
 // G16 the date line is shown only while each of the first three items has a
 //     fitting open window before the date, matching outdoorCartFits.
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { CAMPAIGNS } from '../api/_campaign-registry.js';
 import {
   activeCampaign, campaignWindows, campaignSchedule, campaignOverrideProblem, cueFor, loadCampaignOverrides,
@@ -25,6 +28,9 @@ import {
 import { addCalendarDays, centralDay, customerNoteDate } from '../api/_engagement-calendar.js';
 import { getBookingCatalog } from '../api/_pricing.js';
 import { openBookingSlots } from '../api/booking/_booking-slots.js';
+import { liveSeason } from '../api/booking/catalog.js';
+import seasonHandler from '../api/season.js';
+import { seasonPromptLine } from '../api/chat.js';
 
 const catalog = getBookingCatalog();
 const moments = CAMPAIGNS.filter(c => c.kind === 'moment');
@@ -179,11 +185,12 @@ console.log('PASS G1 campaign calendar: every day 2026-2035 resolves once, prior
   const quiet = { warn() {}, error() {} };
   const t0 = Date.parse('2027-01-10T18:00:00Z');
   resetCampaignOverrideMemo();
-  assert.deepEqual(await loadCampaignOverrides({ getClient: failing({ data: null, error: { message: 'connection reset' } }), now: t0, logger: quiet }), []);
+  assert.deepEqual(await loadCampaignOverrides({ getClient: failing({ data: null, error: { message: 'connection reset' } }), now: t0, logger: quiet, route: '/api/season', method: 'GET' }), []);
   assert.ok(campaignOverridesUnavailableSince() instanceof Date, 'the time the reads started failing is kept');
-  await new Promise(r => setTimeout(r, 0));
-  assert.equal(inserted.length, 1, 'one operational event');
+  assert.equal(inserted.length, 1, 'one operational event, written before the loader returns');
   assert.equal(inserted[0][0].event_type, 'campaign_overrides_unavailable');
+  assert.equal(inserted[0][0].route, '/api/season', 'filed under the endpoint that asked');
+  assert.equal(inserted[0][0].method, 'GET');
   assert.deepEqual(await loadCampaignOverrides({ getClient: failing({ error: { message: 'again' } }), now: t0 + 2 * 60000, logger: quiet }), []);
   await new Promise(r => setTimeout(r, 0));
   assert.equal(inserted.length, 1, 'not twice inside the hour');
@@ -210,8 +217,72 @@ console.log('PASS G1 campaign calendar: every day 2026-2035 resolves once, prior
   assert.deepEqual(kept.map(r => r.event_key), ['super_bowl', 'campaign:new-tv-week'], 'only the big game and campaign rows are read');
   assert.equal(await loadCampaignOverrides({ getClient: () => { throw new Error('not asked'); }, now: t0 + 60000, logger: quiet }), kept, 'remembered for five minutes');
   resetCampaignOverrideMemo();
+
+  // The outage row is awaited: a slow insert lands before the loader returns,
+  // a stuck one costs at most 300 ms, and a stuck database (read and insert)
+  // costs at most the read limit plus 100 ms.
+  const slowly = (ms, selectResult) => () => ({
+    from(table) {
+      if (table === 'engagement_calendar_overrides') return { select: () => (typeof selectResult === 'function' ? selectResult() : Promise.resolve(selectResult)) };
+      return { insert: rows => (ms === Infinity ? new Promise(() => {}) : new Promise(r => setTimeout(() => { inserted.push(rows); r({ error: null }); }, ms))) };
+    },
+  });
+  inserted.length = 0;
+  resetCampaignOverrideMemo();
+  await loadCampaignOverrides({ getClient: slowly(40, { error: { message: 'reset' } }), now: t0, logger: quiet, route: '/api/chat', method: 'POST' });
+  assert.equal(inserted.length, 1, 'a 40 ms insert is written before the loader returns');
+  resetCampaignOverrideMemo();
+  let since = Date.now();
+  await loadCampaignOverrides({ getClient: slowly(Infinity, { error: { message: 'reset' } }), now: t0, logger: quiet, route: '/api/chat', method: 'POST' });
+  const stuckInsert = Date.now() - since;
+  assert.ok(stuckInsert >= 250 && stuckInsert < 1000, `a stuck insert is waited on about 300 ms (${stuckInsert} ms)`);
+  inserted.length = 0;
+  await loadCampaignOverrides({ getClient: failing({ error: { message: 'again' } }), now: t0 + 2 * 60000, logger: quiet, route: '/api/chat', method: 'POST' });
+  assert.equal(inserted.length, 0, 'a stuck insert still counts as this hour\'s alert');
+  resetCampaignOverrideMemo();
+  since = Date.now();
+  await loadCampaignOverrides({ getClient: slowly(Infinity, () => new Promise(() => {})), now: t0, logger: quiet, route: '/api/booking/catalog', method: 'GET' });
+  const stuckDb = Date.now() - since;
+  assert.ok(stuckDb < 1000, `a stuck read and a stuck insert cost ${stuckDb} ms, under a second`);
+  resetCampaignOverrideMemo();
+
+  // Every endpoint files the outage under its own route.
+  const routeOf = async (call) => {
+    inserted.length = 0;
+    resetCampaignOverrideMemo();
+    const { warn, error } = console; console.warn = () => {}; console.error = () => {};
+    try { await call(failing({ error: { message: 'reset' } })); } finally { console.warn = warn; console.error = error; }
+    return inserted.map(rows => `${rows[0].method} ${rows[0].route}`);
+  };
+  const at = new Date('2027-01-10T18:00:00Z');
+  const sink = { setHeader() {}, status() { return this; }, json() { return this; } };
+  assert.deepEqual(await routeOf(getClient => liveSeason({ headers: {} }, catalog, { now: at, getClient })), ['GET /api/booking/catalog']);
+  assert.deepEqual(await routeOf(getClient => seasonHandler({ method: 'GET', headers: {}, query: {} }, sink, { now: at, getClient })), ['GET /api/season']);
+  assert.deepEqual(await routeOf(getClient => seasonPromptLine({ now: at, getClient })), ['POST /api/chat']);
+  resetCampaignOverrideMemo();
+
+  // And every call in api/ names its own file's route and a method.
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) { if (entry.name !== 'migrations') walk(path); } else if (entry.name.endsWith('.js')) files.push(path.replace(/\\/g, '/'));
+    }
+  };
+  walk('api');
+  let calls = 0;
+  for (const file of files) {
+    const src = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    for (const m of src.matchAll(/(?<!function )loadCampaignOverrides\(\{([^}]*)\}\)/g)) {
+      calls += 1;
+      const route = `/${file.replace(/\.js$/, '')}`;
+      assert.ok(m[1].includes(`route: '${route}'`), `${file}: loadCampaignOverrides is told its route ${route}`);
+      assert.match(m[1], /method: '(?:GET|POST)'/, `${file}: and its method`);
+    }
+  }
+  assert.equal(calls, 3, 'the catalog, /api/season and the chat assistant read the overrides');
 }
-console.log('PASS G2 campaign overrides: the 2026-2030 table holds, the big game moves its campaigns together, overrides hold one year, every refusal fires, a failed read is the computed calendar.');
+console.log('PASS G2 campaign overrides: the 2026-2030 table holds, the big game moves its campaigns together, overrides hold one year, every refusal fires, a failed read is the computed calendar and its outage row is written under the asking endpoint.');
 
 // ── G16 ─────────────────────────────────────────────────────────────────────
 {

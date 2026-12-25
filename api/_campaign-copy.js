@@ -24,13 +24,28 @@ export const CAMPAIGN_COPY_LIMITS = Object.freeze({
 // Offers and urgency. No price in the system honours a sale, and the tone is
 // premium-but-fair.
 const CAMPAIGN_WORDS_EN = /\b(?:sales?|on sale|deals?|doorbusters?|discount(?:s|ed)?|cheap(?:er|est)?|bargains?|clearance|coupons?|promo(?:tion)?s?|limited[- ]time|hurry|last chance|while supplies last|free|save|savings)\b|\d+\s?%|\bpercent off\b|\b\d+\s?off\b/i;
-const CAMPAIGN_WORDS_ES = /\b(?:descuentos?|ofertas?|rebajas?|promoci[oó]n(?:es)?|promos?|barat[oa]s?|gratis|ahorr[ao]s?|[uú]ltima oportunidad|tiempo limitado|apres[uú]rate)\b|\d+\s?%/i;
+// Spanish words start and end on letters \b does not know (ú, ñ): a Spanish
+// pattern is bounded by any Unicode letter or digit instead.
+const LETTER = String.raw`[\p{L}\p{N}_]`;
+const spanishWords = body => new RegExp(String.raw`(?<!${LETTER})(?:${body})(?!${LETTER})`, 'iu');
+const CAMPAIGN_WORDS_ES = new RegExp(String.raw`(?<!${LETTER})(?:descuentos?|ofertas?|rebajas?|promoci[oó]n(?:es)?|promos?|barat[oa]s?|gratis|ahorr[ao]s?|[uú]ltima oportunidad|[uú]ltimos (?:lugares|d[ií]as)|(?:por )?tiempo limitado|apres[uú]rate)(?!${LETTER})|\d+\s?%`, 'iu');
 // Event names that belong to someone else. Say "the big game".
 const EVENT_MARKS = /\bsuper\s*bowl\b|\bprime\s+(?:big\s+deal\s+)?days?\b|\bcyber\s+monday\b/i;
-// A promise that the work is done before a date or event. "Before you book" is fine.
-const COMPLETION_PROMISE_EN = /\bbefore (?:the (?:big )?(?:game|day|holidays?|season)|your guests|thanksgiving|christmas|the new year|the cooler months)\b/i;
-const COMPLETION_PROMISE_ES = /\bantes (?:de|del) (?:la |las |el |los )?(?:navidad|partido|gran partido|fiestas?|acci[oó]n de gracias|a[nñ]o nuevo|tus invitados|invitados|temporada)\b/i;
+// A promise that the work is done before, by or in time for a date or event.
+// "Before you book" and "before drilling" are fine: neither is an event.
+const HOLIDAYS_EN = String.raw`(?:the )?(?:big )?game day|(?:the )?kickoff|the (?:big )?game|the holidays?|the holiday season|thanksgiving(?: eve| day| weekend)?|christmas(?: eve| day| morning)?|(?:the )?new year(?:['’]?s)?(?: day| eve)?|(?:valentine|mother|father)['’]?s day|(?:memorial|labor|independence) day|the (?:4th|fourth) of july|july (?:4th|4|fourth)|halloween|easter|black friday`;
+const COMPLETION_PROMISE_EN = new RegExp(String.raw`\b(?:(?:before|ahead of|in time for)\s+(?:${HOLIDAYS_EN}|the (?:big )?day|the season|your guests|(?:the )?guests arrive|the cooler months)|by\s+(?:${HOLIDAYS_EN}))\b`, 'i');
+const COMPLETION_PROMISE_ES = spanishWords(String.raw`(?:antes (?:de|del)|a tiempo para) (?:la |las |el |los )?(?:navidad|nochebuena|partido|gran partido|fiestas?|acci[oó]n de gracias|a[nñ]o nuevo|tus invitados|invitados|temporada)`);
 const FIRST_PERSON_EXTRA = /\b(?:my|me|mine|myself)\b/i;
+const FIRST_PERSON_ES = spanishWords('yo|mi|mis|mí|conmigo');
+// Pros bring tools only (api/_quote-agent.js holds the English rules).
+const HARDWARE_ES = Object.freeze([
+  spanishWords(String.raw`(?:incluimos|llevamos|traemos|ponemos|damos|proporcionamos|incluyen?|traen?|llevan?|proporcionan?)\s+(?:(?:el|la|los|las|un|una|unos|unas|tu|tus|su|sus|todos los|todas las)\s+)?(?:nuev[oa]s?\s+)?(?:soportes?|tornillos?|anclajes?|taquetes?|herrajes?|piezas?|bases? de pared)`),
+  new RegExp(String.raw`(?:^|[.!?:¡¿]\s*)(?:(?:el|la|los|las|un|una)\s+)?(?:soportes?|tornillos?|anclajes?|taquetes?|herrajes?|piezas?)(?:\s+de\s+pared)?\s+incluid[oa]s?(?!${LETTER})`, 'iu'),
+  spanishWords(String.raw`con\s+(?:el\s+|los\s+)?(?:soportes?|tornillos?|anclajes?|herrajes?)(?:\s+de\s+pared)?\s+incluid[oa]s?`),
+]);
+// Scarcity and doubt (api/_customer-language.js holds the English rules).
+const SUPPLY_ES = spanishWords(String.raw`quedan poc[oa]s|poc[oa]s (?:lugares|horarios|fechas|cupos|espacios)|cupos? limitados?|(?:lugares|horarios|espacios) limitados|se llenan?|se est[aá]n? llenando|antes de que se llenen?|(?:alta|mucha) demanda|reserva (?:pronto|temprano)`);
 const MONEY = /[$¢£€]|\bUSD\b|\b\d+\s?(?:dollars?|bucks|d[oó]lares)\b/i;
 const LINK = /https?:\/\/|\bwww\.|<[a-z/][^>]*>|\b[a-z0-9-]+\.(?:com|net|org|co|io)\b/i;
 const PICTOGRAPH = /\p{Extended_Pictographic}/u;
@@ -74,16 +89,22 @@ export function campaignCopyProblems(fields = {}, { lang = 'en' } = {}) {
     }
     const words = text.replace(/\{[a-z_]+\}/g, 'Sunday');
     if (hasEmoji(words) || PICTOGRAPH.test(words.replace(/[©®™]/g, ''))) add(field, 'emoji', `Remove the emoji from: "${text}"`);
-    const founder = words.match(FOUNDER_VOICE) || words.match(FIRST_PERSON_EXTRA);
+    const founder = words.match(FOUNDER_VOICE) || words.match(FIRST_PERSON_EXTRA) || (lang === 'es' ? words.match(FIRST_PERSON_ES) : null);
     if (founder) add(field, 'first_person', `Write as we, the team, not as one person: "${sentenceWith(words, founder[0].trim())}"`);
     for (const hit of findCustomerLanguageViolations(words)) {
       add(field, 'customer_language', `"${hit.term}" is not shown to customers. Instead, ${hit.say}: "${sentenceWith(words, hit.term)}"`);
     }
+    const supply = lang === 'es' ? words.match(SUPPLY_ES) : null;
+    if (supply) add(field, 'customer_language', `"${supply[0]}" is not shown to customers. Say what the customer can book: "${sentenceWith(words, supply[0])}"`);
     for (const sentence of words.split(SENTENCES)) {
       const phrase = JUSTIFYING_PHRASES.find(re => re.test(sentence));
       if (phrase) add(field, 'explains_rule', `Say the fact without the reason. Remove "${sentence.match(phrase)[0]}" from: "${sentence.trim()}"`);
     }
-    for (const promise of hardwarePromisesIn(words)) add(field, 'hardware', `Pros bring tools only. Remove "${promise}" from: "${sentenceWith(words, promise)}"`);
+    const hardware = [...hardwarePromisesIn(words), ...(lang === 'es' ? HARDWARE_ES.map(re => words.match(re)?.[0]).filter(Boolean) : [])];
+    for (const raw of hardware) {
+      const promise = raw.replace(/^[.!?:¡¿\s]+/, '');
+      add(field, 'hardware', `Pros bring tools only. Remove "${promise}" from: "${sentenceWith(words, promise)}"`);
+    }
     const offer = words.match(lang === 'es' ? CAMPAIGN_WORDS_ES : CAMPAIGN_WORDS_EN) || (lang === 'es' ? words.match(CAMPAIGN_WORDS_EN) : null);
     if (offer) add(field, 'offer', `Keep the tone premium. Remove "${offer[0]}" from: "${sentenceWith(words, offer[0])}"`);
     const mark = words.match(EVENT_MARKS);

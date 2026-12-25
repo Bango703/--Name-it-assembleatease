@@ -17,8 +17,13 @@
 // G8  /api/season and the app catalog name the same campaign and end date on
 //     every day 2026-2035. (Social, the owner panel and the seasonal notes join
 //     the check in seasonal PRs 4 and 5.)
+//     Both handlers pick the Central day: the last second of one and the first
+//     of the next, in standard and in daylight time.
+// D14 the chat assistant's season line names the Central day's campaign, only
+//     the surfaces that render it, no offer word, and is empty on any error.
 // G11 the catalog is on the booking path: a resolver error is season: null in
 //     a 200 catalog, and an overrides read that never answers costs under 1 s.
+//     /api/season answers a resolver error with campaign: null and no-store.
 // G12 /api/season's cache never outlives the Central day or the date line.
 // G14 the two attribution files keep the same lists and promotion pattern; a
 //     campaign tap survives the server's cleaning and an unknown one does not.
@@ -37,6 +42,8 @@ import { loadBookingSource } from './lib/catalog-prices.mjs';
 import { cleanAcquisitionAttribution } from '../api/_attribution.js';
 import catalogHandler from '../api/booking/catalog.js';
 import seasonHandler, { seasonCacheControl } from '../api/season.js';
+import { seasonPromptLine, SEASON_SURFACES } from '../api/chat.js';
+import { findCustomerLanguageViolations } from '../api/_customer-language.js';
 import { withoutSeasons, registryDiffProblem } from './check-campaign-registry-diff.mjs';
 
 const ROOT = process.cwd();
@@ -218,10 +225,36 @@ console.log('PASS G6 single reader: only the resolver imports the registry; no M
   caught('Treadmills from $219.', 'en', 'money');
   caught('Austin playsets, built.', 'en', 'city');
   caught('Gifts, assembled \u{1F381}', 'en', 'emoji');
+  // Every completion promise, however it is worded: before, by, in time for, ahead of.
+  caught('Your TV mounted before game day.', 'en', 'before_promise');
+  caught("Set up before New Year's Day.", 'en', 'before_promise');
+  caught('Built before kickoff.', 'en', 'before_promise');
+  caught('Mounted in time for Christmas.', 'en', 'before_promise');
+  caught('Ready by Christmas morning.', 'en', 'before_promise');
+  caught('Ready ahead of the holidays.', 'en', 'before_promise');
+  caught('Done by Thanksgiving.', 'en', 'before_promise');
+  caught('Tu TV lista a tiempo para Navidad.', 'es', 'before_promise');
+  // Spanish: words that start or end on a letter \b does not know (ú, ñ), and
+  // the hardware, supply and first-person rules in Spanish.
+  caught('Última oportunidad para armar.', 'es', 'offer');
+  caught('Es la última oportunidad.', 'es', 'offer');
+  caught('Por tiempo limitado.', 'es', 'offer');
+  caught('Incluimos el soporte de pared y los tornillos.', 'es', 'hardware');
+  caught('Llevamos el soporte para tu TV.', 'es', 'hardware');
+  caught('Soporte de pared incluido.', 'es', 'hardware');
+  caught('TV montada con soporte incluido.', 'es', 'hardware');
+  caught('Quedan pocos lugares.', 'es', 'customer_language');
+  caught('Pocos horarios disponibles, reserva ya.', 'es', 'customer_language');
+  caught('Yo armo tus regalos.', 'es', 'first_person');
+  caught('Mi equipo arma tus regalos.', 'es', 'first_person');
   assert.ok(campaignCopyProblems({ title: 'x'.repeat(33) }).some(p => p.rule === 'length'), 'a long title is caught');
-  assert.deepEqual(campaignCopyProblems({ support: 'You see your price before you book.' }), [], '"before you book" is not a promise about the work');
+  for (const [text, lang] of [
+    ['You see your price before you book.', 'en'], ['Find the stud before drilling.', 'en'], ['Built by a pro who brings the tools.', 'en'],
+    ['Your TV on the wall for the big game.', 'en'], ['Ten tu soporte de pared en casa.', 'es'], ['Tu profesional trae las herramientas.', 'es'],
+    ['Ten todas las piezas incluidas en la caja a la mano.', 'es'], ['Tu TV en la pared para el gran partido.', 'es'],
+  ]) assert.deepEqual(campaignCopyProblems({ support: text }, { lang }), [], `"${text}" is ordinary copy`);
 }
-console.log('PASS G7 campaign copy: every registry string passes in English and Spanish; the rules catch completion promises, event marks, offer words, supply words, the founder, hardware, reasons, prices, cities and emoji.');
+console.log('PASS G7 campaign copy: every registry string passes in English and Spanish; the rules catch completion promises (before, by, in time for, ahead of), event marks, offer words, supply words, the founder, hardware, reasons, prices, cities and emoji, the Spanish ones included.');
 
 // ── G8 ──────────────────────────────────────────────────────────────────────
 {
@@ -254,6 +287,22 @@ console.log('PASS G7 campaign copy: every registry string passes in English and 
     }
     assert.equal(web.campaign.items.length, 3, 'three items on the website');
   }
+  // The Central day decides on both handlers, at the switch between campaigns.
+  for (const [iso, slug] of [
+    ['2026-12-25T05:59:59Z', 'holiday-gifts'], ['2026-12-25T06:00:00Z', 'after-christmas'],
+    ['2027-07-06T04:59:59Z', 'summer-outdoor'], ['2027-07-06T05:00:00Z', 'back-to-school'],
+    ['2027-11-01T04:59:59Z', 'fall-at-home'], ['2027-11-01T05:00:00Z', 'holiday-hosting'],
+  ]) {
+    const now = new Date(iso);
+    resetCampaignOverrideMemo();
+    let app = null; let web = null;
+    await catalogHandler({ method: 'GET', headers: {} }, { setHeader() {}, status() { return this; }, json(b) { app = b; return this; } }, { now, getClient: noClient });
+    resetCampaignOverrideMemo();
+    await seasonHandler({ method: 'GET', headers: {}, query: {} }, { setHeader() {}, status() { return this; }, json(b) { web = b; return this; } }, { now, getClient: noClient });
+    assert.equal(web.day, centralDay(now), `${iso}: /api/season names the Central day`);
+    assert.equal(web.campaign.slug, slug, `${iso}: /api/season shows ${slug}`);
+    assert.equal(app.season.slug, slug, `${iso}: the catalog shows ${slug}`);
+  }
   // A photo the app's service tiles show is not sent again on the season card.
   const tiles = [...read('api/booking/catalog.js').matchAll(/'(\/images\/real-[^']+)'/g)].map(m => photoStem(m[1]));
   for (const c of CAMPAIGNS.filter(c => c.photo)) {
@@ -266,7 +315,45 @@ function firstDayOf(slug) {
   for (let day = '2027-01-01'; day <= '2027-12-31'; day = addCalendarDays(day, 1)) if (activeCampaign(day).slug === slug) return day;
   throw new Error(`${slug} never shows in 2027`);
 }
-console.log('PASS G8 surface parity: the app and the website name one campaign, one title and one end date on every day 2026-2035; website prices are the catalog\'s.');
+console.log('PASS G8 surface parity: the app and the website name one campaign, one title and one end date on every day 2026-2035, and switch at the same Central midnight; website prices are the catalog\'s.');
+
+// ── D14 ─────────────────────────────────────────────────────────────────────
+{
+  const quietly = async (fn) => {
+    const { error } = console; console.error = () => {};
+    try { return await fn(); } finally { console.error = error; }
+  };
+  const line = async (iso, deps = {}) => {
+    resetCampaignOverrideMemo();
+    return quietly(() => seasonPromptLine({ now: new Date(iso), getClient: noClient, ...deps }));
+  };
+  const eve = await line('2026-12-25T05:59:59Z');
+  const day = await line('2026-12-25T06:00:00Z');
+  assert.match(eve, /THIS SEASON: Through Dec 24, .* features "Holiday gifts, assembled": Trampoline assembly/, 'the last second of Christmas Eve, Central');
+  assert.match(day, /THIS SEASON: Through Jan 3, .* features "Unwrapped gifts, assembled": Trampoline assembly/, 'the first second of Christmas Day, Central');
+  assert.match(await line('2027-07-06T04:59:59Z'), /"Grills, patios and move-ins"/, 'daylight time');
+  assert.match(await line('2027-07-06T05:00:00Z'), /"Move-in and back to school"/, 'daylight time');
+  assert.equal(await line('2027-01-10T18:00:00Z', { resolve: () => { throw new Error('resolver failed'); } }), '', 'a resolver error is no season line');
+  assert.equal(await line('2027-01-10T18:00:00Z', { resolve: () => null }), '', 'no campaign, no line');
+  // The loader never throws: a broken database is the computed calendar.
+  const broken = await line('2027-01-10T18:00:00Z', { getClient: () => { throw new Error('Missing SUPABASE_URL'); } });
+  assert.match(broken, /"New year: home gym and office"/);
+  for (const text of [eve, day, broken]) {
+    assert.deepEqual(findCustomerLanguageViolations(text), [], 'no customer-forbidden term in the season line');
+    assert.doesNotMatch(text, /\b(?:discount(?:s|ed)?|sales?|deals?|cheap\w*|bargains?|coupons?|promo\w*|percent|savings?)\b|%/i, 'no offer word for the assistant to repeat');
+    assert.doesNotMatch(text, /super\s*bowl|prime\s+day|cyber\s+monday/i);
+    assert.ok(text.includes(SEASON_SURFACES));
+  }
+  // The line names only the surfaces that render the campaign: the website
+  // joins when a page reads /api/season (seasonal PR 3), never before.
+  const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', '*.html', 'assets/js/*.js'], { encoding: 'utf8' })
+    .split('\n').filter(Boolean).filter(f => existsSync(f));
+  const websiteReaders = tracked.filter(f => read(f).includes('/api/season'));
+  assert.equal(/website|homepage|site\b/i.test(SEASON_SURFACES), websiteReaders.length > 0,
+    websiteReaders.length ? `pages read /api/season (${websiteReaders.join(', ')}): SEASON_SURFACES in api/chat.js must name the website` : 'no page reads /api/season yet, so the assistant must not say the website shows a campaign');
+  assert.match(read('api/chat.js'), /system: SYSTEM \+ await seasonPromptLine\(\)/, 'the assistant reads the line on every request');
+}
+console.log('PASS D14 chat assistant: the season line names the Central day\'s campaign and only the surfaces that show it, carries no offer or forbidden word, and is empty on a resolver error.');
 
 // ── G11 ─────────────────────────────────────────────────────────────────────
 {
@@ -299,8 +386,19 @@ console.log('PASS G8 surface parity: the app and the website name one campaign, 
   try { await seasonHandler({ method: 'GET', headers: {} }, res, { now: new Date('2027-01-10T18:00:00Z'), getClient: hanging }); } finally { console.warn = warn; }
   assert.ok(Date.now() - started < 1000 && res.body.campaign?.slug === 'new-year', '/api/season too');
   assert.match(read('api/booking/catalog.js'), /\} catch \(error\) \{\n\s+console\.error\('\[catalog\] season left out:'/, 'the season call is wrapped');
+  // /api/season: a resolver error is campaign: null that no cache keeps.
+  resetCampaignOverrideMemo();
+  const web = { headers: {}, status(c) { this.code = c; return this; }, setHeader(k, v) { this.headers[k] = v; }, json(b) { this.body = b; return this; } };
+  const { error } = console; console.error = () => {};
+  try {
+    await seasonHandler({ method: 'GET', headers: {}, query: {} }, web, { now: new Date('2027-01-10T18:00:00Z'), getClient: noClient, resolve: () => { throw new Error('resolver failed'); } });
+  } finally { console.error = error; }
+  assert.equal(web.code, 200, '/api/season still answers 200');
+  assert.equal(web.body.campaign, null, 'campaign: null');
+  assert.equal(web.body.day, '2027-01-10');
+  assert.equal(web.headers['Cache-Control'], 'no-store', 'an error answer is never cached');
 }
-console.log('PASS G11 booking path: a resolver error is season: null in a 200 catalog; a stuck overrides read costs under a second.');
+console.log('PASS G11 booking path: a resolver error is season: null in a 200 catalog and campaign: null with no-store on /api/season; a stuck overrides read costs under a second.');
 
 // ── G12 ─────────────────────────────────────────────────────────────────────
 {

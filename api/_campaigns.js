@@ -478,14 +478,21 @@ export function websiteSeason(resolution, { now = new Date(), overrides = [], ca
 const OVERRIDE_MEMO_MS = 5 * 60000;
 const OVERRIDE_FAILURE_MEMO_MS = 60000;
 const OVERRIDE_ALERT_EVERY_MS = 60 * 60000;
+// The outage row is awaited for at most this long, and never past
+// timeoutMs + OVERRIDE_ALERT_GRACE_MS from the start of the read, so a stuck
+// database still costs the booking catalog under a second (G11).
+const OVERRIDE_ALERT_WAIT_MS = 300;
+const OVERRIDE_ALERT_GRACE_MS = 100;
 let overrideMemo = null;
 let lastOverrideAlertAt = 0;
+let overrideAlertInFlight = false;
 let unavailableSince = null;
 
 /** For tests: forget the memo and the last alert. */
 export function resetCampaignOverrideMemo() {
   overrideMemo = null;
   lastOverrideAlertAt = 0;
+  overrideAlertInFlight = false;
   unavailableSince = null;
 }
 
@@ -497,15 +504,19 @@ export function campaignOverridesUnavailableSince() {
 /**
  * The owner's campaign moves and big game date: rows of
  * engagement_calendar_overrides whose key is super_bowl or campaign:<slug>.
- * Never throws and never waits longer than timeoutMs: on any failure it
- * returns [] (the computed dates), remembers that for a minute, and records
- * one campaign_overrides_unavailable event per instance per hour. Before
- * migration 147 the table does not exist; that is [] with no alert.
+ * Never throws and never waits longer than timeoutMs for the read: on any
+ * failure it returns [] (the computed dates), remembers that for a minute, and
+ * records one campaign_overrides_unavailable event per instance per hour,
+ * filed under the caller's route and method. Before migration 147 the table
+ * does not exist; that is [] with no alert.
  * getClient: () => a Supabase client (api/_supabase.js getSupabase).
+ * route, method: the endpoint asking, e.g. '/api/season' and 'GET'. Every
+ * caller passes both (scripts/test-campaign-calendar.mjs reads each call).
  */
-export async function loadCampaignOverrides({ getClient, timeoutMs = 800, now = Date.now(), logger = console } = {}) {
+export async function loadCampaignOverrides({ getClient, timeoutMs = 800, now = Date.now(), logger = console, route = null, method = null } = {}) {
   const at = Number(now);
   if (overrideMemo && overrideMemo.until > at) return overrideMemo.rows;
+  const started = Date.now();
   let client = null;
   try {
     client = typeof getClient === 'function' ? getClient() : null;
@@ -535,19 +546,28 @@ export async function loadCampaignOverrides({ getClient, timeoutMs = 800, now = 
     if (!unavailableSince) unavailableSince = new Date(at);
     // No client at all is a machine with no database configured (a test, a
     // local run): computed dates, nothing to report.
-    if (client && at - lastOverrideAlertAt >= OVERRIDE_ALERT_EVERY_MS) {
-      lastOverrideAlertAt = at;
+    if (client && !overrideAlertInFlight && at - lastOverrideAlertAt >= OVERRIDE_ALERT_EVERY_MS) {
+      overrideAlertInFlight = true;
       logger.warn?.('[campaigns] overrides unavailable, using computed dates:', error?.message || error);
-      void recordOperationalEvents(client, {
+      const write = Promise.resolve().then(() => recordOperationalEvents(client, {
         event_type: 'campaign_overrides_unavailable',
-        route: '/api/booking/catalog',
-        method: 'GET',
+        route,
+        method,
         actor_role: 'system',
         stage: 'campaign_overrides',
         reason_code: 'campaign_overrides_unavailable',
         reason_detail: String(error?.message || error).slice(0, 200),
         mutation_result: 'computed_dates_used',
-      }, { logger }).catch(() => {});
+      }, { logger })).catch(() => null);
+      const wait = Math.max(0, Math.min(OVERRIDE_ALERT_WAIT_MS, started + timeoutMs + OVERRIDE_ALERT_GRACE_MS - Date.now()));
+      let timer;
+      try {
+        await Promise.race([write, new Promise(resolve => { timer = setTimeout(resolve, wait); })]);
+      } finally {
+        clearTimeout(timer);
+        lastOverrideAlertAt = at;
+        overrideAlertInFlight = false;
+      }
     }
     return [];
   }
