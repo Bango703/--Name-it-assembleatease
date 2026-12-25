@@ -218,6 +218,7 @@ console.log('Easer payout truth tests: PASS');
 {
   const { expectedPayoutArrival, formatPayoutArrival, buildPayoutEmail } =
     await import('../api/booking/payout.js');
+  const { instantPayoutMayBeMentioned } = await import('../api/_instant-payout.js');
 
   // Business days, so a Friday transfer does not promise Sunday.
   const fri = expectedPayoutArrival(new Date('2026-08-28T12:00:00Z'), 2);
@@ -252,10 +253,47 @@ console.log('Easer payout truth tests: PASS');
     'the email must not expose settlement detail, sell another payout path, or duplicate service wording');
   assert.equal((plain(withDate).match(/\$419\.30/g) || []).length, 1,
     'the payment amount should appear once');
-  assert.ok(/Instant payout may be available/.test(plain(withDate)),
-    'Connect emails may point to the optional faster payout without promising eligibility');
-  assert.ok(/href="https:\/\/www\.assembleatease\.com\/assembler\/payouts"/.test(withDate),
+  // Instant payout is mentioned only when the caller has asked the rule and it
+  // said yes (Stripe's platform limit was $0 on 2026-12-21; owner, 2026-12-24).
+  assert.ok(!/instant payout/i.test(plain(withDate)),
+    'by default a Connect email never mentions instant payout');
+  const withInstant = buildPayoutEmail({
+    firstName: 'Trapper', ref: 'X', service: 'Furniture Assembly', date: '',
+    payoutDisplay: '$419.30', notes: '', method: 'stripe', viaStripeConnect: true,
+    delayDays: 2, arrivalAt: expectedPayoutArrival(settles, 2), instantPayoutOffered: true,
+  });
+  assert.ok(/Instant payout may be available/.test(plain(withInstant)),
+    'when the rule says yes, Connect emails may point to the optional faster payout without promising eligibility');
+  assert.ok(/href="https:\/\/www\.assembleatease\.com\/assembler\/payouts"/.test(withInstant),
     'instant payout discovery must lead to the authenticated Payouts page where eligibility and fees are checked');
+  const manualWithFlag = buildPayoutEmail({
+    firstName: 'T', ref: 'X', service: 'S', date: '', payoutDisplay: '$1.00', notes: '',
+    method: 'ach', viaStripeConnect: false, instantPayoutOffered: true,
+  });
+  assert.ok(!/instant payout/i.test(plain(manualWithFlag)), 'a manual payout email never mentions instant payout');
+
+  // The rule: switched off, paused, or unreadable all answer no.
+  const pauseDb = (pauses, { fail = false } = {}) => ({
+    from() {
+      const q = {
+        select() { return q; }, eq() { return q; }, in() { return q; }, order() { return q; },
+        limit() { return Promise.resolve(fail ? { data: null, error: new Error('read failed') } : { data: pauses, error: null }); },
+      };
+      return q;
+    },
+  });
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([]), { easerId: 'e1', env: { INSTANT_PAYOUTS_ENABLED: 'false' } }), false,
+    'INSTANT_PAYOUTS_ENABLED=false: never mentioned');
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([], { fail: true }), { easerId: 'e1', env: {} }), false,
+    'an unreadable pause state: not mentioned');
+  assert.equal(await instantPayoutMayBeMentioned(pauseDb([]), { easerId: 'e1', env: {} }), true,
+    'switched on with nothing paused: may be mentioned');
+
+  // Both automated Connect emails ask the rule for the Easer they are sent to.
+  const releaseSrc = (await fs.readFile(new URL('../api/cron/release-payouts.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.equal((releaseSrc.match(/viaStripeConnect: true,/g) || []).length, 2, 'two automated Connect payout emails');
+  assert.equal((releaseSrc.match(/instantPayoutOffered: await instantPayoutMayBeMentioned\(sb, \{ easerId: (pro\.easerId|b\.assembler_id) \}\)/g) || []).length, 2,
+    'each automated Connect payout email asks instantPayoutMayBeMentioned for its own Easer');
 
   // Given no settlement date, it must promise nothing.
   const noArrival = buildPayoutEmail({

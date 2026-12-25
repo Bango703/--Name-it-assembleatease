@@ -568,6 +568,21 @@ export async function instantPayoutGate(sb, { easerId, reading = null, now = new
   return { open: false, code: KIND_RULES[pauses[0].kind]?.code || INSTANT_PAYOUT_CODE.UNAVAILABLE, pauses };
 }
 
+/**
+ * Whether a message may tell this Easer instant payout is there to use, such as the
+ * payout email's "Need it sooner?" line. Stricter than the offer itself: a message
+ * cannot take its words back, so an unreadable pause state answers no (the offer,
+ * by contrast, stays open and lets Stripe decide). Never throws.
+ */
+export async function instantPayoutMayBeMentioned(sb, { easerId, now = new Date(), env = process.env } = {}) {
+  try {
+    const gate = await instantPayoutGate(sb, { easerId, now, env });
+    return gate.open === true && !gate.error;
+  } catch {
+    return false;
+  }
+}
+
 /** Remember a refusal so nobody is offered what Stripe will refuse. Upserted once per scope, kind and Central day. */
 export async function recordInstantPayoutPause(sb, { refusal, easerId, easerLabel = null, destination = null, amountCents = 0, now = new Date() }) {
   if (!refusal?.scope) return { ok: true, recorded: false };

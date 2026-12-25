@@ -48,7 +48,8 @@ console.log('PASS pay: examples are catalog prices plus the service fee at the E
     assert.match(page, /No application fee while your area is adding Easers/, `${f}: fee line`);
     assert.doesNotMatch(page, /actively booking across the Austin metro/, `${f}: booking is statewide`);
     assert.match(page, /strongly recommended\. AssembleAtEase does not provide insurance for contractors\./, `${f}: insurance answer matches agreement section 10`);
-    assert.match(page, /Instant payout is available when your bank supports it\./, `${f}: instant payout only where Stripe allows it`);
+    // Stripe's platform Instant Payouts limit is $0 (backlog INSTANT-PAYOUT-PLATFORM-LIMIT), so no page promises it.
+    assert.doesNotMatch(page, /instant payout/i, `${f}: no instant payout promise while Stripe's limit is $0`);
   }
   for (const hubSlug of ['austin', 'houston', 'san-antonio', 'dallas']) assert.match(hub, new RegExp(`<a href="/easer-jobs-${hubSlug}-tx">`));
   assert.match(hub, /<details class="rec-more">\s*<summary>See every Texas city<\/summary>/, 'the full city list is folded away');

@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import { getSupabase } from '../_supabase.js';
 import { sendEmail, ownerEmail, esc } from '../_email.js';
 import { buildPayoutEmail, expectedPayoutArrival } from '../booking/payout.js';
+import { instantPayoutMayBeMentioned } from '../_instant-payout.js';
 import { writeFinancialAudit } from '../_financial-audit.js';
 import { isStripeConnectEnabled, getAssemblerConnectAccount } from '../_stripe-connect.js';
 import { logCron } from './_cron-logger.js';
@@ -947,6 +948,7 @@ async function notifyCrewProTransferred({ sb, stripe, b, pro, accountId, charges
         viaStripeConnect: true,
         delayDays,
         arrivalAt,
+        instantPayoutOffered: await instantPayoutMayBeMentioned(sb, { easerId: pro.easerId }),
       }),
       replyTo: ownerEmail(),
       meta: {
@@ -1104,6 +1106,7 @@ async function recordConnectTransfer({ sb, stripe, b, run, transfer, adopted, co
           viaStripeConnect: true,
           delayDays,
           arrivalAt: expectedArrivalAt,
+          instantPayoutOffered: await instantPayoutMayBeMentioned(sb, { easerId: b.assembler_id }),
         }),
         replyTo: ownerEmail(),
         meta: {
