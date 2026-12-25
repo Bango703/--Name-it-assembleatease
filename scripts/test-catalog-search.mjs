@@ -75,7 +75,7 @@ console.log('PASS catalog search: what customers type finds the item, word by wo
 {
   const { default: handler } = await import('../api/booking/catalog.js');
   const res = { status(c) { this.code = c; return this; }, setHeader() {}, json(b) { this.body = b; return this; } };
-  handler({ method: 'GET' }, res);
+  await handler({ method: 'GET' }, res);
   assert.equal(res.code, 200);
   const item = res.body.services.flatMap((s) => s.groups.flatMap((g) => g.items)).find((i) => /^Sofa \(/.test(i.name));
   assert.match(item.search, /\bcouch\b/, 'each item carries its search words');

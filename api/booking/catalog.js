@@ -3,6 +3,9 @@ import { bookingWindow } from './_booking-window.js';
 import { BOOKING_TIME_SLOTS, todayOpenBookingSlots } from './_booking-slots.js';
 import { CUSTOMER_TERMS_VERSION, PRIVACY_NOTICE_VERSION } from '../_legal-consent.js';
 import { catalogSearch } from '../_catalog-search.js';
+import { centralDay } from '../_engagement-calendar.js';
+import { activeCampaign, appSeason, seasonLanguage, loadCampaignOverrides, photoStem } from '../_campaigns.js';
+import { getSupabase } from '../_supabase.js';
 
 /**
  * GET /api/booking/catalog — what a native booking screen offers, read from the
@@ -28,7 +31,7 @@ const SERVICE_PHOTOS = Object.freeze({
   'Fitness Equipment': '/images/real-fitness-home-gym-640.webp',
 });
 
-export default function handler(req, res) {
+export default async function handler(req, res, deps = {}) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
   const catalog = getBookingCatalog();
   const window = bookingWindow();
@@ -69,7 +72,7 @@ export default function handler(req, res) {
       included: (bundle.included || []).map(line => ({ service: line.service, name: line.name })),
     }));
 
-  const season = activeSeason(catalog);
+  const season = await liveSeason(req, catalog, deps);
 
   res.setHeader('Cache-Control', 'no-store');
   return res.status(200).json({
@@ -89,37 +92,30 @@ export default function handler(req, res) {
 }
 
 /**
- * The season whose MM-DD window holds today's date in Central time, with only the
- * items that exist in the catalog as bookable main items. Null when none matches.
+ * Today's campaign for the app's Home card (api/_campaigns.js), or null. The
+ * catalog is on the booking path: any error here sends season: null inside a
+ * normal 200 catalog, and the owner's overrides never wait longer than the
+ * loader's timeout (scripts/test-campaign-registry.mjs, G11). The keys app
+ * 1.0.1 reads are { slug, title, symbol, through, items }; a photo the app's
+ * service tiles already show is not sent again.
+ * deps (tests): now, env, getClient (database client for the overrides),
+ * resolve (replaces the resolver call).
  */
-export function activeSeason(catalog, now = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' })
-    .formatToParts(now);
-  const part = type => parts.find(p => p.type === type).value;
-  const year = Number(part('year'));
-  const today = `${part('month')}-${part('day')}`;
-  const season = (catalog.seasons || []).find(s => s.from <= today && today <= s.to);
-  if (!season) return null;
-  const bookable = new Set();
-  for (const [service, groups] of Object.entries(catalog.subcategories || {})) {
-    for (const group of groups || []) {
-      for (const item of group.items || []) {
-        if (!item.addon && !item.customQuote && Number(item.price) > 0) bookable.add(`${service}|${item.name}`);
-      }
-    }
+export async function liveSeason(req, catalog, { now = new Date(), env = process.env, getClient = getSupabase, resolve } = {}) {
+  try {
+    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime() });
+    const lang = seasonLanguage(req?.headers?.['accept-language'], env);
+    if (typeof resolve === 'function') return resolve({ now, overrides, lang, catalog });
+    const resolution = activeCampaign(centralDay(now), { overrides, catalog });
+    return appSeason(resolution, {
+      lang, now, overrides, catalog,
+      dropPhotoStems: Object.values(SERVICE_PHOTOS).map(photoStem),
+    });
+  } catch (error) {
+    console.error('[catalog] season left out:', error?.message || error);
+    return null;
   }
-  const items = (season.items || [])
-    .filter(line => bookable.has(`${line.service}|${line.name}`))
-    .map(line => ({ service: line.service, name: line.name }));
-  if (!items.length) return null;
-  const [month, day] = season.to.split('-').map(Number);
-  // A season written to end Feb 29 ends Feb 28 in a year without one.
-  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  const through = `${MONTHS[month - 1]} ${month === 2 && day === 29 && !leap ? 28 : day}`;
-  return { slug: season.slug, title: season.title, symbol: season.symbol || null, through, items };
 }
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function fromCents(groups) {
   const prices = (groups || []).flatMap(group => group.items || [])
