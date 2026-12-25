@@ -36,6 +36,7 @@ import { buildLeadQueue } from '../_lead-queue.js';
 import { REVIEW_CASE_SOURCE_PREFIX, parseReviewCaseSubject } from '../_review-alerts.js';
 import { loadEnRouteLocations, buildEnRouteMap } from '../_en-route-location.js';
 import { loadOpenScopeReports, scopeReportReasonLabel } from '../booking/_scope-reports.js';
+import { loadChangeOrdersCardNotConfirmed, loadChangeOrdersApprovalFailed } from '../booking/_change-orders.js';
 
 export function classifyRuntimeFailures(rows = [], activeAfter) {
   const activeAfterMs = new Date(activeAfter).getTime();
@@ -650,6 +651,53 @@ export default async function handler(req, res) {
         + (booking.dispatch_paused === true
           ? 'The job is on hold until you review the size report on the booking.'
           : 'Dispatch is not paused on it. Review the size report on the booking.'),
+      action: 'review_timeline',
+    });
+  });
+
+  // Extra work the customer approved that did not authorize, with the payment
+  // attempt kept on the row. It stays here until it is withdrawn or approved
+  // again (api/booking/change-order-approve.js, api/owner/change-order.js).
+  // "Nothing is held" is not said: after a request Stripe did not answer, a
+  // hold may exist that the row does not record. The reason is on the timeline.
+  const extraWorkPrice = order => `$${(Number(order.total_cents || 0) / 100).toFixed(2)}`;
+  const unconfirmedChangeOrders = await loadChangeOrdersCardNotConfirmed(sb);
+  if (unconfirmedChangeOrders.error) optionalErrors.push(['extra work waiting on a card', unconfirmedChangeOrders.error]);
+  unconfirmedChangeOrders.rows.forEach(order => {
+    const booking = bookingMap.get(order.booking_id);
+    if (!booking || isTerminalBookingStatus(booking.status)) return;
+    const ref = booking.ref || '';
+    alerts.push({
+      type: 'change_order_card_not_confirmed',
+      severity: 'high',
+      ref,
+      bookingId: order.booking_id,
+      message: `${ref || 'A booking'}: the customer approved extra work (${extraWorkPrice(order)}) and the payment was not authorized. The reason is on the timeline. Withdraw it on the booking, or ask the customer to approve again.`,
+      action: 'review_timeline',
+    });
+  });
+
+  // Extra work whose approval failed on our side before Stripe made a payment
+  // attempt, or that could not be put back. The customer was told we will be
+  // in touch, so it stays here until it moves.
+  const failedChangeOrderApprovals = await loadChangeOrdersApprovalFailed(sb);
+  if (failedChangeOrderApprovals.error) optionalErrors.push(['extra work approvals that did not go through', failedChangeOrderApprovals.error]);
+  failedChangeOrderApprovals.rows.forEach(order => {
+    const booking = bookingMap.get(order.booking_id);
+    if (!booking || isTerminalBookingStatus(booking.status)) return;
+    const ref = booking.ref || '';
+    const next = {
+      open: 'Their approval link works again. Ask them to approve again, or withdraw it on the booking.',
+      expired: 'Its approval link has expired. Withdraw it on the booking, or send a new one.',
+      in_progress: 'It is stuck as in progress, so it cannot be withdrawn yet. Check Stripe for a payment on this change order.',
+      closed: 'Its approval link no longer works. Withdraw it on the booking, or send a new one.',
+    }[order.linkState] || 'Check the change order on the booking.';
+    alerts.push({
+      type: 'change_order_approval_failed',
+      severity: 'high',
+      ref,
+      bookingId: order.booking_id,
+      message: `${ref || 'A booking'}: the customer's approval of extra work (${extraWorkPrice(order)}) did not go through. The reason is on the timeline. ${next}`,
       action: 'review_timeline',
     });
   });

@@ -14,6 +14,7 @@ import { loadAutomaticDispatchMarkets } from '../_dispatch-areas.js';
 import { parseServiceLocation } from '../_booking-location.js';
 import { DISPATCH_EXCLUSION_REASONS, writeDispatchExclusion } from './_dispatch-exclusions.js';
 import { loadExcusingScopeReport, loadOpenScopeReport } from './_scope-reports.js';
+import { describeAssignmentGuardFailure } from './_assignment-guard-reasons.js';
 
 const SITE = 'https://www.assembleatease.com';
 
@@ -57,6 +58,30 @@ export async function ownerPausedDispatch(sb, booking) {
   } catch (error) {
     console.error('drop-job: owner pause read threw:', error?.message || error);
     return false;
+  }
+}
+
+// The refusal an Easer reads when migration 101 keeps a job with crew pay on
+// it from changing lead. Names the second pro only when one is on the job: a
+// lone lead row (left before migration 150) is crew pay on a job the Easer
+// may think of as solo, so it says only what to do.
+export const CREW_DROP_REFUSAL = 'A second pro is on this job. Contact us to change the lead.';
+export const CREW_PAY_DROP_REFUSAL = 'This job cannot be dropped from the app. Contact us to be released.';
+// Any other database guard refusing the release. Retrying will not change a
+// guard's answer, so the Easer is not told to try again; the owner-worded
+// reason goes to the log (describeAssignmentGuardFailure).
+export const GUARD_DROP_REFUSAL = 'This job cannot be dropped from the app. It is still yours. Contact us to be released.';
+
+async function crewDropRefusal(sb, bookingId, leadId) {
+  try {
+    const { data, error } = await sb.from('booking_crew')
+      .select('easer_id, role')
+      .eq('booking_id', bookingId)
+      .is('removed_at', null);
+    if (error) return CREW_PAY_DROP_REFUSAL;
+    return (data || []).some(row => row.easer_id !== leadId) ? CREW_DROP_REFUSAL : CREW_PAY_DROP_REFUSAL;
+  } catch {
+    return CREW_PAY_DROP_REFUSAL;
   }
 }
 
@@ -233,7 +258,22 @@ export default async function handler(req, res) {
   .is('financial_operation_key', null)
   .select('id');
 
-  if (relErr || !releasedRows || releasedRows.length === 0) {
+  if (relErr) {
+    // Migration 101 refuses a lead change while crew pay is set on the job.
+    // Say that, in the Easer's words, instead of guessing at a cause.
+    const guard = describeAssignmentGuardFailure(relErr);
+    if (guard.code === 'CREW_HANDOFF_REQUIRES_REVIEW') {
+      return res.status(409).json({ error: await crewDropRefusal(sb, bookingId, user.id), code: 'CREW_LEAD_CHANGE_BLOCKED' });
+    }
+    console.error('drop-job release error:', relErr);
+    // A guard this repo raises (a matched reason other than a write race):
+    // its answer stands, so say how to be released instead of "try again".
+    if (guard.matched && guard.code !== 'BOOKING_CHANGED_DURING_ASSIGNMENT') {
+      return res.status(409).json({ error: GUARD_DROP_REFUSAL, code: guard.code });
+    }
+    return res.status(503).json({ error: 'The job could not be released. It is still yours. Try again in a minute.', code: 'DROP_RELEASE_FAILED' });
+  }
+  if (!releasedRows || releasedRows.length === 0) {
     return res.status(409).json({ error: 'Could not drop this job — it may have already changed. Refresh and try again.' });
   }
 

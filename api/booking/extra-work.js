@@ -41,13 +41,15 @@ export default async function handler(req, res) {
   }
 
   const eligibility = changeOrderEligibility(booking);
-  const pending = await pendingCount(sb, booking.id);
+  const { pending, cardNotConfirmed } = await pendingCounts(sb, booking.id);
 
   if (req.method === 'GET') {
     return res.status(200).json({
       ok: true,
       canAdd: eligibility.ok && pending === 0 && Boolean(booking.customer_email),
       reason: !eligibility.ok ? easerReason(eligibility.reason)
+        // The customer already said yes; only the payment is open (changeOrderCardNotConfirmed).
+        : cardNotConfirmed > 0 ? EXTRA_WORK_PAYMENT_OPEN
         : pending > 0 ? 'The customer has extra work waiting to approve.'
         : !booking.customer_email ? 'Contact AssembleAtEase to add work to this job.'
         : null,
@@ -112,12 +114,15 @@ export default async function handler(req, res) {
   });
 }
 
-async function pendingCount(sb, bookingId) {
+export const EXTRA_WORK_PAYMENT_OPEN = 'The customer approved the extra work. The payment is not confirmed yet, and AssembleAtEase is finishing it.';
+
+async function pendingCounts(sb, bookingId) {
   try {
     const rows = await loadChangeOrders(bookingId, { sb });
-    return summarizeChangeOrders(rows.get(bookingId) || []).pendingCount;
+    const summary = summarizeChangeOrders(rows.get(bookingId) || []);
+    return { pending: summary.pendingCount, cardNotConfirmed: summary.cardNotConfirmedCount };
   } catch {
-    return 0;
+    return { pending: 0, cardNotConfirmed: 0 };
   }
 }
 

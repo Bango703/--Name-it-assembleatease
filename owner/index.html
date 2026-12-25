@@ -8458,11 +8458,18 @@ window.intelQuick = intelQuick;
       refunded:                 ['#c2410c', '#fff7ed', '#fed7aa', 'Refunded'],
     };
     var rows = sum.rows.map(function(o) {
-      var st = statusStyle[o.status] || ['#475569', '#f1f5f9', '#e2e8f0', o.status];
+      // card_not_confirmed is the server's verdict (changeOrderCardNotConfirmed):
+      // the customer approved and the payment was not authorized. Why, and
+      // whether anything is held, is on the timeline from Stripe's answer.
+      var st = o.card_not_confirmed
+        ? ['#991b1b', '#fef2f2', '#fecaca', 'Approved, payment not authorized']
+        : (statusStyle[o.status] || ['#475569', '#f1f5f9', '#e2e8f0', o.status]);
       return '<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid var(--border)">'
         + '<div style="min-width:0"><div style="font-size:0.79rem;color:var(--text)">' + esc(o.description) + '</div>'
         + (o.created_by === 'easer' ? '<div style="font-size:0.68rem;color:var(--muted)">Added by the Easer on site</div>' : '')
-        + '<span style="display:inline-block;margin-top:2px;font-size:0.64rem;font-weight:800;color:' + st[0] + ';background:' + st[1] + ';border:1px solid ' + st[2] + ';border-radius:4px;padding:0 5px">' + st[3] + '</span></div>'
+        + '<span style="display:inline-block;margin-top:2px;font-size:0.64rem;font-weight:800;color:' + st[0] + ';background:' + st[1] + ';border:1px solid ' + st[2] + ';border-radius:4px;padding:0 5px">' + st[3] + '</span>'
+        + (o.card_not_confirmed ? '<div style="font-size:0.68rem;color:var(--muted);margin-top:2px">Withdraw it, or ask the customer to approve again. The reason is on the timeline.</div>' : '')
+        + '</div>'
         + '<div style="text-align:right;white-space:nowrap"><strong style="font-size:0.8rem">' + fmt$(o.total_cents) + '</strong>'
         + (o.status === 'pending_customer_approval' ? '<div><button class="btn" style="font-size:0.66rem;padding:1px 6px;margin-top:3px" data-void-change-order="' + o.id + '">Withdraw</button></div>' : '')
         + '</div></div>';
@@ -8511,13 +8518,13 @@ window.intelQuick = intelQuick;
   });
 
   window.voidChangeOrder = async function(changeOrderId, btn) {
-    if (!confirm('Withdraw this change order? The customer will no longer be able to approve it. Nothing has been charged.')) return;
+    if (!confirm('Withdraw this change order? The customer will no longer be able to approve it, and any payment attempt on it is cancelled in Stripe. Nothing has been charged.')) return;
     if (btn) { btn.disabled = true; btn.textContent = 'Withdrawing...'; }
     try {
       var r = await fetch('/api/owner/change-order', { method:'POST', headers:headers(), body: JSON.stringify({ action:'void', changeOrderId: changeOrderId }) });
       var d = await r.json();
       if (!r.ok || d.error) { toast(d.error || 'Could not withdraw', 'error'); return; }
-      toast('Change order withdrawn', 'success');
+      toast(d.alreadyVoided ? 'This change order was already withdrawn' : (d.paymentAttemptCancelled ? 'Change order withdrawn and its payment attempt cancelled in Stripe' : 'Change order withdrawn'), 'success');
       await loadBookings(true);
       if (selectedId) selectBooking(selectedId);
     } catch (e) { toast('Could not withdraw the change order', 'error'); }

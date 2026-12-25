@@ -52,6 +52,20 @@ export const CHANGE_ORDER_ELIGIBLE_STATUSES = Object.freeze([
   BOOKING_STATUS.IN_PROGRESS,
 ]);
 
+// Before anyone has been to the home: the job is booked, or the pro is on the
+// way. Decides the words the customer reads (a pro cannot have "found work
+// while working on your job" before the visit), never money or eligibility.
+// The same window the Easer app uses for a size report (my-assignments.html).
+export const CHANGE_ORDER_PRE_VISIT_BOOKING_STATUSES = Object.freeze([
+  BOOKING_STATUS.CONFIRMED,
+  BOOKING_STATUS.EN_ROUTE,
+]);
+
+/** Whether a change order raised at this booking status was asked for before the visit. */
+export function changeOrderBeforeVisit(bookingStatus) {
+  return CHANGE_ORDER_PRE_VISIT_BOOKING_STATUSES.includes(bookingStatus);
+}
+
 export const MAX_CHANGE_ORDER_SUBTOTAL_CENTS = 500000; // $5,000 — a sanity ceiling, not a policy
 export const MIN_CHANGE_ORDER_SUBTOTAL_CENTS = 100;    // $1.00
 export const CHANGE_ORDER_APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -104,6 +118,152 @@ export function changeOrderEligibility(booking) {
   return { ok: true };
 }
 
+/**
+ * The customer said yes, Stripe made a payment attempt, and the card did not
+ * authorize it (the bank asked to confirm, or declined). The row stays pending
+ * with that attempt's PaymentIntent, so the owner's Withdraw can cancel it and
+ * the customer's next approval replaces it (api/booking/change-order-approve.js).
+ * Nothing is held: an attempt that authorized is `authorized`, not this.
+ *
+ * Told apart from an approval still in flight, which has approved_at and no
+ * PaymentIntent yet. Migration 075 requires approved_at whenever a
+ * PaymentIntent is stored, so no other pending row can carry one.
+ */
+export function changeOrderCardNotConfirmed(row) {
+  return row?.status === CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL
+    && Boolean(row.stripe_payment_intent_id)
+    && Boolean(row.approved_at);
+}
+
+/**
+ * Close the Stripe attempt a change order carries before it is withdrawn or
+ * tried again. Reads the PaymentIntent first: Stripe, not the row, says whether
+ * it is open. Never throws.
+ *
+ *   keepAuthorized: true  — an attempt that did authorize is kept, not
+ *                           cancelled (the customer's retry adopts it).
+ *
+ * Returns { ok:true, outcome:'none'|'canceled'|'already_canceled'|'authorized', intent }
+ * or { ok:false, reason } in the owner's words, with Stripe's own message.
+ */
+export async function closeChangeOrderAttempt(stripe, row, { keepAuthorized = false } = {}) {
+  const intentId = row?.stripe_payment_intent_id;
+  if (!intentId) return { ok: true, outcome: 'none', intent: null };
+  let intent;
+  try {
+    intent = await stripe.paymentIntents.retrieve(intentId);
+  } catch (err) {
+    return { ok: false, reason: `Stripe could not be read for this change order (${err?.message || 'no reason given'}). Nothing was changed.` };
+  }
+  const belongs = intent?.metadata?.changeOrderId === row.id
+    && intent?.metadata?.type === 'customer_change_order'
+    && (!row.booking_id || intent?.metadata?.bookingId === row.booking_id);
+  if (!belongs) {
+    return { ok: false, reason: 'The Stripe payment stored on this change order belongs to something else. Nothing was changed; check it in Stripe.' };
+  }
+  if (intent.status === 'canceled') return { ok: true, outcome: 'already_canceled', intent };
+  // Kept only for the exact approved amount; capture refuses any other.
+  if (intent.status === 'requires_capture' && keepAuthorized && Number(intent.amount) === Number(row.total_cents)) {
+    return { ok: true, outcome: 'authorized', intent };
+  }
+  if (intent.status === 'succeeded' || intent.status === 'processing') {
+    return { ok: false, reason: `Stripe shows this change order's payment as ${intent.status}. Nothing was changed; check it in Stripe.` };
+  }
+  try {
+    const canceled = await stripe.paymentIntents.cancel(intentId, {}, { idempotencyKey: `change-order-attempt-cancel-${intentId}` });
+    if (canceled?.status !== 'canceled') {
+      return { ok: false, reason: `Stripe did not cancel this change order's payment (it is ${canceled?.status || 'in an unknown state'}). Nothing was changed.` };
+    }
+    return { ok: true, outcome: 'canceled', intent: canceled };
+  } catch (err) {
+    return { ok: false, reason: `Stripe did not cancel this change order's payment (${err?.message || 'no reason given'}). Nothing was changed.` };
+  }
+}
+
+/**
+ * Change orders whose card was not confirmed, oldest first, for Live Ops.
+ * Returns { rows, error }; never throws.
+ */
+export async function loadChangeOrdersCardNotConfirmed(sb, { limit = 50 } = {}) {
+  try {
+    const { data, error } = await sb
+      .from('booking_change_orders')
+      .select('id, booking_id, description, total_cents, status, approved_at, stripe_payment_intent_id, updated_at')
+      .eq('status', CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL)
+      .not('stripe_payment_intent_id', 'is', null)
+      .order('updated_at', { ascending: true })
+      .limit(limit);
+    if (error) return { rows: [], error };
+    return { rows: (data || []).filter(changeOrderCardNotConfirmed), error: null };
+  } catch (error) {
+    return { rows: [], error };
+  }
+}
+
+/**
+ * Change orders still waiting whose last approval did not go through and that
+ * kept no payment attempt (so loadChangeOrdersCardNotConfirmed does not list
+ * them): a failure of ours before Stripe made a PaymentIntent, or a row that
+ * could not be put back. Found from the failed change_order_authorize audit
+ * rows (api/booking/change-order-approve.js), for Live Ops, so a customer told
+ * "we will be in touch" is never left with nobody acting on it (Rule 16).
+ *
+ * Each row says, from the row itself, whether the approval link works:
+ *   linkState 'open'        the token is back and the link has not expired;
+ *             'expired'     the link has expired;
+ *             'in_progress' approved_at is set (over two minutes ago) with no
+ *                           PaymentIntent: the approval stopped part way and
+ *                           Withdraw refuses it;
+ *             'closed'      no token.
+ * The token hash itself never leaves this function.
+ * Returns { rows, error }; never throws.
+ */
+export const CHANGE_ORDER_APPROVAL_SETTLE_MS = 2 * 60 * 1000;
+export const CHANGE_ORDER_FAILED_APPROVAL_LOOKBACK_MS = CHANGE_ORDER_APPROVAL_TTL_MS + 24 * 60 * 60 * 1000;
+
+export async function loadChangeOrdersApprovalFailed(sb, { limit = 200, now = Date.now() } = {}) {
+  try {
+    const since = new Date(now - CHANGE_ORDER_FAILED_APPROVAL_LOOKBACK_MS).toISOString();
+    const { data: audits, error } = await sb
+      .from('financial_event_audit')
+      .select('booking_id, metadata, created_at')
+      .eq('event_type', 'change_order_authorize')
+      .eq('status', 'failed')
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) return { rows: [], error };
+    const ids = [...new Set((audits || [])
+      .map(a => String(a?.metadata?.changeOrderId || ''))
+      .filter(id => /^[0-9a-f-]{36}$/i.test(id)))];
+    if (!ids.length) return { rows: [], error: null };
+    const { data, error: rowsError } = await sb
+      .from('booking_change_orders')
+      .select('id, booking_id, description, total_cents, status, approved_at, stripe_payment_intent_id, approval_token_hash, approval_expires_at, updated_at')
+      .in('id', ids)
+      .eq('status', CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL);
+    if (rowsError) return { rows: [], error: rowsError };
+    const rows = (data || [])
+      .filter(r => r.status === CHANGE_ORDER_STATUS.PENDING_CUSTOMER_APPROVAL && !changeOrderCardNotConfirmed(r))
+      // An approval running right now is not stuck; give it two minutes.
+      .filter(r => !r.approved_at || new Date(r.approved_at).getTime() <= now - CHANGE_ORDER_APPROVAL_SETTLE_MS)
+      .map(r => {
+        const expired = r.approval_expires_at && new Date(r.approval_expires_at).getTime() <= now;
+        const linkState = r.approved_at ? 'in_progress'
+          : !r.approval_token_hash ? 'closed'
+            : expired ? 'expired' : 'open';
+        return {
+          id: r.id, booking_id: r.booking_id, description: r.description, total_cents: r.total_cents,
+          approved_at: r.approved_at, updated_at: r.updated_at, linkState,
+        };
+      })
+      .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')));
+    return { rows, error: null };
+  } catch (error) {
+    return { rows: [], error };
+  }
+}
+
 /** Load change orders for one or many bookings, keyed by booking id. */
 export async function loadChangeOrders(bookingIds, { sb: injected } = {}) {
   const sb = injected || getSupabase();
@@ -152,7 +312,10 @@ export function summarizeChangeOrders(rows) {
     pendingCount: pending.length,
     pendingTotalCents: sum(pending, 'total_cents'),
     openCount: list.filter(r => CHANGE_ORDER_OPEN_STATUSES.includes(r.status)).length,
-    rows: list,
+    // Pending, and the card was not confirmed: the owner withdraws it or the
+    // customer approves again. Counted inside pendingCount too.
+    cardNotConfirmedCount: list.filter(changeOrderCardNotConfirmed).length,
+    rows: list.map(r => (changeOrderCardNotConfirmed(r) ? { ...r, card_not_confirmed: true } : r)),
   };
 }
 
