@@ -29,6 +29,7 @@ import {
   reserveBookingFinancialOperation,
 } from '../booking/_financial-operation.js';
 import { evidenceHoldActive } from '../booking/_completion-evidence.js';
+import { payoutJobDay } from '../booking/_appt-date.js';
 import { isPayoutPaused } from '../_payout-pause.js';
 import {
   CONNECT_NOT_READY_TEXT,
@@ -92,7 +93,7 @@ const AMBIGUOUS_LOCK_HOLD_HOURS = 24;
 const CONNECT_NOT_READY_ERROR = CONNECT_NOT_READY_TEXT;
 
 // The release query, before migration 141.
-const PENDING_PAYOUT_SELECT = 'id, ref, status, assembler_id, assembler_name, assembler_due, cancellation_easer_due_cents, cancellation_easer_payout_status, easer_bonus_cents, easer_reimbursement_cents, completed_at, cancelled_at, payment_status, payout_status, payout_amount, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, stripe_dispute_id, stripe_dispute_status, paid_out_at, total_price, tax_amount, service_call_fee, amount_charged, refund_amount, is_deposit, deposit_amount, cancellation_fee, stripe_customer_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_transfer_id, assemblecash_redeemed_cents, gift_card_applied_cents, reschedule_count, rescheduled_at, easer_fee_snapshot_easer_id, easer_fee_pct_snapshot, easer_estimated_due_snapshot, evidence_requested_at, job_started_at, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, payout_paused_at';
+const PENDING_PAYOUT_SELECT = 'id, ref, service, date, return_visit_date, return_visit_completed_at, status, assembler_id, assembler_name, assembler_due, cancellation_easer_due_cents, cancellation_easer_payout_status, easer_bonus_cents, easer_reimbursement_cents, completed_at, cancelled_at, payment_status, payout_status, payout_amount, payout_mode_snapshot, payout_review_status, payout_reviewed_at, payout_reviewed_by, payout_review_notes, stripe_dispute_id, stripe_dispute_status, paid_out_at, total_price, tax_amount, service_call_fee, amount_charged, refund_amount, is_deposit, deposit_amount, cancellation_fee, stripe_customer_id, stripe_payment_intent_id, stripe_deposit_intent_id, stripe_balance_payment_intent_id, stripe_balance_amount_captured, stripe_transfer_id, assemblecash_redeemed_cents, gift_card_applied_cents, reschedule_count, rescheduled_at, easer_fee_snapshot_easer_id, easer_fee_pct_snapshot, easer_estimated_due_snapshot, evidence_requested_at, job_started_at, damage_review_status, damage_claim_opened_at, damage_reviewed_at, damage_reviewed_by, damage_review_notes, financial_operation_key, financial_operation_type, financial_operation_started_at, financial_reconciliation_required_at, payout_paused_at';
 // Migration 141 columns. Missing columns never stop a payout: see the fallback.
 const FUNDING_SELECT = 'stripe_source_charge_id, stripe_funds_available_at, connect_transfer_waiting_since, connect_transfer_last_error, connect_transfer_last_attempt_at, connect_transfer_revision';
 const FUNDING_PATCH_COLUMNS = ['connect_transfer_waiting_since', 'connect_transfer_last_error'];
@@ -941,7 +942,7 @@ async function notifyCrewProTransferred({ sb, stripe, b, pro, accountId, charges
         firstName: (profile.full_name || 'there').split(' ')[0],
         ref: b.ref,
         service: b.service || 'your job',
-        date: b.completed_at ? String(b.completed_at).slice(0, 10) : '',
+        date: payoutJobDay(b),
         payoutDisplay,
         notes: '',
         method: 'stripe',
@@ -1093,12 +1094,12 @@ async function recordConnectTransfer({ sb, stripe, b, run, transfer, adopted, co
       const payoutDisplay = '$' + (dueCents / 100).toFixed(2);
       await sendEmail({
         to: easerProfile.email,
-        subject: `Your payment is on the way — ${payoutDisplay}` + (b.service ? ` for ${b.service}` : ''),
+        subject: `Your payment is on the way — ${payoutDisplay}` + (!cancellationPayout && b.service ? ` for ${b.service}` : ''),
         html: buildPayoutEmail({
           firstName: (easerProfile.full_name || b.assembler_name || 'there').split(' ')[0],
           ref: b.ref,
           service: b.service || 'your job',
-          date: b.completed_at ? String(b.completed_at).slice(0, 10) : '',
+          date: payoutJobDay(b),
           payoutDisplay,
           notes: '',
           method: 'stripe',
