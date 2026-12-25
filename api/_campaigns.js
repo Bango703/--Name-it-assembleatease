@@ -437,7 +437,7 @@ export function appSeason(resolution, { lang = 'en', now = new Date(), overrides
   };
 }
 
-/** The stem of an image path ('/images/real-x-640.webp' -> 'real-x'). */
+/** The stem of an image path: the file name without its folder, width suffix or extension. */
 export const photoStem = stemOf;
 
 /**
