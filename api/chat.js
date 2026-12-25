@@ -9,6 +9,8 @@ import { getServiceCallFeeCents } from './_source-of-truth.js';
 import { sameDayLeadTimeWords } from './booking/_booking-slots.js';
 import { customerCancellationTerms } from './booking/_cancellation-fee-summary.js';
 import { getSupabase } from './_supabase.js';
+import { centralDay } from './_engagement-calendar.js';
+import { activeCampaign, loadCampaignOverrides, throughText } from './_campaigns.js';
 
 function getServiceStartPrices() {
   const catalog = getBookingCatalog();
@@ -315,6 +317,24 @@ HOW TO RESPOND:
 - If the answer is not stated here, say you are not certain and hand off to service@assembleatease.com or (979) 232-5139.
 - Never make up facts, prices, availability, policies, actions, or promises.`;
 
+/**
+ * Today's campaign, said once for the assistant, read at request time from
+ * api/_campaigns.js (the same answer the app and the website show). Empty on
+ * any error: the assistant then answers from the base prompt alone.
+ */
+export async function seasonPromptLine({ now = new Date(), getClient = getSupabase } = {}) {
+  try {
+    const overrides = await loadCampaignOverrides({ getClient, now: now.getTime() });
+    const live = activeCampaign(centralDay(now), { overrides });
+    if (!live) return '';
+    const names = live.items.map(line => line.name).join('; ');
+    return `\n\nTHIS SEASON ON THE SITE: Through ${throughText(live.effectiveEnd)}, the app and the website feature "${live.campaign.title}": ${names}. These are regular catalog items at their listed prices, with no seasonal discount. Mention them only when they fit the question, and point to /book. Never say work will be done before a holiday or an event; /book shows the open times. Say "the big game", never the event's trademarked name.`;
+  } catch (error) {
+    console.error('Sora season line:', error?.message || error);
+    return '';
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
@@ -362,7 +382,7 @@ export default async function handler(req, res) {
     const msg = await client.messages.create({
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 320,
-      system: SYSTEM,
+      system: SYSTEM + await seasonPromptLine(),
       messages: clean,
     });
 
